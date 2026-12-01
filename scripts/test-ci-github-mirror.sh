@@ -41,9 +41,8 @@ for line in '  stage: github' '  resource_group: github-mirror' '  before_script
     fail=1
   fi
 done
-if ! grep -qF 'sh ci/github-mirror/mirror.sh ' <<<"$job" ||
-  ! grep -qF '"${CI_COMMIT_SHA}" "${CI_COMMIT_TAG:-}"' <<<"$job"; then
-  echo "deploy:github must pass the tested commit and release tag" >&2
+if ! grep -qF 'sh ci/github-mirror/mirror.sh ' <<<"$job"; then
+  echo "deploy:github must run ci/github-mirror/mirror.sh" >&2
   fail=1
 fi
 if ! grep -qxF '  before_script: *mirror_tools' <<<"$test_job" ||

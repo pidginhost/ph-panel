@@ -214,7 +214,7 @@ The goal is to catch the bug BEFORE the operator does.
 ### CI
 On main and `v*` release tags, the root GitLab pipeline runs the shared checks and triggers all five component pipelines. A newer commit does not cancel an earlier main pipeline. Merge requests select component pipelines by changed paths.
 
-On protected main, run `deploy:github` manually to publish the tested commit. A protected `v*` pipeline publishes its tested tag after the checks pass. A release on main can also advance the public branch to that commit. An older job cannot rewind main or replace a published tag. Public history starts at the commit that added the mirror. The job strips internal paths, maps identities, and checks the filtered history before pushing. When landing a GitHub pull request internally, add the contributor to `ci/github-mirror/identities.txt` in the same MR.
+`deploy:github` publishes a filtered history to the public GitHub mirror on protected `v*` tags, and on protected main when run by hand. Each run publishes main and the release tags together; a moved tag or a diverged public main blocks the push. A job whose mirror tooling differs from main's is refused and must be rerun from current main. Public history starts at the commit that added the mirror. The job strips internal paths, maps identities, and checks the filtered history before pushing. When landing a GitHub pull request internally, add the contributor to `ci/github-mirror/identities.txt` in the same MR.
 
 The panel repo depends on the sibling `phpanel-server-agent` repo through `go.work`. Core's CI clones the sibling into `../phpanel-server-agent` via `CI_JOB_TOKEN` before running Go commands; the combined Dockerfile clones it into the build context.
 
