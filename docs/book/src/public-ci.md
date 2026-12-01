@@ -33,8 +33,8 @@ variables and registry credentials.
 3. Mark signing variables as protected and masked.
 4. Restrict release jobs to protected tags.
 5. Run non-release CI first; release jobs should only add signing and publishing.
-6. Delete the `mirror:test` and `deploy:github` jobs. They publish this
-   project's GitHub mirror and need files that are not part of it.
+
+The mirror jobs skip public checkouts because the mirror scripts are internal.
 
 Never put production `ENCRYPTION_KEY`, provider credentials, or live panel
 database URLs in CI variables. Test jobs should use disposable services and

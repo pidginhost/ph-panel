@@ -48,7 +48,11 @@ components=(core db-manager dns-manager file-manager webmail)
 for job in scripts-test pkg-check appsdk-check mirror:test "${components[@]}"; do
   block="$(section "$job:")"
   job_rules="$(field rules <<<"$block")"
-  if [[ "$job_rules" != "$prefix"$'\n    - '* ]]; then
+  expected=$prefix
+  if [[ "$job" == mirror:test ]]; then
+    expected+=$'\n      exists: [ci/github-mirror/mirror_test.sh]'
+  fi
+  if [[ "$job_rules" != "$expected"$'\n    - '* ]]; then
     echo "$job must run on main before filtering by changed paths" >&2
     exit 1
   fi

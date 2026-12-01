@@ -23,8 +23,12 @@ fi
 job="$(section deploy:github:)"
 test_job="$(section mirror:test:)"
 rules='  rules:
+    - if: $CI_COMMIT_REF_PROTECTED != "true"
+      when: never
     - if: $CI_COMMIT_TAG =~ /^v/
+      exists: [ci/github-mirror/mirror.sh]
     - if: $CI_COMMIT_BRANCH == "main"
+      exists: [ci/github-mirror/mirror.sh]
       when: manual
       allow_failure: true'
 if [[ "$job" != *"$rules" ]]; then
@@ -37,13 +41,21 @@ for line in '  stage: github' '  resource_group: github-mirror' '  before_script
     fail=1
   fi
 done
-if ! grep -qF 'sh ci/github-mirror/mirror.sh ' <<<"$job"; then
-  echo "deploy:github must run ci/github-mirror/mirror.sh" >&2
+if ! grep -qF 'sh ci/github-mirror/mirror.sh ' <<<"$job" ||
+  ! grep -qF '"${CI_COMMIT_SHA}" "${CI_COMMIT_TAG:-}"' <<<"$job"; then
+  echo "deploy:github must pass the tested commit and release tag" >&2
   fail=1
 fi
 if ! grep -qxF '  before_script: *mirror_tools' <<<"$test_job" ||
   ! grep -qF 'sh ci/github-mirror/mirror_test.sh' <<<"$test_job"; then
   echo "mirror:test must run mirror_test.sh with the mirror's tools" >&2
+  fail=1
+fi
+
+if [[ "$test_job" != *'    - if: $CI_COMMIT_BRANCH == "main"
+      exists: [ci/github-mirror/mirror_test.sh]
+    - changes:'*'      exists: [ci/github-mirror/mirror_test.sh]' ]]; then
+  echo "mirror:test must skip checkouts without the mirror tests" >&2
   fail=1
 fi
 
