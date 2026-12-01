@@ -1,0 +1,89 @@
+package service
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"sync"
+
+	"github.com/google/uuid"
+
+	mw "github.com/pidginhost/phpanel/core/internal/middleware"
+	"github.com/pidginhost/phpanel/core/internal/models"
+	"github.com/pidginhost/phpanel/core/internal/repo"
+)
+
+// auditStore is the persistence seam for audit entries. Production
+// uses repo.AuditLogRepo; tests inject a controllable store.
+type auditStore interface {
+	Create(ctx context.Context, entry *models.AuditLog) error
+}
+
+type AuditLogger struct {
+	store   auditStore
+	pending sync.WaitGroup
+}
+
+func NewAuditLogger(db *sql.DB) *AuditLogger {
+	return newAuditLoggerWithStore(repo.NewAuditLogRepo(db))
+}
+
+func newAuditLoggerWithStore(store auditStore) *AuditLogger {
+	return &AuditLogger{store: store}
+}
+
+// Flush blocks until every audit write issued before the call has
+// completed. Wired into the panel's shutdown hooks so process exit
+// cannot drop in-flight audit entries; tests use it to observe writes
+// deterministically.
+func (a *AuditLogger) Flush() {
+	a.pending.Wait()
+}
+
+// Log records an audit event, extracting user info from the request context.
+// It runs asynchronously so it never blocks the HTTP response.
+func (a *AuditLogger) Log(r *http.Request, action, resourceType, resourceID string, details any) {
+	userID := mw.UserIDFromCtx(r.Context())
+	role := mw.RoleFromCtx(r.Context())
+	a.record(r, &userID, role, action, resourceType, resourceID, details)
+}
+
+// LogAs records an audit event with an explicit user identity.
+// Use this for endpoints where the user is not yet in the context (e.g. login).
+func (a *AuditLogger) LogAs(r *http.Request, userID uuid.UUID, role, action, resourceType, resourceID string, details any) {
+	a.record(r, &userID, role, action, resourceType, resourceID, details)
+}
+
+func (a *AuditLogger) record(r *http.Request, userID *uuid.UUID, role, action, resourceType, resourceID string, details any) {
+	var detailsJSON json.RawMessage
+	if details != nil {
+		detailsJSON, _ = json.Marshal(details)
+	}
+
+	entry := &models.AuditLog{
+		UserID:       userID,
+		Role:         role,
+		Action:       action,
+		ResourceType: resourceType,
+		ResourceID:   resourceID,
+		IPAddress:    r.RemoteAddr,
+		Details:      detailsJSON,
+	}
+
+	// Async so audit persistence never blocks the HTTP response; tracked
+	// so Flush (shutdown) can wait for it, and failures are logged — an
+	// audit trail that drops entries silently is not an audit trail.
+	a.pending.Add(1)
+	go func() {
+		defer a.pending.Done()
+		if err := a.store.Create(context.Background(), entry); err != nil {
+			slog.Error("audit write failed",
+				"action", entry.Action,
+				"resource_type", entry.ResourceType,
+				"resource_id", entry.ResourceID,
+				"error", err)
+		}
+	}()
+}

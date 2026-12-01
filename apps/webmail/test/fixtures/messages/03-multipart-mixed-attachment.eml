@@ -1,0 +1,48 @@
+From: Alice Sender <alice@example.com>
+To: Bob Receiver <bob@example.com>
+Subject: Multipart mixed with attachment
+Date: Thu, 01 Jan 2026 12:00:00 +0000
+Message-ID: <03-multipart-mixed@example.com>
+In-Reply-To: <02-multipart-alt@example.com>
+References: <01-plain@example.com> <02-multipart-alt@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="mixed-boundary-1b9e"
+
+--mixed-boundary-1b9e
+Content-Type: multipart/alternative; boundary="alt-boundary-2c4d"
+
+--alt-boundary-2c4d
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+Hello Bob,
+
+Attached you will find a tiny text file. The webmail parser must
+expose it as a single attachment entry with the correct filename
+and content-type.
+
+Regards,
+Alice
+
+--alt-boundary-2c4d
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+<html>
+  <body>
+    <p>Hello Bob,</p>
+    <p>Attached you will find a tiny text file.</p>
+    <p>Regards,<br>Alice</p>
+  </body>
+</html>
+
+--alt-boundary-2c4d--
+
+--mixed-boundary-1b9e
+Content-Type: text/plain; charset=utf-8; name="note.txt"
+Content-Disposition: attachment; filename="note.txt"
+Content-Transfer-Encoding: base64
+
+SGVsbG8gZnJvbSBhIHRpbnkgYXR0YWNoZWQgdGV4dCBmaWxlLgo=
+
+--mixed-boundary-1b9e--

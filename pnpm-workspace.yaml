@@ -1,0 +1,15 @@
+packages:
+  - "ui"
+  - "core/shared"
+  - "core/admin"
+  - "core/account"
+  - "apps/db-manager/frontend"
+  - "apps/dns-manager/frontend"
+  - "apps/file-manager/frontend"
+  - "apps/webmail/frontend"
+
+# pnpm settings live here, not in package.json: pnpm 11 (the audit:prod job)
+# no longer reads the package.json "pnpm" field. allowBuilds is read by both
+# pnpm 10.34 installs and pnpm 11.
+allowBuilds:
+  esbuild: true

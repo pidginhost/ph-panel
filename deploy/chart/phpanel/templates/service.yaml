@@ -1,0 +1,32 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "phpanel.fullname" . }}
+  labels:
+    {{- include "phpanel.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.accountService.type }}
+  ports:
+    - port: {{ .Values.accountService.port }}
+      targetPort: account
+      protocol: TCP
+      name: account
+  selector:
+    {{- include "phpanel.selectorLabels" . | nindent 4 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "phpanel.fullname" . }}-admin
+  labels:
+    {{- include "phpanel.labels" . | nindent 4 }}
+    app.kubernetes.io/component: admin
+spec:
+  type: {{ .Values.adminService.type }}
+  ports:
+    - port: {{ .Values.adminService.port }}
+      targetPort: admin
+      protocol: TCP
+      name: admin
+  selector:
+    {{- include "phpanel.selectorLabels" . | nindent 4 }}

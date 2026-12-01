@@ -1,0 +1,308 @@
+package middleware_test
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	mw "github.com/pidginhost/phpanel/core/internal/middleware"
+)
+
+const (
+	scopeDomainA = "7484e4c2-7c10-4e79-94fa-f0cc04870c18"
+	scopeDomainB = "1f6b9f7e-35c1-4c55-8d0b-7b8f2a4d5e61"
+
+	insufficientScopeBody = `{"error":"insufficient token scope"}`
+	tokenRouteDeniedBody  = `{"error":"endpoint not available to api tokens"}`
+)
+
+func noContent(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
+
+func withToken(r *http.Request, scopes ...string) *http.Request {
+	ctx := context.WithValue(r.Context(), mw.CtxAuthMethod, mw.AuthMethodAPIToken)
+	ctx = context.WithValue(ctx, mw.CtxAPITokenScopes, scopes)
+	return r.WithContext(ctx)
+}
+
+func withJWT(r *http.Request) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), mw.CtxAuthMethod, mw.AuthMethodJWT))
+}
+
+func serve(h http.Handler, r *http.Request) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+	return rec
+}
+
+func scopedTestRouter() (*chi.Mux, *mw.ScopedRouter) {
+	router := chi.NewRouter()
+	s := mw.NewScopedRouter(router)
+	s.Get("/databases", mw.AnyScope("db:read", "db:write"), noContent)
+	s.Post("/databases", mw.AnyScope("db:write"), noContent)
+	s.Put("/settings", mw.AnyScope("*"), noContent)
+	s.Patch("/settings", mw.AnyScope("*"), noContent)
+	s.Delete("/settings", mw.AnyScope("*"), noContent)
+	s.Post("/api-tokens", mw.SessionOnly(), noContent)
+	s.Get("/dns/zones", mw.AnyDNSScope(), noContent)
+	s.Get("/domains/{domainID}/dns/records", mw.DNSDomainScope("domainID", false), noContent)
+	s.Post("/domains/{domainID}/dns/records", mw.DNSDomainScope("domainID", true), noContent)
+	s.Get("/files/{name}", mw.AnyScope("files:read"), noContent)
+	return router, s
+}
+
+// Every declared policy is applied to API-token requests only; the
+// table pins each policy kind to the scopes it admits and refuses.
+func TestScopedRouterEnforcesDeclaredPolicies(t *testing.T) {
+	router, _ := scopedTestRouter()
+
+	tests := []struct {
+		name     string
+		method   string
+		path     string
+		scopes   []string
+		wantCode int
+		wantBody string
+	}{
+		{"write scope admitted", http.MethodPost, "/databases", []string{"db:write"}, http.StatusNoContent, ""},
+		{"read scope refused on write", http.MethodPost, "/databases", []string{"db:read"}, http.StatusForbidden, insufficientScopeBody},
+		{"other area refused", http.MethodPost, "/databases", []string{"dns:write"}, http.StatusForbidden, insufficientScopeBody},
+		{"wildcard admitted", http.MethodPost, "/databases", []string{"*"}, http.StatusNoContent, ""},
+		{"no scopes refused", http.MethodPost, "/databases", nil, http.StatusForbidden, insufficientScopeBody},
+		{"any listed scope admitted", http.MethodGet, "/databases", []string{"db:write"}, http.StatusNoContent, ""},
+		{"full access put refuses read", http.MethodPut, "/settings", []string{"account:read"}, http.StatusForbidden, insufficientScopeBody},
+		{"full access patch admits wildcard", http.MethodPatch, "/settings", []string{"*"}, http.StatusNoContent, ""},
+		{"full access delete refuses write scopes", http.MethodDelete, "/settings", []string{"db:write", "files:write", "dns:write"}, http.StatusForbidden, insufficientScopeBody},
+		{"session only refuses wildcard", http.MethodPost, "/api-tokens", []string{"*"}, http.StatusForbidden, tokenRouteDeniedBody},
+		{"dns list admits domain scope", http.MethodGet, "/dns/zones", []string{"dns:domain:" + scopeDomainA}, http.StatusNoContent, ""},
+		{"dns list admits dns read", http.MethodGet, "/dns/zones", []string{"dns:read"}, http.StatusNoContent, ""},
+		{"dns list refuses other areas", http.MethodGet, "/dns/zones", []string{"account:read", "db:write"}, http.StatusForbidden, insufficientScopeBody},
+		{"domain scope reads own domain", http.MethodGet, "/domains/" + scopeDomainA + "/dns/records", []string{"dns:domain:" + scopeDomainA}, http.StatusNoContent, ""},
+		{"domain scope writes own domain", http.MethodPost, "/domains/" + scopeDomainA + "/dns/records", []string{"dns:domain:" + scopeDomainA}, http.StatusNoContent, ""},
+		{"domain scope refused on other domain", http.MethodGet, "/domains/" + scopeDomainB + "/dns/records", []string{"dns:domain:" + scopeDomainA}, http.StatusForbidden, insufficientScopeBody},
+		{"domain scope refused on malformed id", http.MethodGet, "/domains/not-a-uuid/dns/records", []string{"dns:domain:" + scopeDomainA}, http.StatusForbidden, insufficientScopeBody},
+		{"area read scope admitted on malformed id", http.MethodGet, "/domains/not-a-uuid/dns/records", []string{"dns:read"}, http.StatusNoContent, ""},
+		{"dns read refused on write", http.MethodPost, "/domains/" + scopeDomainA + "/dns/records", []string{"dns:read"}, http.StatusForbidden, insufficientScopeBody},
+		{"dns write implies read", http.MethodGet, "/domains/" + scopeDomainB + "/dns/records", []string{"dns:write"}, http.StatusNoContent, ""},
+		{"account read refused on dns", http.MethodGet, "/domains/" + scopeDomainA + "/dns/records", []string{"account:read"}, http.StatusForbidden, insufficientScopeBody},
+		// chi routes on RawPath when the path carries an escaped slash;
+		// the gate has to resolve the same route or it would deny (or
+		// judge) a request against the wrong pattern.
+		{"escaped path resolves like the router", http.MethodGet, "/files/a%2Fb", []string{"files:read"}, http.StatusNoContent, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := serve(router, withToken(httptest.NewRequest(tt.method, tt.path, nil), tt.scopes...))
+
+			assert.Equal(t, tt.wantCode, rec.Code, "body: %s", rec.Body.String())
+			if tt.wantBody != "" {
+				assert.JSONEq(t, tt.wantBody, rec.Body.String())
+			}
+		})
+	}
+}
+
+// Browser sessions are not restricted by token policies, including
+// session-only routes and routes nobody declared.
+func TestScopedRouterPassesJWTRequests(t *testing.T) {
+	router, _ := scopedTestRouter()
+	router.Get("/undeclared", noContent)
+
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodPost, "/api-tokens"},
+		{http.MethodPost, "/databases"},
+		{http.MethodPut, "/settings"},
+		{http.MethodPost, "/domains/" + scopeDomainB + "/dns/records"},
+		{http.MethodGet, "/undeclared"},
+	} {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			rec := serve(router, withJWT(httptest.NewRequest(tc.method, tc.path, nil)))
+			assert.Equal(t, http.StatusNoContent, rec.Code)
+		})
+	}
+
+	// The account router's JWT authenticator path does not tag every
+	// request; an untagged request is a session, never a token.
+	rec := serve(router, httptest.NewRequest(http.MethodPost, "/api-tokens", nil))
+	assert.Equal(t, http.StatusNoContent, rec.Code)
+}
+
+// A route registered on the underlying chi router, bypassing the
+// scoped registration, is refused to every API token. Unknown paths and
+// methods are refused too, so no lookup gap turns into an allow.
+func TestScopedRouterDeniesUndeclaredRoutesToAPITokens(t *testing.T) {
+	router, _ := scopedTestRouter()
+	router.Get("/raw", noContent)
+	router.Route("/nested", func(r chi.Router) {
+		r.Post("/child", noContent)
+	})
+
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, "/raw"},
+		{http.MethodPost, "/nested/child"},
+		{http.MethodGet, "/does-not-exist"},
+		{http.MethodDelete, "/databases"},
+		{"PROPFIND", "/databases"},
+	} {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			rec := serve(router, withToken(httptest.NewRequest(tc.method, tc.path, nil), "*"))
+			assert.Equal(t, http.StatusForbidden, rec.Code)
+			assert.JSONEq(t, tokenRouteDeniedBody, rec.Body.String())
+		})
+	}
+
+	// Browser sessions keep the router's normal behaviour on the same paths.
+	assert.Equal(t, http.StatusNoContent, serve(router, withJWT(httptest.NewRequest(http.MethodGet, "/raw", nil))).Code)
+	assert.Equal(t, http.StatusNoContent, serve(router, withJWT(httptest.NewRequest(http.MethodPost, "/nested/child", nil))).Code)
+	assert.Equal(t, http.StatusNotFound, serve(router, withJWT(httptest.NewRequest(http.MethodGet, "/does-not-exist", nil))).Code)
+	assert.Equal(t, http.StatusMethodNotAllowed, serve(router, withJWT(httptest.NewRequest(http.MethodDelete, "/databases", nil))).Code)
+}
+
+// The production account router is a sub-router mounted under /api/account.
+// The gate must resolve routes relative to its own mux, not the full URL.
+func TestScopedRouterResolvesRoutesWhenMounted(t *testing.T) {
+	parent := chi.NewRouter()
+	parent.Route("/api", func(r chi.Router) {
+		r.Route("/account", func(r chi.Router) {
+			s := mw.NewScopedRouter(r)
+			s.Post("/databases", mw.AnyScope("db:write"), noContent)
+			s.Get("/domains/{domainID}/dns/records", mw.DNSDomainScope("domainID", false), noContent)
+		})
+	})
+
+	rec := serve(parent, withToken(httptest.NewRequest(http.MethodPost, "/api/account/databases", nil), "db:write"))
+	assert.Equal(t, http.StatusNoContent, rec.Code)
+
+	rec = serve(parent, withToken(httptest.NewRequest(http.MethodPost, "/api/account/databases", nil), "dns:read"))
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.JSONEq(t, insufficientScopeBody, rec.Body.String())
+
+	rec = serve(parent, withToken(httptest.NewRequest(http.MethodGet, "/api/account/domains/"+scopeDomainA+"/dns/records", nil), "dns:domain:"+scopeDomainA))
+	assert.Equal(t, http.StatusNoContent, rec.Code)
+
+	rec = serve(parent, withToken(httptest.NewRequest(http.MethodGet, "/api/account/domains/"+scopeDomainB+"/dns/records", nil), "dns:domain:"+scopeDomainA))
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+}
+
+// Allowed answers with the same decision the gate enforces, so callers
+// can audit the policy table without dispatching to handlers.
+func TestScopedRouterAllowedMatchesGate(t *testing.T) {
+	router, s := scopedTestRouter()
+
+	cases := []struct {
+		req  *http.Request
+		want bool
+	}{
+		{withToken(httptest.NewRequest(http.MethodPost, "/databases", nil), "db:write"), true},
+		{withToken(httptest.NewRequest(http.MethodPost, "/databases", nil), "db:read"), false},
+		{withToken(httptest.NewRequest(http.MethodPost, "/api-tokens", nil), "*"), false},
+		{withToken(httptest.NewRequest(http.MethodGet, "/unknown", nil), "*"), false},
+		{withJWT(httptest.NewRequest(http.MethodPost, "/api-tokens", nil)), true},
+	}
+	for _, tc := range cases {
+		assert.Equal(t, tc.want, s.Allowed(tc.req), "%s %s", tc.req.Method, tc.req.URL.Path)
+		gateAllowed := serve(router, tc.req).Code != http.StatusForbidden
+		assert.Equal(t, tc.want, gateAllowed, "gate disagrees for %s %s", tc.req.Method, tc.req.URL.Path)
+	}
+}
+
+func TestScopedRouterUndeclaredReportsBypassingRoutes(t *testing.T) {
+	router, s := scopedTestRouter()
+
+	undeclared, err := s.Undeclared()
+	require.NoError(t, err)
+	assert.Empty(t, undeclared, "every route registered through the scoped router is declared")
+
+	router.Get("/raw", noContent)
+	router.With(func(next http.Handler) http.Handler { return next }).Delete("/inline", noContent)
+	router.Route("/nested", func(r chi.Router) {
+		r.Post("/child", noContent)
+	})
+
+	undeclared, err = s.Undeclared()
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"GET /raw", "DELETE /inline", "POST /nested/child"}, undeclared)
+}
+
+func TestScopedRouterDeniesReplacedHandlers(t *testing.T) {
+	for _, inline := range []bool{false, true} {
+		name := "direct"
+		if inline {
+			name = "inline"
+		}
+		t.Run(name, func(t *testing.T) {
+			router := chi.NewRouter()
+			s := mw.NewScopedRouter(router)
+			s.Get("/settings", mw.AnyScope("account:read"), noContent)
+			called := false
+			var raw chi.Router = router
+			if inline {
+				raw = router.With(func(next http.Handler) http.Handler { return next })
+			}
+			raw.Get("/settings", func(w http.ResponseWriter, _ *http.Request) {
+				called = true
+				w.WriteHeader(http.StatusNoContent)
+			})
+
+			undeclared, err := s.Undeclared()
+			require.NoError(t, err)
+			assert.Equal(t, []string{"GET /settings"}, undeclared)
+			for _, scope := range []string{"account:read", "*"} {
+				req := withToken(httptest.NewRequest(http.MethodGet, "/settings", nil), scope)
+				assert.False(t, s.Allowed(req))
+				rec := serve(router, req)
+				assert.Equal(t, http.StatusForbidden, rec.Code)
+				assert.JSONEq(t, tokenRouteDeniedBody, rec.Body.String())
+				assert.False(t, called, "undeclared handler ran")
+			}
+
+			rec := serve(router, withJWT(httptest.NewRequest(http.MethodGet, "/settings", nil)))
+			assert.Equal(t, http.StatusNoContent, rec.Code)
+			assert.True(t, called, "JWT did not reach replacement handler")
+		})
+	}
+}
+
+func TestScopedRouterConcurrentPolicyReads(t *testing.T) {
+	router, s := scopedTestRouter()
+	for range 16 {
+		t.Run("request", func(t *testing.T) {
+			t.Parallel()
+			req := withToken(httptest.NewRequest(http.MethodPost, "/databases", nil), "db:write")
+			assert.True(t, s.Allowed(req))
+			assert.Equal(t, http.StatusNoContent, serve(router, req).Code)
+			req = withToken(httptest.NewRequest(http.MethodPost, "/api-tokens", nil), "*")
+			assert.False(t, s.Allowed(req))
+			assert.Equal(t, http.StatusForbidden, serve(router, req).Code)
+		})
+	}
+}
+
+func TestScopedRouterRejectsInvalidDeclarations(t *testing.T) {
+	tests := []struct {
+		name     string
+		register func(s *mw.ScopedRouter)
+	}{
+		{"zero policy", func(s *mw.ScopedRouter) { s.Get("/x", mw.ScopePolicy{}, noContent) }},
+		{"any scope without scopes", func(s *mw.ScopedRouter) { s.Get("/x", mw.AnyScope(), noContent) }},
+		{"any scope with blank scope", func(s *mw.ScopedRouter) { s.Get("/x", mw.AnyScope(""), noContent) }},
+		{"dns domain without parameter", func(s *mw.ScopedRouter) { s.Get("/x", mw.DNSDomainScope("", false), noContent) }},
+		{"dns domain parameter missing from pattern", func(s *mw.ScopedRouter) {
+			s.Get("/domains/{id}", mw.DNSDomainScope("domainID", false), noContent)
+		}},
+		{"duplicate declaration", func(s *mw.ScopedRouter) {
+			s.Get("/x", mw.AnyScope("account:read"), noContent)
+			s.Get("/x", mw.AnyScope("*"), noContent)
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := mw.NewScopedRouter(chi.NewRouter())
+			assert.Panics(t, func() { tt.register(s) })
+		})
+	}
+}

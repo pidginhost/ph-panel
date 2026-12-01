@@ -1,0 +1,2 @@
+DROP INDEX IF EXISTS idx_nodes_labels;
+ALTER TABLE nodes DROP COLUMN IF EXISTS labels;

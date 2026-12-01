@@ -1,0 +1,46 @@
+# Alertmanager skeleton — reasonable defaults for a small
+# single-operator deployment. Operators routing alerts to a
+# real on-call system (PagerDuty / Opsgenie / etc.) replace the
+# `null` receiver below with their integration.
+
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: default
+  group_by: [alertname, severity]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    # Critical-severity alerts page faster; warning routes to
+    # the digest channel so the operator triages within an hour.
+    - matchers:
+        - severity = critical
+      receiver: critical
+      group_wait: 10s
+      repeat_interval: 1h
+
+receivers:
+  # Default receiver: operator wires their integration here.
+  # The skeleton uses webhook so an alert reaching this point
+  # without configuration surfaces as a delivery failure rather
+  # than silently dropping.
+  - name: default
+    webhook_configs:
+      - url: "http://localhost:9095/dev-null"
+        send_resolved: true
+
+  - name: critical
+    webhook_configs:
+      - url: "http://localhost:9095/dev-null"
+        send_resolved: true
+
+inhibit_rules:
+  # If the agent's scrape is down, suppress the heartbeat-stale
+  # alert (they're the same incident).
+  - source_matchers:
+      - alertname = AgentScrapeDown
+    target_matchers:
+      - alertname = AgentHeartbeatStale
+    equal: [instance]

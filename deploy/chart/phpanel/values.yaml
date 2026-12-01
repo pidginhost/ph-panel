@@ -1,0 +1,110 @@
+replicaCount: 1
+
+image:
+  repository: registry.pidginhost.cloud/phpanel/phpanel
+  pullPolicy: IfNotPresent
+  tag: ""  # defaults to Chart.appVersion
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  automount: true
+  annotations: {}
+  name: ""
+
+podAnnotations: {}
+podLabels: {}
+podSecurityContext: {}
+securityContext: {}
+
+# -- PHPanel configuration
+phpanel:
+  # PostgreSQL connection string (required)
+  databaseURL: "postgres://phpanel:phpanel@postgres:5432/phpanel?sslmode=disable"
+  # Redis connection string (required)
+  redisURL: "redis://redis:6379/0"
+  # JWT signing secret (required; set a random value or use existingSecret)
+  jwtSecret: ""
+  # Encryption key for stored credentials (hex-encoded, 32 bytes; optional)
+  encryptionKey: ""
+  # Public origin of the account panel, e.g. "https://panel.example.com".
+  # Required to launch the tool apps: launch tokens point the apps back here.
+  accountPublicURL: ""
+  # Token TTLs
+  jwtAccessTTL: "15m"
+  jwtRefreshTTL: "168h"
+  # Use an existing Kubernetes secret instead of values above.
+  # The secret must contain keys: database-url, redis-url, jwt-secret, encryption-key
+  existingSecret: ""
+
+# -- Account server (main port — account panel + /file-manager, /dns-manager, /db-manager)
+accountService:
+  type: ClusterIP
+  port: 7979
+
+# -- Admin server (separate port — owner-only)
+adminService:
+  type: ClusterIP
+  port: 7980
+
+# -- Ingress for account panel (serves everything including tool app prefixes)
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+    # nginx.ingress.kubernetes.io/proxy-body-size: "50m"
+  hosts:
+    - host: panel.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+    # - secretName: panel-tls
+    #   hosts:
+    #     - panel.example.com
+
+# -- Separate ingress for admin panel (optional — typically internal/VPN only)
+adminIngress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: admin.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+livenessProbe:
+  httpGet:
+    path: /api/health
+    port: account
+  initialDelaySeconds: 5
+readinessProbe:
+  httpGet:
+    path: /api/health
+    port: account
+  initialDelaySeconds: 3
+
+autoscaling:
+  enabled: false
+  minReplicas: 1
+  maxReplicas: 5
+  targetCPUUtilizationPercentage: 80
+
+volumes: []
+volumeMounts: []
+nodeSelector: {}
+tolerations: []
+affinity: {}

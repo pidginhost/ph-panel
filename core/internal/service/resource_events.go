@@ -1,0 +1,515 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/pidginhost/phpanel/core/internal/models"
+	"github.com/pidginhost/phpanel/core/internal/repo"
+)
+
+// guardResourceEvent prevents delayed operations from overriding current
+// state. The account lock spans validation and delivery, so name reuse and
+// status writes cannot race with an old DELETE or activation in flight.
+type afterResourceLockKey struct{}
+
+// afterResourceLock collects work a guarded delivery defers until its
+// account transaction has ended.
+type afterResourceLock struct{ fns []func() }
+
+// runAfterResourceLock runs fn once the delivery's account transaction has
+// ended, still inside the account's delivery turn. Work that locks the
+// account row in its own transaction, such as mail DNS auto-configuration,
+// would otherwise wait on the lock the delivery holds until its timeout.
+// Outside a guarded delivery fn runs at once.
+func runAfterResourceLock(ctx context.Context, fn func()) {
+	if queue, ok := ctx.Value(afterResourceLockKey{}).(*afterResourceLock); ok {
+		queue.fns = append(queue.fns, fn)
+		return
+	}
+	fn()
+}
+
+func guardResourceEvent(ctx context.Context, accounts *repo.AccountRepo, e Event, handle EventHandler) {
+	// Detached workers run after EventDispatcher.Emit's recovery scope ends.
+	defer func() {
+		if p := recover(); p != nil {
+			err := fmt.Errorf("resource event %s handler panicked: %v", e.Type, p)
+			recordPushError(ctx, err)
+			slog.ErrorContext(ctx, "resource event panicked", "event", e.Type, "account_id", e.AccountID, "error", err)
+		}
+	}()
+	queue := &afterResourceLock{}
+	ctx = context.WithValue(ctx, afterResourceLockKey{}, queue)
+	err := accounts.WithResourceLock(ctx, e.AccountID, func(db repo.DBTX) error {
+		current, err := currentResourceEvent(ctx, db, e)
+		if err != nil {
+			return err
+		}
+		if current != nil {
+			handle(ctx, *current)
+		}
+		return nil
+	})
+	if err != nil {
+		recordPushError(ctx, err)
+		slog.WarnContext(ctx, "resource event failed", "event", e.Type, "account_id", e.AccountID, "error", err)
+	}
+	for _, fn := range queue.fns {
+		fn()
+	}
+}
+
+// currentResourceEvent reloads the event's row and returns nil when the
+// event no longer applies to it. A delete may name a child of a removed
+// domain, since domain removal deletes its mailboxes and subdomains; the
+// replacement check then matches by name, because a recreated resource
+// lives under the re-added domain's new row.
+func currentResourceEvent(ctx context.Context, db repo.DBTX, e Event) (*Event, error) {
+	if e.NodeID != nil {
+		account, err := repo.NewAccountRepo(db).FindByID(ctx, e.AccountID)
+		if err != nil {
+			return nil, fmt.Errorf("load resource event placement: %w", err)
+		}
+		if account == nil || account.NodeID == nil || *account.NodeID != *e.NodeID {
+			return nil, nil
+		}
+	}
+	var domainID uuid.UUID
+	switch e.Type {
+	case EventDatabaseDeleted:
+		// Database rows are hard-deleted before delivery. A delayed cascade
+		// must not drop a new database that has since claimed the same name.
+		if e.Database == nil || e.Database.AccountID != e.AccountID {
+			return nil, nil
+		}
+		var replaced bool
+		if err := db.QueryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM databases WHERE account_id=$1 AND lower(name)=lower($2))`,
+			e.AccountID, e.Database.Name).Scan(&replaced); err != nil {
+			return nil, fmt.Errorf("check replacement database: %w", err)
+		}
+		if replaced {
+			return nil, nil
+		}
+		return &e, nil
+	case EventAccountCreated, EventAccountUpdated:
+		if e.Type == EventAccountUpdated && e.Account == nil {
+			return nil, nil
+		}
+		// An edit can commit before a job claims and suspends the account,
+		// then arrive last. Hold the lock through delivery of the current row.
+		account, err := repo.NewAccountRepo(db).FindByID(ctx, e.AccountID)
+		if err != nil {
+			return nil, fmt.Errorf("load event account: %w", err)
+		}
+		if account == nil || account.Status == models.StatusDeleted || account.NodeID == nil {
+			return nil, nil
+		}
+		user, err := repo.NewUserRepo(db).FindByID(ctx, account.UserID)
+		if err != nil {
+			return nil, fmt.Errorf("load event user: %w", err)
+		}
+		e.Account, e.User = account, user
+		return &e, nil
+	case EventDomainCreated:
+		if e.Domain == nil {
+			return nil, nil
+		}
+		domain, err := repo.NewDomainRepo(db).FindByIDForUpdate(ctx, e.Domain.ID)
+		if err != nil {
+			return nil, fmt.Errorf("load replay domain: %w", err)
+		}
+		if domain == nil || domain.AccountID != e.AccountID || domain.Status == models.DomainStatusDeleted {
+			return nil, nil
+		}
+		e.Domain = domain
+		return &e, nil
+	case EventCronJobCreated:
+		if e.CronJob == nil {
+			return nil, nil
+		}
+		job, err := repo.NewCronJobRepo(db).FindByIDForUpdate(ctx, e.CronJob.ID)
+		if err != nil {
+			return nil, fmt.Errorf("load replay cron job: %w", err)
+		}
+		if job == nil || job.AccountID != e.AccountID {
+			return nil, nil
+		}
+		e.CronJob = job
+		return &e, nil
+	case EventTenantStatusChanged:
+		if e.Account == nil {
+			return nil, nil
+		}
+		account, err := repo.NewAccountRepo(db).FindByID(ctx, e.AccountID)
+		if err != nil {
+			return nil, fmt.Errorf("load status event account: %w", err)
+		}
+		if account == nil || account.Status != e.Account.Status {
+			return nil, nil
+		}
+		user, err := repo.NewUserRepo(db).FindByID(ctx, account.UserID)
+		if err != nil {
+			return nil, fmt.Errorf("load status event user: %w", err)
+		}
+		if user == nil {
+			return nil, fmt.Errorf("status event account %s has no user", e.AccountID)
+		}
+		e.Account, e.User = account, user
+		return &e, nil
+	case EventDomainDeleted:
+		if e.Domain == nil {
+			return nil, nil
+		}
+		domain, err := repo.NewDomainRepo(db).FindByID(ctx, e.Domain.ID)
+		if err != nil {
+			return nil, fmt.Errorf("load removed domain: %w", err)
+		}
+		if domain == nil || domain.AccountID != e.AccountID || domain.Status != models.DomainStatusDeleted {
+			return nil, nil
+		}
+		replaced, err := liveWebNameExists(ctx, db, domain.Name)
+		if err != nil {
+			return nil, fmt.Errorf("check replacement domain: %w", err)
+		}
+		if replaced {
+			return nil, nil
+		}
+		e.Domain = domain
+		return &e, nil
+	case EventEmailForwarderCreated:
+		if e.Forwarder == nil {
+			return nil, nil
+		}
+		forwarder, err := repo.NewEmailForwarderRepo(db).FindByID(ctx, e.Forwarder.ID)
+		if err != nil {
+			return nil, fmt.Errorf("load event forwarder: %w", err)
+		}
+		if forwarder == nil || forwarder.AccountID != e.AccountID {
+			return nil, nil
+		}
+		e.Forwarder = forwarder
+		domainID = forwarder.DomainID
+	case EventEmailForwarderUpdated:
+		// The row holds the newest pair. The replaced pair is removed
+		// unless a forwarder routes it again, even when the row itself
+		// is gone: its deletion event names only the pair it last had.
+		if e.Forwarder == nil || e.PreviousForwarder == nil || e.PreviousForwarder.AccountID != e.AccountID {
+			return nil, nil
+		}
+		forwarder, err := repo.NewEmailForwarderRepo(db).FindByID(ctx, e.Forwarder.ID)
+		if err != nil {
+			return nil, fmt.Errorf("load updated forwarder: %w", err)
+		}
+		var previousRouted bool
+		if err := db.QueryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM email_forwarders WHERE account_id=$1
+			AND lower(source)=lower($2) AND destination=$3)`,
+			e.AccountID, e.PreviousForwarder.Source, e.PreviousForwarder.Destination).Scan(&previousRouted); err != nil {
+			return nil, fmt.Errorf("check replaced forwarder pair: %w", err)
+		}
+		if forwarder == nil || forwarder.AccountID != e.AccountID {
+			e.Forwarder = nil
+		} else {
+			e.Forwarder = forwarder
+		}
+		if previousRouted {
+			e.PreviousForwarder = nil
+		}
+		if e.Forwarder == nil && e.PreviousForwarder == nil {
+			return nil, nil
+		}
+		if e.Forwarder != nil {
+			domainID = e.Forwarder.DomainID
+		} else {
+			domainID = e.PreviousForwarder.DomainID
+		}
+	case EventEmailForwarderDeleted:
+		// Forwarders are hard-deleted; their committed event retains the
+		// identity. A replacement may be under a newly added parent row.
+		if e.Forwarder == nil || e.Forwarder.AccountID != e.AccountID {
+			return nil, nil
+		}
+		var replaced bool
+		if err := db.QueryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM email_forwarders WHERE account_id=$1
+			AND lower(source)=lower($2) AND destination=$3)`,
+			e.AccountID, e.Forwarder.Source, e.Forwarder.Destination).Scan(&replaced); err != nil {
+			return nil, fmt.Errorf("check replacement forwarder: %w", err)
+		}
+		if replaced {
+			return nil, nil
+		}
+		domainID = e.Forwarder.DomainID
+	case EventEmailCreated, EventEmailUpdated, EventEmailDeleted:
+		if e.Email == nil {
+			return nil, nil
+		}
+		email, err := repo.NewEmailAccountRepo(db).FindByID(ctx, e.Email.ID)
+		if err != nil {
+			return nil, fmt.Errorf("load event mailbox: %w", err)
+		}
+		if email == nil || email.AccountID != e.AccountID {
+			return nil, nil
+		}
+		if e.Type == EventEmailDeleted {
+			if email.Status != models.EmailStatusDeleted {
+				return nil, nil
+			}
+			var replaced bool
+			if err := db.QueryRowContext(ctx, `SELECT EXISTS (
+				SELECT 1 FROM email_accounts e
+				JOIN domains d ON d.id = e.domain_id
+				JOIN domains old ON old.id = $1
+				WHERE e.account_id=$3 AND lower(d.name)=lower(old.name) AND d.status!='deleted'
+				AND lower(e.local_part)=lower($2) AND e.status!='deleted')`,
+				email.DomainID, email.LocalPart, e.AccountID).Scan(&replaced); err != nil {
+				return nil, fmt.Errorf("check replacement mailbox: %w", err)
+			}
+			if replaced {
+				return nil, nil
+			}
+		} else if email.Status == models.EmailStatusDeleted {
+			return nil, nil
+		}
+		e.Email = email
+		domainID = email.DomainID
+	case EventSubdomainCreated, EventSubdomainDeleted:
+		if e.Subdomain == nil {
+			return nil, nil
+		}
+		sub, err := repo.NewSubdomainRepo(db).FindByID(ctx, e.Subdomain.ID)
+		if err != nil {
+			return nil, fmt.Errorf("load event subdomain: %w", err)
+		}
+		if sub == nil || sub.AccountID != e.AccountID {
+			return nil, nil
+		}
+		if e.Type == EventSubdomainDeleted {
+			if sub.Status != models.DomainStatusDeleted {
+				return nil, nil
+			}
+			parent, err := repo.NewDomainRepo(db).FindByID(ctx, sub.DomainID)
+			if err != nil {
+				return nil, fmt.Errorf("load removed subdomain parent: %w", err)
+			}
+			if parent == nil {
+				return nil, nil
+			}
+			// The same full hostname can be recreated with a different
+			// parent and prefix (www.blog + example.com -> www + blog.example.com).
+			replaced, err := liveWebNameExists(ctx, db, sub.Prefix+"."+strings.TrimSpace(parent.Name))
+			if err != nil {
+				return nil, fmt.Errorf("check replacement subdomain: %w", err)
+			}
+			if replaced {
+				return nil, nil
+			}
+		} else if sub.Status == models.DomainStatusDeleted {
+			return nil, nil
+		}
+		e.Subdomain = sub
+		domainID = sub.DomainID
+	default:
+		return nil, fmt.Errorf("unsupported resource event %s", e.Type)
+	}
+	// Removal may name a child of a removed domain; so may an update whose
+	// row has gone, since it then only removes the replaced pair.
+	deleted := e.Type == EventEmailDeleted || e.Type == EventSubdomainDeleted || e.Type == EventEmailForwarderDeleted ||
+		(e.Type == EventEmailForwarderUpdated && e.Forwarder == nil)
+	var owned bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM domains WHERE id=$1 AND account_id=$2 AND ($3 OR status!='deleted'))`,
+		domainID, e.AccountID, deleted).Scan(&owned); err != nil {
+		return nil, fmt.Errorf("check resource parent: %w", err)
+	}
+	if !owned {
+		return nil, nil
+	}
+	return &e, nil
+}
+
+// Domains and subdomains share the node's web-server hostname namespace.
+func liveWebNameExists(ctx context.Context, db repo.DBTX, name string) (bool, error) {
+	domains, err := repo.NewDomainRepo(db).FindActiveByNames(ctx, []string{name})
+	if err != nil {
+		return false, err
+	}
+	if len(domains) != 0 {
+		return true, nil
+	}
+	return repo.NewSubdomainRepo(db).ActiveFQDNExists(ctx, name)
+}
+
+func (h *AgentPushHooks) resourceHandler(handle EventHandler) EventHandler {
+	return func(parent context.Context, e Event) {
+		if _, synchronous := parent.Value(pushErrorsKey{}).(*pushErrors); synchronous {
+			h.resourceTurns.deliver(parent, h.accounts, e, 0, handle)
+			return
+		}
+		// Only identity crosses the goroutine boundary; callers may keep
+		// modifying their model while the worker reloads persisted state.
+		if e.Email != nil {
+			e.Email = &models.EmailAccount{ID: e.Email.ID}
+		}
+		if e.Subdomain != nil {
+			e.Subdomain = &models.Subdomain{ID: e.Subdomain.ID}
+		}
+		if e.Domain != nil {
+			e.Domain = &models.Domain{ID: e.Domain.ID}
+		}
+		if e.Account != nil {
+			e.Account = &models.Account{ID: e.Account.ID, Status: e.Account.Status}
+			e.User = nil
+		}
+		if e.NodeID != nil {
+			nodeID := *e.NodeID
+			e.NodeID = &nodeID
+		}
+		if e.Forwarder != nil {
+			forwarder := *e.Forwarder
+			e.Forwarder = &forwarder
+		}
+		if e.PreviousForwarder != nil {
+			previous := *e.PreviousForwarder
+			e.PreviousForwarder = &previous
+		}
+		if e.Database != nil {
+			database := *e.Database
+			e.Database = &database
+		}
+		job := func(ctx context.Context) {
+			h.resourceTurns.deliver(ctx, h.accounts, e, h.pushTimeout, handle)
+		}
+		if !deferAgentPush(parent, h.spawn, job) {
+			h.spawn(func() {
+				// Nested dispatch must complete while the account lock is held.
+				ctx, result := backgroundAgentPushes(context.Background())
+				job(ctx)
+				if err := result(); err != nil {
+					h.logger.WarnContext(ctx, "resource provisioning failed", "event", e.Type, "account_id", e.AccountID, "error", err)
+				}
+			})
+		}
+	}
+}
+
+func (h *DNSHooks) resourceHandler(handle EventHandler) EventHandler {
+	return func(ctx context.Context, e Event) {
+		if _, synchronous := ctx.Value(pushErrorsKey{}).(*pushErrors); !synchronous {
+			var result func() error
+			ctx, result = backgroundAgentPushes(ctx)
+			defer func() {
+				if err := result(); err != nil {
+					slog.WarnContext(ctx, "resource DNS provisioning failed", "event", e.Type, "account_id", e.AccountID, "error", err)
+				}
+			}()
+		}
+		// The nested DomainDnsChanged push must also finish under the lock;
+		// otherwise its old zone snapshot can overwrite recreated DNS later.
+		h.events.resourceTurns.deliver(ctx, h.accounts, e, 0, handle)
+	}
+}
+
+// maxLockedResourceDeliveries bounds the deliveries that hold a pooled
+// connection and an account row lock across an agent push. A push to an
+// unreachable node holds both for up to pushTimeout, and the default pool
+// has 25 connections; deliveries past this bound wait without one.
+const maxLockedResourceDeliveries = 8
+
+// resourceGate orders resource deliveries inside this process before any
+// of them opens a transaction: one at a time per account, and at most
+// maxLockedResourceDeliveries in total. The account row lock still
+// serializes deliveries across panel processes.
+type resourceGate struct {
+	slots chan struct{}
+	mu    sync.Mutex
+	turns map[uuid.UUID]*resourceTurn
+}
+
+type resourceTurn struct {
+	token chan struct{}
+	users int
+}
+
+func newResourceGate() *resourceGate {
+	return &resourceGate{
+		slots: make(chan struct{}, maxLockedResourceDeliveries),
+		turns: make(map[uuid.UUID]*resourceTurn),
+	}
+}
+
+// enter waits for account's turn and a free slot. The returned release
+// must be called once the delivery has finished.
+func (g *resourceGate) enter(ctx context.Context, account uuid.UUID) (release func(), err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	g.mu.Lock()
+	turn := g.turns[account]
+	if turn == nil {
+		turn = &resourceTurn{token: make(chan struct{}, 1)}
+		g.turns[account] = turn
+	}
+	turn.users++
+	g.mu.Unlock()
+	leave := func() {
+		g.mu.Lock()
+		turn.users--
+		if turn.users == 0 {
+			delete(g.turns, account)
+		}
+		g.mu.Unlock()
+	}
+	select {
+	case turn.token <- struct{}{}:
+	case <-ctx.Done():
+		leave()
+		return nil, ctx.Err()
+	}
+	select {
+	case g.slots <- struct{}{}:
+	case <-ctx.Done():
+		<-turn.token
+		leave()
+		return nil, ctx.Err()
+	}
+	release = func() {
+		<-g.slots
+		<-turn.token
+		leave()
+	}
+	// A ready slot and cancellation can win the same select. Do not
+	// admit canceled work just because capacity became available too.
+	if err := ctx.Err(); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
+}
+
+func (g *resourceGate) deliver(ctx context.Context, accounts *repo.AccountRepo, e Event, timeout time.Duration, handle EventHandler) {
+	release, err := g.enter(ctx, e.AccountID)
+	if err != nil {
+		err = fmt.Errorf("wait for resource delivery turn: %w", err)
+		recordPushError(ctx, err)
+		slog.WarnContext(ctx, "resource event not delivered", "event", e.Type, "account_id", e.AccountID, "error", err)
+		return
+	}
+	defer release()
+	// Queueing behind another account must not consume the attempt's
+	// timeout. Synchronous callers still bound the wait with their context.
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	guardResourceEvent(ctx, accounts, e, handle)
+}

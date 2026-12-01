@@ -1,0 +1,24 @@
+PHPanel has been deployed.
+
+Account panel (+ tool apps):
+{{- if .Values.ingress.enabled }}
+  {{- range .Values.ingress.hosts }}
+  https://{{ .host }}
+  https://{{ .host }}/file-manager/
+  https://{{ .host }}/dns-manager/
+  https://{{ .host }}/db-manager/
+  {{- end }}
+{{- else }}
+  kubectl port-forward svc/{{ include "phpanel.fullname" . }} {{ .Values.accountService.port }}:{{ .Values.accountService.port }}
+  http://localhost:{{ .Values.accountService.port }}
+{{- end }}
+
+Admin panel:
+{{- if .Values.adminIngress.enabled }}
+  {{- range .Values.adminIngress.hosts }}
+  https://{{ .host }}
+  {{- end }}
+{{- else }}
+  kubectl port-forward svc/{{ include "phpanel.fullname" . }}-admin {{ .Values.adminService.port }}:{{ .Values.adminService.port }}
+  http://localhost:{{ .Values.adminService.port }}
+{{- end }}

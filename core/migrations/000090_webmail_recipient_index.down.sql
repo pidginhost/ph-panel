@@ -1,0 +1,6 @@
+DROP INDEX IF EXISTS webmail_recipient_index_account_rank;
+DROP INDEX IF EXISTS webmail_recipient_index_display_name_prefix;
+DROP INDEX IF EXISTS webmail_recipient_index_email_lower_prefix;
+DROP INDEX IF EXISTS webmail_recipient_index_display_name_trgm;
+DROP INDEX IF EXISTS webmail_recipient_index_email_lower_trgm;
+DROP TABLE IF EXISTS webmail_recipient_index;

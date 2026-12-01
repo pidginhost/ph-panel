@@ -1,0 +1,6 @@
+{
+  "source": "synthetic",
+  "license": "CC0-1.0",
+  "date": "2026-05-23",
+  "description": "multipart/signed message with an S/MIME signature part. The signature metadata is not a user-visible attachment."
+}

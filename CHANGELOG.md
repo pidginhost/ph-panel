@@ -1,0 +1,217 @@
+# Changelog
+
+All notable changes to this project are documented here.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- The panel source code is published on GitHub under the AGPL-3.0 license.
+
+## [1.4.0] - 2026-11-26
+
+Every page of the admin and client panels was reviewed: plainer wording, confirmation before destructive actions, clearer errors and a full Romanian translation. Paired with server agent 1.4.0.
+
+### Changed
+
+- Two-factor authentication can be turned off with a backup code when the authenticator app is lost.
+- Webhooks can be edited, paused and re-enabled, every event can be selected, and the delivery log shows the endpoint and time of each delivery.
+- Browser tabs and the sidebar show the current page and your brand name, and the admin menu is grouped by task.
+- Tables show the number of matching rows and offer a page size, and dropdown filters match the exact value.
+- Customers in simple mode can show all features from the menu.
+- The cPanel migrations list shows every import, refreshes while one is running, and keeps the open migration in the page address.
+- Canceling a cPanel migration asks for confirmation, and going back in the wizard keeps the tested source.
+- The cPanel connection test says how much quota is free and how much the backup needs when the source has too little room.
+- cPanel archive uploads retry on their own after a dropped connection and show progress in readable sizes.
+- The migration result lists what failed first, lets you copy generated passwords, and warns before you close or reload the page while they are on screen.
+- Deleting an auto-provisioned node warns that its cloud server is deleted at the provider.
+- The create node form asks for name, hostname and IP address, and retrying provisioning shows the new install command at once.
+- Agent Updates lists RPM versions, and choosing a channel shows the versions on that channel.
+- Edit Reseller can set a new password for the reseller, which signs them out everywhere.
+- Owners can move an account to another server from the Accounts list.
+- Suspend, delete and plan dialogs name the account and say what stops working, and failed account actions show a plain message.
+- The admin and reseller account lists find accounts by username, domain or email, the reseller list shows usernames, and Drift and orphans shows account names.
+- Admin and reseller audit logs name who acted and show actions, resource types and roles in plain words.
+- Admin audit log rows open in a readable view, and the resource filter lists every recorded type.
+- Disabling DNSSEC signing, rolling a key, turning HTTPS off, uninstalling an app, updating WordPress and deleting access rules ask for confirmation first.
+- Mail queue actions update the list at once, and the mail queue, nodes and backups tables keep their page across refreshes.
+- Backups show the account and server by name, restore and delete dialogs name the account and backup, and failed backups show their error.
+- Each backup row links to restoring selected files, databases or mail, and the restore page explains each step.
+- Runtime migration lists the accounts that cannot move and why, including accounts blocked after the preview.
+- Unknown addresses show a Page not found page and a page that fails to render offers Retry, in both panels.
+- Launching a node reports provider errors and shows why provisioning failed.
+- Removing a domain warns that its mailboxes, forwarders and subdomains are deleted too, and reports files that could not be deleted.
+- A new domain or subdomain gets its own folder by default instead of sharing the main website's folder.
+- The nameserver status explains what to change at the registrar.
+- Mailbox cleanup and switching mail routing to Remote ask for confirmation and say what is lost.
+- Mail filters are checked before saving, with the field to fix highlighted.
+- The mailbox password form can generate, show and copy a password.
+- Open webmail says when the browser blocked the new tab.
+- Changing your password asks for it twice, and revoking a session asks for confirmation.
+- Resellers can set the client hostname for their branding, and the Client URL Path field, which had no effect, is gone.
+- The reseller plan form no longer shows a self-service restore switch that was never saved.
+- Accounts suspended by the provider show the reason.
+- Restoring a backup names the backup and says later changes are lost, and restore is unavailable while one is running.
+- Importing an SQL file, deploying from Git and deleting a cron job ask for confirmation and name the target.
+- Rotating a database password warns that sites using the old password stop working.
+- The Databases page shows the host to connect to, in the list and next to a new or rotated password.
+- Cron presets read in words, PHP on/off settings are a drop-down, and database engines read MySQL / MariaDB and PostgreSQL.
+- Backup downloads show progress, and Git repositories show where they deploy.
+- The admin and client panels are fully available in Romanian, with the same term for each thing on every page and the polite form throughout.
+- Error messages from the server read as plain sentences in English and Romanian instead of internal codes, including refused account moves, plan deletions and runtime migrations.
+- Confirmations on the nodes list and the email pages stay open until the request finishes.
+- The Migrations tabs have their own addresses, and each account row links to its restore page.
+- After signing in you return to the page you asked for, and a notice says when your session ended.
+- The app install form marks required fields and explains refusals in plain words.
+- Mailbox suspension options explain what stops working, and spam lists are called Allowed senders and Blocked senders.
+- Starting a cPanel migration as a reseller requires choosing a plan.
+- The setup checklist names each step as an action.
+- Dates, times, sizes, percentages and counts follow the panel language, sizes use the largest fitting unit, and empty table cells show the same placeholder on every page.
+- Statuses read in words, and those that need attention show in amber on the DNS, alerts, security, fleet health, node events and connection log pages.
+- Empty lists on the alerts, alert channels, security, DNS, connection logs and reports pages look like every other empty list, with a short explanation.
+- Labels, buttons and messages use one word per thing on every page (mailbox, website folder, delete, Could not) and sentence case, and short notices no longer end in a period.
+- Error messages a customer or reseller can see say server instead of node, and the cPanel import asks for a server.
+
+### Fixed
+
+- Customers see a database connection error when the panel cannot determine the correct host.
+- A failed reseller password reset leaves the profile unchanged, and a failed preference save keeps the previous settings.
+- Signing in after a session expires returns you to the same section of the page.
+- Fleet health, connection counts and filtered lists keep the latest results when requests finish out of order.
+- A migration link without a job selection opens the list, and a refused account move shows a plain explanation.
+- Typing a two-factor code no longer submits it early, a refused code is cleared instead of resubmitted, and a wrong code in Settings no longer signs you out.
+- A short network interruption while the session renews no longer signs you out.
+- Language, theme and interface mode chosen by admins and resellers are saved with their user and follow them to other browsers.
+- Clicking Continue twice no longer creates two cPanel migrations.
+- Error text is readable in dark mode, and the panel loads when the browser blocks site storage.
+- Push config on a node sends the configuration and reports the server's error when it fails.
+- Saving a node after bootstrap no longer sets it back to provisioning or blanks its address.
+- Pages and lists in both panels show an error with Retry when loading fails.
+- Creating an account with no reseller or with automatic server selection no longer fails.
+- Plans created in the admin area appear in the account and reseller plan pickers.
+- Plan, reseller and migration lists and the reseller's plan, account and audit pages show every row, and Node Events lists every node.
+- Audit and connection log date filters cover the whole chosen day in local time, in the admin and reseller areas.
+- The DNSSEC dialog no longer shows a zone as disabled when its status could not be loaded.
+- The Alerts state filter "All" works, the rule filter lists every rule, and the node filter is a list of names.
+- Alert channel and silence forms stay open with your input when saving fails.
+- Add buttons on the domain page cannot be submitted twice, and its tabs wrap on phones.
+- New mailboxes use the plan's default quota instead of a fixed 250 MB that small plans reject.
+- Resellers get their own dashboard, can change their profile, email and password in Settings, and can see and end their sessions there.
+- Customers in simple mode no longer see the advanced dashboard flash on load, and dashboard tiles open the right page.
+- Choosing the System theme follows the device setting at once, and a chosen theme is no longer overridden by it.
+- Preferences of one user no longer carry over to the next user who signs in on the same browser.
+- Turning a mailbox auto-reply off keeps its saved subject and message.
+- When a server cannot be reached, mailbox and log pages show a plain message instead of its address or technical error text.
+- A database user can be granted access to MySQL and MariaDB databases alike.
+- An alert without a last fired time no longer breaks the Alerts page.
+- The admin DNS records table shows priority 0 of a mail record as 0 instead of as missing.
+- A domain waiting for DNS is no longer shown in red, and the domain page keeps its rows when a refresh after a change fails.
+- Node, mailbox, forwarder, cron job, session, webhook, alert channel, report, database and API token lists keep their rows when a refresh fails and show the error above them.
+- Client pages say when plan limits or PHP versions could not be loaded instead of silently hiding them.
+- Closing a dialog returns keyboard focus to the button that opened it.
+- Going back to a new plan, reseller or account form no longer shows the previous record's values.
+- Delete dialogs for apps, runtimes and providers keep the name while closing, and the Add provider dialog no longer reopens with an old error.
+- Switching the panel language no longer discards unsaved spam filter changes, and Drift and orphans actions are not blocked while the list reloads.
+- Long forms no longer let the whole panel scroll away into a blank area.
+- In dark mode, scrollbars and date pickers are dark, and the menu scrollbar stays dark in the light theme.
+- List search boxes are wide enough to show their hint text.
+- Creating or renaming a plan to a name already in use says so and asks for another name.
+- Reseller API clients can distinguish a plan name conflict from a server failure when creating a plan.
+
+## [1.3.1] - 2026-11-24
+
+The current deployment bundle stays available when publishing its replacement is interrupted. Paired with server agent 1.3.1.
+
+### Fixed
+
+- The current deployment bundle stays available when publication of its replacement is interrupted.
+
+## [1.3.0] - 2026-11-21
+
+The Email page now covers every domain, each mailbox gets its own page, and DNS cluster alerts and deletions are more reliable. Paired with server agent 1.3.0.
+
+### Added
+
+- The Email page lists mailboxes and forwarders for all your domains, with a domain filter and search.
+- Each mailbox has its own page for storage, cleanup, autoresponder, filters, forwarding, backup, password and deletion.
+- Forwarders can be edited in place instead of being deleted and created again.
+- Mailbox pages show the server, port and sign-in settings needed to set up a mail app by hand.
+- A mailbox quota can be changed after creation, within the plan's limit.
+- A mailbox's login, incoming mail and outgoing mail can each be suspended without deleting it.
+
+### Changed
+
+- Per-domain mail settings and the spam filter moved from Settings and the domain page to the Email page.
+
+### Fixed
+
+- A domain stored with uppercase letters no longer stops every nameserver from receiving zone updates.
+- Deleted domains no longer interfere with DNS publication or health checks for a live domain with the same name.
+- Deleting a domain no longer stays pending on a nameserver because a different zone there conflicts with a hosted zone.
+- Pending zone removals on an offline nameserver can wait without holding up changes to the affected account.
+- Admins now get an alert when a nameserver stops answering DNS health checks or a new zone never reaches its primary nameserver.
+- Admins now get an alert when a nameserver presents a new transfer key, since zone transfers with it fail until the key is approved.
+
+## [1.2.0] - 2026-11-16
+
+Every zone is now served by every fleet nameserver, new nameservers are staged until they hold every zone, and DNS cluster health raises alerts. Paired with server agent 1.2.0.
+
+### Added
+
+- Every zone is now served by every fleet nameserver, copied over authenticated, encrypted transfers.
+- New nameservers are staged and go live only after they serve a copy of every zone.
+- Changes the DNS cluster cannot follow yet, such as moving accounts or removing nameservers, are refused with an explanation.
+- Missing, expired or lagging zone copies, failing nameservers and stalled health checks raise alerts that clear after recovery.
+- Node pages show DNS cluster readiness, transfer key approval and zone copy health.
+- Re-adding a deleted zone or moving its account waits until every nameserver confirms its removal; restoring it waits for its primary.
+
+### Changed
+
+- The admin DNS page shows a stored five-minute health sample of the zones the panel manages and no longer offers promotion; unmanaged zones can still be promoted through the API.
+
+### Fixed
+
+- Domains, mailboxes and other items added or changed while a node's agent was offline now reach the node when the agent is back, without Push Config.
+- Domain names too long to serve are refused with a clear error instead of a misleading conflict.
+
+## [1.1.0] - 2026-11-14
+
+Zones publish the panel's own nameservers, customers see which nameservers to set and whether each domain points there, and nodes can be DNS-only. Paired with server agent 1.1.0.
+
+### Added
+
+- Nodes can be marked DNS-only and given an IPv6 address; DNS-only nodes never receive accounts.
+- Admins can set the panel's published nameservers and apply them to every zone, with a check that each server serves the new names.
+- Customers now see which nameservers to set at their registrar and whether each domain already points there.
+- The admin dashboard warns while no published nameservers are set, since DNS zones are not created until they are.
+- Domains added before the nameservers were set get their DNS zone and default records once an admin saves the nameservers.
+
+### Changed
+
+- The zone's own nameserver and SOA records are now managed by the panel and can no longer be edited by customers.
+- New DNS zones are not created until an admin sets the published nameservers; an upgraded install gets them filled in once from its DNS nodes when possible.
+- DNS zones stay served for 14 days when their primary nameserver cannot be reached, up from 7.
+- DNS zone import now replaces the zone's records all at once or not at all, and lists the lines it skipped.
+
+### Fixed
+
+- The version in the footer no longer shows a doubled "v" on release builds.
+
+## [1.0.0] - 2026-11-12
+
+First stable release of PHPanel, paired with server agent 1.0.0.
+
+## [1.0.0-rc.3] - 2026-11-12
+
+Third release candidate of PHPanel, paired with server agent 1.0.0-rc.3.
+
+## [1.0.0-rc.2] - 2026-11-12
+
+Second release candidate of PHPanel, paired with server agent 1.0.0-rc.2.
+
+## [1.0.0-rc.1] - 2026-11-11
+
+First release candidate of PHPanel, paired with server agent 1.0.0-rc.1.

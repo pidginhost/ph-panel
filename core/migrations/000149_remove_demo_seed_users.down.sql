@@ -1,0 +1,2 @@
+-- Deliberately irreversible. Re-creating a login on a published password
+-- is not something a rollback should do.

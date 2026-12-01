@@ -1,0 +1,153 @@
+# Jobs run on the kubernetes runners: they reach the private CI image
+# registry and the in-cluster dind service. An untagged job can be picked up
+# by an instance runner that has neither. Jobs that set their own tags keep them.
+default:
+  tags:
+    - kubernetes
+
+stages:
+  - test
+  - build
+
+variables:
+  APP_NAME: "APPNAME"
+  DOCKER_TLS_CERTDIR: ""
+  DOCKER_HOST: "tcp://dind.default.svc.cluster.local:2375"
+  # The repo's go.work pins ../phpanel-server-agent as a workspace
+  # member, but apps/* don't import from the agent. CI clones only
+  # this repo, so leaving go.work active makes `go mod download`
+  # try to resolve the missing sibling and fail. Apps build cleanly
+  # in standalone module mode.
+  GOWORK: "off"
+  # Pre-baked CI images; see ci/images/README.md for bump procedure.
+  CI_IMAGES_REGISTRY: "registry.pidginhost.cloud/phpanel"
+  CI_IMAGES_TAG: "v11"
+  GOMODCACHE: "${CI_PROJECT_DIR}/.cache/go-mod"
+  # purego: Wails v3's CGO-free Linux backend, so the Go jobs load the
+  # desktop packages without GTK 4 and WebKitGTK 6.0 headers in ci-go.
+  GOFLAGS: "-modcacherw -tags=purego"
+  npm_config_store_dir: "${CI_PROJECT_DIR}/.cache/pnpm-store"
+
+.cache_go: &cache_go
+  key:
+    files:
+      - apps/APPNAME/go.sum
+  paths:
+    - .cache/go-mod/
+
+.cache_pnpm: &cache_pnpm
+  key:
+    files:
+      - pnpm-lock.yaml
+  paths:
+    - .cache/pnpm-store/
+
+.go_changes: &go_changes
+  - "apps/${APP_NAME}/**/*.go"
+  - "apps/${APP_NAME}/go.mod"
+  - "apps/${APP_NAME}/go.sum"
+
+.frontend_changes: &frontend_changes
+  - "apps/${APP_NAME}/frontend/**/*"
+  - "ui/**/*"
+
+lint-backend:
+  image: ${CI_IMAGES_REGISTRY}/ci-go:${CI_IMAGES_TAG}
+  stage: test
+  interruptible: true
+  cache:
+    - *cache_go
+  script:
+    - cd apps/${APP_NAME}
+    - go mod download
+    - golangci-lint run ./cmd/... ./internal/...
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" || $CI_PIPELINE_SOURCE == "parent_pipeline"
+      changes: *go_changes
+    - if: $CI_COMMIT_BRANCH == "main"
+
+lint-frontend:
+  image: ${CI_IMAGES_REGISTRY}/ci-node:${CI_IMAGES_TAG}
+  stage: test
+  interruptible: true
+  cache:
+    - *cache_pnpm
+  before_script:
+    - pnpm install --frozen-lockfile --filter @phpanel/${APP_NAME}-frontend...
+  script:
+    - cd apps/${APP_NAME}/frontend && pnpm lint
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" || $CI_PIPELINE_SOURCE == "parent_pipeline"
+      changes: *frontend_changes
+    - if: $CI_COMMIT_BRANCH == "main"
+
+test-backend:
+  image: ${CI_IMAGES_REGISTRY}/ci-go:${CI_IMAGES_TAG}
+  stage: test
+  interruptible: true
+  cache:
+    - *cache_go
+  script:
+    - cd apps/${APP_NAME}
+    - go mod download
+    - go test -v -race -short ./cmd/... ./internal/...
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" || $CI_PIPELINE_SOURCE == "parent_pipeline"
+      changes: *go_changes
+    - if: $CI_COMMIT_BRANCH == "main"
+
+build-web:
+  image: registry.pidginhost.cloud/pidginhost/container-images/docker:latest
+  stage: build
+  interruptible: true
+  variables:
+    DOCKER_BUILDKIT: "1"
+  before_script:
+    - docker login -u $CI_REGISTRY_USER -p $CI_REGISTRY_PASSWORD $CI_REGISTRY
+  script:
+    - |
+      set -euo pipefail
+      IMAGE_COMMIT="${CI_REGISTRY_IMAGE}/${APP_NAME}:${CI_COMMIT_SHA}"
+      IMAGE_LATEST="${CI_REGISTRY_IMAGE}/${APP_NAME}:latest"
+
+      docker build --pull \
+        --build-arg BUILDKIT_INLINE_CACHE=1 \
+        -f apps/${APP_NAME}/deploy/Dockerfile \
+        -t "${IMAGE_COMMIT}" \
+        .
+
+      docker push "${IMAGE_COMMIT}"
+      docker tag "${IMAGE_COMMIT}" "${IMAGE_LATEST}"
+      docker push "${IMAGE_LATEST}"
+
+      echo "IMAGE_TAG=${CI_COMMIT_SHA}" > build.env
+  artifacts:
+    reports:
+      dotenv: build.env
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+
+# Wails v3 builds macOS natively and Windows without cgo on this runner. A
+# Linux build needs a Linux host with the GTK 4 and WebKitGTK 6.0 dev
+# packages, so it is not built here. The Taskfile calls wails3 itself, so the
+# pinned CLI goes on PATH first.
+build-desktop:
+  image: ${CI_IMAGES_REGISTRY}/ci-go:${CI_IMAGES_TAG}
+  stage: build
+  tags:
+    - macos
+  variables:
+    # Release builds use the native cgo backend.
+    GOFLAGS: "-modcacherw"
+  script:
+    - export GOBIN="${CI_PROJECT_DIR}/.cache/go-bin" PATH="${CI_PROJECT_DIR}/.cache/go-bin:${PATH}"
+    - go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+    - cd apps/${APP_NAME}
+    - wails3 package GOOS=darwin GOARCH=amd64 BIN_DIR=build/bin/darwin-amd64
+    - wails3 package GOOS=darwin GOARCH=arm64 BIN_DIR=build/bin/darwin-arm64
+    - wails3 package GOOS=windows GOARCH=amd64 BIN_DIR=build/bin/windows-amd64
+  artifacts:
+    paths:
+      - apps/${APP_NAME}/build/bin/
+  rules:
+    - if: '$CI_COMMIT_TAG =~ /^APPNAME-v/'

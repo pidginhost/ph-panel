@@ -1,0 +1,2 @@
+ALTER TABLE plans
+    ADD COLUMN IF NOT EXISTS outbound_mail_per_hour INTEGER NOT NULL DEFAULT 0;

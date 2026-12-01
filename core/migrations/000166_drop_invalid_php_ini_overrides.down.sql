@@ -1,0 +1,2 @@
+-- Deliberately irreversible. The dropped overrides could inject php-fpm pool
+-- directives; restoring them is not something a rollback should do.

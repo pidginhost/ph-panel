@@ -1,0 +1,82 @@
+package adapter
+
+import (
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestPanelAdapterPreservesUnauthorizedWithTruncatedBody(t *testing.T) {
+	panel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(panel.Close)
+	a, err := NewPanelAdapter(PanelConfig{PanelURL: panel.URL, APIToken: "token"})
+	require.NoError(t, err)
+	_, err = a.ListZones(t.Context())
+	require.ErrorIs(t, err, ErrPanelUnauthorized)
+}
+
+// panelAdapterAnswering returns an adapter whose panel answers every request
+// with status and a JSON error body.
+func panelAdapterAnswering(t *testing.T, status int) *PanelAdapter {
+	t.Helper()
+	panel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, `{"error":"upstream detail"}`)
+	}))
+	t.Cleanup(panel.Close)
+	a, err := NewPanelAdapter(PanelConfig{PanelURL: panel.URL, APIToken: "token"})
+	if err != nil {
+		t.Fatalf("NewPanelAdapter: %v", err)
+	}
+	return a
+}
+
+// The access token core embeds in a DNS launch token expires long before the
+// app session does. Every panel call must report that rejection as
+// ErrPanelUnauthorized so the API layer can send the SPA back to the panel.
+func TestPanelAdapterReportsPanelUnauthorized(t *testing.T) {
+	a := panelAdapterAnswering(t, http.StatusUnauthorized)
+	ctx := t.Context()
+	record := RecordInput{Type: "A", Name: "www", Content: "192.0.2.10", TTL: 300}
+
+	ops := map[string]func() error{
+		"list zones":    func() error { _, err := a.ListZones(ctx); return err },
+		"get zone":      func() error { _, err := a.GetZone(ctx, "zone-1"); return err },
+		"list records":  func() error { _, err := a.ListRecords(ctx, "zone-1"); return err },
+		"create record": func() error { _, err := a.CreateRecord(ctx, "zone-1", record); return err },
+		"update record": func() error { _, err := a.UpdateRecord(ctx, "zone-1", "rec-1", record); return err },
+		"delete record": func() error { return a.DeleteRecord(ctx, "zone-1", "rec-1") },
+		"export zone":   func() error { _, err := a.ExportZone(ctx, "zone-1"); return err },
+		"import zone":   func() error { _, err := a.ImportZone(ctx, "zone-1", "www 300 IN A 192.0.2.10"); return err },
+	}
+	for name, op := range ops {
+		t.Run(name, func(t *testing.T) {
+			if err := op(); !errors.Is(err, ErrPanelUnauthorized) {
+				t.Fatalf("error = %v, want ErrPanelUnauthorized", err)
+			}
+		})
+	}
+}
+
+func TestPanelAdapterKeepsOtherFailuresDistinct(t *testing.T) {
+	for _, status := range []int{http.StatusForbidden, http.StatusInternalServerError} {
+		a := panelAdapterAnswering(t, status)
+
+		_, listErr := a.ListZones(t.Context())
+		if listErr == nil || errors.Is(listErr, ErrPanelUnauthorized) {
+			t.Fatalf("status %d: list error = %v, want a non-auth failure", status, listErr)
+		}
+		deleteErr := a.DeleteRecord(t.Context(), "zone-1", "rec-1")
+		if deleteErr == nil || errors.Is(deleteErr, ErrPanelUnauthorized) {
+			t.Fatalf("status %d: delete error = %v, want a non-auth failure", status, deleteErr)
+		}
+	}
+}

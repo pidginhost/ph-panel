@@ -1,0 +1,285 @@
+# Panel ↔ Agent Contract
+
+The wire-level gRPC contract lives in the agent repo under `api/proto/`. The panel side is in `core/internal/`:
+
+- `agentclient/` — outbound client to each agent's `ProvisioningService`.
+- `control/` — inbound `ControlService` handlers (Heartbeat, ReportEvents).
+- `bootstrap/` — the one-time handshake (see [Operator Guide](operator-guide.md)).
+- `grpcsrv/` — the gRPC server wrapper agents dial into.
+
+## Services
+
+### `ControlService` (hosted by the panel)
+
+Agents dial this for the life of the process.
+
+| RPC | Direction | Purpose |
+|---|---|---|
+| `Heartbeat` | agent → panel | Liveness. Also carries `HostLoad` (CPU / mem / disk), capability tokens and the node's DNS cluster identity. Panel uses receive-time to gate mutations; DNS identity never affects liveness. |
+| `ReportEvents` | agent → panel | Batch of runtime events (cert renewed, renewal failed, drift detected, etc.). Panel dedupes by `event_id`; unacknowledged events stay in the agent outbox. |
+
+### `ProvisioningService` (hosted by each agent)
+
+Panel dials each agent on demand.
+
+| RPC | Purpose |
+|---|---|
+| `SyncState` | Full desired-state push. Used on node onboarding and for full reconciliation. |
+| `ApplyChange` | Targeted mutation. Carries an `operation_id` UUID for idempotency — the agent serialises by id and the panel can retry safely. |
+| `ListResources` | Read the agent's current resource inventory: tenants and their domains, subdomains, mailboxes, forwarders, databases, database users, and cron jobs, each keyed the way `ApplyChange` keys it. Used by the panel's orphan-reconciliation scanner. |
+
+### `BootstrapService` (hosted by each agent, one-time)
+
+Reached only between install and first `Finalize`.
+
+| RPC | Purpose |
+|---|---|
+| `Initiate` | Token check + CA-fingerprint verification; agent returns a DER CSR plus hostname / OS. |
+| `Finalize` | Panel delivers the signed agent cert and the CA PEM; agent swaps its TLS listener and scrubs the bootstrap block from its config. |
+
+## Authentication
+
+- Post-bootstrap: full mTLS, both sides present CA-signed leaves. The panel's interceptor extracts the node UUID from `PeerCertificates[0].Subject.CN`.
+- During bootstrap: one-time token + pre-seeded CA fingerprint pin. See [Security → Pre-bootstrap dial](security.md#pre-bootstrap-dial).
+
+## Idempotency
+
+`ApplyChange.operation_id` is the contract. Retrying the same UUID yields the same response without re-executing the change. The agent stores the result in a bbolt idempotency cache (24-hour TTL by default).
+
+## Change propagation (panel → agent)
+
+Mutating panel handlers emit a `service.Event` (same dispatcher as `DNSHooks`). `service.AgentPushHooks` subscribes to those events and translates each one into a targeted `ApplyChange` call against the owning node, with a fresh `operation_id` per emit. The push runs in a detached goroutine with its own timeout so the HTTP response returns as soon as the panel-side DB write commits; a slow or unreachable agent does not block the request.
+
+Today the hook covers:
+
+- `EventDomainCreated` / `EventDomainDeleted` → `ChangeRequest.Domain`.
+- `EventEmailCreated` / `EventEmailDeleted` → `ChangeRequest.Email` (full RFC-style address reconstructed from local_part + domain).
+- `EventSubdomainCreated` / `EventSubdomainDeleted` → `ChangeRequest.Subdomain`. The FQDN is assembled from `prefix + "." + parent_domain.name` via `DomainRepo.FindByID`; an empty prefix or unresolvable parent skips the push.
+- `EventEmailForwarderCreated` / `EventEmailForwarderDeleted` → `ChangeRequest.Forwarder`. Source/destination pass through unchanged.
+- `EventTenantStatusChanged` (suspend / activate) → `ChangeRequest.Tenant` UPDATE with id + username + status. The agent applies the status delta without having to diff a full tenant payload.
+
+`EventDomainUpdated` (mail routing, redirects, protected directories, custom error pages) re-emits the full `ChangeRequest.Domain`, so each `Domain` push carries the domain's current redirects, protected directories, and `error_pages` (HTML for 403/404/500) loaded fresh from their tenant-owned tables.
+
+Every `Domain` push also carries the current DNS records and SSL config, including the custom certificate when one is set. The agent replaces a stored `Domain` on UPDATE, so if any of these reads fails, or custom SSL material cannot be decrypted, the panel drops the push and logs the error rather than send a partial `Domain` that would clear live records or rules. A missing encryption key or custom certificate also blocks the push; it never substitutes ACME. After correcting the failure, Push config on the node re-sends it.
+
+Full tenant CREATE / UPDATE pushes that cover plan-change propagation are tracked in `ROADMAP.md` #1 PR 3b. DNS records still flow via `Domain` UPDATE rather than a dedicated oneof branch — see `ROADMAP.md` #1a.
+
+## CSM HTTP surface
+
+The generated install script enables the agent's CSM provisioner when the panel has an `ENCRYPTION_KEY`. The panel creates two per-node CSM HMAC secrets (finding webhook and verdict callback), stores their hashes plus AES-256-GCM ciphertext, and renders the plaintext into `agent.yaml`. CSM then uses `/api/csm/agents/{node_id}/findings` for signed finding ingest and `/api/csm/agents/{node_id}/verdict` for advisory block callbacks.
+
+The panel serves no threat-intel lookup; fleet-wide IP scoring belongs to a separate central service. The CSM web UI token stays on the node: the agent generates it and the panel never stores it.
+
+The compatibility endpoint `/api/csm/findings` still accepts signed findings keyed by `hostname`, but generated agents use the node-id path to avoid ambiguous hostnames.
+
+### Finding ingest
+
+The panel stores one row per node and finding identity. The identity is the key CSM itself dedupes by (`Finding.Key` in CSM's `internal/alert`): `dedup_key` when the finding carries one; the check plus source address for the per-attacker checks (WordPress, admin panel, XML-RPC and FTP brute force, the HTTP abuse checks, and PHP Shield, which also keys on severity); otherwise the check, the message and a short hash of the details. The timestamp is never part of it. CSM sends a condition it still sees again once its own alert is a day old; that repeat raises `occurrences` and `last_seen_at` on the existing row and takes the newest severity, text and attribution.
+
+Each row records:
+
+- `attacker`: the cross-host key of CSM's fleet correlation contract. It is `source_ip` when present. For `mail_subnet_spray` and `smtp_subnet_spray` without one, it is the single subnet in `cidrs`. Other checks' `cidrs` are response targets and never an attacker. Addresses are stored in one spelling (IPv4-mapped IPv6 as IPv4, subnets masked) so reports from different nodes group together.
+- `account_id`: the live panel account on the reporting node that the finding names. The account whose username is `tenant_id` wins, then `cp_user`, then the owner of `domain` as a domain or subdomain. Ownership is rechecked and locked while saving; an account that moved to another node or was deleted after lookup is left unattributed. The raw `tenant_id` text is kept.
+
+A finding seen for the first time that resolves to an account emits `security.finding_received` for that account. The route answers `202` with `{"data": {"id": "<finding uuid>", "inserted": <bool>}}`. CSM quarantines a finding the panel refuses with 400, 413 or 422, so only a body the panel cannot use is a 400; every other refusal leaves the finding queued for a retry:
+
+| Condition | Status | Error |
+| --- | --- | --- |
+| Node id in the path malformed or all zeros (a routing or configuration error) | 404 | `invalid_node_id` |
+| Body over 1 MiB, not JSON, or without `finding.check` | 400 | `request_body_too_large`, `invalid_request_body` |
+| No CSM secrets for the node or hostname | 401 | `unknown_csm_agent` |
+| Signature missing or wrong | 401 | `invalid_signature` |
+| Legacy route: hostname matches several nodes | 409 | `ambiguous_hostname` |
+| Panel without `ENCRYPTION_KEY` | 503 | `csm_not_configured` |
+
+Ingest opens no alert itself: the `csm_finding` evaluator rule alerts on high and critical findings and resolves them once CSM stops reporting them (see [Alerting](alerting.md)).
+
+### Verdict callback
+
+Before each automatic block CSM posts `{ip, reason, severity, source, nonce, timestamp}` to `/api/csm/agents/{node_id}/verdict`, signed with the node's verdict HMAC in `X-CSM-Signature: sha256=<hex>`. The panel refuses, and CSM then blocks as it would without the callback, when:
+
+| Condition | Status | Error |
+| --- | --- | --- |
+| Node id in the path malformed or all zeros | 404 | `invalid_node_id` |
+| Signature missing or wrong | 401 | `invalid_signature` |
+| `ip` or `reason` missing, or `ip` not an address | 400 | `ip_and_reason_required`, `invalid_ip` |
+| `nonce` not 32 to 128 lowercase hex characters | 400 | `invalid_nonce` |
+| `timestamp` missing or more than 5 minutes from the panel clock | 400 | `timestamp_out_of_window` |
+| `nonce` already answered for this node | 409 | `nonce_replayed` |
+
+The answer is `allow` when the address belongs to a node that completed enrollment (`bootstrapped_at` is set) and has not been revoked (`nodes.ip_address`, compared as parsed addresses, IPv4-mapped IPv6 as IPv4), with a note naming the node, and `block` for anything else. A node registered in the panel but not yet enrolled does not qualify. The panel's own address needs no rule: it is in every node's CSM `infra_ips`, so CSM never asks about it. An address maps to no tenant, so `tenant_id` is left out.
+
+The reply is raw JSON, not the API envelope, so CSM can verify the bytes it reads:
+
+```json
+{"verdict":"allow","note":"address of fleet node node-7","nonce":"9a7e84f0c123ab45e102d4f8b9c1d3e0","timestamp":1760443200}
+```
+
+`nonce` echoes the request and `timestamp` is when the panel answered. The reply carries `X-CSM-Signature: sha256=<hex HMAC-SHA256 of the body>` under the same verdict HMAC. Every answered request is stored in `csm_verdicts` with its verdict, note and nonce.
+
+### Admin API
+
+Owner-only routes under `/api/admin`, like the rest of the admin API. Responses use the API envelope `{"data": ...}`; errors are `{"error": "<code>"}`, with a `detail` string where the node gave a reason. CSM severities are CSM's integers: `0` warning, `1` high, `2` critical. Times are RFC 3339 UTC.
+
+The three lists take `limit` (default 100, at most 1000) and `offset`, and answer `400 invalid_limit` / `invalid_offset` on a negative or non-numeric value.
+
+`GET /security/findings` filters on `node_id`, `account_id`, `min_severity`, `check`, `attacker` and `since` (RFC 3339, on `last_seen_at`); a malformed filter answers `400 invalid_<name>`. Newest report first:
+
+```json
+{"data": {
+  "items": [{
+    "id": "e812dec6-471a-409e-9fe1-3da1c68e21af",
+    "node_id": "58ec2a36-7b15-4142-8f9c-494c858abf75",
+    "node_hostname": "node1.example.com",
+    "remote_finding_id": "5b0c3f7e9a1d4c2b8e6f0a1b2c3d4e5f",
+    "hostname": "node1.example.com",
+    "check": "wp_login_bruteforce",
+    "severity": 2,
+    "message": "WordPress brute force from 203.0.113.7",
+    "details": "...",
+    "source_ip": "203.0.113.7",
+    "attacker": "203.0.113.7",
+    "tenant_id": "alice",
+    "account_id": "41078d7c-7a78-407a-9bba-dc13c2adbfc1",
+    "account_username": "alice",
+    "domain": "shop.example.com",
+    "mailbox": "...",
+    "payload": {},
+    "occurred_at": "2026-10-14T18:14:36Z",
+    "first_seen_at": "2026-10-14T18:14:36Z",
+    "last_seen_at": "2026-10-14T18:14:36Z",
+    "occurrences": 1
+  }],
+  "total": 1, "limit": 100, "offset": 0
+}}
+```
+
+`hostname` is the name CSM reported; `node_hostname` is the node's name in the panel. `details`, `source_ip`, `attacker`, `tenant_id`, `account_id`, `account_username`, `domain` and `mailbox` are left out when empty. `payload` is the finding exactly as CSM sent it.
+
+`GET /security/attackers` is the fleet view: findings with an attacker reported since `since` (default 24 hours ago), grouped by attacker. Attackers seen on more nodes come first, then the most recent:
+
+```json
+{"data": {
+  "items": [{
+    "attacker": "203.0.113.7",
+    "node_count": 2,
+    "findings": 2,
+    "occurrences": 5,
+    "max_severity": 2,
+    "first_seen": "2026-10-14T09:02:11Z",
+    "last_seen": "2026-10-14T18:14:36Z",
+    "checks": ["mail_bruteforce", "ssh_bruteforce"]
+  }],
+  "total": 1, "limit": 100, "offset": 0, "since": "2026-10-13T18:14:36Z"
+}}
+```
+
+`findings` counts finding rows (one per node and identity), `occurrences` every report behind them, and `checks` is sorted.
+
+`GET /security/verdicts` filters on `node_id`, newest first:
+
+```json
+{"data": {
+  "items": [{
+    "id": "45960908-d9d4-4d1f-b288-6db37f3aab7b",
+    "node_id": "58ec2a36-7b15-4142-8f9c-494c858abf75",
+    "node_hostname": "node1.example.com",
+    "ip": "203.0.113.7",
+    "reason": "wp_login_bruteforce",
+    "severity": "auto",
+    "source": "auto_response",
+    "verdict": "allow",
+    "tenant_id": "...",
+    "note": "address of fleet node node-7",
+    "nonce": "9a7e84f0c123ab45e102d4f8b9c1d3e0",
+    "payload": {"ip": "203.0.113.7"},
+    "created_at": "2026-10-14T18:14:36Z"
+  }],
+  "total": 1, "limit": 100, "offset": 0
+}}
+```
+
+`severity`, `source`, `tenant_id`, `note` and `nonce` are left out when empty; `payload` is the request CSM sent.
+
+The node routes reach CSM through the agent's `CSMService` and wait at most 10 seconds:
+
+- `GET /nodes/{id}/csm/blocks` returns every active block. `firewall_enabled` is false when CSM runs without its firewall, so no block is enforced.
+- `GET /nodes/{id}/csm/blocks/check?ip=<address>` returns the blocks that cover the address, subnet blocks included. Check before an unban to see whether lifting the address also lifts a subnet.
+- `POST /nodes/{id}/csm/unban` with `{"ip": "<address>"}` lifts every block that covers the address and returns what it removed. It writes an `audit_logs` row: action `delete`, resource type `csm_block`, resource id the address, details `{"node_id", "node_hostname", "ip", "removed": ["<address or CIDR>", ...]}`.
+
+```json
+{"data": {
+  "firewall_enabled": true,
+  "blocks": [
+    {"address": "203.0.113.7", "subnet": false, "reason": "ssh_bruteforce", "source": "auto_response",
+     "blocked_at": "2026-10-14T09:00:00Z", "expires_at": "2026-10-14T10:00:00Z"},
+    {"address": "203.0.113.0/24", "subnet": true, "reason": "mail_subnet_spray", "source": "",
+     "blocked_at": "2026-10-14T09:00:00Z", "expires_at": null}
+  ]
+}}
+```
+
+The check answers `{"data": {"ip": "203.0.113.7", "covering": [<block>, ...]}}` and the unban `{"data": {"ip": "203.0.113.7", "removed": [<block>, ...]}}`, with blocks shaped as above. `expires_at` is null for a permanent block, `blocked_at` null when CSM did not record the time. `ip` must be a single address (IPv4-mapped IPv6 is sent as IPv4); anything else answers `400 invalid_ip` before the node is called.
+
+| Condition | Status | Error |
+| --- | --- | --- |
+| `{id}` not a UUID | 400 | `invalid_node_id` |
+| No such node | 404 | `node_not_found` |
+| CSM not enabled on the node (`FAILED_PRECONDITION`) | 409 | `csm_not_enabled` |
+| Agent or CSM's local API unreachable (`UNAVAILABLE`) | 503 | `csm_unavailable` |
+| Node refused the argument (`INVALID_ARGUMENT`) | 400 | `invalid_argument` |
+| Any other RPC failure | 502 | `csm_rpc_failed` |
+
+## Event taxonomy
+
+Events carry a `type` + a structured body. Known types are documented in the agent repo's [`grpc-services.md`](https://github.com/pidginhost/phpanel-server-agent/blob/main/docs/book/src/grpc-services.md). Panel-side storage is in `node_events` (see migration `000034`).
+
+Not every reported event earns a durable `node_events` row. `ReportEvents`
+acknowledges every successfully handled event -- an event the panel deliberately
+does not keep must still leave the agent's outbox -- but it routes on type:
+
+| Event type | Destination |
+| --- | --- |
+| `mail_queue_metrics`, `rspamd_metrics`, `mail_queue_message` | `node_metrics` (migration `000150`, retry identity corrected in `000151`) |
+| `tenant_usage`, `mailbox_usage` | side effects only; `accounts` / `account_runtime_usage` / `email_accounts` already hold the figures |
+| `runtime_progress` at info severity for an intermediate step | dropped; only failures and the operation's own outcome are kept |
+| everything else | `node_events` |
+
+The split exists because a single node with a single tenant wrote about 120 `node_events` rows an hour, nearly all of it periodic telemetry, which buried the operator-relevant rows in the admin events feed.
+
+Metric retries are deduplicated by `(node_id, event_id)`, the same stable
+agent outbox identity used by `node_events`. Retention is based on the panel's
+`received_at` timestamp so agent clock skew cannot extend or shorten it.
+If a side-effect-only usage write fails, its ID stays unacknowledged so the
+agent retries it; these writes are absolute values and are safe to repeat.
+
+Side effects are bound to the reporting node. The node id in the request is
+already tied to the caller's mTLS leaf, but the tenant, domain, and mailbox an
+event names are the agent's claims. The panel applies `tenant_usage`,
+`cert_renewed`, and `mailbox_usage` only to an account, domain, or mailbox whose
+account is live and homed on that node. Writes lock the rows that establish
+ownership so a concurrent move or deletion cannot authorize a stale report.
+Bandwidth recording and any account/login suspension commit together; the
+resulting agent push stays pinned to the reporting node after commit.
+An event that names a resource on another node, or one the panel does
+not know, is acknowledged and its side effect dropped; the other-node case is
+logged as a warning.
+
+## Retention
+
+`node_events` and `node_metrics` are the only tables the fleet writes to continuously, so the panel prunes them on a cadence set by `PHPANEL_RETENTION_PRUNE_INTERVAL` (default `24h`, `0s` disables). The prune generates the daily operational reports first, so the summaries for the days it is about to clear are already written. A report whose generation started after its day ended is not rebuilt from pruned rows; one started while its day was still running is generated again once the day is over, even if it finished after midnight. A day with no source events has no placeholder report.
+
+The same pass deletes CSM findings last reported, and verdict callbacks received, more than `PHPANEL_CSM_RETENTION_DAYS` days ago (default `90`, `0` keeps them). A finding refreshed while pruning waits keeps its history.
+
+| Rows | Kept for |
+| --- | --- |
+| `node_metrics` samples | 7 days |
+| info events | 14 days |
+| warn events | 90 days |
+| error events | 180 days |
+| unresolved `orphan_detected` / `resource_missing` | until resolved by an operator or by a scan that no longer finds the drift; they are outstanding work, not history |
+| newest state event per service (`service_up` / `service_down`), certificate bundle (`cert_renewed` / `cert_renewal_failed`), tenant runtime (`runtime_degraded` / `runtime_recovered`) and DNS zone (`dns_zone_expiring` / `dns_zone_ok`) | 180 days after the last arrival for that key, whatever its severity; delayed older failures must not outlive the recovery. A disabled severity tier keeps the latest state indefinitely. |
+
+## Extending the contract
+
+Proto changes land in the **agent repo** (`api/proto/`), get regenerated with `make proto`, and then the panel picks them up via the `go.work` workspace (local dev) or the `phpanel-server-agent` sibling clone in CI. Never hand-edit files under `gen/proto/` — they're generated.

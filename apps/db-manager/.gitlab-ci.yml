@@ -1,0 +1,306 @@
+# Jobs run on the kubernetes runners: they reach the private CI image
+# registry and the in-cluster dind service. An untagged job can be picked up
+# by an instance runner that has neither. Jobs that set their own tags keep them.
+default:
+  tags:
+    - kubernetes
+
+stages:
+  - test
+  - build
+
+variables:
+  APP_NAME: "db-manager"
+  # The repo's go.work pins ../phpanel-server-agent as a workspace
+  # member, but apps/* don't import from the agent. CI clones only
+  # this repo, so leaving go.work active makes `go mod download`
+  # try to resolve the missing sibling and fail. Apps build cleanly
+  # in standalone module mode.
+  GOWORK: "off"
+  # Pre-baked CI images; see ci/images/README.md.
+  CI_IMAGES_REGISTRY: "registry.pidginhost.cloud/phpanel"
+  CI_IMAGES_TAG: "v11"
+  # Redirect Go module cache + pnpm store into CI_PROJECT_DIR so GitLab
+  # cache can capture them. -modcacherw keeps the mod cache writable for
+  # cache save/restore.
+  GOMODCACHE: "${CI_PROJECT_DIR}/.cache/go-mod"
+  # purego: Wails v3's CGO-free Linux backend, so the Go jobs load the
+  # desktop packages without GTK 4 and WebKitGTK 6.0 headers in ci-go.
+  GOFLAGS: "-modcacherw -tags=purego"
+  npm_config_store_dir: "${CI_PROJECT_DIR}/.cache/pnpm-store"
+
+.cache_go: &cache_go
+  key:
+    files:
+      - apps/db-manager/go.sum
+  paths:
+    - .cache/go-mod/
+
+.cache_pnpm: &cache_pnpm
+  key:
+    files:
+      - pnpm-lock.yaml
+  paths:
+    - .cache/pnpm-store/
+
+.go_changes: &go_changes
+  - "apps/db-manager/**/*.go"
+  - "apps/db-manager/go.mod"
+  - "apps/db-manager/go.sum"
+
+.frontend_changes: &frontend_changes
+  - "apps/db-manager/frontend/**/*"
+  - "ui/**/*"
+
+lint-backend:
+  image: ${CI_IMAGES_REGISTRY}/ci-go:${CI_IMAGES_TAG}
+  stage: test
+  interruptible: true
+  cache:
+    - *cache_go
+  script:
+    - cd apps/${APP_NAME}
+    - go mod download
+    - golangci-lint config verify
+    - golangci-lint run ./appinit ./cmd/... ./internal/...
+  rules:
+    # Parent monorepo pipeline already gates on apps/db-manager/** changes
+    # before triggering this child, so re-checking changes inside the child
+    # is redundant and only causes empty-pipeline failures when only the
+    # CI config or non-Go files changed.
+    - if: $CI_PIPELINE_SOURCE == "parent_pipeline"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: *go_changes
+    - if: $CI_COMMIT_BRANCH == "main"
+
+lint-frontend:
+  image: ${CI_IMAGES_REGISTRY}/ci-node:${CI_IMAGES_TAG}
+  stage: test
+  interruptible: true
+  cache:
+    - *cache_pnpm
+  before_script:
+    - pnpm install --frozen-lockfile --filter @phpanel/${APP_NAME}-frontend...
+  script:
+    - cd apps/${APP_NAME}/frontend && pnpm lint
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "parent_pipeline"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: *frontend_changes
+    - if: $CI_COMMIT_BRANCH == "main"
+
+build-frontend:
+  image: ${CI_IMAGES_REGISTRY}/ci-node:${CI_IMAGES_TAG}
+  stage: test
+  interruptible: true
+  cache:
+    - *cache_pnpm
+  before_script:
+    - pnpm install --frozen-lockfile --filter @phpanel/${APP_NAME}-frontend...
+  # The production build is what `make dist-bundle` runs, and nothing else in
+  # this pipeline exercises it. A web-build import that only resolved after a
+  # desktop build once broke the bundle from a clean checkout while every job
+  # here stayed green.
+  script:
+    - cd apps/${APP_NAME}/frontend && pnpm build
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "parent_pipeline"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: *frontend_changes
+    - if: $CI_COMMIT_BRANCH == "main"
+
+test-frontend:
+  image: ${CI_IMAGES_REGISTRY}/ci-node:${CI_IMAGES_TAG}
+  stage: test
+  interruptible: true
+  cache:
+    - *cache_pnpm
+  before_script:
+    - pnpm install --frozen-lockfile --filter @phpanel/${APP_NAME}-frontend...
+  script:
+    - cd apps/${APP_NAME}/frontend && pnpm test
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "parent_pipeline"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: *frontend_changes
+    - if: $CI_COMMIT_BRANCH == "main"
+
+test-backend:
+  image: ${CI_IMAGES_REGISTRY}/ci-go:${CI_IMAGES_TAG}
+  stage: test
+  interruptible: true
+  cache:
+    - *cache_go
+  script:
+    - cd apps/${APP_NAME}
+    - go mod download
+    - go test -v -race -short ./appinit ./cmd/... ./internal/...
+  rules:
+    # Parent monorepo pipeline already gates on apps/db-manager/** changes
+    # before triggering this child, so re-checking changes inside the child
+    # is redundant and only causes empty-pipeline failures when only the
+    # CI config or non-Go files changed.
+    - if: $CI_PIPELINE_SOURCE == "parent_pipeline"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: *go_changes
+    - if: $CI_COMMIT_BRANCH == "main"
+
+# Integration suite: test-backend skips live database tests under -short.
+# The canary waits for first boot before the suite starts. With
+# PHPANEL_INTEGRATION set, every database connection failure fails its test,
+# including outages after the canary passes. The services share one network
+# namespace on the Kubernetes executor, so MariaDB moves off the MySQL port.
+# `-p 1` keeps packages from racing each other on the shared servers.
+integration-backend:
+  image: ${CI_IMAGES_REGISTRY}/ci-go:${CI_IMAGES_TAG}
+  stage: test
+  interruptible: true
+  cache:
+    - *cache_go
+  services:
+    - name: mysql:26.10@sha256:3819b2b23835c4a73c8b022fafc33c8095c0f81c929a8b7a84613d2fba6c52f5
+      alias: mysql
+    - name: mariadb:13@sha256:54f493ea0d60b621a5bff84e5b20100f8b86b6efa6b79158e04756c5194a5e4d
+      alias: mariadb
+      command: ["--port=3307"]
+    - name: postgres:18@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a
+      alias: postgres
+  variables:
+    MYSQL_ROOT_PASSWORD: testpass
+    MYSQL_DATABASE: testdb
+    MARIADB_ROOT_PASSWORD: testpass
+    MARIADB_DATABASE: testdb
+    POSTGRES_USER: testuser
+    POSTGRES_PASSWORD: testpass
+    POSTGRES_DB: testdb
+    TEST_MYSQL_HOST: mysql
+    TEST_MYSQL_PORT: "3306"
+    TEST_MYSQL_USER: root
+    TEST_MYSQL_PASS: testpass
+    TEST_MARIA_HOST: mariadb
+    TEST_MARIA_PORT: "3307"
+    TEST_MARIA_USER: root
+    TEST_MARIA_PASS: testpass
+    TEST_PG_HOST: postgres
+    TEST_PG_PORT: "5432"
+    TEST_PG_USER: testuser
+    TEST_PG_PASS: testpass
+    PHPANEL_INTEGRATION: "1"
+  script:
+    - cd apps/${APP_NAME}
+    - go mod download
+    - go test -race -count=1 -run '^TestIntegrationServicesReachable$' ./internal/adapter/
+    - go test -race -count=1 -p 1 ./appinit ./cmd/... ./internal/...
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "parent_pipeline"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: *go_changes
+    - if: $CI_COMMIT_BRANCH == "main"
+
+# Security gates. gosec is blocking per AGENTS.md. Loadable packages exclude
+# G104 because golangci-lint's errcheck covers it; the embedded desktop entry
+# point gets its own G104 pass because lint cannot load it without built assets.
+gosec:
+  image: ${CI_IMAGES_REGISTRY}/ci-go:${CI_IMAGES_TAG}
+  stage: test
+  interruptible: true
+  cache:
+    - *cache_go
+  script:
+    - cd apps/${APP_NAME}
+    - go mod download
+    # The root package embeds frontend/dist. A stub lets the Go tools load it
+    # without a frontend build, so main.go is covered like every other package.
+    - mkdir -p frontend/dist
+    - "test -e frontend/dist/index.html || : > frontend/dist/index.html"
+    - gosec -exclude=G104 -exclude-dir=frontend ./...
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "parent_pipeline"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: *go_changes
+    - if: $CI_COMMIT_BRANCH == "main"
+
+govulncheck:
+  image: ${CI_IMAGES_REGISTRY}/ci-go:${CI_IMAGES_TAG}
+  stage: test
+  interruptible: true
+  cache:
+    - *cache_go
+  script:
+    - cd apps/${APP_NAME}
+    - go mod download
+    # The root package embeds frontend/dist. A stub lets the Go tools load it
+    # without a frontend build, so main.go is covered like every other package.
+    - mkdir -p frontend/dist
+    - "test -e frontend/dist/index.html || : > frontend/dist/index.html"
+    - govulncheck ./...
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "parent_pipeline"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: *go_changes
+    - if: $CI_COMMIT_BRANCH == "main"
+
+vet:
+  image: ${CI_IMAGES_REGISTRY}/ci-go:${CI_IMAGES_TAG}
+  stage: test
+  interruptible: true
+  cache:
+    - *cache_go
+  script:
+    - cd apps/${APP_NAME}
+    - go mod download
+    # The root package embeds frontend/dist, which CI does not build for
+    # this job, so vet covers every other package.
+    # The root package embeds frontend/dist. A stub lets the Go tools load it
+    # without a frontend build, so main.go is covered like every other package.
+    - mkdir -p frontend/dist
+    - "test -e frontend/dist/index.html || : > frontend/dist/index.html"
+    - go vet ./...
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "parent_pipeline"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: *go_changes
+    - if: $CI_COMMIT_BRANCH == "main"
+
+fmt-check:
+  image: ${CI_IMAGES_REGISTRY}/ci-go:${CI_IMAGES_TAG}
+  stage: test
+  interruptible: true
+  script:
+    - cd apps/${APP_NAME}
+    - |
+      unformatted="$(gofmt -l .)" || exit 1
+      if [ -n "$unformatted" ]; then
+        printf 'Files not formatted:\n%s\n' "$unformatted"
+        exit 1
+      fi
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "parent_pipeline"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: *go_changes
+    - if: $CI_COMMIT_BRANCH == "main"
+
+# Wails v3 builds macOS natively and Windows without cgo on this runner. A
+# Linux build needs a Linux host with the GTK 4 and WebKitGTK 6.0 dev
+# packages, so it is not built here. The Taskfile calls wails3 itself, so the
+# pinned CLI goes on PATH first.
+build-desktop:
+  image: ${CI_IMAGES_REGISTRY}/ci-go:${CI_IMAGES_TAG}
+  stage: build
+  tags:
+    - macos
+  variables:
+    # Release builds use the native cgo backend.
+    GOFLAGS: "-modcacherw"
+  script:
+    - export GOBIN="${CI_PROJECT_DIR}/.cache/go-bin" PATH="${CI_PROJECT_DIR}/.cache/go-bin:${PATH}"
+    - go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+    - cd apps/${APP_NAME}
+    - wails3 package GOOS=darwin GOARCH=amd64 BIN_DIR=build/bin/darwin-amd64
+    - wails3 package GOOS=darwin GOARCH=arm64 BIN_DIR=build/bin/darwin-arm64
+    - wails3 package GOOS=windows GOARCH=amd64 BIN_DIR=build/bin/windows-amd64
+  artifacts:
+    paths:
+      - apps/${APP_NAME}/build/bin/
+  rules:
+    - if: '$CI_COMMIT_TAG =~ /^db-manager-v/'

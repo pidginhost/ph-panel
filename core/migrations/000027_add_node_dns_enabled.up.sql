@@ -1,0 +1,1 @@
+ALTER TABLE nodes ADD COLUMN dns_enabled BOOLEAN NOT NULL DEFAULT false;

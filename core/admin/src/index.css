@@ -1,0 +1,19 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "@phpanel/ui/globals.css";
+
+@source "../../shared/src";
+@source "../../../ui/src";
+
+/* cPanel-inspired dark indigo sidebar — consistent in light and dark modes */
+:root,
+.dark {
+  --sidebar-background: 234 40% 14%;
+  --sidebar-foreground: 220 20% 90%;
+  --sidebar-primary: 230 70% 60%;
+  --sidebar-primary-foreground: 0 0% 100%;
+  --sidebar-accent: 234 30% 20%;
+  --sidebar-accent-foreground: 220 20% 95%;
+  --sidebar-border: 234 25% 22%;
+  --sidebar-ring: 230 70% 60%;
+}

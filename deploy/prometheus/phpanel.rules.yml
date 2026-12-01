@@ -1,0 +1,130 @@
+# Prometheus alert rules for the PHPanel control plane.
+#
+# Scrape config (panel exposes :9080, agent exposes :9100):
+#
+#   scrape_configs:
+#     - job_name: phpanel-panel
+#       static_configs:
+#         - targets: ["panel:9080"]
+#     - job_name: phpanel-agent
+#       static_configs:
+#         - targets: ["agent-1:9100", "agent-2:9100"]
+#
+# Load alongside via prometheus.yml:
+#
+#   rule_files:
+#     - /etc/prometheus/phpanel.rules.yml
+#
+# Severity convention:
+#   - "critical" — operator pages on this; SLO breach or fleet
+#     outage in progress.
+#   - "warning"  — operator triages within an hour; degraded but
+#     not yet user-visible at scale.
+#   - "info"     — surfacing in dashboards only; no notification.
+
+groups:
+  - name: phpanel-panel
+    interval: 30s
+    rules:
+      # 5xx-rate breach. Anything above 1% sustained for 5 minutes
+      # is a panel-wide problem (the chi router lumps every API
+      # under phpanel_http_requests_total). Excludes /metrics so
+      # a flapping scraper doesn't false-positive.
+      - alert: PanelHTTP5xxRate
+        expr: |
+          sum(rate(phpanel_http_requests_total{status=~"5..", route!="/metrics"}[5m]))
+            /
+          sum(rate(phpanel_http_requests_total{route!="/metrics"}[5m]))
+            > 0.01
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Panel HTTP 5xx rate above 1%"
+          description: "{{ $value | humanizePercentage }} of panel API requests are returning 5xx (5m window)."
+          runbook_url: "https://phpanel.example.com/runbooks/panel-5xx.html"
+
+      # DB pool saturation. A pool that stays >80% open for 10
+      # minutes means handlers are queuing for connections and
+      # latency will follow.
+      - alert: PanelDBPoolSaturated
+        expr: phpanel_db_pool_open / phpanel_db_pool_max > 0.8
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Panel DB pool >80% open"
+          description: "{{ $value | humanizePercentage }} of the {{ $labels.instance }} pool is in use. Add capacity or investigate slow queries."
+
+      # DB pool wait_total monotonically increasing means handlers
+      # are blocking on connection acquisition. Triggers at 100
+      # waits per minute sustained — well above incidental
+      # bursts.
+      - alert: PanelDBPoolWaiting
+        expr: rate(phpanel_db_pool_wait_count_total[5m]) > 100/60
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Panel DB pool wait count rising"
+          description: "Handlers waiting for connections > 100/min on {{ $labels.instance }}."
+
+      # Agent push failures. The hooks dispatch async so a stream
+      # of failures doesn't surface as 5xxs — this rule is the
+      # only signal the operator gets.
+      - alert: PanelAgentPushFailing
+        expr: |
+          sum(rate(phpanel_agent_push_total{outcome="failed"}[5m])) > 10/60
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Panel→agent push failure rate high"
+          description: "{{ $value }} agent push failures per second over the last 5 minutes. Check agent connectivity and audit logs."
+          runbook_url: "https://phpanel.example.com/runbooks/agent-push-failed.html"
+
+  - name: phpanel-agent
+    interval: 30s
+    rules:
+      # Scrape down. The agent's :9100 endpoint stops responding
+      # for 5 minutes — agent crashed, network split, or systemd
+      # unit unhealthy.
+      - alert: AgentScrapeDown
+        expr: up{job="phpanel-agent"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Agent scrape failing for {{ $labels.instance }}"
+          description: "Prometheus has not scraped agent metrics for 5 minutes. Agent process likely down."
+
+      # Heartbeat freshness. The panel's `node_health` table
+      # holds wall-clock; if the staleness > heartbeat interval
+      # × 4, the agent is offline regardless of what /metrics
+      # claims (an agent can keep its prom endpoint up while its
+      # gRPC heartbeat is broken).
+      - alert: AgentHeartbeatStale
+        expr: |
+          time() - phpanel_agent_last_heartbeat_timestamp_seconds > 60
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Agent heartbeat stale on {{ $labels.node_id }}"
+          description: "No heartbeat from agent for >60 seconds (panel-side observation)."
+
+      # ACME failure rate. The renewer emits one
+      # `cert_renewal_failed` event per failure; the alert engine
+      # already turns that into an in-app alert. The Prom rule
+      # below paginates the operator if more than 3 failures fire
+      # within an hour fleet-wide — pattern indicates a
+      # systematic problem (Let's Encrypt rate-limiting, broken
+      # DNS provider, etc.) rather than a single bad domain.
+      - alert: ACMERenewalsFailing
+        expr: |
+          sum(increase(phpanel_acme_renewal_failures_total[1h])) > 3
+        labels:
+          severity: warning
+        annotations:
+          summary: "ACME renewals failing fleet-wide"
+          description: "{{ $value }} ACME renewal failures in the last hour. Check `cert_renewal_failed` events in the panel."

@@ -1,0 +1,1 @@
+ALTER TABLE plans ADD COLUMN max_ftp_accounts INT NOT NULL DEFAULT 2;

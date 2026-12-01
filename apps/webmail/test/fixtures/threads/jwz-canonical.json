@@ -1,0 +1,9 @@
+{
+  "messages": [
+    { "uid": 1, "message_id": "<root@x>", "in_reply_to": "", "references": [], "subject": "Hi", "date": "2026-01-01T10:00:00Z" },
+    { "uid": 2, "message_id": "<a@x>", "in_reply_to": "<root@x>", "references": ["<root@x>"], "subject": "Re: Hi", "date": "2026-01-01T10:01:00Z" },
+    { "uid": 3, "message_id": "<b@x>", "in_reply_to": "<a@x>", "references": ["<root@x>", "<a@x>"], "subject": "Re: Hi", "date": "2026-01-01T10:02:00Z" }
+  ],
+  "expected_thread_count": 1,
+  "expected_order": [1, 2, 3]
+}

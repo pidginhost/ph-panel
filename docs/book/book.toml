@@ -1,0 +1,16 @@
+[book]
+title = "PHPanel"
+description = "Documentation for PHPanel — a self-hosted control panel for web, mail, DNS, and database services."
+authors = ["PidginHost"]
+language = "en"
+src = "src"
+
+[build]
+build-dir = "book"
+
+[output.html]
+default-theme = "light"
+preferred-dark-theme = "ayu"
+git-repository-url = "https://github.com/pidginhost/phpanel"
+site-url = "/phpanel/"
+edit-url-template = "https://github.com/pidginhost/phpanel/edit/main/docs/book/src/{path}"

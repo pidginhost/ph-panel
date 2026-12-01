@@ -1,0 +1,65 @@
+services:
+  phpanel:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      args:
+        BUILD_VERSION: local
+    container_name: phpanel
+    ports:
+      - "7979:7979"
+      - "7980:7980"
+    environment:
+      DATABASE_URL: postgres://phpanel:phpanel@postgres:5432/phpanel?sslmode=disable
+      REDIS_URL: redis://redis:6379/0
+      JWT_SECRET: "${JWT_SECRET:?set JWT_SECRET to a random value}"
+      # JWT_SECRET_PREVIOUS / ENCRYPTION_KEY_PREVIOUS hold the prior value
+      # during a no-downtime rotation: the panel signs/encrypts with the
+      # primary and still verifies/decrypts against the previous until the
+      # window closes. Leave unset outside a rotation. See the secret
+      # rotation runbook in docs/book/src/secret-rotation.md.
+      # JWT_SECRET_PREVIOUS: ""
+      ENCRYPTION_KEY: ""
+      # ENCRYPTION_KEY_PREVIOUS: ""
+      PHPANEL_PORT: "7979"
+      PHPANEL_ADMIN_PORT: "7980"
+      APP_URLS: "file-manager=/file-manager,dns-manager=/dns-manager,db-manager=/db-manager"
+      # Public origin of the account panel. App launch tokens point the apps
+      # back here; set it to the URL users open when not on localhost.
+      PHPANEL_ACCOUNT_PUBLIC_URL: "${PHPANEL_ACCOUNT_PUBLIC_URL:-http://localhost:7979}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:18@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a
+    container_name: phpanel-prod-postgres
+    environment:
+      POSTGRES_USER: phpanel
+      POSTGRES_PASSWORD: phpanel
+      POSTGRES_DB: phpanel
+    volumes:
+      - phpanel-prod-pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U phpanel -d phpanel"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:8-alpine@sha256:7958cfbb9d152f87dadfbc89f1b0b15938f0b81ff8982feb327476f4911935c3
+    container_name: phpanel-prod-redis
+    volumes:
+      - phpanel-prod-redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  phpanel-prod-pgdata:
+  phpanel-prod-redis:

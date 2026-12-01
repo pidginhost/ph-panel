@@ -1,0 +1,20 @@
+services:
+  ftp:
+    image: delfer/alpine-ftp-server@sha256:b27013e7436cea343826ba7edb77aa3a8b2d22df14e366b82d10a3b0b5ecc880
+    ports:
+      - "2121:21"
+      - "21000-21010:21000-21010"
+    environment:
+      ADDRESS: "127.0.0.1"
+      USERS: "test|test|/home/test"
+      MIN_PORT: "21000"
+      MAX_PORT: "21010"
+
+  webdav:
+    image: bytemark/webdav@sha256:21eed0df1238d17766080425f9ef46da2c1130e3e3aa9eaf36794d2a72e7c616
+    ports:
+      - "8092:80"
+    environment:
+      AUTH_TYPE: "Basic"
+      USERNAME: "test"
+      PASSWORD: "test"

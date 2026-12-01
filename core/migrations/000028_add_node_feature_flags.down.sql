@@ -1,0 +1,5 @@
+ALTER TABLE nodes DROP COLUMN IF EXISTS mysql_enabled;
+ALTER TABLE nodes DROP COLUMN IF EXISTS postgresql_enabled;
+ALTER TABLE nodes DROP COLUMN IF EXISTS redis_enabled;
+ALTER TABLE nodes DROP COLUMN IF EXISTS apps_enabled;
+ALTER TABLE nodes DROP COLUMN IF EXISTS mail_enabled;

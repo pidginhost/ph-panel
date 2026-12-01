@@ -1,0 +1,403 @@
+# Jobs run on the kubernetes runners: they reach the private CI image
+# registry and the in-cluster dind service. An untagged job can be picked up
+# by an instance runner that has neither. Jobs that set their own tags keep them.
+default:
+  tags:
+    - kubernetes
+
+stages:
+  - test
+  - fuzz-smoke
+  - build
+
+variables:
+  DOCKER_TLS_CERTDIR: ""
+  DOCKER_HOST: "tcp://dind.default.svc.cluster.local:2375"
+  # Pre-baked CI images live here; tag is bumped only when an image's
+  # Dockerfile under ci/images/ changes. See ci/images/README.md for the
+  # bootstrap + version-bump workflow.
+  CI_IMAGES_REGISTRY: "registry.pidginhost.cloud/phpanel"
+  CI_IMAGES_TAG: "v11"
+  # Redirect Go's module cache + pnpm's store into project-relative
+  # paths so GitLab cache (which only captures CI_PROJECT_DIR) can hold
+  # them across runs. -modcacherw makes the mod cache writable so
+  # cache save/restore doesn't trip on read-only files.
+  GOMODCACHE: "${CI_PROJECT_DIR}/.cache/go-mod"
+  GOFLAGS: "-modcacherw"
+  # pnpm reads npm_config_* env. Setting it here means every pnpm
+  # invocation in this pipeline uses the project-relative store.
+  npm_config_store_dir: "${CI_PROJECT_DIR}/.cache/pnpm-store"
+
+# Caches are scoped by lockfile hash so a lockfile bump invalidates
+# cleanly. Pull-push policy on every job — GitLab merges concurrent
+# pushes for the same key.
+.cache_go: &cache_go
+  key:
+    # GitLab CI caps cache.key.files at 2 entries. go.work.sum is the
+    # umbrella for every module in the workspace (core, pkg/agentclient,
+    # pkg/metrics, ...), so a change in any pkg/*/go.sum bumps it. Pair
+    # it with core/go.sum so a core-only mod-graph change still
+    # invalidates cleanly.
+    files:
+      - core/go.sum
+      - go.work.sum
+  paths:
+    - .cache/go-mod/
+
+.cache_pnpm: &cache_pnpm
+  key:
+    files:
+      - pnpm-lock.yaml
+  paths:
+    - .cache/pnpm-store/
+
+.go_changes: &go_changes
+  - "core/**/*.go"
+  - "core/go.mod"
+  - "core/go.sum"
+  - "apps/{db-manager,dns-manager,file-manager}/**/*.go"
+  - "apps/*/go.{mod,sum}"
+  - "pkg/*/go.{mod,sum}"
+  - "go.work"
+  - "go.work.sum"
+  - "pkg/agentclient/**/*.go"
+  - "pkg/appsdk/**/*.go"
+  - "pkg/metrics/**/*.go"
+  - "deploy/combined/**/*.go"
+  - "deploy/combined/go.mod"
+  - "deploy/combined/go.sum"
+
+.frontend_changes: &frontend_changes
+  - "core/admin/**/*"
+  - "core/account/**/*"
+  # Both SPAs import their shared components and API clients from here, so a
+  # change confined to core/shared reaches production without triggering a
+  # single frontend job unless it is listed.
+  - "core/shared/**/*"
+  - "ui/**/*"
+
+# go.work pins ../phpanel-server-agent as a workspace module so core can
+# import panel.v1 and agent.v1 protos directly. CI clones only this repo,
+# so jobs that touch Go code must pull the sibling in first.
+#
+# Branch-aware: when the panel branch has a same-named branch on the
+# agent (cross-repo feature work), clone that. Otherwise fall back to
+# the agent's default branch. Lets a panel MR see new proto types
+# before the agent MR has merged to main. Tag pipelines use the exact agent
+# tag, without branch fallback, for both checks and release artifacts.
+.clone_sibling_agent: &clone_sibling_agent
+  - ./scripts/clone-agent.sh ../phpanel-server-agent "${CI_COMMIT_REF_NAME:-main}"
+
+lint-backend:
+  image: ${CI_IMAGES_REGISTRY}/ci-go:${CI_IMAGES_TAG}
+  stage: test
+  interruptible: true
+  cache:
+    - *cache_go
+  before_script: *clone_sibling_agent
+  script:
+    - cd core
+    - go mod download
+    - golangci-lint run ./...
+    - cd ../pkg/agentclient
+    - go mod download
+    - golangci-lint run ./...
+    - cd ../metrics
+    - go mod download
+    - golangci-lint run ./...
+    - cd ../../deploy/combined
+    - go mod download
+    - golangci-lint run ./...
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "parent_pipeline"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: *go_changes
+    - if: $CI_COMMIT_BRANCH == "main"
+
+lint-frontend:
+  image: ${CI_IMAGES_REGISTRY}/ci-node:${CI_IMAGES_TAG}
+  stage: test
+  interruptible: true
+  cache:
+    - *cache_pnpm
+  before_script:
+    - pnpm install --frozen-lockfile --filter @phpanel/core-admin... --filter @phpanel/core-account...
+  # Vitest and eslint do not type-check; only the image build on main did.
+  script:
+    - (cd core/admin && pnpm lint)
+    - (cd core/admin && pnpm exec tsc -b)
+    - (cd core/account && pnpm lint)
+    - (cd core/account && pnpm exec tsc -b)
+    - (cd ui && pnpm lint)
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "parent_pipeline"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: *frontend_changes
+    - if: $CI_COMMIT_BRANCH == "main"
+
+# Admin SPA component tests. This job was missing while the package
+# already carried tests, so every one of them passed only on a
+# developer's machine and CI proved nothing about the owner panel.
+test-frontend-admin:
+  image: ${CI_IMAGES_REGISTRY}/ci-node:${CI_IMAGES_TAG}
+  stage: test
+  interruptible: true
+  cache:
+    - *cache_pnpm
+  before_script:
+    - pnpm install --frozen-lockfile --filter @phpanel/core-admin...
+  script:
+    - (cd core/admin && pnpm test)
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "parent_pipeline"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: *frontend_changes
+    - if: $CI_COMMIT_BRANCH == "main"
+
+# Account SPA component tests (vitest + @testing-library/react). Runs
+# under jsdom so no browser binary is needed.
+test-frontend-account:
+  image: ${CI_IMAGES_REGISTRY}/ci-node:${CI_IMAGES_TAG}
+  stage: test
+  interruptible: true
+  cache:
+    - *cache_pnpm
+  before_script:
+    - pnpm install --frozen-lockfile --filter @phpanel/core-account...
+  script:
+    - (cd core/account && pnpm test)
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "parent_pipeline"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: *frontend_changes
+    - if: $CI_COMMIT_BRANCH == "main"
+
+test-backend:
+  image: ${CI_IMAGES_REGISTRY}/ci-go:${CI_IMAGES_TAG}
+  stage: test
+  interruptible: true
+  cache:
+    - *cache_go
+  services:
+    - postgres:18@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a
+  variables:
+    POSTGRES_USER: phpanel
+    POSTGRES_PASSWORD: phpanel
+    POSTGRES_DB: phpanel
+    DATABASE_URL: postgres://phpanel:phpanel@postgres:5432/phpanel?sslmode=disable
+  before_script: *clone_sibling_agent
+  # ./... as in `make test`: the root package holds the migration tests and
+  # appinit the startup tests, and neither sits under cmd/ or internal/.
+  script:
+    - cd core
+    - go mod download
+    - go test -v -race -short ./...
+    - cd ../pkg/agentclient
+    - go mod download
+    - go test -v -race -short ./...
+    - cd ../metrics
+    - go mod download
+    - go test -v -race -short ./...
+    - cd ../../deploy/combined
+    - go mod download
+    - go vet ./...
+    - go test -v -race -short ./...
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "parent_pipeline"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: *go_changes
+    - if: $CI_COMMIT_BRANCH == "main"
+
+fuzz-smoke:
+  image: ${CI_IMAGES_REGISTRY}/ci-go:${CI_IMAGES_TAG}
+  stage: fuzz-smoke
+  interruptible: true
+  cache:
+    - *cache_go
+  before_script: *clone_sibling_agent
+  script:
+    - cd core
+    - go mod download
+    - go test -run=^$ -fuzz='^FuzzNormalizeEmailFilter$' -fuzztime=30s ./internal/api/account/
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "parent_pipeline"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: *go_changes
+    - if: $CI_COMMIT_BRANCH == "main"
+
+# Integration suite: the service-backed tests across the codebase gate on
+# testing.Short(), so test-backend (-short) skips them. This job runs them
+# for real against live Postgres and Redis with the schema migrated up
+# first. PHPANEL_INTEGRATION=1 makes the integration canary fail rather
+# than skip if a service is missing, so the job cannot pass green with the
+# suite silently skipped. `-p 1` serialises packages so they cannot
+# contaminate each other through the shared database.
+integration-backend:
+  image: ${CI_IMAGES_REGISTRY}/ci-go:${CI_IMAGES_TAG}
+  stage: test
+  interruptible: true
+  cache:
+    - *cache_go
+  services:
+    - postgres:18@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a
+    - redis:8-alpine@sha256:7958cfbb9d152f87dadfbc89f1b0b15938f0b81ff8982feb327476f4911935c3
+  variables:
+    POSTGRES_USER: phpanel
+    POSTGRES_PASSWORD: phpanel
+    POSTGRES_DB: phpanel
+    DATABASE_URL: postgres://phpanel:phpanel@postgres:5432/phpanel?sslmode=disable
+    REDIS_URL: redis://redis:6379/0
+    PHPANEL_INTEGRATION: "1"
+  # Three shards, each with its own PostgreSQL and Redis, run in parallel:
+  # the account API and the root API package are the slowest packages. Test
+  # binaries compile at full parallelism first; the tests then run one
+  # package at a time because packages share the database.
+  parallel:
+    matrix:
+      - SHARD: [account, api, rest]
+  before_script: *clone_sibling_agent
+  script:
+    - cd core
+    - go mod download
+    - migrate -path migrations -database "$DATABASE_URL" up
+    - packages=$(go list ./...)
+    - packages=$(../scripts/core-test-shard.sh "$SHARD" <<< "$packages")
+    - test -n "$packages"
+    # Go import paths contain no whitespace or shell glob characters.
+    - set -- $packages
+    - go test -race -c -o /dev/null "$@"
+    # The account package alone runs about 9-10 minutes under -race, at the
+    # 10m default limit; 20m keeps a hang guard with headroom.
+    - go test -race -count=1 -p 1 -timeout 20m "$@"
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "parent_pipeline"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: *go_changes
+    - if: $CI_COMMIT_BRANCH == "main"
+
+# Static security analysis. -exclude=G104 because golangci-lint's
+# errcheck already covers unhandled errors with a curated exclusion
+# list in .golangci.yml; running both duplicates findings.
+#
+# Blocking as of the gosec-cleanup pass: the inherited backlog was
+# triaged down to zero (real bugs fixed — HTTP ReadHeaderTimeout on
+# the account + admin servers, TLS 1.3 session-ticket bypass of the
+# revocation hook — and intentional patterns carry in-source `#nosec`
+# annotations with rationale). New findings must now be addressed or
+# annotated in the same commit they're introduced in.
+sec-backend:
+  image: ${CI_IMAGES_REGISTRY}/ci-go:${CI_IMAGES_TAG}
+  stage: test
+  interruptible: true
+  cache:
+    - *cache_go
+  before_script:
+    - !reference [.clone_sibling_agent]
+  script:
+    - cd core
+    - go mod download
+    - gosec -exclude=G104 -exclude-dir=frontend ./...
+    - cd ../pkg/agentclient
+    - go mod download
+    - gosec -exclude=G104 ./...
+    - cd ../metrics
+    - go mod download
+    - gosec -exclude=G104 ./...
+    - cd ../../deploy/combined
+    - go mod download
+    - gosec -exclude=G104 ./...
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "parent_pipeline"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: *go_changes
+    - if: $CI_COMMIT_BRANCH == "main"
+
+# Vulnerability scan against the Go module graph + installed Go
+# toolchain. Blocking: stdlib CVEs surface here when the pinned ci-go
+# image lags a Go patch release. The fix is to bump the base in
+# ci/images/ci-go/Dockerfile (currently golang:1.27.4) and let the
+# ci-images stage rebuild the image before this job runs.
+vuln-backend:
+  image: ${CI_IMAGES_REGISTRY}/ci-go:${CI_IMAGES_TAG}
+  stage: test
+  interruptible: true
+  cache:
+    - *cache_go
+  before_script:
+    - !reference [.clone_sibling_agent]
+  script:
+    - cd core
+    - go mod download
+    - govulncheck ./...
+    - cd ../pkg/agentclient
+    - go mod download
+    - govulncheck ./...
+    - cd ../metrics
+    - go mod download
+    - govulncheck ./...
+    - cd ../../deploy/combined
+    - go mod download
+    - govulncheck ./...
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "parent_pipeline"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: *go_changes
+    - if: $CI_COMMIT_BRANCH == "main"
+
+build:
+  image: registry.pidginhost.cloud/pidginhost/container-images/docker:latest
+  stage: build
+  interruptible: true
+  variables:
+    DOCKER_BUILDKIT: "1"
+  before_script:
+    - docker login -u $CI_REGISTRY_USER -p $CI_REGISTRY_PASSWORD $CI_REGISTRY
+    # Bring the sibling agent repo INTO the Docker build context (as a
+    # subdirectory of the panel repo). The combined Dockerfile reads it
+    # via go.work. Local dev keeps it as a true sibling — that path only
+    # matters here. A release tag builds against the agent tag of the same
+    # name. The image is rootless and already ships git; apk cannot run.
+    - ./scripts/clone-agent.sh phpanel-server-agent
+  script:
+    - |
+      set -euo pipefail
+      # A main pipeline for the same commit can build with a different agent
+      # and version stamp. It must not overwrite the release promotion source.
+      IMAGE_TAG="${CI_COMMIT_TAG:-${CI_COMMIT_SHA}}"
+      IMAGE_COMMIT="${CI_REGISTRY_IMAGE}/phpanel:${IMAGE_TAG}"
+      IMAGE_LATEST="${CI_REGISTRY_IMAGE}/phpanel:latest"
+      # main moves latest. A tag adds its own name; only a release without a
+      # prerelease suffix moves stable.
+      case "${CI_COMMIT_TAG:-}" in
+        "") EXTRA_TAGS="${IMAGE_LATEST}" ;;
+        *-*) EXTRA_TAGS="" ;;
+        *) EXTRA_TAGS="${CI_REGISTRY_IMAGE}/phpanel:stable" ;;
+      esac
+
+      docker pull "${IMAGE_LATEST}" >/dev/null 2>&1 || true
+
+      docker build --pull \
+        --build-arg BUILDKIT_INLINE_CACHE=1 \
+        --build-arg BUILD_VERSION="${CI_COMMIT_TAG:-${CI_PIPELINE_IID:-dev}}" \
+        -f deploy/Dockerfile \
+        -t "${IMAGE_COMMIT}" \
+        .
+
+      docker push "${IMAGE_COMMIT}"
+
+      for image in ${EXTRA_TAGS}; do
+        if docker buildx imagetools create --tag "${image}" "${IMAGE_COMMIT}"; then
+          echo "Retagged image remotely via imagetools"
+        else
+          docker tag "${IMAGE_COMMIT}" "${image}"
+          docker push "${image}"
+        fi
+      done
+
+      echo "IMAGE_TAG=${IMAGE_TAG}" > build.env
+  artifacts:
+    reports:
+      dotenv: build.env
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v/
+    - if: $CI_COMMIT_BRANCH == "main"

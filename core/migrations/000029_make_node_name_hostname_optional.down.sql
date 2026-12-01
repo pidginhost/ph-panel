@@ -1,0 +1,3 @@
+CREATE UNIQUE INDEX idx_nodes_name ON nodes(name) WHERE name != '';
+ALTER TABLE nodes ALTER COLUMN hostname DROP DEFAULT;
+ALTER TABLE nodes ALTER COLUMN name DROP DEFAULT;

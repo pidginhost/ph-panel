@@ -1,0 +1,57 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+build/
+bin/
+# Wails v3 keeps each desktop app's build config in build/. Its binaries go to
+# build/bin/, which bin/ above still ignores.
+!apps/*/build/
+*.exe
+*.dll
+*.so
+*.dylib
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Environment
+.env
+.env.local
+.env.*.local
+release-evidence.env
+release-evidence-*.env
+release-evidence-hosts.txt
+release-evidence-hosts*.txt
+
+# Go
+vendor/
+*.test
+__debug_bin*
+
+# TypeScript
+tsconfig.tsbuildinfo
+
+# Logs
+*.log
+npm-debug.log*
+
+# mdBook build output
+docs/book/book/
+apps/webmail/server
+apps/file-manager/server
+core/phpanelctl
+# stray `go build` output in the repo root
+/server
+
+# combined deploy binary built in-tree
+deploy/combined/combined

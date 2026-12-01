@@ -1,0 +1,202 @@
+package repo_test
+
+import (
+	"database/sql"
+	"testing"
+
+	"github.com/google/uuid"
+	_ "github.com/lib/pq"
+
+	"github.com/pidginhost/phpanel/core/internal/models"
+	"github.com/pidginhost/phpanel/core/internal/repo"
+)
+
+// seedInstalledAppAccount creates the minimum row set that installed_apps
+// FKs to accounts (and accounts' FK to users) require. It also creates a
+// domain row for the domain_id FK. Returns accountID, domainID, and a
+// cleanup that removes all rows in reverse FK order.
+func seedInstalledAppAccount(t *testing.T, db *sql.DB) (uuid.UUID, uuid.UUID, func()) {
+	t.Helper()
+	ownerID := uuid.New()
+	userID := uuid.New()
+	accountID := uuid.New()
+	domainID := uuid.New()
+
+	_, err := db.Exec(`INSERT INTO users (id, username, email, password_hash, role)
+		VALUES ($1, $2, $3, 'x', 'owner')`,
+		ownerID, "o-"+uuid.NewString()[:8], "o-"+uuid.NewString()[:8]+"@app.test")
+	if err != nil {
+		t.Fatalf("seed owner: %v", err)
+	}
+	_, err = db.Exec(`INSERT INTO users (id, username, email, password_hash, role)
+		VALUES ($1, $2, $3, 'x', 'account')`,
+		userID, "u-"+uuid.NewString()[:8], "u-"+uuid.NewString()[:8]+"@app.test")
+	if err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+	_, err = db.Exec(`INSERT INTO accounts (id, user_id, reseller_id, plan_id, node_id, status, main_domain)
+		VALUES ($1, $2, $3, NULL, NULL, 'active', $4)`,
+		accountID, userID, ownerID, "app-"+uuid.NewString()[:8]+".test")
+	if err != nil {
+		t.Fatalf("seed account: %v", err)
+	}
+	_, err = db.Exec(`INSERT INTO domains (id, account_id, name, type, document_root, status)
+		VALUES ($1, $2, $3, 'addon', 'public_html', 'active')`,
+		domainID, accountID, "app-"+uuid.NewString()[:8]+".test")
+	if err != nil {
+		t.Fatalf("seed domain: %v", err)
+	}
+
+	cleanup := func() {
+		_, _ = db.Exec("DELETE FROM installed_apps WHERE account_id = $1", accountID)
+		_, _ = db.Exec("DELETE FROM domains WHERE id = $1", domainID)
+		_, _ = db.Exec("DELETE FROM accounts WHERE id = $1", accountID)
+		_, _ = db.Exec("DELETE FROM users WHERE id IN ($1, $2)", userID, ownerID)
+	}
+	return accountID, domainID, cleanup
+}
+
+func TestInstalledAppCreateAndListByDomain(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	db := openTestDB(t)
+	defer db.Close() //nolint:errcheck
+
+	accountID, domainID, cleanup := seedInstalledAppAccount(t, db)
+	defer cleanup()
+
+	r := repo.NewInstalledAppRepo(db)
+	app := &models.InstalledApp{
+		AccountID:   accountID,
+		DomainID:    domainID,
+		AppSlug:     "wordpress",
+		AppVersion:  "6.5.0",
+		InstallPath: "/blog",
+		Status:      "installed",
+		URL:         "https://example.com/blog",
+	}
+	if err := r.Create(t.Context(), app); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if app.ID == uuid.Nil {
+		t.Fatal("Create did not populate ID")
+	}
+	if app.CreatedAt.IsZero() {
+		t.Error("Create did not populate CreatedAt")
+	}
+
+	list, err := r.ListByDomain(t.Context(), domainID)
+	if err != nil {
+		t.Fatalf("list by domain: %v", err)
+	}
+	if len(list) != 1 {
+		t.Fatalf("expected 1 row, got %d", len(list))
+	}
+	got := list[0]
+	if got.ID != app.ID {
+		t.Errorf("id mismatch: got %s, want %s", got.ID, app.ID)
+	}
+	if got.AppSlug != "wordpress" {
+		t.Errorf("app_slug mismatch: %s", got.AppSlug)
+	}
+	if got.InstallPath != "/blog" {
+		t.Errorf("install_path mismatch: %s", got.InstallPath)
+	}
+	if got.DatabaseID != nil {
+		t.Errorf("database_id should be nil, got %v", got.DatabaseID)
+	}
+}
+
+func TestInstalledAppUniqueDomainPath(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	db := openTestDB(t)
+	defer db.Close() //nolint:errcheck
+
+	accountID, domainID, cleanup := seedInstalledAppAccount(t, db)
+	defer cleanup()
+
+	r := repo.NewInstalledAppRepo(db)
+	first := &models.InstalledApp{
+		AccountID:   accountID,
+		DomainID:    domainID,
+		AppSlug:     "wordpress",
+		AppVersion:  "6.5.0",
+		InstallPath: "/wp",
+		Status:      "installed",
+	}
+	if err := r.Create(t.Context(), first); err != nil {
+		t.Fatalf("first create: %v", err)
+	}
+
+	second := &models.InstalledApp{
+		AccountID:   accountID,
+		DomainID:    domainID,
+		AppSlug:     "joomla",
+		AppVersion:  "5.0.0",
+		InstallPath: "/wp", // same domain + path → must violate UNIQUE index
+		Status:      "installed",
+	}
+	if err := r.Create(t.Context(), second); err == nil {
+		t.Fatal("expected unique-violation error on duplicate (domain_id, install_path)")
+	}
+}
+
+func TestInstalledAppFindByDomainPathMissingReturnsNil(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	db := openTestDB(t)
+	defer db.Close() //nolint:errcheck
+
+	r := repo.NewInstalledAppRepo(db)
+	got, err := r.FindByDomainPath(t.Context(), uuid.New(), "/no-such-path")
+	if err != nil {
+		t.Fatalf("find: %v", err)
+	}
+	if got != nil {
+		t.Errorf("unknown domain+path must return nil, got %+v", got)
+	}
+}
+
+func TestDeleteInstalledApp(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	db := openTestDB(t)
+	defer db.Close() //nolint:errcheck
+
+	accountID, domainID, cleanup := seedInstalledAppAccount(t, db)
+	defer cleanup()
+
+	r := repo.NewInstalledAppRepo(db)
+	app := &models.InstalledApp{
+		AccountID:   accountID,
+		DomainID:    domainID,
+		AppSlug:     "wordpress",
+		AppVersion:  "6.5.0",
+		InstallPath: "/delete-test",
+		Status:      "installed",
+	}
+	if err := r.Create(t.Context(), app); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	if err := r.Delete(t.Context(), app.ID); err != nil {
+		t.Fatalf("first delete: %v", err)
+	}
+	// Second delete on same id must be a no-op.
+	if err := r.Delete(t.Context(), app.ID); err != nil {
+		t.Errorf("second delete must be no-op, got %v", err)
+	}
+
+	got, err := r.FindByDomainPath(t.Context(), domainID, "/delete-test")
+	if err != nil {
+		t.Fatalf("find after delete: %v", err)
+	}
+	if got != nil {
+		t.Errorf("expected row gone, got %+v", got)
+	}
+}

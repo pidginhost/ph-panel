@@ -1,0 +1,2 @@
+ALTER TABLE plans
+    ADD COLUMN IF NOT EXISTS redis_max_memory_mb INTEGER NOT NULL DEFAULT 0;

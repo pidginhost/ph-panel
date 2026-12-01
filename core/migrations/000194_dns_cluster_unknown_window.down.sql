@@ -1,0 +1,2 @@
+DROP TRIGGER dns_cluster_zone_unknown_since ON dns_cluster_zone_health;
+DROP FUNCTION dns_cluster_zone_unknown_since();

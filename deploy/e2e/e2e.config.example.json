@@ -1,0 +1,32 @@
+{
+  "admin_url": "https://admin.example.com",
+  "panel_url": "https://panel.example.com",
+  "admin_user": "admin",
+  "admin_pass": "CHANGE_ME",
+  "tenant_user": "e2etenant",
+  "tenant_pass": "CHANGE_ME",
+  "domain_name": "e2e-tenant.example.com",
+
+  "insecure_tls": false,
+  "test_prefix": "e2e",
+
+  "web_live_checks": false,
+  "web_settle_attempts": 8,
+  "web_settle_seconds": 4,
+
+  "test_reseller": false,
+
+  "expect": {
+    "email_quota_mb": 250,
+    "max_databases": 1
+  },
+
+  "dns_ns_host": "192.0.2.20",
+  "dns_settle_seconds": 6,
+
+  "agent_ssh": {
+    "host": "192.0.2.20",
+    "user": "phuser",
+    "key": "~/.ssh/id_ed25519"
+  }
+}

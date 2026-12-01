@@ -1,0 +1,5 @@
+ALTER TABLE accounts DROP COLUMN IF EXISTS node_id;
+DROP TABLE IF EXISTS node_services;
+DROP TABLE IF EXISTS nodes;
+DROP TYPE IF EXISTS node_status;
+DROP TYPE IF EXISTS node_mode;

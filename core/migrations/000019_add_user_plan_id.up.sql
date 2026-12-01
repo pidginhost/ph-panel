@@ -1,0 +1,1 @@
+ALTER TABLE users ADD COLUMN plan_id UUID REFERENCES plans(id);

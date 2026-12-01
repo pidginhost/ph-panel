@@ -1,0 +1,402 @@
+# Core Database Schema
+
+PostgreSQL schema for the PHPanel core application.
+
+## Role Hierarchy
+
+```
+Server Owner (role=owner)
+├── Creates plans (resource limit templates)
+├── Creates resellers (assigns plan limits)
+├── Can act as reseller directly
+│
+├── Reseller (role=reseller, parent_id=owner)
+│   ├── Creates accounts within their allocated limits
+│   ├── Can assign plans to accounts
+│   ├── Manages domains, email, apps for their accounts
+│   │
+│   └── Account Owner (role=account, parent_id=reseller)
+│       ├── Manages their own domains, subdomains
+│       ├── Manages their email accounts, forwarders
+│       ├── Uses apps (file-manager, db-manager, etc.)
+│       └── Subject to plan limits
+```
+
+## Tables
+
+### plans
+
+Resource limit templates created by the server owner and assigned to accounts.
+
+```sql
+CREATE TABLE plans (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name            VARCHAR(100) NOT NULL UNIQUE,
+    description     TEXT,
+
+    -- Storage limits
+    disk_space_mb   BIGINT NOT NULL DEFAULT 0,          -- 0 = unlimited
+    bandwidth_mb    BIGINT NOT NULL DEFAULT 0,
+
+    -- Resource limits
+    memory_mb       INT NOT NULL DEFAULT 0,
+    cpu_cores       INT NOT NULL DEFAULT 0,
+
+    -- Domain limits
+    max_domains         INT NOT NULL DEFAULT 1,
+    max_subdomains      INT NOT NULL DEFAULT 5,
+    max_parked_domains  INT NOT NULL DEFAULT 0,
+
+    -- Email limits
+    max_email_accounts  INT NOT NULL DEFAULT 5,
+    max_email_forwarders INT NOT NULL DEFAULT 10,
+    max_email_lists     INT NOT NULL DEFAULT 0,
+    email_quota_mb      INT NOT NULL DEFAULT 250,       -- per-mailbox default
+
+    -- Database limits
+    max_databases       INT NOT NULL DEFAULT 1,
+    max_database_users  INT NOT NULL DEFAULT 1,
+
+    -- FTP limits
+    max_ftp_accounts    INT NOT NULL DEFAULT 2,
+
+    -- App access
+    apps_enabled    TEXT[] NOT NULL DEFAULT '{}',        -- e.g. {'file-manager','db-manager','webmail','dns-manager'}
+
+    -- Metadata
+    is_default      BOOLEAN NOT NULL DEFAULT FALSE,     -- default plan for new accounts
+    created_by      UUID REFERENCES users(id),
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+```
+
+### users
+
+All roles share one table. Parent-child for hierarchy.
+
+```sql
+CREATE TYPE user_role AS ENUM ('owner', 'reseller', 'account');
+CREATE TYPE user_status AS ENUM ('active', 'suspended', 'deleted');
+
+CREATE TABLE users (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    email           VARCHAR(255) NOT NULL UNIQUE,
+    username        VARCHAR(100) NOT NULL UNIQUE,
+    password_hash   VARCHAR(255) NOT NULL,
+    role            user_role NOT NULL,
+    parent_id       UUID REFERENCES users(id),          -- reseller→owner, account→reseller
+    display_name    VARCHAR(255),
+    status          user_status NOT NULL DEFAULT 'active',
+    last_login_at   TIMESTAMPTZ,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_users_parent ON users(parent_id);
+CREATE INDEX idx_users_role ON users(role);
+```
+
+### accounts
+
+Hosting account with plan assignment and usage tracking.
+
+```sql
+CREATE TYPE account_status AS ENUM ('active', 'suspended', 'deleted');
+
+CREATE TABLE accounts (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id         UUID NOT NULL REFERENCES users(id),         -- the account owner (role=account)
+    reseller_id     UUID NOT NULL REFERENCES users(id),         -- managing reseller (or owner)
+    plan_id         UUID REFERENCES plans(id),
+    main_domain     VARCHAR(255),                               -- primary domain
+    home_dir        VARCHAR(500),                                -- e.g. /home/username
+    status          account_status NOT NULL DEFAULT 'active',
+    suspension_reason TEXT NOT NULL DEFAULT '',                -- 'bandwidth' when the bandwidth enforcer suspended it
+
+    -- Usage tracking (updated periodically from agent tenant_usage events)
+    disk_used_mb    BIGINT NOT NULL DEFAULT 0,
+    bandwidth_used_mb BIGINT NOT NULL DEFAULT 0,
+    cpu_pct_5min    DOUBLE PRECISION NOT NULL DEFAULT 0,   -- 100% = one core
+    concurrent_procs INT NOT NULL DEFAULT 0,
+    error_count_5min INT NOT NULL DEFAULT 0,
+    memory_used_mb  BIGINT NOT NULL DEFAULT 0,
+    memory_limit_mb BIGINT NOT NULL DEFAULT 0,             -- 0 = no cgroup ceiling
+
+    -- Override limits (NULL = use plan defaults)
+    override_disk_space_mb      BIGINT,
+    override_bandwidth_mb       BIGINT,
+    override_max_domains        INT,
+    override_max_subdomains     INT,
+    override_max_email_accounts INT,
+    override_max_databases      INT,
+
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_accounts_user ON accounts(user_id);
+CREATE INDEX idx_accounts_reseller ON accounts(reseller_id);
+```
+
+### domains
+
+Domains owned by accounts.
+
+```sql
+CREATE TYPE domain_type AS ENUM ('main', 'addon', 'parked', 'subdomain');
+CREATE TYPE domain_status AS ENUM ('active', 'suspended', 'pending_dns', 'deleted');
+
+CREATE TABLE domains (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    account_id      UUID NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    name            VARCHAR(255) NOT NULL,                       -- e.g. "example.com"
+    type            domain_type NOT NULL DEFAULT 'addon',
+    document_root   VARCHAR(500),                                -- e.g. /home/user/public_html/addon
+    status          domain_status NOT NULL DEFAULT 'active',
+    ssl_enabled     BOOLEAN NOT NULL DEFAULT FALSE,
+    ssl_expires_at  TIMESTAMPTZ,
+    php_version     TEXT NOT NULL DEFAULT '',                    -- MultiPHP override; '' inherits accounts.runtime_version (000146)
+    waf_mode        TEXT NOT NULL DEFAULT '',                    -- ModSecurity: ''/'off', 'on', 'detect' (000147)
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- Soft-deleted rows do not hold the name (000045).
+CREATE UNIQUE INDEX idx_domains_name_active ON domains(name) WHERE status <> 'deleted';
+CREATE INDEX idx_domains_account ON domains(account_id);
+```
+
+### subdomains
+
+Subdomains under account domains.
+
+```sql
+CREATE TABLE subdomains (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    domain_id       UUID NOT NULL REFERENCES domains(id) ON DELETE CASCADE,
+    account_id      UUID NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    prefix          VARCHAR(100) NOT NULL,                       -- e.g. "blog" for blog.example.com
+    document_root   VARCHAR(500),
+    status          domain_status NOT NULL DEFAULT 'active',
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- Soft-deleted rows do not hold the prefix (000162).
+CREATE UNIQUE INDEX idx_subdomains_domain_prefix_active
+    ON subdomains(domain_id, prefix) WHERE status <> 'deleted';
+CREATE INDEX idx_subdomains_domain ON subdomains(domain_id);
+CREATE INDEX idx_subdomains_account ON subdomains(account_id);
+```
+
+### email_accounts
+
+Email mailboxes under domains.
+
+```sql
+CREATE TYPE email_status AS ENUM ('active', 'suspended', 'deleted');
+
+CREATE TABLE email_accounts (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    account_id      UUID NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    domain_id       UUID NOT NULL REFERENCES domains(id) ON DELETE CASCADE,
+    local_part      VARCHAR(255) NOT NULL,                       -- e.g. "info" for info@example.com
+    password_hash   VARCHAR(255) NOT NULL,
+    quota_mb        INT NOT NULL DEFAULT 250,
+    used_mb         INT NOT NULL DEFAULT 0,
+    status          email_status NOT NULL DEFAULT 'active',
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- Soft-deleted rows do not hold the address (000162).
+CREATE UNIQUE INDEX idx_email_accounts_domain_local_part_active
+    ON email_accounts(domain_id, local_part) WHERE status <> 'deleted';
+CREATE INDEX idx_email_accounts_account ON email_accounts(account_id);
+CREATE INDEX idx_email_accounts_domain ON email_accounts(domain_id);
+```
+
+### email_forwarders
+
+Email forwarding rules.
+
+```sql
+CREATE TABLE email_forwarders (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    account_id      UUID NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    domain_id       UUID NOT NULL REFERENCES domains(id) ON DELETE CASCADE,
+    source          VARCHAR(255) NOT NULL,                       -- local part or "*" for catch-all
+    destination     VARCHAR(255) NOT NULL,                       -- full email address
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+
+    UNIQUE(domain_id, source, destination)
+);
+
+CREATE INDEX idx_email_forwarders_account ON email_forwarders(account_id);
+CREATE INDEX idx_email_forwarders_domain ON email_forwarders(domain_id);
+```
+
+### app_connections
+
+Storage/service credentials per account per app, encrypted at rest.
+
+```sql
+CREATE TABLE app_connections (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    account_id      UUID NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    app             VARCHAR(50) NOT NULL,                        -- file-manager, db-manager, etc.
+    protocol        VARCHAR(50) NOT NULL,                        -- per-app allowlist, see app-contracts.md
+    host            VARCHAR(255) NOT NULL,
+    port            INT NOT NULL,
+    username        VARCHAR(255),
+    credentials_enc BYTEA,                                       -- AES-256-GCM encrypted password/token
+    root_path       VARCHAR(500),
+    extra_config    JSONB DEFAULT '{}',
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+
+    UNIQUE(account_id, app)
+);
+
+CREATE INDEX idx_app_connections_account ON app_connections(account_id);
+```
+
+### app_registry
+
+Which apps are enabled per account (overrides plan defaults).
+
+```sql
+CREATE TABLE app_registry (
+    account_id      UUID NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    app             VARCHAR(50) NOT NULL,
+    enabled         BOOLEAN NOT NULL DEFAULT TRUE,
+    PRIMARY KEY (account_id, app)
+);
+```
+
+### preferences
+
+Per-user, per-app preferences (key-value).
+
+```sql
+CREATE TABLE preferences (
+    user_id         UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    app             VARCHAR(50),                                 -- NULL = global preferences
+    key             VARCHAR(100) NOT NULL,
+    value           JSONB NOT NULL,
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+
+    UNIQUE(user_id, app, key)
+);
+
+CREATE INDEX idx_preferences_user ON preferences(user_id);
+```
+
+### api_tokens
+
+Long-lived API tokens for programmatic access and app integration. Scope
+names and the route each scope reaches are in the mdBook security chapter
+(`docs/book/src/security.md`, "API tokens").
+
+```sql
+CREATE TABLE api_tokens (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id         UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name            VARCHAR(100) NOT NULL,
+    token_hash      VARCHAR(255) NOT NULL UNIQUE,
+    scopes          TEXT[] NOT NULL DEFAULT '{}',                 -- e.g. {'dns:read','db:write'}
+    last_used_at    TIMESTAMPTZ,
+    expires_at      TIMESTAMPTZ,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_api_tokens_user ON api_tokens(user_id);
+CREATE INDEX idx_api_tokens_hash ON api_tokens(token_hash);
+```
+
+## Updated API Routes
+
+```
+/api/
+├── auth/
+│   ├── POST /login
+│   ├── POST /logout
+│   ├── POST /refresh
+│   └── CRUD /api-tokens
+│
+├── admin/                              (owner only)
+│   ├── CRUD /plans                     plans management
+│   ├── CRUD /resellers                 reseller management
+│   ├── GET  /accounts                  all accounts
+│   └── GET  /stats                     global usage stats
+│
+├── reseller/                           (reseller + owner)
+│   ├── CRUD /accounts                  account management
+│   ├── PUT  /accounts/:id/plan         assign plan
+│   ├── PUT  /accounts/:id/limits       override plan limits
+│   ├── PUT  /accounts/:id/apps         enable/disable apps
+│   └── PUT  /accounts/:id/connections  set app credentials
+│
+├── account/                            (account user — self-service)
+│   ├── GET/PUT  /profile
+│   ├── GET      /usage                 disk/bandwidth usage vs limits
+│   ├── CRUD     /domains               domain management
+│   ├── CRUD     /domains/:id/subdomains
+│   ├── CRUD     /domains/:id/email-accounts
+│   ├── CRUD     /domains/:id/email-forwarders
+│   ├── GET      /email-accounts        mailboxes on all live domains
+│   ├── GET      /email-accounts/:id    one mailbox
+│   ├── PATCH    /email-accounts/:id/quota  change the mailbox quota
+│   ├── PATCH    /email-accounts/:id/suspension  suspend login, incoming or outgoing mail
+│   ├── GET      /email-forwarders      forwarders on all live domains
+│   ├── PATCH    /email-forwarders/:id  change source or destination
+│   ├── GET      /domains/:id/mail-client-settings  IMAP/SMTP settings
+│   ├── GET      /apps                  list enabled apps
+│   ├── GET      /apps/:app/session     bootstrap token for app
+│   └── GET/PUT  /preferences/:app
+│
+└── GET /health
+```
+
+Standalone app endpoints are not nested under the core `/api` router. Core
+returns a bootstrap token from `GET /api/account/apps/:app/session`; the browser
+then submits that token to the selected app's `POST /` launch endpoint.
+
+## Frontend Pages by Role
+
+### Server Owner
+```
+/dashboard              Global stats (total accounts, disk usage, bandwidth)
+/plans                  Plan CRUD — create/edit/delete resource plans
+/plans/:id              Plan detail with assigned accounts
+/resellers              Reseller list with usage summaries
+/resellers/:id          Reseller detail, their accounts
+/accounts               All accounts across all resellers
+/accounts/:id           Account detail (domains, email, apps, usage)
+/settings               Server-wide settings
+```
+
+### Reseller
+```
+/dashboard              Reseller stats (their accounts, usage)
+/accounts               Their accounts
+/accounts/new           Create account (assign plan)
+/accounts/:id           Account detail
+/accounts/:id/domains   Domain management
+/accounts/:id/email     Email management
+/accounts/:id/apps      App access + connection config
+```
+
+### Account Owner
+```
+/dashboard              Account overview (usage, domains, email count)
+/domains                Domain list + add/remove
+/domains/:id            Domain detail (subdomains, email, DNS)
+/email                  Email accounts + forwarders
+/apps/file-manager      Lazy-loaded file manager
+/apps/db-manager        Lazy-loaded database manager
+/apps/dns-manager       Lazy-loaded DNS manager
+/apps/webmail           Lazy-loaded webmail
+/profile                Profile settings
+```

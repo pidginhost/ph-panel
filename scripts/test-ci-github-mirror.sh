@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2016 # Compare literal GitLab variables in rule expressions.
+# The GitHub mirror runs last: on a release tag once every other job has
+# passed, and on main only on request, without blocking the pipeline. Two
+# runs never push at once, and the test job uses the tools the mirror uses.
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ci_file="$ROOT_DIR/.gitlab-ci.yml"
+fail=0
+
+section() {
+  awk -v key="$1" '$0 == key {found=1; next} found && /^[^ #]/ {exit}
+    found && !/^[[:space:]]*(#|$)/ {print}' "$ci_file"
+}
+
+last_stage="$(awk '/^stages:/ {s=1; next} s && /^  - / {last=$2} s && /^[^ ]/ {exit} END {print last}' "$ci_file")"
+if [[ "$last_stage" != github ]]; then
+  echo "github must be the last stage, found $last_stage" >&2
+  fail=1
+fi
+
+job="$(section deploy:github:)"
+test_job="$(section mirror:test:)"
+rules='  rules:
+    - if: $CI_COMMIT_TAG =~ /^v/
+    - if: $CI_COMMIT_BRANCH == "main"
+      when: manual
+      allow_failure: true'
+if [[ "$job" != *"$rules" ]]; then
+  echo "deploy:github must run on release tags and manually, non-blocking, on main" >&2
+  fail=1
+fi
+for line in '  stage: github' '  resource_group: github-mirror' '  before_script: *mirror_tools'; do
+  if ! grep -qxF "$line" <<<"$job"; then
+    echo "deploy:github must have: $line" >&2
+    fail=1
+  fi
+done
+if ! grep -qF 'sh ci/github-mirror/mirror.sh ' <<<"$job"; then
+  echo "deploy:github must run ci/github-mirror/mirror.sh" >&2
+  fail=1
+fi
+if ! grep -qxF '  before_script: *mirror_tools' <<<"$test_job" ||
+  ! grep -qF 'sh ci/github-mirror/mirror_test.sh' <<<"$test_job"; then
+  echo "mirror:test must run mirror_test.sh with the mirror's tools" >&2
+  fail=1
+fi
+
+if [[ "$fail" != 0 ]]; then
+  exit 1
+fi
+printf 'ci github-mirror tests passed\n'

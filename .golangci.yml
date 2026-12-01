@@ -1,0 +1,56 @@
+version: "2"
+
+run:
+  # A safety valve against a hung linter, not a performance budget. CI runners
+  # have no shared cache, so a cold `core` run spends minutes before the first
+  # package is analysed; at 5m a clean lint failed with "Timeout exceeded"
+  # after printing "0 issues".
+  timeout: 15m
+  modules-download-mode: readonly
+
+linters:
+  enable:
+    - errcheck
+    - govet
+    - ineffassign
+    - staticcheck
+    - unused
+    - misspell
+    - bodyclose
+    - nilerr
+    - copyloopvar
+
+  settings:
+    staticcheck:
+      # golangci-lint defaults, minus S1005. errcheck reports a bare receive
+      # from a chan error; S1005 reports the explicit `_ = <-ch` it asks for.
+      checks:
+        - all
+        - -ST1000
+        - -ST1003
+        - -ST1016
+        - -ST1020
+        - -ST1021
+        - -ST1022
+        - -S1005
+    govet:
+      enable-all: true
+      disable:
+        - fieldalignment
+        # shadow flags the idiomatic `if err := f(); err != nil` inside a
+        # function that already has an `err`; it is noise, not a bug class.
+        - shadow
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/pidginhost/phpanel
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

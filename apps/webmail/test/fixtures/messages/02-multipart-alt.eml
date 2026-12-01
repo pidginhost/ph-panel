@@ -1,0 +1,38 @@
+From: Alice Sender <alice@example.com>
+To: Bob Receiver <bob@example.com>
+Subject: Multipart alternative message
+Date: Thu, 01 Jan 2026 11:00:00 +0000
+Message-ID: <02-multipart-alt@example.com>
+In-Reply-To: <01-plain@example.com>
+References: <01-plain@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="alt-boundary-7f3a"
+
+--alt-boundary-7f3a
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+Hello Bob,
+
+This message has both a plain text body and an HTML body. Renderers
+should prefer the HTML part when displaying, but the text part must
+still parse cleanly.
+
+Regards,
+Alice
+
+--alt-boundary-7f3a
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+<html>
+  <body>
+    <p>Hello Bob,</p>
+    <p>This message has both a <strong>plain text</strong> body and an
+       <em>HTML</em> body. Renderers should prefer the HTML part when
+       displaying, but the text part must still parse cleanly.</p>
+    <p>Regards,<br>Alice</p>
+  </body>
+</html>
+
+--alt-boundary-7f3a--

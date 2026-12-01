@@ -1,0 +1,123 @@
+package repo
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+
+	"github.com/google/uuid"
+	"github.com/lib/pq"
+
+	"github.com/pidginhost/phpanel/core/internal/domainname"
+)
+
+// Domain and subdomain names share a namespace, including ancestor ownership.
+// A unique index on either table cannot protect this read/check/write sequence.
+// Hold the lock through the caller's transaction (account creation included).
+func withDomainNameWrite(ctx context.Context, db DBTX, accountID uuid.UUID, write func(DBTX) error) error {
+	if pool, ok := db.(*sql.DB); ok {
+		tx, err := pool.BeginTx(ctx, nil)
+		if err != nil {
+			return fmt.Errorf("begin domain admission: %w", err)
+		}
+		defer tx.Rollback() //nolint:errcheck
+		if err := withDomainNameWrite(ctx, tx, accountID, write); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("commit domain admission: %w", err)
+		}
+		return nil
+	}
+	// Account first, as in the plan-limit guard. File cleanup holds this
+	// lock until the wipe ends; taking the name lock first could deadlock
+	// with a creator that already holds the account lock.
+	if _, err := NewAccountRepo(db).FindByIDForUpdate(ctx, accountID); err != nil {
+		return fmt.Errorf("lock domain account: %w", err)
+	}
+	const lockKey int64 = 0x7068646f6d61696e // "phdomain"
+	if _, err := db.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, lockKey); err != nil {
+		return fmt.Errorf("lock domain admission: %w", err)
+	}
+	return write(db)
+}
+
+// CheckNameAvailable must be repeated under withDomainNameWrite before insert.
+func (r *DomainRepo) CheckNameAvailable(ctx context.Context, accountID uuid.UUID, name string) error {
+	domains, err := r.FindActiveByNames(ctx, []string{name})
+	if err != nil {
+		return fmt.Errorf("look up domain %q: %w", name, err)
+	}
+	if len(domains) != 0 {
+		return fmt.Errorf("%w: %s", domainname.ErrTaken, name)
+	}
+	exists, err := NewSubdomainRepo(r.db).ActiveFQDNExists(ctx, name)
+	if err != nil {
+		return fmt.Errorf("look up subdomain %q: %w", name, err)
+	}
+	if exists {
+		return fmt.Errorf("%w: %s is a subdomain", domainname.ErrTaken, name)
+	}
+	pending, err := ZoneDeletionPending(ctx, r.db, name)
+	if err != nil {
+		return err
+	}
+	if pending {
+		return fmt.Errorf("%w: %s: %w", domainname.ErrTaken, name, ErrZoneDeletionPending)
+	}
+	return r.CheckNameOwnership(ctx, accountID, name)
+}
+
+// CheckNameOwnership checks both directions: admitting a parent after a foreign
+// child must not bypass the rule enforced when the child is admitted second.
+func (r *DomainRepo) CheckNameOwnership(ctx context.Context, accountID uuid.UUID, name string) error {
+	names := domainname.LookupNames([]string{name})
+	name = names[0]
+	rows, err := r.db.QueryContext(ctx, `
+        SELECT name FROM domains
+        WHERE status != 'deleted' AND account_id != $1
+          AND (lower(rtrim(btrim(name, $4), '.')) = ANY($2)
+               OR right(lower(rtrim(btrim(name, $4), '.')), length($3)+1) = '.' || $3
+               OR octet_length(name) != char_length(name))`,
+		accountID, pq.Array(domainname.Ancestors(name)), name, mailDomainWhitespace)
+	if err != nil {
+		return fmt.Errorf("look up ownership of %q: %w", name, err)
+	}
+	defer rows.Close() //nolint:errcheck
+	for rows.Next() {
+		var conflict string
+		if err := rows.Scan(&conflict); err != nil {
+			return fmt.Errorf("read domain ownership: %w", err)
+		}
+		canonical := domainname.LookupNames([]string{conflict})
+		if domainname.Covers(canonical, name) || domainname.Covers(names, canonical[0]) {
+			return fmt.Errorf("%w: %s overlaps %s", domainname.ErrForeignOwner, name, conflict)
+		}
+	}
+	return rows.Err()
+}
+
+// Hostnames are operator-supplied and may mix Unicode and punycode labels.
+// Comparing only a fully Unicode spelling and a fully ASCII spelling misses
+// those mixtures, so canonicalise each candidate before comparing.
+func canonicalHostnameIn(ctx context.Context, db DBTX, query string, names []string, args ...any) (bool, error) {
+	wanted := make(map[string]bool, len(names))
+	for _, name := range domainname.LookupNames(names) {
+		wanted[name] = true
+	}
+	rows, err := db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close() //nolint:errcheck
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return false, err
+		}
+		if wanted[domainname.LookupNames([]string{name})[0]] {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}

@@ -1,0 +1,125 @@
+packages:
+  - path: "github.com/pidginhost/phpanel/apps/webmail/internal/http/methods"
+    output_path: "frontend/src/lib/types.ts"
+    # The login limiter is server-side state, not a wire type.
+    exclude_files:
+      - "login_limiter.go"
+    type_mappings:
+      "time.Time": "string"
+      "uuid.UUID": "string"
+      "json.RawMessage": "unknown"
+      "smime.CertMetadata": "SmimeCertMetadataPayload"
+      "openpgp.KeyWire": "OpenpgpKeyWirePayload"
+      "openpgp.RingEntryWire": "OpenpgpRingEntryWirePayload"
+      "openpgp.TrustState": "string"
+      "receipts.Wire": "ReceiptWirePayload"
+    # tygo emits references to package-private payload types (draftCreatePayload,
+    # draftUpdatePayload, identityCreatePayload, identityUpdatePayload) without
+    # generating their definitions. Inject the wire shapes here so the file
+    # compiles. Keep these in lockstep with the Go structs in draft.go and
+    # identity.go; a CI assertion (T31) re-runs typegen and fails on drift.
+    # SessionDeps references the login limiter, whose file is excluded
+    # above because it holds server state; declare it opaque here.
+    frontmatter: |
+      export type RateLimiter = any;
+      export interface draftCreatePayload {
+        identity_id?: string;
+        in_reply_to: string;
+        thread_refs: string;
+        to: string[];
+        to_addrs: string[];
+        cc: string[];
+        cc_addrs: string[];
+        bcc: string[];
+        bcc_addrs: string[];
+        subject: string;
+        body_html: string;
+        body_text: string;
+        attachments: unknown[];
+      }
+      export interface draftUpdatePayload {
+        identity_id?: string;
+        in_reply_to?: string;
+        thread_refs?: string;
+        to?: string[];
+        to_addrs?: string[];
+        cc?: string[];
+        cc_addrs?: string[];
+        bcc?: string[];
+        bcc_addrs?: string[];
+        subject?: string;
+        body_html?: string;
+        body_text?: string;
+        attachments?: unknown[];
+        expected_version?: number;
+      }
+      export interface identityCreatePayload {
+        display_name: string;
+        from_email: string;
+        reply_to: string;
+        signature_html: string;
+        signature_text: string;
+        is_default: boolean;
+      }
+      export interface identityUpdatePayload {
+        display_name?: string;
+        from_email?: string;
+        reply_to?: string;
+        signature_html?: string;
+        signature_text?: string;
+        is_default?: boolean;
+      }
+      // smime.CertMetadata is the SPA-facing shape returned by
+      // Smime/cert/{upload,list}. The fingerprint travels as hex; the
+      // private key + raw signing bundle never leave the panel.
+      export interface SmimeCertMetadataPayload {
+        id: string;
+        identity_id?: string;
+        subject_dn: string;
+        issuer_dn: string;
+        not_before: string;
+        not_after: string;
+        fingerprint_sha256_hex: string;
+        created_at: string;
+        revoked_at?: string;
+      }
+      // openpgp.KeyWire is the SPA-facing per-mailbox private-key
+      // bundle. private_key_ciphertext + nonce ride as base64; the
+      // plaintext key never leaves the browser.
+      export interface OpenpgpKeyWirePayload {
+        id: string;
+        key_id: string;
+        fingerprint_hex: string;
+        pubkey_armored: string;
+        private_key_ciphertext: string;
+        private_key_nonce: string;
+        kdf_name: string;
+        kdf_params: Record<string, unknown>;
+        created_at: string;
+        revoked_at?: string;
+      }
+      // openpgp.RingEntryWire is one row of the recipient trust ring.
+      // trust_state is one of 'trusted' | 'untrusted' | 'revoked'.
+      export interface OpenpgpRingEntryWirePayload {
+        id: string;
+        recipient_email: string;
+        fingerprint_hex: string;
+        key_id: string;
+        pubkey_armored: string;
+        trust_state: string;
+        created_at: string;
+        revoked_at?: string;
+      }
+      // receipts.Wire is one inbound MDN row for the read-receipts
+      // settings panel. receipt_status is emitted from the fixed Go
+      // allowlist and rendered as display text only.
+      export interface ReceiptWirePayload {
+        id: string;
+        originating_message_id: string;
+        reporting_message_id?: string;
+        reporting_from: string;
+        final_recipient?: string;
+        receipt_status: string;
+        matched: boolean;
+        received_at: string;
+      }

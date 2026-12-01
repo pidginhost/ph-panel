@@ -1,0 +1,497 @@
+# Jobs run on the kubernetes runners: they reach the private CI image
+# registry and the in-cluster dind service. An untagged job can be picked up
+# by an instance runner that has neither. Jobs that set their own tags keep them.
+default:
+  tags:
+    - kubernetes
+
+stages:
+  - ci-images
+  - check
+  - trigger
+  - bundle
+  - release
+  - pages
+  - github
+
+# CI_IMAGES_TAG was bumped to v11 (ci/images/.gitlab-ci.yml) so the
+# digest-pinned base images are pulled fresh rather than served from a
+# runner's cached v10. Editing this file makes the build-ci-image-* jobs
+# fire so all four images republish at v11 in the ci-images stage, before the
+# trigger stage spawns child pipelines.
+include:
+  - local: ci/images/.gitlab-ci.yml
+
+# GitLab can skip a trigger that needs an unplayed optional manual job.
+# Keep MR image builds manual and require selected builds to pass.
+.image-build-rules: &image-build-rules
+  - if: $CI_COMMIT_BRANCH == "main"
+    changes:
+      - ci/images/$IMAGE_NAME/**/*
+      - ci/images/.gitlab-ci.yml
+      - .gitlab-ci.yml
+  - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    changes:
+      - ci/images/$IMAGE_NAME/**/*
+      - ci/images/.gitlab-ci.yml
+    when: manual
+    allow_failure: false
+
+build-ci-image-go:
+  rules: *image-build-rules
+
+build-ci-image-node:
+  rules: *image-build-rules
+
+build-ci-image-alpine-tools:
+  rules: *image-build-rules
+
+build-ci-image-docker:
+  rules: *image-build-rules
+
+# A main pipeline diffs only against the push before it, so a cancelled
+# main pipeline leaves its commit untested and the next one can publish it.
+# Main pipelines are therefore never auto-cancelled, and every validation
+# job runs on main without a changes: filter
+# (scripts/test-ci-main-validates.sh).
+workflow:
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+      auto_cancel:
+        on_new_commit: none
+    - when: always
+
+# Pipelines run for merge requests, main and v* release tags. On a
+# feature-branch push that is none of these, a child pipeline ends up
+# empty and GitLab refuses to create it -- the parent trigger then fails
+# with "downstream_pipeline_creation_failed". This anchor short-circuits
+# every job on those pipelines so feature-branch pushes are no-ops at
+# the CI level rather than visibly red. A release tag runs every check.
+.skip-feature-pushes: &skip-feature-pushes
+  if: $CI_PIPELINE_SOURCE != "merge_request_event" && $CI_COMMIT_BRANCH != "main" && $CI_COMMIT_TAG !~ /^v/
+  when: never
+
+scripts-test:
+  stage: check
+  # Pre-baked image carries bash, coreutils, jq, make. Was apk-add'ing
+  # them on every pipeline run; now they ship inside the image.
+  image: ${CI_IMAGES_REGISTRY}/ci-alpine-tools:${CI_IMAGES_TAG}
+  interruptible: true
+  tags:
+    - kubernetes
+  script:
+    - make scripts-test
+  rules:
+    - *skip-feature-pushes
+    - if: $CI_COMMIT_BRANCH == "main"
+    # The scripts read files no path list tracks (package.json pins,
+    # router.tsx, Dockerfiles, migrations); the job takes about a minute.
+    - when: on_success
+
+# pkg/metrics and pkg/updater are workspace members that no child pipeline
+# covers: core's pipeline only steps into pkg/agentclient. Without this job
+# they ship unlinted and unscanned.
+pkg-check:
+  stage: check
+  image: ${CI_IMAGES_REGISTRY}/ci-go:${CI_IMAGES_TAG}
+  interruptible: true
+  variables:
+    GOWORK: "off"
+    GOMODCACHE: "${CI_PROJECT_DIR}/.cache/go-mod"
+    GOFLAGS: "-modcacherw"
+  cache:
+    key:
+      files:
+        - pkg/metrics/go.sum
+        - pkg/updater/go.sum
+    paths:
+      - .cache/go-mod/
+  script:
+    - |
+      for module in pkg/metrics pkg/updater; do
+        (
+          cd "$module" || exit 1
+          go mod download || exit 1
+          unformatted="$(gofmt -l .)" || exit 1
+          if [ -n "$unformatted" ]; then
+            printf 'Files not formatted:\n%s\n' "$unformatted"
+            exit 1
+          fi
+          go vet ./... || exit 1
+          golangci-lint config verify || exit 1
+          golangci-lint run ./... || exit 1
+          gosec -exclude=G104 ./... || exit 1
+          govulncheck ./... || exit 1
+          go test -v -race -short ./...
+        ) || exit 1
+      done
+  rules:
+    - *skip-feature-pushes
+    - if: $CI_COMMIT_BRANCH == "main"
+    - changes:
+        - pkg/metrics/**/*
+        - pkg/updater/**/*
+        - ci/images/ci-go/**/*
+        - .gitlab-ci.yml
+        - .golangci.yml
+        - go.work
+
+appsdk-check:
+  stage: check
+  image: ${CI_IMAGES_REGISTRY}/ci-go:${CI_IMAGES_TAG}
+  interruptible: true
+  variables:
+    GOWORK: "off"
+    GOMODCACHE: "${CI_PROJECT_DIR}/.cache/go-mod"
+    GOFLAGS: "-modcacherw"
+  cache:
+    key:
+      files:
+        - pkg/appsdk/go.sum
+    paths:
+      - .cache/go-mod/
+  script:
+    - cd pkg/appsdk
+    - go mod download
+    - golangci-lint run ./...
+    - gosec -exclude=G104 ./...
+    - govulncheck ./...
+    - go test -v -race -short ./...
+  rules:
+    - *skip-feature-pushes
+    - if: $CI_COMMIT_BRANCH == "main"
+    - changes:
+        - pkg/appsdk/**/*
+        - ci/images/ci-go/**/*
+        - .gitlab-ci.yml
+        - .golangci.yml
+        - go.work
+
+# Tools the GitHub mirror needs: git-filter-repo and a pinned gitleaks.
+.mirror_tools: &mirror_tools
+  - apk add --no-cache curl git git-filter-repo
+  - GITLEAKS_VERSION="8.30.1"
+  - GITLEAKS_SHA256="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+  - curl -fsSL -o /tmp/gitleaks.tar.gz "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+  - echo "${GITLEAKS_SHA256}  /tmp/gitleaks.tar.gz" | sha256sum -c -
+  - tar xzf /tmp/gitleaks.tar.gz -C /usr/local/bin gitleaks
+
+# Checks what the GitHub mirror would publish from a throwaway repository.
+mirror:test:
+  stage: check
+  image: alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+  interruptible: true
+  before_script: *mirror_tools
+  script:
+    - sh ci/github-mirror/mirror_test.sh
+  rules:
+    - *skip-feature-pushes
+    - if: $CI_COMMIT_BRANCH == "main"
+    - changes:
+        - ci/github-mirror/**/*
+        - .gitlab-ci.yml
+
+# audit:prod fails the pipeline on a known vulnerability in a PRODUCTION
+# frontend dependency (moderate or higher). Dev-only tooling is excluded so a
+# vite/eslint advisory never blocks a release. pnpm 11+ is required because
+# older releases use npm registry audit endpoints that have been retired. When
+# a genuine exception is needed, list the specific advisory in
+# `pnpm-workspace.yaml` under `auditConfig.ignoreGhsas` with a comment linking
+# the tracking issue and reason -- never silently widen --audit-level.
+audit:prod:
+  stage: check
+  image: node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5
+  interruptible: true
+  tags:
+    - kubernetes
+  # Retry transient registry errors. A failed audit blocks the deploy bundle.
+  retry:
+    max: 2
+    when:
+      - script_failure
+      - runner_system_failure
+      - stuck_or_timeout_failure
+  script:
+    # Keep the audit CLI independent of package.json's install version.
+    # The audit reads the lockfile without installing workspace dependencies.
+    - npx --yes pnpm@12.21.0 audit --prod --audit-level moderate --pm-on-fail=ignore
+  rules:
+    - *skip-feature-pushes
+    # Advisory data changes independently of the lockfile, so this must gate
+    # every merge request and main pipeline.
+    - when: on_success
+
+# pages publishes the mdBook site at docs/book/ to GitLab Pages. Mirrors
+# the agent repo's pattern; runs only when the book sources change.
+# mdbook is baked into the ci-alpine-tools image, so no `curl | tar` here.
+pages:
+  stage: pages
+  image: ${CI_IMAGES_REGISTRY}/ci-alpine-tools:${CI_IMAGES_TAG}
+  tags:
+    - kubernetes
+  script:
+    - mdbook build docs/book
+    - mv docs/book/book public
+  artifacts:
+    paths:
+      - public
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+      changes:
+        - docs/book/**/*
+
+# A tag without its CHANGELOG section fails here, before any child pipeline,
+# bundle or image is built. The release job uses the section as its
+# description.
+release:notes:
+  stage: check
+  image: ${CI_IMAGES_REGISTRY}/ci-alpine-tools:${CI_IMAGES_TAG}
+  interruptible: true
+  script:
+    - bash scripts/release-notes.sh "$CI_COMMIT_TAG" CHANGELOG.md > release-notes.md
+    - |
+      printf '\nBuilt with phpanel-agent %s. Container image: `%s/phpanel:%s`.\n' \
+        "$CI_COMMIT_TAG" "$CI_REGISTRY_IMAGE" "$CI_COMMIT_TAG" >> release-notes.md
+    - cat release-notes.md
+  artifacts:
+    paths:
+      - release-notes.md
+    expire_in: 1 week
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v/
+
+# deploy-bundle builds dist/phpanel-deploy.tar.gz, the bundle deploy/bare-vm
+# installs, so production hosts get a CI-built artifact instead of a laptop
+# build. On main and on a v* tag it runs after every child pipeline passed
+# (strategy: depend); on a merge request it is manual. The agent binaries come
+# from the newest agent main commit whose pipeline passed
+# (latest-green-agent.sh), or on a tag from the agent tag of the same name,
+# which must be pushed first; they are built here with the agent's own make
+# target. A tag uploads the bundle, its checksum and BUILD-INFO to the package
+# registry under its own version; main uses an immutable build-<job-id>
+# version and publishes main/BUILD-INFO as the pointer after all uploads,
+# then keeps the current build and the four newest other build versions.
+# The resource group serializes publication, including stale-pipeline checks.
+# Readers use PACKAGE_VERSION from the pointer for all files. GOTOOLCHAIN
+# fetches the exact Go release through the module proxy and checks it
+# against sum.golang.org.
+deploy-bundle:
+  stage: bundle
+  resource_group: deploy-bundle
+  image: ${CI_IMAGES_REGISTRY}/ci-node:${CI_IMAGES_TAG}
+  interruptible: true
+  variables:
+    GOTOOLCHAIN: "go1.27.4"
+    PACKAGE_REGISTRY_URL: "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/phpanel"
+    AGENT_PROJECT_ID: "845"
+  before_script:
+    - apk add --no-cache bash curl go jq make tar
+    - go version
+    - |
+      set -e
+      if [ -n "$CI_COMMIT_TAG" ]; then
+        ./scripts/clone-agent.sh ../phpanel-server-agent
+        # A tag pairs with the agent tag of the same name, whose own
+        # pipeline must have passed for the commit just cloned.
+        ./scripts/agent-tag-green.sh "$CI_API_V4_URL" "$AGENT_PROJECT_ID" "$CI_COMMIT_TAG" \
+          "$(git -C ../phpanel-server-agent rev-parse HEAD)"
+      else
+        AGENT_COMMIT="$(./scripts/latest-green-agent.sh "$CI_API_V4_URL" "$AGENT_PROJECT_ID")"
+        echo "agent commit (newest green main): $AGENT_COMMIT"
+        AGENT_COMMIT="$AGENT_COMMIT" ./scripts/clone-agent.sh ../phpanel-server-agent
+      fi
+  script:
+    - make -C ../phpanel-server-agent build-linux
+    - pnpm install --frozen-lockfile
+    - VERSION="${CI_COMMIT_TAG:-0.0.0+git${CI_COMMIT_SHORT_SHA}}" ./scripts/build-deploy-bundle.sh
+    - (cd dist && sha256sum phpanel-deploy.tar.gz > phpanel-deploy.tar.gz.sha256 && cat phpanel-deploy.tar.gz.sha256)
+    - ./scripts/publish-deploy-bundle.sh
+  artifacts:
+    paths:
+      - dist/phpanel-deploy.tar.gz
+      - dist/phpanel-deploy.tar.gz.sha256
+      - dist/BUILD-INFO
+    expire_in: 30 days
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v/
+    - if: $CI_COMMIT_BRANCH == "main"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: manual
+      allow_failure: true
+
+# release creates the GitLab release for a v* tag from its CHANGELOG section,
+# linking the bundle the tag uploaded.
+release:
+  stage: release
+  image: registry.gitlab.com/gitlab-org/release-cli:v0.24.0@sha256:3f52d526f48e8d10625c722fa6d6423ee82aadeae1b1aa91f07b62551d96dacf
+  needs:
+    - deploy-bundle
+    - release:notes
+  variables:
+    PACKAGE_REGISTRY_URL: "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/phpanel"
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v/
+  script:
+    - echo "Creating release for ${CI_COMMIT_TAG}"
+  release:
+    tag_name: $CI_COMMIT_TAG
+    name: "PHPanel $CI_COMMIT_TAG"
+    description: release-notes.md
+    assets:
+      links:
+        - name: phpanel-deploy.tar.gz
+          url: "${PACKAGE_REGISTRY_URL}/${CI_COMMIT_TAG}/phpanel-deploy.tar.gz"
+          link_type: package
+        - name: phpanel-deploy.tar.gz.sha256
+          url: "${PACKAGE_REGISTRY_URL}/${CI_COMMIT_TAG}/phpanel-deploy.tar.gz.sha256"
+          link_type: other
+
+# Children can run alongside shared checks once selected CI images are ready.
+# On release tags the notes must pass before a child can publish an image.
+.trigger-needs: &trigger-needs
+  - job: build-ci-image-go
+    optional: true
+  - job: build-ci-image-node
+    optional: true
+  - job: build-ci-image-alpine-tools
+    optional: true
+  - job: build-ci-image-docker
+    optional: true
+  - job: release:notes
+    optional: true
+
+core:
+  stage: trigger
+  needs: *trigger-needs
+  trigger:
+    include: core/.gitlab-ci.yml
+    strategy: depend
+  rules:
+    - *skip-feature-pushes
+    - if: $CI_COMMIT_BRANCH == "main"
+    - changes:
+        - core/**/*
+        - deploy/combined/**/*
+        # The combined server links all three proxy app backends.
+        - apps/{db-manager,dns-manager,file-manager}/**/*.go
+        # Go resolves versions across the workspace.
+        - apps/*/go.{mod,sum}
+        - pkg/*/go.{mod,sum}
+        - pkg/agentclient/**/*
+        - pkg/appsdk/**/*
+        - pkg/metrics/**/*
+        - ui/**/*
+        - .gitlab-ci.yml
+        - .golangci.yml
+        - Makefile
+        - go.work
+        - go.work.sum
+        - package.json
+        - pnpm-lock.yaml
+        - pnpm-workspace.yaml
+        - scripts/**/*
+
+db-manager:
+  stage: trigger
+  needs: *trigger-needs
+  trigger:
+    include: apps/db-manager/.gitlab-ci.yml
+    strategy: depend
+  rules:
+    - *skip-feature-pushes
+    - if: $CI_COMMIT_BRANCH == "main"
+    - changes:
+        - apps/db-manager/**/*
+        - ui/**/*
+        - pkg/**/*
+        - .gitlab-ci.yml
+        - .golangci.yml
+        - Makefile
+        - go.work
+        - package.json
+        - pnpm-lock.yaml
+        - pnpm-workspace.yaml
+        - scripts/**/*
+
+dns-manager:
+  stage: trigger
+  needs: *trigger-needs
+  trigger:
+    include: apps/dns-manager/.gitlab-ci.yml
+    strategy: depend
+  rules:
+    - *skip-feature-pushes
+    - if: $CI_COMMIT_BRANCH == "main"
+    - changes:
+        - apps/dns-manager/**/*
+        - ui/**/*
+        - pkg/**/*
+        - .gitlab-ci.yml
+        - .golangci.yml
+        - Makefile
+        - go.work
+        - package.json
+        - pnpm-lock.yaml
+        - pnpm-workspace.yaml
+        - scripts/**/*
+
+file-manager:
+  stage: trigger
+  needs: *trigger-needs
+  trigger:
+    include: apps/file-manager/.gitlab-ci.yml
+    strategy: depend
+  rules:
+    - *skip-feature-pushes
+    - if: $CI_COMMIT_BRANCH == "main"
+    - changes:
+        - apps/file-manager/**/*
+        - ui/**/*
+        - pkg/**/*
+        - .gitlab-ci.yml
+        - .golangci.yml
+        - Makefile
+        - go.work
+        - package.json
+        - pnpm-lock.yaml
+        - pnpm-workspace.yaml
+        - scripts/**/*
+
+webmail:
+  stage: trigger
+  needs: *trigger-needs
+  trigger:
+    include: apps/webmail/.gitlab-ci.yml
+    strategy: depend
+  rules:
+    - *skip-feature-pushes
+    - if: $CI_COMMIT_BRANCH == "main"
+    - changes:
+        - apps/webmail/**/*
+        - ui/**/*
+        - pkg/**/*
+        - .gitlab-ci.yml
+        - .golangci.yml
+        - Makefile
+        - go.work
+        - package.json
+        - pnpm-lock.yaml
+        - pnpm-workspace.yaml
+        - scripts/**/*
+
+# deploy:github publishes a filtered history to the public GitHub mirror
+# (ci/github-mirror/mirror.sh): on a release tag after everything else
+# passed, on main when run by hand. Needs GITHUB_TOKEN, a protected variable
+# with write access to the GitHub repository.
+deploy:github:
+  stage: github
+  image: alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+  resource_group: github-mirror
+  before_script: *mirror_tools
+  script:
+    - sh ci/github-mirror/mirror.sh "${CI_REPOSITORY_URL}" "${CI_PROJECT_DIR}/mirror.git" https://github.com/pidginhost/phpanel.git
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v/
+    - if: $CI_COMMIT_BRANCH == "main"
+      when: manual
+      allow_failure: true

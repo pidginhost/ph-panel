@@ -1,0 +1,6 @@
+{
+  "source": "synthetic",
+  "license": "CC0-1.0",
+  "date": "2026-05-23",
+  "description": "multipart/related HTML with a cid inline image that has a Content-Type name but no Content-Disposition. The image is render content, not a user-visible attachment."
+}

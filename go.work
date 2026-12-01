@@ -1,0 +1,19 @@
+go 1.27.0
+
+use (
+	// External monorepo-sibling: the new standalone agent. Included
+	// so core/ can import panel.v1 and agent.v1 protobuf types
+	// directly rather than duplicating the .proto schema.
+	// Requires the sibling repo to be checked out at ../phpanel-server-agent.
+	../phpanel-server-agent
+	./apps/db-manager
+	./apps/dns-manager
+	./apps/file-manager
+	./apps/webmail
+	./core
+	./deploy/combined
+	./pkg/agentclient
+	./pkg/appsdk
+	./pkg/metrics
+	./pkg/updater
+)

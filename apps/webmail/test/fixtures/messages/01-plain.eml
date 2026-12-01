@@ -1,0 +1,16 @@
+From: Alice Sender <alice@example.com>
+To: Bob Receiver <bob@example.com>
+Subject: Plain text message
+Date: Thu, 01 Jan 2026 10:00:00 +0000
+Message-ID: <01-plain@example.com>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+Hello Bob,
+
+This is a plain text message with a single text/plain body part.
+It is used as a starter fixture for parser and renderer tests.
+
+Regards,
+Alice

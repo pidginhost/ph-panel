@@ -1,0 +1,113 @@
+version: '3'
+
+# Desktop build tasks. `wails3 build`, `wails3 package` and `wails3 dev` run
+# them; GOOS and ARCH default to the host.
+vars:
+  APP_NAME: APPNAME
+  # Kept out of bin/, where `make build-web` writes the web server binary.
+  BIN_DIR: '{{.BIN_DIR | default "build/bin"}}'
+  APP_ICON: build/appicon.png
+  VITE_PORT: '{{.WAILS_VITE_PORT | default 5174}}'
+  GOOS: '{{.GOOS | default OS}}'
+  ARCH: '{{.ARCH | default ARCH}}'
+  BUILD_FLAGS: '{{if eq .DEV "true"}}-buildvcs=false -gcflags=all="-l"{{else}}-tags production -trimpath -buildvcs=false{{end}}'
+  LDFLAGS: '{{if ne .DEV "true"}}-w -s{{end}}'
+
+tasks:
+  build:
+    summary: Builds the desktop binary for GOOS/ARCH
+    cmds:
+      - task: '{{.GOOS}}:build'
+
+  package:
+    summary: Builds and packages the desktop app for GOOS/ARCH
+    cmds:
+      - task: '{{.GOOS}}:package'
+
+  run:
+    summary: Runs the desktop binary built for the host
+    cmds:
+      - '"{{.BIN_DIR}}/{{.APP_NAME}}{{exeExt}}"'
+
+  dev:
+    summary: Runs the desktop app with the Vite dev server
+    cmds:
+      - wails3 dev -config ./build/config.yml -port {{.VITE_PORT}}
+
+  frontend:install:
+    run: once
+    dir: frontend
+    cmds:
+      - pnpm install
+
+  frontend:build:
+    run: once
+    dir: frontend
+    deps: [frontend:install]
+    cmds:
+      - pnpm build
+
+  frontend:dev:
+    dir: frontend
+    deps: [frontend:install]
+    cmds:
+      - pnpm dev --port {{.VITE_PORT}} --strictPort
+
+  icons:
+    run: once
+    cmds:
+      - mkdir -p "{{.BIN_DIR}}"
+      - wails3 generate icons -input {{.APP_ICON}} -macfilename "{{.BIN_DIR}}/icons.icns" -windowsfilename "{{.BIN_DIR}}/icon.ico"
+
+  darwin:build:
+    deps: [frontend:build]
+    cmds:
+      - go build {{.BUILD_FLAGS}} -ldflags="{{.LDFLAGS}}" -o "{{.BIN_DIR}}/{{.APP_NAME}}"
+    env:
+      GOOS: darwin
+      GOARCH: '{{.ARCH}}'
+      CGO_ENABLED: 1
+      CGO_CFLAGS: -mmacosx-version-min=13.0
+      CGO_LDFLAGS: -mmacosx-version-min=13.0
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+
+  darwin:package:
+    deps: [darwin:build, icons]
+    vars:
+      BUNDLE: '{{.BIN_DIR}}/{{.APP_NAME}}.app'
+    cmds:
+      - rm -rf "{{.BUNDLE}}"
+      - mkdir -p "{{.BUNDLE}}/Contents/MacOS" "{{.BUNDLE}}/Contents/Resources"
+      - cp "{{.BIN_DIR}}/{{.APP_NAME}}" "{{.BUNDLE}}/Contents/MacOS/"
+      - cp "{{.BIN_DIR}}/icons.icns" "{{.BUNDLE}}/Contents/Resources/"
+      - cp build/darwin/Info.plist "{{.BUNDLE}}/Contents/"
+      - codesign --force --deep --sign - "{{.BUNDLE}}"
+
+  windows:build:
+    deps: [frontend:build, icons]
+    cmds:
+      - wails3 generate syso -arch {{.ARCH}} -icon "{{.BIN_DIR}}/icon.ico" -manifest build/windows/wails.exe.manifest -info build/windows/info.json -out wails_windows_{{.ARCH}}.syso
+      - defer: rm -f wails_windows_{{.ARCH}}.syso
+      - go build {{.BUILD_FLAGS}} -ldflags="{{.LDFLAGS}} -H windowsgui" -o "{{.BIN_DIR}}/{{.APP_NAME}}.exe"
+    env:
+      GOOS: windows
+      GOARCH: '{{.ARCH}}'
+      CGO_ENABLED: 0
+
+  windows:package:
+    cmds:
+      - task: windows:build
+
+  # Needs a Linux host with the GTK 4 and WebKitGTK 6.0 development packages.
+  linux:build:
+    deps: [frontend:build]
+    cmds:
+      - go build {{.BUILD_FLAGS}} -ldflags="{{.LDFLAGS}}" -o "{{.BIN_DIR}}/{{.APP_NAME}}"
+    env:
+      GOOS: linux
+      GOARCH: '{{.ARCH}}'
+      CGO_ENABLED: 1
+
+  linux:package:
+    cmds:
+      - task: linux:build

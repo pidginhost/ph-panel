@@ -1,0 +1,1 @@
+ALTER TABLE plans ADD COLUMN dedicated_ip BOOLEAN NOT NULL DEFAULT false;

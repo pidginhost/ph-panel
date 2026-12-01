@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: "{{ include "phpanel.fullname" . }}-test-connection"
+  labels:
+    {{- include "phpanel.labels" . | nindent 4 }}
+  annotations:
+    "helm.sh/hook": test
+spec:
+  containers:
+    - name: wget
+      image: busybox
+      command: ['wget']
+      args: ['--spider', '-q', 'http://{{ include "phpanel.fullname" . }}:{{ .Values.accountService.port }}/api/health']
+  restartPolicy: Never

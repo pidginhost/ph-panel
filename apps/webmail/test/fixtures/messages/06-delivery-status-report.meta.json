@@ -1,0 +1,6 @@
+{
+  "source": "synthetic",
+  "license": "CC0-1.0",
+  "date": "2026-05-23",
+  "description": "multipart/report delivery-status notification. Machine-readable report parts are not user-visible attachments."
+}

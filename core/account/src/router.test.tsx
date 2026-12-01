@@ -1,0 +1,108 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { cleanup, render, screen, within } from "@testing-library/react";
+import { useAuthStore } from "@phpanel/core-shared/stores/auth.store";
+import type { User } from "@phpanel/core-shared/lib/types";
+
+vi.mock("@phpanel/core-shared/components/layout/AppShell", async () => {
+  const { Outlet } = await import("react-router");
+  return { AppShell: () => <main><Outlet /></main> };
+});
+vi.mock("./pages/DashboardPage", () => ({ DashboardPage: () => <div>dashboard</div> }));
+vi.mock("./pages/account/DomainsPage", () => ({ DomainsPage: () => <div>account domains</div> }));
+vi.mock("./pages/SettingsPage", () => ({ SettingsPage: () => <div>settings</div> }));
+vi.mock("./pages/auth/LoginPage", () => ({ LoginPage: () => <div>sign in</div> }));
+vi.mock("./pages/account/CronPage", () => ({ CronPage: () => { throw new Error("render failed"); } }));
+
+import { AccountRouter } from "./router";
+import i18n from "@phpanel/core-shared/i18n";
+import { rawKeys } from "@phpanel/core-shared/test/raw-keys";
+
+function open(path: string, role: User["role"]) {
+  const user: User = {
+    id: "u1", username: "pat", email: "pat@example.test", role,
+    display_name: "Pat", status: "active", totp_enabled: false,
+    created_at: "2026-10-01T00:00:00Z", updated_at: "2026-10-01T00:00:00Z",
+  };
+  useAuthStore.setState({ user, isAuthenticated: true });
+  window.history.pushState({}, "", path);
+  render(<AccountRouter />);
+}
+
+afterEach(() => {
+  cleanup();
+  useAuthStore.setState({ user: null, isAuthenticated: false });
+});
+
+// Account pages call /api/account/*, which refuses every other role.
+it("sends a reseller who opens an account page back to the dashboard", async () => {
+  open("/domains", "reseller");
+
+  expect(await screen.findByText("dashboard")).toBeInTheDocument();
+  expect(screen.queryByText("account domains")).not.toBeInTheDocument();
+  expect(window.location.pathname).toBe("/");
+});
+
+it("keeps account pages open to account users", async () => {
+  open("/domains", "account");
+
+  expect(await screen.findByText("account domains")).toBeInTheDocument();
+});
+
+it("keeps settings open to resellers", async () => {
+  open("/settings", "reseller");
+
+  expect(await screen.findByText("settings")).toBeInTheDocument();
+});
+
+it("shows a not-found page inside the shell for an unknown address", async () => {
+  open("/no-such-page", "account");
+
+  const shell = await screen.findByRole("main");
+  expect(await within(shell).findByRole("heading", { name: "Page not found" })).toBeInTheDocument();
+  expect(within(shell).getByRole("link", { name: "Go to the dashboard" })).toHaveAttribute("href", "/");
+  expect(screen.queryByText("dashboard")).not.toBeInTheDocument();
+  expect(window.location.pathname).toBe("/no-such-page");
+});
+
+it("sends a signed-out visitor on an unknown address to sign in", async () => {
+  useAuthStore.setState({ user: null, isAuthenticated: false });
+  window.history.pushState({}, "", "/no-such-page");
+  render(<AccountRouter />);
+
+  expect(await screen.findByText("sign in")).toBeInTheDocument();
+  expect(window.location.pathname).toBe("/login");
+});
+
+it("shows a plain message and a way out when a page fails to render", async () => {
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  open("/cron", "account");
+
+  expect(await screen.findByRole("alert")).toHaveTextContent("This page hit an error and could not be shown.");
+  expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Go to the dashboard" })).toHaveAttribute("href", "/");
+  expect(screen.queryByText(/Unexpected Application Error/)).not.toBeInTheDocument();
+  logged.mockRestore();
+});
+
+it("translates the not-found page and the page error to Romanian", async () => {
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  await i18n.changeLanguage("ro");
+  try {
+    open("/no-such-page", "account");
+    const shell = await screen.findByRole("main");
+    expect(await within(shell).findByRole("heading", { name: "Pagina nu a fost găsită" })).toBeInTheDocument();
+    expect(within(shell).getByText(/Verificați dacă este scrisă corect sau alegeți o pagină din meniu\./)).toBeInTheDocument();
+    expect(within(shell).getByRole("link", { name: "Deschideți panoul de control" })).toHaveAttribute("href", "/");
+    expect(rawKeys()).toEqual([]);
+    cleanup();
+
+    open("/cron", "account");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Această pagină a întâmpinat o eroare și nu a putut fi afișată.");
+    expect(screen.getByRole("button", { name: "Reîncercați" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Deschideți panoul de control" })).toBeInTheDocument();
+    expect(rawKeys()).toEqual([]);
+  } finally {
+    await i18n.changeLanguage("en");
+    logged.mockRestore();
+  }
+});

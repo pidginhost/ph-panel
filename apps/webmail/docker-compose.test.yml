@@ -1,0 +1,24 @@
+# IMAP/SMTP fixture for the webmail live integration tests.
+#
+# greenmail is a single-container test mail server that speaks SMTP,
+# SMTPS, IMAP, and IMAPS. `greenmail.auth.disabled` makes any login
+# succeed and auto-provisions the mailbox, so the tests do not have to
+# pre-seed users.
+#
+# Usage:
+#   docker compose -f docker-compose.test.yml up -d
+#   until curl -fs -o /dev/null http://localhost:8080/api/service/readiness; do sleep 2; done
+#   TEST_MAIL_HOST=localhost \
+#     go test -tags=integration ./internal/mailclient/...
+#   docker compose -f docker-compose.test.yml down
+services:
+  greenmail:
+    image: greenmail/standalone:2.1.15@sha256:309ba544ea482e5d4265d09921cdab07c8dad2cc4481d715c9b8ff5d3f0a149f
+    environment:
+      GREENMAIL_OPTS: "-Dgreenmail.setup.test.all -Dgreenmail.auth.disabled -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.startup.timeout=30000 -Dgreenmail.verbose"
+    ports:
+      - "3025:3025" # SMTP (plain; the fixture does not advertise STARTTLS)
+      - "3143:3143" # IMAP (STARTTLS)
+      - "3465:3465" # SMTPS (implicit TLS)
+      - "3993:3993" # IMAPS (implicit TLS)
+      - "8080:8080" # API (readiness)

@@ -1,0 +1,14 @@
+DROP TRIGGER IF EXISTS nodes_dns_only_check ON nodes;
+DROP TRIGGER IF EXISTS cpanel_migrations_node_check ON cpanel_migrations;
+DROP TRIGGER IF EXISTS account_migrations_node_check ON account_migrations;
+DROP TRIGGER IF EXISTS users_allowed_nodes_check ON users;
+DROP TRIGGER IF EXISTS accounts_node_hosts_check ON accounts;
+DROP FUNCTION IF EXISTS nodes_dns_only_check();
+DROP FUNCTION IF EXISTS cpanel_migrations_node_check();
+DROP FUNCTION IF EXISTS account_migrations_node_check();
+DROP FUNCTION IF EXISTS users_allowed_nodes_check();
+DROP FUNCTION IF EXISTS accounts_node_hosts_check();
+DROP FUNCTION IF EXISTS dns_only_node_among(uuid[]);
+ALTER TABLE nodes DROP CONSTRAINT IF EXISTS nodes_node_type_check;
+ALTER TABLE nodes DROP COLUMN IF EXISTS ipv6_address;
+ALTER TABLE nodes DROP COLUMN IF EXISTS node_type;

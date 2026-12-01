@@ -1,0 +1,6 @@
+{
+  "source": "synthetic",
+  "license": "CC0-1.0",
+  "date": "2026-05-23",
+  "description": "multipart/alternative with text/plain and text/html parts. Includes In-Reply-To and References so it can chain to 01-plain in threading tests."
+}

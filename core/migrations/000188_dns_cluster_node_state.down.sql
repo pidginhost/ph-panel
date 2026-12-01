@@ -1,0 +1,22 @@
+DROP TRIGGER IF EXISTS dns_zone_wake_fleet_nameservers ON system_settings;
+DROP TRIGGER IF EXISTS dns_zone_wake_primary_applied ON dns_cluster_node_state;
+DROP TRIGGER IF EXISTS dns_zone_wake_node_dns ON nodes;
+DROP TRIGGER IF EXISTS dns_zone_wake_account_node ON accounts;
+DROP TRIGGER IF EXISTS dns_zone_wake_domain_owner ON domains;
+DROP TRIGGER IF EXISTS dns_zone_revision_due ON dns_zones;
+DROP FUNCTION IF EXISTS dns_zone_publication_wake();
+DROP FUNCTION IF EXISTS dns_zone_revision_due();
+DROP TABLE IF EXISTS dns_zone_publication_wakes;
+DROP TRIGGER IF EXISTS dns_cluster_fleet_nameservers ON system_settings;
+DROP TRIGGER IF EXISTS dns_cluster_node_addresses ON nodes;
+DROP TRIGGER IF EXISTS dns_cluster_account_node ON accounts;
+DROP TRIGGER IF EXISTS dns_cluster_domain_owner ON domains;
+DROP TRIGGER IF EXISTS dns_cluster_zone_confirmed ON dns_zones;
+DROP TRIGGER IF EXISTS dns_cluster_zone_inventory ON dns_zones;
+DROP FUNCTION IF EXISTS dns_cluster_mark_all_dirty();
+DROP TABLE IF EXISTS dns_cluster_dirty_marks;
+DROP INDEX IF EXISTS dns_zones_publication_due;
+DROP INDEX IF EXISTS dns_zones_waiting_for_primary;
+ALTER TABLE dns_zones DROP COLUMN IF EXISTS publication_last_error, DROP COLUMN IF EXISTS publication_wait_reason,
+    DROP COLUMN IF EXISTS publication_waits_primary;
+DROP TABLE IF EXISTS dns_cluster_node_state;

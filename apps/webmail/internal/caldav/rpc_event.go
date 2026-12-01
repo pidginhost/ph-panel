@@ -1,0 +1,861 @@
+// RPC event handlers (Event/query, Event/set).
+//
+// Event/query expands each calendar object into the flat, per-occurrence
+// EventInstanceWire shape the SPA grid renders: a non-recurring VEVENT
+// yields one "master" instance; a recurring VEVENT is expanded over the
+// requested window via rrule-go, honouring EXDATE, and RECURRENCE-ID
+// override components replace the generated occurrence at their slot.
+//
+// Event/set creates, updates, and deletes calendar objects. Updates
+// fetch-then-patch the master VEVENT so recurrence rules and unknown
+// properties authored by desktop CalDAV clients survive ordinary SPA edits.
+
+package caldav
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	goical "github.com/emersion/go-ical"
+	"github.com/emersion/go-webdav"
+	wcaldav "github.com/emersion/go-webdav/caldav"
+	"github.com/google/uuid"
+	"github.com/teambition/rrule-go"
+
+	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/session"
+	wmhttp "github.com/pidginhost/phpanel/apps/webmail/internal/http"
+)
+
+// EventInstanceWire is one expanded occurrence the SPA grid renders. Field
+// tags match the hand-written TypeScript EventInstanceWire.
+type EventInstanceWire struct {
+	EventID          string `json:"event_id"`
+	CalendarID       string `json:"calendar_id"`
+	ETag             string `json:"etag,omitempty"`
+	RecurrenceKey    string `json:"recurrence_key"`
+	StartsAt         string `json:"starts_at"`
+	EndsAt           string `json:"ends_at"`
+	OriginalStartsAt string `json:"original_starts_at,omitempty"`
+	AllDay           bool   `json:"all_day"`
+	Summary          string `json:"summary"`
+	Location         string `json:"location,omitempty"`
+	RRule            string `json:"rrule,omitempty"`
+	Timezone         string `json:"timezone,omitempty"`
+	IsException      bool   `json:"is_exception"`
+}
+
+// EventQueryIn is the Event/query request.
+type EventQueryIn struct {
+	CalendarIDs []string `json:"calendar_ids"`
+	Start       string   `json:"start"`
+	End         string   `json:"end"`
+}
+
+// EventQueryOut is the Event/query response.
+type EventQueryOut struct {
+	List []EventInstanceWire `json:"list"`
+}
+
+// eventPatch is the per-event payload in Event/set create/update maps.
+type eventPatch struct {
+	Mode     string  `json:"mode"`
+	IfMatch  string  `json:"if_match"`
+	Summary  *string `json:"summary"`
+	Location *string `json:"location"`
+	Dtstart  string  `json:"dtstart"`
+	Dtend    string  `json:"dtend"`
+	AllDay   bool    `json:"all_day"`
+	// RRule is a pointer so an update can distinguish three intents:
+	// nil = leave the recurrence rule untouched (drag/resize, which must
+	// preserve recurrence); "" = clear the rule (make it a single event);
+	// non-empty = set/replace the RRULE. On create, nil/"" mean no rule.
+	RRule *string `json:"rrule"`
+}
+
+// EventSetIn is the Event/set request.
+type EventSetIn struct {
+	CalendarID string                `json:"calendar_id"`
+	Create     map[string]eventPatch `json:"create"`
+	Update     map[string]eventPatch `json:"update"`
+	Destroy    []string              `json:"destroy"`
+}
+
+type problemWire struct {
+	Type   string `json:"type,omitempty"`
+	Title  string `json:"title,omitempty"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// EventSetOut is the JMAP-shape Event/set response.
+type EventSetOut struct {
+	Created      map[string]any         `json:"created,omitempty"`
+	Updated      map[string]any         `json:"updated,omitempty"`
+	Destroyed    []string               `json:"destroyed,omitempty"`
+	NotCreated   map[string]problemWire `json:"not_created,omitempty"`
+	NotUpdated   map[string]problemWire `json:"not_updated,omitempty"`
+	NotDestroyed map[string]problemWire `json:"not_destroyed,omitempty"`
+}
+
+// eventBackend is the slice of the CalDAV backend the event handlers need.
+// The unexported path methods are declared here so *AgentBackend (same
+// package) satisfies it and tests can fake the whole surface.
+type eventBackend interface {
+	panelCalendarPath(accountID uuid.UUID, slug string) string
+	panelResourcePath(accountID uuid.UUID, slug, resource string) string
+	QueryCalendarObjects(ctx context.Context, urlPath string, q *wcaldav.CalendarQuery) ([]wcaldav.CalendarObject, error)
+	GetCalendarObject(ctx context.Context, urlPath string, req *wcaldav.CalendarCompRequest) (*wcaldav.CalendarObject, error)
+	PutCalendarObject(ctx context.Context, urlPath string, cal *goical.Calendar, opts *wcaldav.PutCalendarObjectOptions) (*wcaldav.CalendarObject, error)
+	DeleteCalendarObject(ctx context.Context, urlPath string) error
+}
+
+const recurrenceKeyMaster = "master"
+
+// EventQuery returns the Event/query RPC handler.
+func EventQuery(
+	backend eventBackend,
+	reveal sessionPasswordRevealer,
+	getSess sessionGetter,
+) func(ctx context.Context, args json.RawMessage) (any, error) {
+	return func(ctx context.Context, raw json.RawMessage) (any, error) {
+		if backend == nil || reveal == nil || getSess == nil {
+			return nil, rpcInternalProblem("Event/query is not wired")
+		}
+		var in EventQueryIn
+		if len(raw) > 0 {
+			if err := json.Unmarshal(raw, &in); err != nil {
+				return nil, rpcInvalidArgs("Event/query: malformed arguments")
+			}
+		}
+		winStart, err := time.Parse(time.RFC3339, in.Start)
+		if err != nil {
+			return nil, rpcInvalidArgs("Event/query: start must be RFC3339")
+		}
+		winEnd, err := time.Parse(time.RFC3339, in.End)
+		if err != nil {
+			return nil, rpcInvalidArgs("Event/query: end must be RFC3339")
+		}
+		if !winEnd.After(winStart) {
+			return nil, rpcInvalidArgs("Event/query: end must be after start")
+		}
+
+		sess, ok := getSess(ctx)
+		if !ok || sess.ID == uuid.Nil {
+			return nil, rpcUnauthenticatedProblem()
+		}
+		out := EventQueryOut{List: []EventInstanceWire{}}
+		err = reveal.WithRevealedPassword(ctx, sess.ID, func(s session.Session, pw []byte) error {
+			authCtx, cred, idErr := authContextForSession(ctx, s, pw)
+			if idErr != nil {
+				return idErr
+			}
+			defer cred.clear()
+			for _, calID := range in.CalendarIDs {
+				if !ValidSlug(calID) {
+					continue
+				}
+				collection := backend.panelCalendarPath(s.EmailAccountID, calID)
+				objs, qErr := backend.QueryCalendarObjects(authCtx, collection, timeRangeQuery(winStart, winEnd))
+				if qErr != nil {
+					return qErr
+				}
+				for i := range objs {
+					out.List = append(out.List, expandObject(&objs[i], calID, winStart, winEnd)...)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			if errors.Is(err, session.ErrNotFound) {
+				return nil, rpcUnauthenticatedProblem()
+			}
+			return nil, err
+		}
+		return out, nil
+	}
+}
+
+// EventSet returns the Event/set RPC handler.
+func EventSet(
+	backend eventBackend,
+	reveal sessionPasswordRevealer,
+	getSess sessionGetter,
+) func(ctx context.Context, args json.RawMessage) (any, error) {
+	return func(ctx context.Context, raw json.RawMessage) (any, error) {
+		if backend == nil || reveal == nil || getSess == nil {
+			return nil, rpcInternalProblem("Event/set is not wired")
+		}
+		var in EventSetIn
+		if err := json.Unmarshal(raw, &in); err != nil {
+			return nil, rpcInvalidArgs("Event/set: malformed arguments")
+		}
+		if !ValidSlug(in.CalendarID) {
+			return nil, rpcInvalidArgs("Event/set: calendar_id must be a valid calendar")
+		}
+		sess, ok := getSess(ctx)
+		if !ok || sess.ID == uuid.Nil {
+			return nil, rpcUnauthenticatedProblem()
+		}
+		out := EventSetOut{}
+		err := reveal.WithRevealedPassword(ctx, sess.ID, func(s session.Session, pw []byte) error {
+			authCtx, cred, idErr := authContextForSession(ctx, s, pw)
+			if idErr != nil {
+				return idErr
+			}
+			defer cred.clear()
+			applyEventCreates(authCtx, backend, s.EmailAccountID, in.CalendarID, in.Create, &out)
+			applyEventUpdates(authCtx, backend, s.EmailAccountID, in.CalendarID, in.Update, &out)
+			applyEventDestroys(authCtx, backend, s.EmailAccountID, in.CalendarID, in.Destroy, &out)
+			return nil
+		})
+		if err != nil {
+			if errors.Is(err, session.ErrNotFound) {
+				return nil, rpcUnauthenticatedProblem()
+			}
+			return nil, err
+		}
+		return out, nil
+	}
+}
+
+// authContextForSession stamps the (account, owner, credential) contract
+// the DAV backend reads. The credential is owned by the revealed buffer;
+// the caller must finish backend calls before the reveal callback returns.
+func authContextForSession(ctx context.Context, s session.Session, pw []byte) (context.Context, *credentialState, error) {
+	owner := strings.TrimSpace(s.OwnerEmail)
+	if s.EmailAccountID == uuid.Nil || owner == "" {
+		return nil, nil, rpcInternalProblem("session has no mailbox identity")
+	}
+	cred := newCredentialState(pw)
+	return context.WithValue(
+		ContextWithAccount(ctx, s.EmailAccountID, owner),
+		ctxCred,
+		cred,
+	), cred, nil
+}
+
+// ----- create / update / destroy -----
+
+func applyEventCreates(ctx context.Context, b eventBackend, acct uuid.UUID, slug string, creates map[string]eventPatch, out *EventSetOut) {
+	for clientID, patch := range creates {
+		uid := uuid.NewString()
+		cal, err := buildEventCalendar(uid, patch)
+		if err != nil {
+			recordProblem(&out.NotCreated, clientID, err)
+			continue
+		}
+		path := b.panelResourcePath(acct, slug, uid+".ics")
+		// If-None-Match: * makes the PUT create-only so a UID collision
+		// never clobbers an existing object.
+		obj, err := b.PutCalendarObject(ctx, path, cal, &wcaldav.PutCalendarObjectOptions{
+			IfNoneMatch: webdav.ConditionalMatch("*"),
+		})
+		if err != nil {
+			recordProblem(&out.NotCreated, clientID, err)
+			continue
+		}
+		if out.Created == nil {
+			out.Created = map[string]any{}
+		}
+		out.Created[clientID] = map[string]string{"event_id": uid, "etag": etagOf(obj)}
+	}
+}
+
+func applyEventUpdates(ctx context.Context, b eventBackend, acct uuid.UUID, slug string, updates map[string]eventPatch, out *EventSetOut) {
+	for eventID, patch := range updates {
+		if !isSafeResourceID(eventID) {
+			recordProblem(&out.NotUpdated, eventID, rpcInvalidArgs("invalid event id"))
+			continue
+		}
+		ifMatch := strings.TrimSpace(patch.IfMatch)
+		if ifMatch == "" {
+			recordProblem(&out.NotUpdated, eventID, rpcInvalidArgs("if_match is required"))
+			continue
+		}
+		path := b.panelResourcePath(acct, slug, eventID+".ics")
+		existing, err := b.GetCalendarObject(ctx, path, nil)
+		if err != nil || existing == nil || existing.Data == nil {
+			recordProblem(&out.NotUpdated, eventID, orErr(err, "event not found"))
+			continue
+		}
+		if err := patchMasterEvent(existing.Data, patch); err != nil {
+			recordProblem(&out.NotUpdated, eventID, err)
+			continue
+		}
+		opts := &wcaldav.PutCalendarObjectOptions{}
+		opts.IfMatch = webdav.ConditionalMatch(ifMatch)
+		obj, err := b.PutCalendarObject(ctx, path, existing.Data, opts)
+		if err != nil {
+			recordProblem(&out.NotUpdated, eventID, err)
+			continue
+		}
+		if out.Updated == nil {
+			out.Updated = map[string]any{}
+		}
+		out.Updated[eventID] = map[string]string{"etag": etagOf(obj)}
+	}
+}
+
+func applyEventDestroys(ctx context.Context, b eventBackend, acct uuid.UUID, slug string, destroy []string, out *EventSetOut) {
+	for _, eventID := range destroy {
+		if !isSafeResourceID(eventID) {
+			recordProblem(&out.NotDestroyed, eventID, rpcInvalidArgs("invalid event id"))
+			continue
+		}
+		path := b.panelResourcePath(acct, slug, eventID+".ics")
+		if err := b.DeleteCalendarObject(ctx, path); err != nil {
+			recordProblem(&out.NotDestroyed, eventID, err)
+			continue
+		}
+		out.Destroyed = append(out.Destroyed, eventID)
+	}
+}
+
+// ----- iCalendar build / patch -----
+
+func buildEventCalendar(uid string, patch eventPatch) (*goical.Calendar, error) {
+	start, end, err := patchTimes(patch)
+	if err != nil {
+		return nil, err
+	}
+	ev := goical.NewEvent()
+	ev.Props.SetText(goical.PropUID, uid)
+	ev.Props.SetDateTime(goical.PropDateTimeStamp, time.Now().UTC())
+	setEventStartEnd(ev, start, end, patch.AllDay)
+	if patch.Summary != nil {
+		ev.Props.SetText(goical.PropSummary, strings.TrimSpace(*patch.Summary))
+	}
+	if patch.Location != nil && strings.TrimSpace(*patch.Location) != "" {
+		ev.Props.SetText(goical.PropLocation, strings.TrimSpace(*patch.Location))
+	}
+	if patch.RRule != nil {
+		if r := normaliseRRule(*patch.RRule); r != "" {
+			setRRuleProp(ev.Component, r)
+		}
+	}
+	cal := goical.NewCalendar()
+	cal.Props.SetText(goical.PropProductID, "-//phpanel//webmail//EN")
+	cal.Props.SetText(goical.PropVersion, "2.0")
+	cal.Children = append(cal.Children, ev.Component)
+	return cal, nil
+}
+
+// patchMasterEvent applies the provided fields to the master VEVENT in
+// place. Omitted fields, UID, and unknown authored properties stay intact.
+func patchMasterEvent(cal *goical.Calendar, patch eventPatch) error {
+	comp := masterEventComponent(cal)
+	if comp == nil {
+		return rpcInvalidArgs("calendar object has no event")
+	}
+	if patch.Summary != nil {
+		comp.Props.SetText(goical.PropSummary, strings.TrimSpace(*patch.Summary))
+	}
+	if patch.Location != nil {
+		comp.Props.SetText(goical.PropLocation, strings.TrimSpace(*patch.Location))
+	}
+	if patch.Dtstart != "" || patch.Dtend != "" {
+		start, end, err := patchTimes(patch)
+		if err != nil {
+			return err
+		}
+		ev := &goical.Event{Component: comp}
+		setEventStartEnd(ev, start, end, patch.AllDay)
+	}
+	// RRule is patched only when the client sent the field (pointer set).
+	// nil preserves any existing recurrence (drag/resize); "" clears it;
+	// a value replaces it. This is what lets the recurrence editor make a
+	// single event recurring or vice versa without a drag wiping the rule.
+	if patch.RRule != nil {
+		previous := currentRRule(comp)
+		next := normaliseRRule(*patch.RRule)
+		if next != "" {
+			setRRuleProp(comp, next)
+		} else {
+			delete(comp.Props, goical.PropRecurrenceRule)
+		}
+		if previous != next {
+			pruneRecurrenceArtifacts(cal, comp)
+		}
+	}
+	comp.Props.SetDateTime(goical.PropDateTimeStamp, time.Now().UTC())
+	return nil
+}
+
+// normaliseRRule trims an optional "RRULE:" prefix and surrounding space.
+func normaliseRRule(raw string) string {
+	rule := strings.TrimSpace(raw)
+	if len(rule) >= len("RRULE:") && strings.EqualFold(rule[:len("RRULE:")], "RRULE:") {
+		return strings.TrimSpace(rule[len("RRULE:"):])
+	}
+	return rule
+}
+
+func currentRRule(comp *goical.Component) string {
+	if comp == nil {
+		return ""
+	}
+	if p := comp.Props.Get(goical.PropRecurrenceRule); p != nil {
+		return normaliseRRule(p.Value)
+	}
+	return ""
+}
+
+func pruneRecurrenceArtifacts(cal *goical.Calendar, master *goical.Component) {
+	delete(master.Props, goical.PropExceptionDates)
+	delete(master.Props, goical.PropRecurrenceDates)
+
+	children := cal.Children[:0]
+	for _, child := range cal.Children {
+		if child.Name == goical.CompEvent && child != master && child.Props.Get(goical.PropRecurrenceID) != nil {
+			continue
+		}
+		children = append(children, child)
+	}
+	cal.Children = children
+}
+
+// setRRuleProp writes the RRULE as a raw RECUR value. SetText must not be
+// used: it would escape the ';' and ',' that delimit RRULE parts and tag
+// the property VALUE=TEXT, producing an unparseable rule.
+func setRRuleProp(comp *goical.Component, rule string) {
+	comp.Props[goical.PropRecurrenceRule] = []goical.Prop{
+		{Name: goical.PropRecurrenceRule, Value: rule},
+	}
+}
+
+func patchTimes(patch eventPatch) (time.Time, time.Time, error) {
+	start, err := parseEventWireTime(patch.Dtstart, patch.AllDay)
+	if err != nil {
+		return time.Time{}, time.Time{}, rpcInvalidArgs("invalid dtstart")
+	}
+	end, err := parseEventWireTime(patch.Dtend, patch.AllDay)
+	if err != nil {
+		return time.Time{}, time.Time{}, rpcInvalidArgs("invalid dtend")
+	}
+	if !end.After(start) {
+		if patch.AllDay {
+			end = start.AddDate(0, 0, 1)
+		} else {
+			end = start.Add(time.Hour)
+		}
+	}
+	return start, end, nil
+}
+
+func setEventStartEnd(ev *goical.Event, start, end time.Time, allDay bool) {
+	if allDay {
+		setDateProp(ev.Component, goical.PropDateTimeStart, start)
+		setDateProp(ev.Component, goical.PropDateTimeEnd, end)
+		return
+	}
+	ev.Props.SetDateTime(goical.PropDateTimeStart, start.UTC())
+	ev.Props.SetDateTime(goical.PropDateTimeEnd, end.UTC())
+}
+
+func setDateProp(comp *goical.Component, name string, t time.Time) {
+	prop := &goical.Prop{Name: name, Value: t.Format("20060102")}
+	prop.Params = goical.Params{}
+	prop.Params.Set(goical.ParamValue, string(goical.ValueDate))
+	comp.Props[name] = []goical.Prop{*prop}
+}
+
+// ----- expansion -----
+
+func expandObject(obj *wcaldav.CalendarObject, calendarID string, winStart, winEnd time.Time) []EventInstanceWire {
+	if obj == nil || obj.Data == nil {
+		return nil
+	}
+	eventID := eventIDFromPath(obj.Path)
+	if eventID == "" {
+		return nil
+	}
+	// Preserve the etag verbatim (quotes included) so the SPA can round it
+	// back as a byte-exact If-Match on update.
+	etag := obj.ETag
+
+	var master *goical.Component
+	var overrideComps []*goical.Component
+	for _, child := range obj.Data.Children {
+		if child.Name != goical.CompEvent {
+			continue
+		}
+		if rid := child.Props.Get(goical.PropRecurrenceID); rid != nil {
+			overrideComps = append(overrideComps, child)
+			continue
+		}
+		if master == nil {
+			master = child
+		}
+	}
+	if master == nil {
+		return nil
+	}
+
+	allDay := isAllDayProp(master.Props.Get(goical.PropDateTimeStart))
+	mStart, err := propDateTime(master, goical.PropDateTimeStart)
+	if err != nil {
+		return nil
+	}
+	defaultLoc := mStart.Location()
+	mEnd := eventEnd(master, mStart, allDay, defaultLoc)
+	duration := mEnd.Sub(mStart)
+	summary, _ := master.Props.Text(goical.PropSummary)
+	location, _ := master.Props.Text(goical.PropLocation)
+	rruleStr := ""
+	if p := master.Props.Get(goical.PropRecurrenceRule); p != nil {
+		rruleStr = p.Value
+	}
+
+	base := EventInstanceWire{
+		EventID:    eventID,
+		CalendarID: calendarID,
+		ETag:       etag,
+		AllDay:     allDay,
+		Summary:    summary,
+		Location:   location,
+		RRule:      rruleStr,
+	}
+
+	overrides := map[string]eventOverride{}
+	for _, child := range overrideComps {
+		t, err := recurrenceIDTime(child, defaultLoc, mStart, allDay)
+		if err != nil {
+			continue
+		}
+		overrides[recurrenceKey(t)] = eventOverride{component: child, recurrence: t}
+	}
+
+	var out []EventInstanceWire
+	if rruleStr == "" {
+		if !overlaps(mStart, mEnd, winStart, winEnd) {
+			return nil
+		}
+		inst := base
+		inst.RecurrenceKey = recurrenceKeyMaster
+		inst.StartsAt = formatWireTime(mStart, allDay)
+		inst.EndsAt = formatWireTime(mEnd, allDay)
+		return append(out, inst)
+	}
+
+	for _, occ := range expandRecurrence(master, mStart, rruleStr, duration, allDay, winStart, winEnd) {
+		occEnd := occ.Add(duration)
+		if !overlaps(occ, occEnd, winStart, winEnd) {
+			continue
+		}
+		key := recurrenceKey(occ)
+		if ov, ok := overrides[key]; ok {
+			if ovStart, ovEnd, _, err := eventTimeRange(ov.component, defaultLoc, allDay); err == nil && overlaps(ovStart, ovEnd, winStart, winEnd) {
+				out = append(out, overrideInstance(
+					base,
+					ov.component,
+					recurrenceKeyForOccurrence(occ, mStart),
+					formatWireTime(ov.recurrence, allDay),
+					defaultLoc,
+					allDay,
+				))
+			}
+			delete(overrides, key)
+			continue
+		}
+		inst := base
+		inst.RecurrenceKey = recurrenceKeyForOccurrence(occ, mStart)
+		inst.OriginalStartsAt = formatWireTime(occ, allDay)
+		inst.StartsAt = formatWireTime(occ, allDay)
+		inst.EndsAt = formatWireTime(occEnd, allDay)
+		out = append(out, inst)
+	}
+	// Overrides whose recurrence-id fell outside the generated set (e.g.
+	// moved into the window) still render.
+	for _, ov := range overrides {
+		ovStart, ovEnd, _, err := eventTimeRange(ov.component, defaultLoc, allDay)
+		if err != nil || !overlaps(ovStart, ovEnd, winStart, winEnd) {
+			continue
+		}
+		out = append(out, overrideInstance(
+			base,
+			ov.component,
+			recurrenceKeyForOccurrence(ov.recurrence, mStart),
+			formatWireTime(ov.recurrence, allDay),
+			defaultLoc,
+			allDay,
+		))
+	}
+	return out
+}
+
+type eventOverride struct {
+	component  *goical.Component
+	recurrence time.Time
+}
+
+func overrideInstance(base EventInstanceWire, comp *goical.Component, key, originalStart string, defaultLoc *time.Location, fallbackAllDay bool) EventInstanceWire {
+	inst := base
+	inst.RecurrenceKey = key
+	inst.IsException = true
+	inst.OriginalStartsAt = originalStart
+	if s, _ := comp.Props.Text(goical.PropSummary); s != "" {
+		inst.Summary = s
+	}
+	if l, _ := comp.Props.Text(goical.PropLocation); l != "" {
+		inst.Location = l
+	}
+	start, end, allDay, err := eventTimeRange(comp, defaultLoc, fallbackAllDay)
+	if err == nil {
+		inst.AllDay = allDay
+		inst.StartsAt = formatWireTime(start, allDay)
+		inst.EndsAt = formatWireTime(end, allDay)
+	}
+	return inst
+}
+
+func expandRecurrence(master *goical.Component, dtstart time.Time, rruleStr string, duration time.Duration, allDay bool, winStart, winEnd time.Time) []time.Time {
+	opt, err := rrule.StrToROption(normaliseRRule(rruleStr))
+	if err != nil {
+		return nil
+	}
+	opt.Dtstart = dtstart
+	rr, err := rrule.NewRRule(*opt)
+	if err != nil {
+		return nil
+	}
+	set := &rrule.Set{}
+	set.DTStart(dtstart)
+	set.RRule(rr)
+	for _, ex := range exceptionDates(master, dtstart, allDay) {
+		set.ExDate(ex)
+	}
+	// Widen the lower bound by the event duration so occurrences that start
+	// before the window but overlap it still surface.
+	return set.Between(winStart.Add(-duration), winEnd, true)
+}
+
+func exceptionDates(comp *goical.Component, dtstart time.Time, allDay bool) []time.Time {
+	var out []time.Time
+	for _, p := range comp.Props[goical.PropExceptionDates] {
+		for _, raw := range strings.Split(p.Value, ",") {
+			if t, err := parseICalPropTime(&p, strings.TrimSpace(raw), dtstart.Location(), dtstart, allDay); err == nil {
+				out = append(out, t)
+			}
+		}
+	}
+	return out
+}
+
+// ----- helpers -----
+
+func masterEventComponent(cal *goical.Calendar) *goical.Component {
+	for _, child := range cal.Children {
+		if child.Name == goical.CompEvent && child.Props.Get(goical.PropRecurrenceID) == nil {
+			return child
+		}
+	}
+	return nil
+}
+
+func propDateTime(comp *goical.Component, name string) (time.Time, error) {
+	return propDateTimeIn(comp, name, time.UTC)
+}
+
+func propDateTimeIn(comp *goical.Component, name string, loc *time.Location) (time.Time, error) {
+	prop := comp.Props.Get(name)
+	if prop == nil {
+		return time.Time{}, fmt.Errorf("caldav: missing %s", name)
+	}
+	return prop.DateTime(loc)
+}
+
+func recurrenceIDTime(comp *goical.Component, defaultLoc *time.Location, dtstart time.Time, allDay bool) (time.Time, error) {
+	prop := comp.Props.Get(goical.PropRecurrenceID)
+	if prop == nil {
+		return time.Time{}, fmt.Errorf("caldav: missing %s", goical.PropRecurrenceID)
+	}
+	return parseICalPropTime(prop, strings.TrimSpace(prop.Value), defaultLoc, dtstart, allDay)
+}
+
+func eventTimeRange(comp *goical.Component, defaultLoc *time.Location, fallbackAllDay bool) (time.Time, time.Time, bool, error) {
+	allDay := fallbackAllDay
+	if p := comp.Props.Get(goical.PropDateTimeStart); p != nil {
+		allDay = isAllDayProp(p)
+	}
+	start, err := propDateTimeIn(comp, goical.PropDateTimeStart, defaultLoc)
+	if err != nil {
+		return time.Time{}, time.Time{}, false, err
+	}
+	return start, eventEnd(comp, start, allDay, defaultLoc), allDay, nil
+}
+
+func eventEnd(comp *goical.Component, start time.Time, allDay bool, loc *time.Location) time.Time {
+	ev := &goical.Event{Component: comp}
+	if end, err := ev.DateTimeEnd(loc); err == nil && end.After(start) {
+		return end
+	}
+	return defaultEnd(start, allDay)
+}
+
+func isAllDayProp(p *goical.Prop) bool {
+	if p == nil {
+		return false
+	}
+	if strings.EqualFold(p.Params.Get(goical.ParamValue), string(goical.ValueDate)) {
+		return true
+	}
+	return len(p.Value) == 8 // YYYYMMDD
+}
+
+func defaultEnd(start time.Time, allDay bool) time.Time {
+	if allDay {
+		return start.AddDate(0, 0, 1)
+	}
+	return start.Add(time.Hour)
+}
+
+func overlaps(start, end, winStart, winEnd time.Time) bool {
+	return start.Before(winEnd) && end.After(winStart)
+}
+
+// recurrenceKey is the stable, opaque per-occurrence key the SPA pairs with
+// RECURRENCE-ID overrides. UTC RFC3339 keeps it comparable across the
+// generated set and the override map.
+func recurrenceKey(t time.Time) string {
+	return t.UTC().Format(time.RFC3339)
+}
+
+func recurrenceKeyForOccurrence(occ, masterStart time.Time) string {
+	if occ.Equal(masterStart) {
+		return recurrenceKeyMaster
+	}
+	return recurrenceKey(occ)
+}
+
+func formatWireTime(t time.Time, allDay bool) string {
+	if allDay {
+		return t.Format("2006-01-02")
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
+func parseEventWireTime(s string, allDay bool) (time.Time, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return time.Time{}, errors.New("empty time")
+	}
+	if allDay {
+		return time.ParseInLocation("2006-01-02", s[:min(10, len(s))], time.UTC)
+	}
+	return time.Parse(time.RFC3339, s)
+}
+
+func parseICalPropTime(prop *goical.Prop, raw string, defaultLoc *time.Location, dtstart time.Time, allDay bool) (time.Time, error) {
+	if raw == "" {
+		return time.Time{}, errors.New("empty iCalendar time")
+	}
+	copyProp := *prop
+	copyProp.Value = raw
+	t, err := copyProp.DateTime(defaultLoc)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if !allDay && isAllDayProp(&copyProp) {
+		startInLoc := dtstart.In(defaultLoc)
+		dateInLoc := t.In(defaultLoc)
+		return time.Date(
+			dateInLoc.Year(),
+			dateInLoc.Month(),
+			dateInLoc.Day(),
+			startInLoc.Hour(),
+			startInLoc.Minute(),
+			startInLoc.Second(),
+			startInLoc.Nanosecond(),
+			defaultLoc,
+		), nil
+	}
+	return t, nil
+}
+
+func eventIDFromPath(p string) string {
+	trimmed := strings.TrimRight(p, "/")
+	idx := strings.LastIndex(trimmed, "/")
+	last := trimmed
+	if idx >= 0 {
+		last = trimmed[idx+1:]
+	}
+	return strings.TrimSuffix(last, ".ics")
+}
+
+// isSafeResourceID rejects event ids that could escape the calendar
+// collection when composed into a resource path.
+func isSafeResourceID(id string) bool {
+	if id == "" || len(id) > 256 {
+		return false
+	}
+	if strings.ContainsAny(id, "/\\") || strings.Contains(id, "..") {
+		return false
+	}
+	for _, r := range id {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func timeRangeQuery(start, end time.Time) *wcaldav.CalendarQuery {
+	return &wcaldav.CalendarQuery{
+		CompRequest: wcaldav.CalendarCompRequest{
+			Name:     "VCALENDAR",
+			AllProps: true,
+			Comps: []wcaldav.CalendarCompRequest{
+				{Name: goical.CompEvent, AllProps: true},
+			},
+		},
+		CompFilter: wcaldav.CompFilter{
+			Name: "VCALENDAR",
+			Comps: []wcaldav.CompFilter{
+				{Name: goical.CompEvent, Start: start, End: end},
+			},
+		},
+	}
+}
+
+func etagOf(obj *wcaldav.CalendarObject) string {
+	if obj == nil {
+		return ""
+	}
+	return obj.ETag
+}
+
+func recordProblem(m *map[string]problemWire, id string, err error) {
+	if *m == nil {
+		*m = map[string]problemWire{}
+	}
+	var p *wmhttp.Problem
+	if errors.As(err, &p) {
+		(*m)[id] = problemWire{Type: p.Type, Title: p.Title, Detail: p.Detail}
+		return
+	}
+	(*m)[id] = problemWire{
+		Type:   "urn:phpanel:webmail:problem:eventSet",
+		Title:  "event change failed",
+		Detail: redactAgentError(err).Error(),
+	}
+}
+
+func orErr(err error, fallback string) error {
+	if err != nil {
+		return err
+	}
+	return errors.New(fallback)
+}
+
+func rpcInvalidArgs(detail string) error {
+	return &wmhttp.Problem{
+		Type:   wmhttp.ProblemInvalidArgs,
+		Title:  "invalid arguments",
+		Status: http.StatusBadRequest,
+		Detail: detail,
+	}
+}

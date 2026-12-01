@@ -1,0 +1,6 @@
+{
+  "source": "synthetic",
+  "license": "CC0-1.0",
+  "date": "2026-05-23",
+  "description": "multipart/mixed wrapping a multipart/alternative body and one base64 text/plain attachment named note.txt. Hand-authored for attachment parser tests."
+}

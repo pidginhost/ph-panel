@@ -1,0 +1,366 @@
+@import "tailwindcss";
+@import "@phpanel/ui/globals.css";
+/* FullCalendar sits in its own cascade layer so the unlayered calendar
+   overrides below win without specificity games. */
+@import "@fullcalendar/react/skeleton.css" layer(fullcalendar);
+@import "@fullcalendar/react/themes/classic/theme.css" layer(fullcalendar);
+
+/*
+ * Webmail palette + base polish (Phase 8 design pass).
+ *
+ * These blocks override the shared @phpanel/ui shadcn token defaults for
+ * the webmail bundle only -- the panel admin UI imports the same sheet
+ * but never this file, so its look is unchanged. Tokens stay in the
+ * shadcn `H S% L%` triplet form consumed via hsl(var(--token)); the 8-A
+ * @theme inline mapping (--color-*: hsl(var(--*))) keeps every
+ * bg-primary / text-muted-foreground / border utility wired.
+ *
+ * Direction: a calm, modern mail client. Indigo accent on a cool slate
+ * neutral ramp, generous-but-dense rows, soft cards floating on a tinted
+ * canvas. Dark mode is a deep slate-navy, not pure black, so cards read
+ * as raised surfaces.
+ *
+ * The 8-B theme-manifest override (a managed <style> injecting
+ * --color-* directly) still layers on top of these, so an operator
+ * palette wins when one is selected; otherwise this is the default.
+ */
+
+:root {
+  /* Canvas + ink */
+  --background: 220 24% 97%;
+  --foreground: 222 32% 16%;
+
+  /* Soft card elevation tuned for the light slate surface. Kept as a
+     token so dark mode swaps to a deeper, glow-free shadow. */
+  --wm-shadow-card: 0 1px 2px hsl(222 47% 11% / 0.06),
+    0 1px 3px hsl(222 47% 11% / 0.05);
+  --wm-shadow-raised: 0 4px 16px hsl(222 47% 11% / 0.1),
+    0 1px 3px hsl(222 47% 11% / 0.06);
+
+  /* Raised surfaces (rows, panels, modals) */
+  --card: 0 0% 100%;
+  --card-foreground: 222 32% 16%;
+  --popover: 0 0% 100%;
+  --popover-foreground: 222 32% 16%;
+
+  /* Indigo brand */
+  --primary: 243 75% 59%;
+  --primary-foreground: 0 0% 100%;
+
+  /* Quiet fills */
+  --secondary: 220 18% 94%;
+  --secondary-foreground: 222 26% 22%;
+  --muted: 220 18% 94%;
+  --muted-foreground: 220 12% 46%;
+
+  /* Selection / active accent (indigo tint) */
+  --accent: 243 80% 96%;
+  --accent-foreground: 243 55% 38%;
+
+  --destructive: 0 72% 50%;
+  --destructive-foreground: 0 0% 100%;
+
+  --border: 220 18% 90%;
+  --input: 220 16% 85%;
+  --ring: 243 75% 59%;
+
+  --radius: 0.625rem;
+}
+
+.dark {
+  --background: 222 32% 9%;
+  --foreground: 220 22% 92%;
+
+  /* On deep slate-navy a glow-free, slightly heavier shadow reads as
+     depth without the muddy halo a light-mode shadow leaves. */
+  --wm-shadow-card: 0 1px 2px hsl(0 0% 0% / 0.4);
+  --wm-shadow-raised: 0 8px 24px hsl(0 0% 0% / 0.45);
+
+  --card: 222 28% 12%;
+  --card-foreground: 220 22% 92%;
+  --popover: 222 28% 12%;
+  --popover-foreground: 220 22% 92%;
+
+  --primary: 243 82% 74%;
+  --primary-foreground: 222 32% 16%;
+
+  --secondary: 222 22% 17%;
+  --secondary-foreground: 220 22% 92%;
+  --muted: 222 22% 17%;
+  --muted-foreground: 220 14% 62%;
+
+  --accent: 243 38% 24%;
+  --accent-foreground: 243 75% 86%;
+
+  --destructive: 0 64% 64%;
+  --destructive-foreground: 222 32% 16%;
+
+  --border: 222 20% 20%;
+  --input: 222 20% 24%;
+  --ring: 243 82% 68%;
+}
+
+@layer base {
+  /*
+   * A characterful-but-readable UI stack. Falls back through widely
+   * shipped humanist sans faces before the system default, so no
+   * network font fetch is required (webmail is self-hosted / offline
+   * tolerant). Tabular numerals keep counts + timestamps from jittering.
+   */
+  :root {
+    --font-sans:
+      "Inter var", "Segoe UI", system-ui, -apple-system, "Helvetica Neue",
+      Arial, sans-serif;
+  }
+
+  html,
+  body {
+    height: 100%;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    font-variant-numeric: tabular-nums;
+    text-rendering: optimizeLegibility;
+  }
+
+  /* Focus: a single consistent indigo ring everywhere. */
+  :focus-visible {
+    outline: 2px solid hsl(var(--ring));
+    outline-offset: 2px;
+  }
+
+  /* Quiet, themed scrollbars so dark mode does not flash a light gutter. */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: hsl(var(--border)) transparent;
+  }
+  *::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  *::-webkit-scrollbar-thumb {
+    background-color: hsl(var(--border));
+    border: 2px solid transparent;
+    background-clip: content-box;
+    border-radius: 9999px;
+  }
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: hsl(var(--muted-foreground) / 0.5);
+  }
+
+  ::selection {
+    background-color: hsl(var(--primary) / 0.22);
+  }
+}
+
+/*
+ * Density hook. The app-level display density provider writes
+ * data-density on <body>; these map to a row-padding scale shared
+ * components read via var(--wm-row-y).
+ */
+:root {
+  --wm-row-y: 0.5rem;
+}
+body[data-density="compact"] {
+  --wm-row-y: 0.3125rem;
+}
+body[data-density="spacious"] {
+  --wm-row-y: 0.75rem;
+}
+
+/*
+ * FullCalendar 7 classic theme. Its colours come from `--fc-classic-*`
+ * custom properties; the whole palette is mapped onto the webmail
+ * semantic tokens here (the library palette.css is not loaded), so the
+ * month/week/day/agenda grids follow light and dark mode. They live on
+ * :root because the drag mirror is attached to <body>, outside the
+ * calendar. The wm-fc-* classes are attached through the calendar's
+ * class-name options in Calendar.tsx.
+ */
+:root {
+  --fc-classic-button: hsl(var(--secondary));
+  --fc-classic-button-border: hsl(var(--border));
+  --fc-classic-button-strong: hsl(var(--muted));
+  --fc-classic-button-strong-border: hsl(var(--border));
+  --fc-classic-button-outline: hsl(var(--ring));
+  --fc-classic-button-foreground: hsl(var(--secondary-foreground));
+  --fc-classic-primary: hsl(var(--primary));
+  --fc-classic-primary-foreground: hsl(var(--primary-foreground));
+  --fc-classic-event: var(--fc-classic-primary);
+  --fc-classic-event-contrast: var(--fc-classic-primary-foreground);
+  --fc-classic-background-event: hsl(var(--primary));
+  --fc-classic-background-event-opacity: 15%;
+  --fc-classic-background-event-foreground-opacity: 50%;
+  --fc-classic-highlight: hsl(var(--primary) / 0.12);
+  --fc-classic-today: hsl(var(--primary) / 0.08);
+  --fc-classic-now: hsl(var(--destructive));
+  --fc-classic-small-dot-width: 8px;
+  --fc-classic-large-dot-width: 10px;
+  --fc-classic-background: hsl(var(--background));
+  --fc-classic-faint: hsl(var(--muted) / 0.5);
+  --fc-classic-muted: hsl(var(--muted));
+  --fc-classic-strong: hsl(var(--border));
+  --fc-classic-foreground: hsl(var(--foreground));
+  /* Out-of-range day numbers. */
+  --fc-classic-faint-foreground: hsl(var(--muted-foreground) / 0.6);
+  --fc-classic-muted-foreground: hsl(var(--muted-foreground));
+  --fc-classic-border: hsl(var(--border));
+  --fc-classic-strong-border: hsl(var(--input));
+}
+
+/* Column headers + the all-day / list day labels read as muted, not ink. */
+.wm-fc-heading {
+  color: hsl(var(--muted-foreground));
+  font-weight: 600;
+}
+
+/* Hover affordance on selectable day cells. */
+.wm-fc-day:hover {
+  background-color: hsl(var(--muted) / 0.5);
+}
+
+/* Events: rounded, padded, legible. */
+.wm-fc-event {
+  border-radius: var(--radius-sm);
+  padding: 1px 4px;
+  font-weight: 500;
+}
+
+/* Buttons: pill-ish, tokenised, with a clear focus ring. */
+.wm-fc-button {
+  border-radius: var(--radius-md);
+  font-weight: 500;
+}
+.wm-fc-button-group > .wm-fc-button:not(:first-child) {
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+}
+.wm-fc-button-group > .wm-fc-button:not(:last-child) {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+.wm-fc-button:active {
+  background-color: hsl(var(--primary));
+  border-color: hsl(var(--primary));
+  color: hsl(var(--primary-foreground));
+}
+.wm-fc-button:focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: 2px;
+}
+
+/*
+ * Plain-text message surface. HTML mail renders in a sandboxed iframe
+ * that is always light paper (emails are authored for white and cannot be
+ * safely recoloured); plain-text bodies sat on the themed card, so in
+ * dark mode an HTML message read white while a plain-text one read dark in
+ * the same thread. Render plain text on matching light paper.
+ */
+.wm-text-body {
+  background-color: #ffffff;
+  border: 1px solid hsl(var(--border));
+  border-radius: var(--radius);
+  color: #18181b;
+  padding: 0.75rem 1rem;
+}
+.wm-text-body :where(pre) {
+  color: #18181b;
+}
+
+/* Reading-pane body wrapping. Applied to plain-text + sanitized HTML
+   wrappers so no long unbroken token (URL, hash) can push the message
+   card past the reading pane and clip content at the right edge. */
+.wm-body-wrap {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* Soft card elevation used across mail surfaces (message cards, login
+   panel, etc.) so depth is consistent and theme-aware. */
+.wm-card {
+  box-shadow: var(--wm-shadow-card);
+}
+.wm-raised {
+  box-shadow: var(--wm-shadow-raised);
+}
+.wm-pgp-status {
+  display: inline-block;
+  border-radius: 0.25rem;
+  padding: 0.125rem 0.5rem;
+  font-size: 0.75rem;
+  line-height: 1rem;
+}
+.wm-pgp-status--signed {
+  background-color: #dbeafe;
+  color: #1e3a8a;
+}
+.wm-pgp-status--encrypted {
+  background-color: #fef3c7;
+  color: #92400e;
+}
+.wm-pgp-status--decrypted {
+  background-color: #d1fae5;
+  color: #065f46;
+}
+.wm-pgp-help {
+  color: #52525b;
+}
+.wm-pgp-passphrase {
+  background-color: #ffffff;
+  border-color: #d4d4d8;
+  color: #18181b;
+}
+.wm-pgp-passphrase::placeholder {
+  color: #71717a;
+}
+.wm-pgp-decrypt-button {
+  border-radius: 0.375rem;
+  background-color: #4338ca;
+  color: #ffffff;
+  font-size: 0.75rem;
+  line-height: 1rem;
+  padding: 0.25rem 0.75rem;
+}
+.wm-pgp-decrypt-button:hover:not(:disabled) {
+  background-color: #3730a3;
+}
+.wm-pgp-decrypt-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+.wm-pgp-error {
+  color: #b91c1c;
+}
+
+/*
+ * Compose / reply rich-text editor (TipTap ProseMirror). It inherits the
+ * themed card surface; only the focus outline, a comfortable minimum
+ * height, and the empty-state placeholder need explicit rules so the
+ * composer reads as a real text area rather than a bare line.
+ */
+.ProseMirror {
+  outline: none;
+  min-height: 8rem;
+  color: hsl(var(--foreground));
+  /* Grow to fill a flex parent (the full-screen composer) so the whole
+     body is clickable/typable, not just the first text line. In the
+     compact quick-reply the parent is not flex, so this is inert and the
+     8rem minimum governs. */
+  flex: 1 1 auto;
+}
+.ProseMirror p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  color: hsl(var(--muted-foreground));
+  float: left;
+  height: 0;
+  pointer-events: none;
+}
+.ProseMirror :where(a) {
+  color: hsl(var(--primary));
+  text-decoration: underline;
+}
+.ProseMirror :where(img) {
+  max-width: 100%;
+  height: auto;
+}

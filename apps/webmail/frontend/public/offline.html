@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Webmail offline</title>
+    <style>
+      body {
+        font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+        padding: 2rem;
+        max-width: 32rem;
+        margin: 0 auto;
+        color: #0f172a;
+      }
+      h1 {
+        font-size: 1.25rem;
+        margin: 0 0 0.5rem;
+      }
+      p {
+        margin: 0.25rem 0;
+      }
+      button {
+        margin-top: 1rem;
+        font: inherit;
+        padding: 0.5rem 0.75rem;
+        border: 1px solid #cbd5e1;
+        background: #0f172a;
+        color: #fff;
+        border-radius: 0.25rem;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>You are offline.</h1>
+    <p>Reconnect to the network to reload your inbox.</p>
+    <p>Drafts you saved while online remain on the server and will be available once the connection returns.</p>
+    <button type="button" onclick="window.location.reload()">Retry</button>
+  </body>
+</html>

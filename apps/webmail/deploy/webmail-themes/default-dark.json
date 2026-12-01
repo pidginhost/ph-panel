@@ -1,0 +1,25 @@
+{
+  "id": "default-dark",
+  "label": "Default Dark",
+  "dark": {
+    "--color-background": "#020617",
+    "--color-foreground": "#f1f5f9",
+    "--color-muted": "#1e293b",
+    "--color-muted-foreground": "#94a3b8",
+    "--color-card": "#0f172a",
+    "--color-card-foreground": "#f1f5f9",
+    "--color-border": "#1e293b",
+    "--color-input": "#334155",
+    "--color-ring": "#3b82f6",
+    "--color-primary": "#3b82f6",
+    "--color-primary-foreground": "#020617",
+    "--color-secondary": "#1e293b",
+    "--color-secondary-foreground": "#f1f5f9",
+    "--color-accent": "#1e293b",
+    "--color-accent-foreground": "#f1f5f9",
+    "--color-destructive": "#ef4444",
+    "--color-destructive-foreground": "#020617",
+    "--color-success": "#16a34a",
+    "--color-warning": "#f59e0b"
+  }
+}

@@ -1,0 +1,4 @@
+ALTER TABLE plans DROP CONSTRAINT IF EXISTS fk_plans_created_by;
+DROP TABLE IF EXISTS users;
+DROP TYPE IF EXISTS user_status;
+DROP TYPE IF EXISTS user_role;

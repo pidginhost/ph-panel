@@ -1,0 +1,2 @@
+ALTER TABLE nodes DROP COLUMN IF EXISTS agent_token;
+ALTER TABLE nodes DROP COLUMN IF EXISTS agent_url;

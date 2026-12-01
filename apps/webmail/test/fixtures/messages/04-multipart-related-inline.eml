@@ -1,0 +1,27 @@
+From: Alice Sender <alice@example.com>
+To: Bob Receiver <bob@example.com>
+Subject: Multipart related inline image
+Date: Thu, 01 Jan 2026 13:00:00 +0000
+Message-ID: <04-multipart-related@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/related; boundary="related-boundary-4c3a"; type="text/html"
+
+--related-boundary-4c3a
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+<html>
+  <body>
+    <p>Hello Bob,</p>
+    <img src="cid:logo-04@example.com" alt="logo">
+  </body>
+</html>
+
+--related-boundary-4c3a
+Content-Type: image/png; name="logo.png"
+Content-ID: <logo-04@example.com>
+Content-Transfer-Encoding: base64
+
+iVBORw0KGgo=
+
+--related-boundary-4c3a--

@@ -1,0 +1,11 @@
+-- Intentionally inert.
+--
+-- This migration used to seed `demo_reseller` and `demo_user` with a
+-- hardcoded bcrypt hash of the password "demo", both active, one of them
+-- holding the reseller role. Every install therefore came up with a
+-- working reseller login on a published password.
+--
+-- The body is removed rather than the file so the version sequence stays
+-- intact. golang-migrate records applied versions and does not re-run or
+-- checksum them, so an install that already applied 000014 is unaffected
+-- by this edit — migration 000149 removes the rows there instead.

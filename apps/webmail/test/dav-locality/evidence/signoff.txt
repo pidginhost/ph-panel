@@ -1,0 +1,40 @@
+Phase 6 DAV-locality client evidence sign-off
+==============================================
+
+Operator fills in this template once the matrix in README.md carries
+links for at least one Apple client (Calendar or Contacts) and one
+third-party client (Thunderbird or DAVx5), both panel-running and
+panel-stopped rows captured.
+
+Sign-off date (UTC): YYYY-MM-DD
+Operator handle:     <name or alias>
+
+Panel commit SHA at sign-off:  <git rev-parse HEAD on phpanel main>
+Agent commit SHA at sign-off:  <git rev-parse HEAD on phpanel-server-agent main>
+
+Test VM inventory:
+  agent-side host: <host>  (OS + agent version: TBD)
+  panel-side host: <host>  (OS + panel version: TBD)
+
+Captured rows (link per (client, mode) pair filled in matrix):
+  - Apple Calendar  panel-running:  <relative folder>
+  - Apple Calendar  panel-stopped:  <relative folder>
+  - Apple Contacts  panel-running:  <relative folder>
+  - Apple Contacts  panel-stopped:  <relative folder>
+  - Apple Mail      panel-running:  <relative folder>
+  - Apple Mail      panel-stopped:  <relative folder>
+  - Thunderbird     panel-running:  <relative folder>
+  - Thunderbird     panel-stopped:  <relative folder>
+  - DAVx5           panel-running:  <relative folder>
+  - DAVx5           panel-stopped:  <relative folder>
+
+Outstanding gaps (clients with no row yet, or known caveats):
+  -
+
+Notes:
+  -
+
+The locality default flip from panel to agent ships in commit G2
+regardless of how many matrix rows carry links; this sign-off file
+is the operator-side acceptance gate for production rollouts that
+need every documented client verified end-to-end.

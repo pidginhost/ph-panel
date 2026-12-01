@@ -1,0 +1,4 @@
+@import "tailwindcss";
+@import "@phpanel/ui/globals.css";
+
+@source "../../../../ui/src";

@@ -1,0 +1,442 @@
+package account
+
+import (
+	"context"
+	"database/sql"
+	"net"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+
+	"github.com/pidginhost/phpanel/core/internal/config"
+	"github.com/pidginhost/phpanel/core/internal/crypto"
+	mw "github.com/pidginhost/phpanel/core/internal/middleware"
+	"github.com/pidginhost/phpanel/core/internal/models"
+	"github.com/pidginhost/phpanel/core/internal/redis_store"
+	"github.com/pidginhost/phpanel/core/internal/repo"
+	"github.com/pidginhost/phpanel/core/internal/service"
+	"github.com/pidginhost/phpanel/core/internal/service/deliverability"
+)
+
+// CronJobStore is the full interface over cron-job persistence that the
+// account handler uses. Defined as an interface so tests can substitute a
+// fake implementation without touching a real database.
+type CronJobStore interface {
+	ListByAccount(ctx context.Context, accountID uuid.UUID) ([]models.CronJob, error)
+	ListByInstalledApp(ctx context.Context, installedAppID uuid.UUID) ([]*models.CronJob, error)
+	FindByID(ctx context.Context, id uuid.UUID) (*models.CronJob, error)
+	Create(ctx context.Context, job *models.CronJob) error
+	Update(ctx context.Context, job *models.CronJob) error
+	Delete(ctx context.Context, id uuid.UUID) error
+}
+
+type Handler struct {
+	db            *sql.DB
+	accounts      *repo.AccountRepo
+	users         *repo.UserRepo
+	plans         *repo.PlanRepo
+	domains       *repo.DomainRepo
+	redirects     *repo.DomainRedirectRepo
+	errorPages    *repo.DomainErrorPageRepo
+	subdomains    *repo.SubdomainRepo
+	emails        *repo.EmailAccountRepo
+	forwarders    *repo.EmailForwarderRepo
+	appConns      *repo.AppConnectionRepo
+	appReg        *repo.AppRegistryRepo
+	prefs         *repo.PreferenceRepo
+	dnsZones      *repo.DnsZoneRepo
+	dnsRecords    *repo.DnsRecordRepo
+	zoneCreator   *service.ZoneCreator
+	protected     *repo.ProtectedDirectoryRepo
+	hotlink       *repo.DomainHotlinkRepo
+	ipRules       *repo.DomainIPRuleRepo
+	dirIndexRules *repo.DomainDirectoryIndexRuleRepo
+	gitRepos      *repo.GitRepositoryRepo
+	databases     *repo.DatabaseRepo
+	dbUsers       *repo.DatabaseUserRepo
+	dbClusters    *repo.DbClusterRepo
+	apiTokens     *repo.APITokenRepo
+	cronJobs      CronJobStore
+	backups       *repo.BackupRepo
+	restores      *repo.BackupRestoreRepo
+	onboarding    *repo.OnboardingRepo
+	webhooks      *repo.WebhookEndpointRepo
+	deliveries    *repo.WebhookDeliveryRepo
+	nodes         *repo.NodeRepo
+	fleet         *service.FleetAddresses
+	fleetNS       *service.FleetNameserverService
+	delegation    *service.DelegationService
+	nodeHealth    *repo.NodeHealthRepo
+	runtimes      *repo.RuntimeRepo
+	appCatalog    *repo.AppCatalogRepo
+	installedApps *repo.InstalledAppRepo
+	limits        *service.LimitChecker
+	domainNames   *service.DomainNamePolicy
+	accountSvc    *service.AccountService
+	backupSvc     *service.BackupService
+	jobs          *service.BackgroundJobs
+	audit         *service.AuditLogger
+	events        *service.EventDispatcher
+	applyPusher   *service.ApplyChangePusher
+	// tenants builds the Tenant CREATE the installers send, the same one
+	// account creation sends. It only builds; the handler pushes.
+	tenants     *service.AgentPushHooks
+	redis       *redis_store.Store
+	config      *config.Config
+	encKeyring  *crypto.Keyring
+	dnsResolver deliverability.Resolver
+}
+
+// NewHandler builds the account-facing HTTP handler. applyPusher
+// may be nil — endpoints that drive synchronous agent RPCs (the
+// WordPress installer in particular) will return 503 in that
+// state. Wiring is optional so the test path / HTTP-only panel
+// mode keeps working.
+func NewHandler(db *sql.DB, cfg *config.Config, audit *service.AuditLogger, events *service.EventDispatcher, applyPusher *service.ApplyChangePusher) *Handler {
+	// Built once; cfg.Validate already rejected an invalid key pair at boot.
+	encKeyring, err := cfg.EncryptionKeyring()
+	if err != nil {
+		panic("account: build encryption keyring: " + err.Error())
+	}
+	tenants := service.NewAgentPushHooks(nil, db, encKeyring, nil)
+	tenants.WithWhitelabelResolver(service.NewWhitelabelResolver(db))
+	return &Handler{
+		db:            db,
+		accounts:      repo.NewAccountRepo(db),
+		users:         repo.NewUserRepo(db),
+		plans:         repo.NewPlanRepo(db),
+		domains:       repo.NewDomainRepo(db),
+		redirects:     repo.NewDomainRedirectRepo(db),
+		errorPages:    repo.NewDomainErrorPageRepo(db),
+		subdomains:    repo.NewSubdomainRepo(db),
+		emails:        repo.NewEmailAccountRepo(db),
+		forwarders:    repo.NewEmailForwarderRepo(db),
+		appConns:      repo.NewAppConnectionRepo(db),
+		appReg:        repo.NewAppRegistryRepo(db),
+		prefs:         repo.NewPreferenceRepo(db),
+		dnsZones:      repo.NewDnsZoneRepo(db),
+		dnsRecords:    repo.NewDnsRecordRepo(db),
+		zoneCreator:   service.NewZoneCreator(db),
+		protected:     repo.NewProtectedDirectoryRepo(db),
+		hotlink:       repo.NewDomainHotlinkRepo(db),
+		ipRules:       repo.NewDomainIPRuleRepo(db),
+		dirIndexRules: repo.NewDomainDirectoryIndexRuleRepo(db),
+		gitRepos:      repo.NewGitRepositoryRepo(db),
+		databases:     repo.NewDatabaseRepo(db),
+		dbUsers:       repo.NewDatabaseUserRepo(db),
+		dbClusters:    repo.NewDbClusterRepo(db),
+		apiTokens:     repo.NewAPITokenRepo(db),
+		cronJobs:      repo.NewCronJobRepo(db),
+		backups:       repo.NewBackupRepo(db),
+		restores:      repo.NewBackupRestoreRepo(db),
+		onboarding:    repo.NewOnboardingRepo(db),
+		webhooks:      repo.NewWebhookEndpointRepo(db, encKeyring),
+		deliveries:    repo.NewWebhookDeliveryRepo(db),
+		nodes:         repo.NewNodeRepo(db),
+		fleet:         service.NewFleetAddresses(repo.NewNodeRepo(db), nil),
+		fleetNS:       service.NewFleetNameserverService(repo.NewSystemSettingsRepo(db), repo.NewNodeRepo(db), nil),
+		nodeHealth:    repo.NewNodeHealthRepo(db),
+		runtimes:      repo.NewRuntimeRepo(db),
+		appCatalog:    repo.NewAppCatalogRepo(db),
+		installedApps: repo.NewInstalledAppRepo(db),
+		limits:        service.NewLimitChecker(db),
+		domainNames:   service.NewDomainNamePolicy(db, cfg.PanelHostnames()),
+		accountSvc:    service.NewAccountService(db, service.NewNodeProvisionService(db), events),
+		audit:         audit,
+		events:        events,
+		applyPusher:   applyPusher,
+		tenants:       tenants,
+		config:        cfg,
+		encKeyring:    encKeyring,
+		dnsResolver:   net.DefaultResolver,
+	}
+}
+
+func (h *Handler) WithBackups(catalog *repo.BackupRepo, svc *service.BackupService) *Handler {
+	h.backups = catalog
+	h.backupSvc = svc
+	return h
+}
+
+// WithJobs attaches the runner for work that outlives its request, such as
+// full restores. main.go owns it so shutdown can wait for the jobs.
+func (h *Handler) WithJobs(jobs *service.BackgroundJobs) *Handler {
+	h.jobs = jobs
+	return h
+}
+
+// WithRedis attaches the Redis store so session-management endpoints
+// can list / revoke active access tokens. Optional — deployments
+// without Redis (none ship today, but the field is optional for
+// test paths) leave the sessions endpoints returning empty / 503.
+func (h *Handler) WithRedis(r *redis_store.Store) *Handler {
+	h.redis = r
+	return h
+}
+
+// WithCronJobs replaces the cron-job repo with an alternative implementation.
+// Intended for test injection; in production the concrete *repo.CronJobRepo is
+// wired by NewHandler.
+func (h *Handler) WithCronJobs(r CronJobStore) *Handler {
+	h.cronJobs = r
+	return h
+}
+
+// API-token policies for the account routes. Each area with its own
+// scope pair (DNS, files, databases) takes its read or write scope; a
+// write scope also covers the area's reads. Any other read takes
+// account:read, and any other change takes the "*" scope. Browser
+// (JWT) sessions are never restricted by these.
+var (
+	tokenAccountRead = mw.AnyScope("account:read")
+	tokenFullAccess  = mw.AnyScope("*")
+	tokenFilesRead   = mw.AnyScope("files:read", "files:write")
+	tokenFilesWrite  = mw.AnyScope("files:write")
+	tokenDBRead      = mw.AnyScope("db:read", "db:write")
+	tokenDBWrite     = mw.AnyScope("db:write")
+	tokenDNSZones    = mw.AnyDNSScope()
+	tokenDNSRead     = mw.DNSDomainScope("domainID", false)
+	tokenDNSWrite    = mw.DNSDomainScope("domainID", true)
+
+	// tokenSessionOnly keeps credential and identity management out of
+	// reach of every token, "*" included: minting or rotating API
+	// tokens, minting app-launch session JWTs, changing the login email
+	// or password, and listing or revoking browser sessions. A token
+	// that could do any of these could outlive its own revocation or
+	// widen its own access.
+	tokenSessionOnly = mw.SessionOnly()
+
+	// tokenBulkExport covers downloads that carry the account's data
+	// wholesale (backup archives, mailbox exports). account:read is
+	// for configuration and status, not for copying the data out.
+	tokenBulkExport = tokenFullAccess
+)
+
+// Routes registers the account API on r and returns the scoped router
+// that holds each route's API-token policy. API tokens are refused on
+// any route of r that is not registered through it.
+func (h *Handler) Routes(r chi.Router) *mw.ScopedRouter {
+	s := mw.NewScopedRouter(r)
+
+	// Profile. Changing it can change the login email and password.
+	s.Get("/profile", tokenAccountRead, h.GetProfile)
+	s.Put("/profile", tokenSessionOnly, h.UpdateProfile)
+
+	// Active sessions (list + revoke)
+	s.Get("/sessions", tokenSessionOnly, h.ListSessions)
+	s.Delete("/sessions/{id}", tokenSessionOnly, h.RevokeSession)
+
+	// Runtime selection (PHP version, etc.) — closes #41 v1 from
+	// the tenant side. Admin override lives at /admin/accounts/{id}.
+	s.Get("/runtime", tokenAccountRead, h.GetRuntime)
+	s.Put("/runtime", tokenFullAccess, h.UpdateRuntime)
+	s.Get("/runtime/ini-overrides", tokenAccountRead, h.GetPHPIniOverrides)
+	s.Put("/runtime/ini-overrides", tokenFullAccess, h.UpdatePHPIniOverrides)
+
+	// Usage
+	s.Get("/usage", tokenAccountRead, h.GetUsage)
+
+	// First-login setup wizard state.
+	s.Get("/onboarding", tokenAccountRead, h.GetOnboarding)
+	s.Post("/onboarding/skip", tokenFullAccess, h.SkipOnboarding)
+	s.Post("/onboarding/resume", tokenFullAccess, h.ResumeOnboarding)
+	s.Post("/onboarding/complete", tokenFullAccess, h.CompleteOnboarding)
+
+	// Mail settings
+	s.Get("/mail/spam-policy", tokenAccountRead, h.GetMailSpamPolicy)
+	s.Put("/mail/spam-policy", tokenFullAccess, h.UpdateMailSpamPolicy)
+
+	// Domains
+	s.Get("/domains", tokenAccountRead, h.ListDomains)
+	s.Post("/domains", tokenFullAccess, h.AddDomain)
+	s.Get("/domains/{domainID}", tokenAccountRead, h.GetDomain)
+	s.Delete("/domains/{domainID}", tokenFullAccess, h.RemoveDomain)
+	s.Patch("/domains/{domainID}/document-root", tokenFullAccess, h.SetDomainDocumentRoot)
+	s.Patch("/domains/{domainID}/mail-routing", tokenFullAccess, h.SetDomainMailRouting)
+	s.Patch("/domains/{domainID}/mta-sts", tokenFullAccess, h.SetDomainMTASTSMode)
+	s.Get("/domains/{domainID}/mail-client-settings", tokenAccountRead, h.GetMailClientSettings)
+	s.Patch("/domains/{domainID}/ssl", tokenFullAccess, h.SetDomainSSL)
+	s.Put("/domains/{domainID}/ssl/custom", tokenFullAccess, h.UploadCustomSSL)
+	s.Delete("/domains/{domainID}/ssl/custom", tokenFullAccess, h.DeleteCustomSSL)
+	s.Get("/domains/{domainID}/redirects", tokenAccountRead, h.ListDomainRedirects)
+	s.Post("/domains/{domainID}/redirects", tokenFullAccess, h.CreateDomainRedirect)
+	s.Delete("/redirects/{redirectID}", tokenFullAccess, h.DeleteDomainRedirect)
+	s.Get("/domains/{domainID}/error-pages", tokenAccountRead, h.ListDomainErrorPages)
+	s.Put("/domains/{domainID}/error-pages/{code}", tokenFullAccess, h.SetDomainErrorPage)
+	s.Delete("/domains/{domainID}/error-pages/{code}", tokenFullAccess, h.DeleteDomainErrorPage)
+	s.Get("/domains/{domainID}/protected-directories", tokenAccountRead, h.ListProtectedDirectories)
+	s.Post("/domains/{domainID}/protected-directories", tokenFullAccess, h.CreateProtectedDirectory)
+	s.Put("/protected-directories/{protectedID}", tokenFullAccess, h.UpdateProtectedDirectory)
+	s.Delete("/protected-directories/{protectedID}", tokenFullAccess, h.DeleteProtectedDirectory)
+	// Site controls: hotlink protection, IP allow/deny, directory index.
+	s.Get("/domains/{domainID}/hotlink-protection", tokenAccountRead, h.GetDomainHotlinkProtection)
+	s.Put("/domains/{domainID}/hotlink-protection", tokenFullAccess, h.SetDomainHotlinkProtection)
+	s.Delete("/domains/{domainID}/hotlink-protection", tokenFullAccess, h.DeleteDomainHotlinkProtection)
+	s.Get("/domains/{domainID}/ip-rules", tokenAccountRead, h.ListDomainIPRules)
+	s.Post("/domains/{domainID}/ip-rules", tokenFullAccess, h.CreateDomainIPRule)
+	s.Delete("/ip-rules/{ruleID}", tokenFullAccess, h.DeleteDomainIPRule)
+	s.Get("/domains/{domainID}/directory-index", tokenAccountRead, h.GetDomainDirectoryIndex)
+	s.Put("/domains/{domainID}/directory-index", tokenFullAccess, h.SetDomainDirectoryIndex)
+	s.Get("/domains/{domainID}/php-version", tokenAccountRead, h.GetDomainPHPVersion)
+	s.Put("/domains/{domainID}/php-version", tokenFullAccess, h.SetDomainPHPVersion)
+	s.Get("/domains/{domainID}/waf", tokenAccountRead, h.GetDomainWAF)
+	s.Put("/domains/{domainID}/waf", tokenFullAccess, h.SetDomainWAF)
+	s.Get("/domains/{domainID}/directory-index-rules", tokenAccountRead, h.ListDomainDirectoryIndexRules)
+	s.Post("/domains/{domainID}/directory-index-rules", tokenFullAccess, h.CreateDomainDirectoryIndexRule)
+	s.Delete("/directory-index-rules/{ruleID}", tokenFullAccess, h.DeleteDomainDirectoryIndexRule)
+	// Git Version Control (per-account repositories)
+	s.Get("/git/repositories", tokenAccountRead, h.ListGitRepositories)
+	s.Post("/git/repositories", tokenFullAccess, h.CreateGitRepository)
+	s.Post("/git/repositories/{repoID}/pull", tokenFullAccess, h.PullGitRepository)
+	s.Post("/git/repositories/{repoID}/deploy", tokenFullAccess, h.DeployGitRepository)
+	s.Delete("/git/repositories/{repoID}", tokenFullAccess, h.DeleteGitRepository)
+	s.Get("/domains/{domainID}/logs/errors", tokenAccountRead, h.TailDomainErrorLog)
+	s.Get("/domains/{domainID}/logs/access/download", tokenAccountRead, h.DownloadDomainAccessLog)
+	s.Get("/domains/{domainID}/analytics", tokenAccountRead, h.GetDomainAccessStats)
+	s.Get("/domains/{domainID}/deliverability", tokenDNSRead, h.GetDomainDeliverability)
+
+	// One-click app installer (closes #20 v1). WordPress only for
+	// now; future apps follow the same shape.
+	s.Get("/domains/{domainID}/install/wordpress", tokenAccountRead, h.WordPressStatus)
+	s.Post("/domains/{domainID}/install/wordpress", tokenFullAccess, h.InstallWordPress)
+	s.Post("/domains/{domainID}/install/wordpress/update", tokenFullAccess, h.UpdateWordPress)
+	s.Delete("/domains/{domainID}/install/wordpress", tokenFullAccess, h.UninstallWordPress)
+
+	// Subdomains
+	s.Get("/domains/{domainID}/subdomains", tokenAccountRead, h.ListSubdomains)
+	s.Post("/domains/{domainID}/subdomains", tokenFullAccess, h.AddSubdomain)
+	s.Delete("/subdomains/{subdomainID}", tokenFullAccess, h.RemoveSubdomain)
+	s.Post("/subdomains/{subdomainID}/apps/{slug}/install", tokenFullAccess, h.InstallAppOnSubdomain)
+
+	// Email accounts
+	s.Get("/email-accounts", tokenAccountRead, h.ListAccountEmailAccounts)
+	s.Get("/domains/{domainID}/email-accounts", tokenAccountRead, h.ListEmailAccounts)
+	s.Post("/domains/{domainID}/email-accounts", tokenFullAccess, h.CreateEmailAccount)
+	s.Get("/email-accounts/{emailID}", tokenAccountRead, h.GetEmailAccount)
+	s.Patch("/email-accounts/{emailID}/password", tokenFullAccess, h.ResetEmailAccountPassword)
+	s.Patch("/email-accounts/{emailID}/quota", tokenFullAccess, h.UpdateEmailAccountQuota)
+	s.Patch("/email-accounts/{emailID}/suspension", tokenFullAccess, h.UpdateEmailAccountSuspension)
+	s.Patch("/email-accounts/{emailID}/autoresponder", tokenFullAccess, h.UpdateEmailAccountAutoresponder)
+	s.Put("/email-accounts/{emailID}/filters", tokenFullAccess, h.UpdateEmailAccountFilters)
+	s.Get("/email-accounts/{emailID}/export", tokenBulkExport, h.ExportMailbox)
+	s.Post("/email-accounts/{emailID}/import", tokenFullAccess, h.ImportMailbox)
+	s.Get("/email-accounts/{emailID}/usage", tokenAccountRead, h.GetMailboxUsage)
+	s.Post("/email-accounts/{emailID}/cleanup", tokenFullAccess, h.CleanupMailbox)
+	s.Delete("/email-accounts/{emailID}", tokenFullAccess, h.DeleteEmailAccount)
+
+	// Email forwarders
+	s.Get("/email-forwarders", tokenAccountRead, h.ListAccountEmailForwarders)
+	s.Get("/domains/{domainID}/email-forwarders", tokenAccountRead, h.ListEmailForwarders)
+	s.Post("/domains/{domainID}/email-forwarders", tokenFullAccess, h.CreateEmailForwarder)
+	s.Patch("/email-forwarders/{forwarderID}", tokenFullAccess, h.UpdateEmailForwarder)
+	s.Delete("/email-forwarders/{forwarderID}", tokenFullAccess, h.DeleteEmailForwarder)
+
+	// DNS Zones (account-level). The handler drops zones outside a
+	// per-domain token's scope.
+	s.Get("/dns/zones", tokenDNSZones, h.ListDNSZones)
+	// Fleet nameserver names and each domain's parent delegation. The
+	// list drops domains outside a per-domain token's scope.
+	s.Get("/dns/nameservers", tokenDNSZones, h.ListNameservers)
+	s.Get("/domains/{domainID}/delegation", tokenDNSRead, h.GetDomainDelegation)
+	s.Post("/domains/{domainID}/delegation/check", tokenDNSWrite, h.CheckDomainDelegation)
+
+	// DNS per domain. The zone endpoint answers with and without the
+	// trailing slash, as it did when these routes sat on a sub-router.
+	s.Get("/domains/{domainID}/dns", tokenDNSRead, h.GetDNSZone)
+	s.Get("/domains/{domainID}/dns/", tokenDNSRead, h.GetDNSZone)
+	s.Get("/domains/{domainID}/dns/records", tokenDNSRead, h.ListDNSRecords)
+	s.Post("/domains/{domainID}/dns/records", tokenDNSWrite, h.CreateDNSRecord)
+	s.Put("/domains/{domainID}/dns/records/{recordID}", tokenDNSWrite, h.UpdateDNSRecord)
+	s.Delete("/domains/{domainID}/dns/records/{recordID}", tokenDNSWrite, h.DeleteDNSRecord)
+	s.Get("/domains/{domainID}/dns/export", tokenDNSRead, h.ExportDNSZone)
+	s.Post("/domains/{domainID}/dns/import", tokenDNSWrite, h.ImportDNSZone)
+
+	// Agent database and file-ops proxies, used by the panel-side
+	// db-manager and file-manager services to forward per-tenant
+	// operations to the tenant's agent. Tenant-scoped: each call
+	// resolves the caller's account -> node -> agent gRPC service. See
+	// databases_proxy.go and files_proxy.go. Several read operations
+	// are POSTs because they carry a request body.
+	s.Get("/agent-databases/list", tokenDBRead, h.AgentDatabasesList)
+	s.Post("/agent-databases/execute", tokenDBWrite, h.AgentDatabasesExecute)
+	s.Post("/agent-databases/tables", tokenDBRead, h.AgentDatabasesTables)
+	s.Post("/agent-databases/columns", tokenDBRead, h.AgentDatabasesColumns)
+	s.Post("/agent-databases/table-data", tokenDBRead, h.AgentDatabasesTableData)
+	s.Post("/agent-databases/slow-queries", tokenDBRead, h.AgentDatabasesSlowQueries)
+	s.Get("/agent-files/list", tokenFilesRead, h.AgentFilesList)
+	s.Get("/agent-files/directory-usage", tokenFilesRead, h.AgentFilesDirectoryUsage)
+	s.Get("/agent-files/stat", tokenFilesRead, h.AgentFilesStat)
+	s.Get("/agent-files/read", tokenFilesRead, h.AgentFilesRead)
+	s.Post("/agent-files/write", tokenFilesWrite, h.AgentFilesWrite)
+	s.Post("/agent-files/mkdir", tokenFilesWrite, h.AgentFilesMkdir)
+	s.Post("/agent-files/delete", tokenFilesWrite, h.AgentFilesDelete)
+	s.Post("/agent-files/move", tokenFilesWrite, h.AgentFilesMove)
+	s.Post("/agent-files/copy", tokenFilesWrite, h.AgentFilesCopy)
+	s.Post("/agent-files/chmod", tokenFilesWrite, h.AgentFilesChmod)
+	s.Post("/agent-files/search", tokenFilesRead, h.AgentFilesSearch)
+	s.Post("/agent-files/archive", tokenFilesWrite, h.AgentFilesArchive)
+	s.Post("/agent-files/extract", tokenFilesWrite, h.AgentFilesExtract)
+
+	// Databases. Database credentials only reach the tenant's own
+	// databases, so creating or rotating them stays within db:write.
+	s.Get("/databases", tokenDBRead, h.ListDatabases)
+	s.Post("/databases", tokenDBWrite, h.CreateDatabase)
+	s.Get("/databases/naming", tokenDBRead, h.GetDatabaseNaming)
+	s.Get("/databases/{databaseID}/export", tokenDBRead, h.ExportDatabaseDump)
+	s.Post("/databases/{databaseID}/import", tokenDBWrite, h.ImportDatabaseDump)
+	s.Patch("/databases/{databaseID}/password", tokenDBWrite, h.RotateDatabasePassword)
+	s.Delete("/databases/{databaseID}", tokenDBWrite, h.DeleteDatabase)
+	s.Get("/database-users", tokenDBRead, h.ListDatabaseUsers)
+	s.Post("/database-users", tokenDBWrite, h.CreateDatabaseUser)
+	s.Put("/database-users/{userID}/grants", tokenDBWrite, h.UpdateDatabaseUserGrants)
+	s.Patch("/database-users/{userID}/password", tokenDBWrite, h.RotateDatabaseUserPassword)
+	s.Delete("/database-users/{userID}", tokenDBWrite, h.DeleteDatabaseUser)
+
+	// Cron Jobs (GitLab #42). Per-tenant recurring tasks, pushed to
+	// the agent cron provisioner via the ApplyChange hooks in
+	// internal/service/agent_push_hooks.go and included in SyncState.
+	s.Get("/cron-jobs", tokenAccountRead, h.ListCronJobs)
+	s.Post("/cron-jobs", tokenFullAccess, h.CreateCronJob)
+	s.Put("/cron-jobs/{jobID}", tokenFullAccess, h.UpdateCronJob)
+	s.Delete("/cron-jobs/{jobID}", tokenFullAccess, h.DeleteCronJob)
+
+	// Backups. Tenant self-restore is plan gated by
+	// models.PlanFeatureBackupSelfRestore and always performs a
+	// suspend -> restore -> resume lifecycle through the agent.
+	s.Get("/backups", tokenAccountRead, h.ListBackups)
+	s.Get("/backups/{id}/download", tokenBulkExport, h.DownloadBackup)
+	s.Post("/backups/{id}/restore", tokenFullAccess, h.RestoreBackup)
+
+	// API Tokens
+	s.Get("/api-tokens", tokenSessionOnly, h.ListAPITokens)
+	s.Post("/api-tokens", tokenSessionOnly, h.CreateAPIToken)
+	s.Post("/api-tokens/{tokenID}/rotate", tokenSessionOnly, h.RotateAPIToken)
+	s.Delete("/api-tokens/{tokenID}", tokenSessionOnly, h.DeleteAPIToken)
+
+	// Generic panel-event webhooks.
+	s.Get("/webhook-events", tokenAccountRead, h.ListWebhookEvents)
+	s.Get("/webhooks", tokenAccountRead, h.ListWebhooks)
+	s.Post("/webhooks", tokenFullAccess, h.CreateWebhook)
+	s.Put("/webhooks/{webhookID}", tokenFullAccess, h.UpdateWebhook)
+	s.Delete("/webhooks/{webhookID}", tokenFullAccess, h.DeleteWebhook)
+	s.Get("/webhooks/{webhookID}/deliveries", tokenAccountRead, h.ListWebhookDeliveries)
+
+	// Apps (legacy app-connection registry). The session endpoint
+	// mints a panel access token and decrypts stored connection
+	// credentials for the app launch.
+	s.Get("/apps", tokenAccountRead, h.ListApps)
+	s.Get("/apps/{app}/session", tokenSessionOnly, h.GetAppSession)
+
+	// App installer catalog (tenant-facing installable apps + per-domain installs)
+	s.Get("/installable-apps", tokenAccountRead, h.ListInstallableApps)
+	s.Get("/domains/{domainID}/apps", tokenAccountRead, h.ListInstalledApps)
+	s.Post("/domains/{domainID}/apps/{slug}/install", tokenFullAccess, h.InstallApp)
+	s.Get("/domains/{domainID}/apps/installs/{installID}", tokenAccountRead, h.InstallStatus)
+	s.Delete("/domains/{domainID}/apps/installs/{installID}", tokenFullAccess, h.UninstallApp)
+
+	// Preferences
+	s.Get("/preferences/{app}", tokenAccountRead, h.GetPreferences)
+	s.Put("/preferences/{app}", tokenFullAccess, h.SetPreferences)
+
+	return s
+}

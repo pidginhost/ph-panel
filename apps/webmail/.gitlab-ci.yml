@@ -1,0 +1,416 @@
+# Jobs run on the kubernetes runners: they reach the private CI image
+# registry and the in-cluster dind service. An untagged job can be picked up
+# by an instance runner that has neither. Jobs that set their own tags keep them.
+default:
+  tags:
+    - kubernetes
+
+stages:
+  - lint
+  - unit-be
+  - unit-fe
+  - integration-be
+  - fuzz-smoke
+  - build
+  - e2e
+  - a11y
+  - security
+  - container
+
+variables:
+  APP_NAME: "webmail"
+  DOCKER_TLS_CERTDIR: ""
+  DOCKER_HOST: "tcp://dind.default.svc.cluster.local:2375"
+  # See db-manager: standalone module mode for apps that don't
+  # depend on the agent sibling.
+  GOWORK: "off"
+  # Pre-baked CI images; see ci/images/README.md.
+  CI_IMAGES_REGISTRY: "registry.pidginhost.cloud/phpanel"
+  CI_IMAGES_TAG: "v11"
+  GOMODCACHE: "${CI_PROJECT_DIR}/.cache/go-mod"
+  GOFLAGS: "-modcacherw"
+  npm_config_store_dir: "${CI_PROJECT_DIR}/.cache/pnpm-store"
+  # Trivy is pinned by version and multi-arch index digest. A floating tag
+  # picks up a hijacked release unseen (GHSA-69fq-xp46-6x23).
+  TRIVY_IMAGE: "aquasec/trivy:0.75.0@sha256:af6acf9a6b85dfe389a1941505c0ce9efef52a4719635e1a962f022a3d855daa"
+
+.cache_go: &cache_go
+  key:
+    files:
+      - apps/webmail/go.sum
+  paths:
+    - .cache/go-mod/
+
+.cache_pnpm: &cache_pnpm
+  key:
+    files:
+      - pnpm-lock.yaml
+  paths:
+    - .cache/pnpm-store/
+
+.go_changes: &go_changes
+  - "apps/webmail/**/*.go"
+  - "apps/webmail/go.mod"
+  - "apps/webmail/go.sum"
+
+.frontend_changes: &frontend_changes
+  - "apps/webmail/frontend/**/*"
+  - "ui/**/*"
+
+.typegen_changes: &typegen_changes
+  - "apps/webmail/**/*.go"
+  - "apps/webmail/go.mod"
+  - "apps/webmail/go.sum"
+  - "apps/webmail/Makefile"
+  - "apps/webmail/tygo.yaml"
+  - "apps/webmail/frontend/src/lib/types.ts"
+
+# Phase 6.1: apps/webmail/go.mod has `replace
+# ../../../phpanel-server-agent` to import pkg/agentclient transitively
+# (and SNAPSHOT_KIND_DRAFT proto types via the C3 adapter). CI checks
+# out only the phpanel repo, so the sibling agent must be cloned next
+# to it before `go mod download` resolves the replace target. A same-named
+# agent branch wins on branches; a tag pipeline uses the exact agent tag.
+.clone_sibling_agent: &clone_sibling_agent
+  - ./scripts/clone-agent.sh ../phpanel-server-agent "${CI_COMMIT_REF_NAME:-main}"
+
+lint-backend:
+  image: ${CI_IMAGES_REGISTRY}/ci-go:${CI_IMAGES_TAG}
+  stage: lint
+  interruptible: true
+  cache:
+    - *cache_go
+  before_script: *clone_sibling_agent
+  script:
+    - cd apps/${APP_NAME}
+    - go mod download
+    - golangci-lint run ./cmd/server ./internal/... ./test/...
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "parent_pipeline"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: *go_changes
+    - if: $CI_COMMIT_BRANCH == "main"
+
+static-analysis:
+  image: ${CI_IMAGES_REGISTRY}/ci-go:${CI_IMAGES_TAG}
+  stage: lint
+  interruptible: true
+  cache:
+    - *cache_go
+  before_script: *clone_sibling_agent
+  script:
+    - cd apps/${APP_NAME}
+    - go mod download
+    - staticcheck ./...
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "parent_pipeline"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: *go_changes
+    - if: $CI_COMMIT_BRANCH == "main"
+
+typegen-drift:
+  image: ${CI_IMAGES_REGISTRY}/ci-go:${CI_IMAGES_TAG}
+  stage: lint
+  interruptible: true
+  cache:
+    - *cache_go
+  before_script: *clone_sibling_agent
+  script:
+    - cd apps/${APP_NAME}
+    - go mod download
+    - make typegen
+    - git diff --exit-code -- frontend/src/lib/types.ts
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "parent_pipeline"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: *typegen_changes
+    - if: $CI_COMMIT_BRANCH == "main"
+
+lint-frontend:
+  image: ${CI_IMAGES_REGISTRY}/ci-node:${CI_IMAGES_TAG}
+  stage: lint
+  interruptible: true
+  cache:
+    - *cache_pnpm
+  before_script:
+    - pnpm install --frozen-lockfile --filter @phpanel/${APP_NAME}-frontend...
+  script:
+    - cd apps/${APP_NAME}/frontend && pnpm lint && pnpm exec tsc -b
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "parent_pipeline"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: *frontend_changes
+    - if: $CI_COMMIT_BRANCH == "main"
+
+unit-be:
+  image: ${CI_IMAGES_REGISTRY}/ci-go:${CI_IMAGES_TAG}
+  stage: unit-be
+  interruptible: true
+  cache:
+    - *cache_go
+  before_script: *clone_sibling_agent
+  script:
+    - cd apps/${APP_NAME}
+    - go mod download
+    - go test -v -race -short ./cmd/server ./internal/... ./test/...
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "parent_pipeline"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: *go_changes
+    - if: $CI_COMMIT_BRANCH == "main"
+
+unit-fe:
+  stage: unit-fe
+  image: ${CI_IMAGES_REGISTRY}/ci-node:${CI_IMAGES_TAG}
+  interruptible: true
+  cache:
+    - *cache_pnpm
+  before_script:
+    - pnpm install --frozen-lockfile --filter @phpanel/${APP_NAME}-frontend...
+  script:
+    - cd apps/${APP_NAME}/frontend
+    - pnpm exec vitest run --coverage
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "parent_pipeline"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: *frontend_changes
+    - if: $CI_COMMIT_BRANCH == "main"
+
+integration-be:
+  stage: integration-be
+  image: ${CI_IMAGES_REGISTRY}/ci-go:${CI_IMAGES_TAG}
+  cache:
+    - *cache_go
+  services:
+    - name: postgres:17@sha256:223efeb196329b55b3b9a13db144956411dbc18e727e59f681c3e0aede6475cf
+      alias: pg
+  variables:
+    POSTGRES_USER: "postgres"
+    POSTGRES_PASSWORD: "postgres"
+    POSTGRES_DB: "postgres"
+    POSTGRES_HOST_AUTH_METHOD: "trust"
+    TEST_DATABASE_URL: "postgres://postgres:postgres@pg/postgres?sslmode=disable"
+  before_script: *clone_sibling_agent
+  script:
+    - migrate -path core/migrations -database "$TEST_DATABASE_URL" up
+    - cd apps/${APP_NAME}
+    - go mod download
+    - go test -tags=integration ./...
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "parent_pipeline"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: *go_changes
+    - if: $CI_COMMIT_BRANCH == "main"
+
+# Live IMAP/SMTP round-trip against a greenmail fixture. The build-tagged
+# tests skip in integration-be (no mail service), so this job is the one
+# that runs them.
+#
+# GreenMail opens its mail listeners before it applies
+# greenmail.auth.disabled, and gives up on that step when a listener takes
+# longer than its 2s default startup timeout, which a busy runner can hit.
+# Either way logins are refused with "Invalid login/password". The longer
+# timeout covers slow starts, and the API answers readiness only once the
+# configuration is applied, so the tests dial after that point.
+integration-mail:
+  stage: integration-be
+  image: ${CI_IMAGES_REGISTRY}/ci-go:${CI_IMAGES_TAG}
+  cache:
+    - *cache_go
+  services:
+    - name: greenmail/standalone:2.1.15@sha256:309ba544ea482e5d4265d09921cdab07c8dad2cc4481d715c9b8ff5d3f0a149f
+      alias: greenmail
+  variables:
+    GREENMAIL_OPTS: "-Dgreenmail.setup.test.all -Dgreenmail.auth.disabled -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.startup.timeout=30000 -Dgreenmail.verbose"
+    TEST_MAIL_HOST: "greenmail"
+  before_script: *clone_sibling_agent
+  script:
+    - timeout 120 sh -c 'until curl -fs -o /dev/null "http://${TEST_MAIL_HOST}:8080/api/service/readiness"; do sleep 2; done'
+    - cd apps/${APP_NAME}
+    - go mod download
+    - go test -tags=integration -run TestIntegration ./internal/mailclient/...
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "parent_pipeline"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: *go_changes
+    - if: $CI_COMMIT_BRANCH == "main"
+
+fuzz-smoke:
+  stage: fuzz-smoke
+  image: ${CI_IMAGES_REGISTRY}/ci-go:${CI_IMAGES_TAG}
+  interruptible: true
+  cache:
+    - *cache_go
+  before_script: *clone_sibling_agent
+  script:
+    - cd apps/${APP_NAME}
+    - go mod download
+    # -fuzz targets exactly one function in one package, so each target
+    # is named explicitly; -run=^$ skips the unit tests already covered
+    # by the unit stage.
+    - go test -run=^$ -fuzz='^FuzzNormalizeSubject$' -fuzztime=30s ./internal/domain/thread/
+    - go test -run=^$ -fuzz='^FuzzParseDisplayParts$' -fuzztime=30s ./internal/mailclient/
+    - go test -run=^$ -fuzz='^FuzzDecodeHeader$' -fuzztime=30s ./internal/mailclient/
+    - go test -run=^$ -fuzz='^FuzzParseMailbox$' -fuzztime=30s ./internal/mailaddr/
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "parent_pipeline"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: *go_changes
+    - if: $CI_COMMIT_BRANCH == "main"
+
+build-web:
+  # ci-docker bakes git + bash + jq on top of the upstream docker:cli
+  # image so we never apk-install at runtime (the pidginhost mirror
+  # runs as a non-root user that cannot write /var/log/apk anyway).
+  image: ${CI_IMAGES_REGISTRY}/ci-docker:${CI_IMAGES_TAG}
+  stage: build
+  interruptible: true
+  variables:
+    DOCKER_BUILDKIT: "1"
+  before_script:
+    # Dockerfile COPYs phpanel-server-agent/ from build context (repo
+    # root). The agent is a sibling repo, so clone it into the context
+    # before docker build.
+    - |
+      if [ ! -d phpanel-server-agent ]; then
+        AGENT_REPO="https://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}/pidginhost/phpanel/phpanel-server-agent.git"
+        AGENT_BRANCH="${CI_COMMIT_REF_NAME:-main}"
+        if [ -n "$AGENT_BRANCH" ] && git ls-remote --heads "$AGENT_REPO" "$AGENT_BRANCH" | grep -q "refs/heads/$AGENT_BRANCH"; then
+          echo "Cloning sibling agent branch=$AGENT_BRANCH"
+          git clone --depth=1 --branch "$AGENT_BRANCH" "$AGENT_REPO" phpanel-server-agent
+        else
+          echo "Sibling agent has no branch=$AGENT_BRANCH; falling back to default branch"
+          git clone --depth=1 "$AGENT_REPO" phpanel-server-agent
+        fi
+      fi
+    - docker login -u $CI_REGISTRY_USER -p $CI_REGISTRY_PASSWORD $CI_REGISTRY
+  script:
+    - |
+      set -euo pipefail
+      IMAGE_COMMIT="${CI_REGISTRY_IMAGE}/${APP_NAME}:${CI_COMMIT_SHA}"
+      IMAGE_LATEST="${CI_REGISTRY_IMAGE}/${APP_NAME}:latest"
+
+      docker build --pull \
+        --build-arg BUILDKIT_INLINE_CACHE=1 \
+        --build-arg BUILD_VERSION="${CI_PIPELINE_IID:-dev}" \
+        -f apps/${APP_NAME}/deploy/Dockerfile \
+        -t "${IMAGE_COMMIT}" \
+        .
+
+      docker push "${IMAGE_COMMIT}"
+      docker tag "${IMAGE_COMMIT}" "${IMAGE_LATEST}"
+      docker push "${IMAGE_LATEST}"
+
+      echo "IMAGE_TAG=${CI_COMMIT_SHA}" > build.env
+  artifacts:
+    reports:
+      dotenv: build.env
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+
+e2e:
+  stage: e2e
+  image: mcr.microsoft.com/playwright:v1.65.0-noble@sha256:9beb546099e11f52d62e505537914870e01a67e0e6b00ae41da4775324e73dbe
+  interruptible: true
+  cache:
+    - *cache_pnpm
+  before_script:
+    - npm install -g pnpm@12.21.0
+    - pnpm install --frozen-lockfile --filter @phpanel/${APP_NAME}-frontend...
+  script:
+    - cd apps/${APP_NAME}/frontend
+    - pnpm exec playwright test
+  # The specs need a webmail backend with its Postgres, the frontend served
+  # on :5173 (the config has no webServer), a mail account passed as
+  # WM_TEST_EMAIL and WM_TEST_PASSWORD, and seeded mail for the search spec.
+  # This job starts none of them, so it cannot pass and stays manual until
+  # that fixture exists.
+  when: manual
+  allow_failure: true
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "parent_pipeline"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: *frontend_changes
+    - if: $CI_COMMIT_BRANCH == "main"
+
+a11y:
+  stage: a11y
+  image: ${CI_IMAGES_REGISTRY}/ci-node:${CI_IMAGES_TAG}
+  interruptible: true
+  cache:
+    - *cache_pnpm
+  before_script:
+    - pnpm install --frozen-lockfile --filter @phpanel/${APP_NAME}-frontend...
+  script:
+    # Accessibility coverage is enforced via vitest-axe assertions inside
+    # component tests under src/features. This job re-runs that subset to
+    # surface a11y regressions independently of the unit-fe gate.
+    - cd apps/${APP_NAME}/frontend
+    - pnpm exec vitest run src/features
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "parent_pipeline"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: *frontend_changes
+    - if: $CI_COMMIT_BRANCH == "main"
+
+security:
+  stage: security
+  image: ${TRIVY_IMAGE}
+  interruptible: true
+  script:
+    - trivy fs --severity HIGH,CRITICAL --exit-code 1 apps/${APP_NAME}
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "parent_pipeline"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - "apps/webmail/**/*"
+        - ".gitlab-ci.yml"
+    - if: $CI_COMMIT_BRANCH == "main"
+
+gosec:
+  stage: security
+  image: ${CI_IMAGES_REGISTRY}/ci-go:${CI_IMAGES_TAG}
+  interruptible: true
+  cache:
+    - *cache_go
+  before_script: *clone_sibling_agent
+  script:
+    - cd apps/${APP_NAME}
+    - go mod download
+    - gosec -exclude=G104 ./...
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "parent_pipeline"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: *go_changes
+    - if: $CI_COMMIT_BRANCH == "main"
+
+# Vulnerability scan of the module graph and the Go toolchain, the same
+# packages `make vuln` scans.
+govulncheck:
+  stage: security
+  image: ${CI_IMAGES_REGISTRY}/ci-go:${CI_IMAGES_TAG}
+  interruptible: true
+  cache:
+    - *cache_go
+  before_script: *clone_sibling_agent
+  script:
+    - cd apps/${APP_NAME}
+    - go mod download
+    - govulncheck ./cmd/server ./internal/... ./test/...
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "parent_pipeline"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: *go_changes
+    - if: $CI_COMMIT_BRANCH == "main"
+
+container-scan:
+  stage: container
+  image: ${TRIVY_IMAGE}
+  interruptible: true
+  needs:
+    - job: build-web
+      optional: true
+  script:
+    - trivy image --severity HIGH,CRITICAL --exit-code 1 "${CI_REGISTRY_IMAGE}/${APP_NAME}:${CI_COMMIT_SHA}"
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
