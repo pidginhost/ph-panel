@@ -11,10 +11,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The panel source code is published on GitHub under the AGPL-3.0 license.
 
-### Fixed
-
-- Published GitHub releases keep their original tags, and delayed publications can no longer roll back the main branch.
-
 ## [1.4.0] - 2026-11-26
 
 Every page of the admin and client panels was reviewed: plainer wording, confirmation before destructive actions, clearer errors and a full Romanian translation. Paired with server agent 1.4.0.
