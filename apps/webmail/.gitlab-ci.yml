@@ -316,7 +316,7 @@ e2e:
   cache:
     - *cache_pnpm
   before_script:
-    - npm install -g pnpm@12.21.0
+    - npm install -g pnpm@12.24.0
     - pnpm install --frozen-lockfile --filter @phpanel/${APP_NAME}-frontend...
   script:
     - cd apps/${APP_NAME}/frontend

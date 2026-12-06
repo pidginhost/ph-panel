@@ -218,7 +218,7 @@ audit:prod:
   script:
     # Keep the audit CLI independent of package.json's install version.
     # The audit reads the lockfile without installing workspace dependencies.
-    - npx --yes pnpm@12.21.0 audit --prod --audit-level moderate --pm-on-fail=ignore
+    - npx --yes pnpm@12.24.0 audit --prod --audit-level moderate --pm-on-fail=ignore
   rules:
     - *skip-feature-pushes
     # Advisory data changes independently of the lockfile, so this must gate
