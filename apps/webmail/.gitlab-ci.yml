@@ -411,6 +411,11 @@ container-scan:
   needs:
     - job: build-web
       optional: true
+  # No Docker daemon since the BuildKit move: Trivy pulls the pushed image
+  # from the GitLab registry with the job's own registry credentials.
+  variables:
+    TRIVY_USERNAME: $CI_REGISTRY_USER
+    TRIVY_PASSWORD: $CI_REGISTRY_PASSWORD
   script:
     - trivy image --severity HIGH,CRITICAL --exit-code 1 "${CI_REGISTRY_IMAGE}/${APP_NAME}:${CI_COMMIT_SHA}"
   rules:
