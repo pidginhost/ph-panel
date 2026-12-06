@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Execute the CI checkout and image commands against local Git and Docker fixtures.
+# Execute the CI checkout and image commands against local Git and BuildKit fixtures.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -60,12 +60,11 @@ for arg in "$@"; do
 done
 exec "$REAL_GIT" "${args[@]}"
 SH
-cat > "$tmp/bin/docker" <<'SH'
+cat > "$tmp/bin/buildctl-daemonless.sh" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
-printf '%s\n' "$*" >> "$DOCKER_LOG"
-if [[ "$1" == buildx && "${FAIL_BUILDX:-0}" == 1 ]]; then exit 1; fi
-if [[ "$1" == push && "${FAIL_PUSH:-0}" == 1 ]]; then exit 1; fi
+printf '%s\n' "$@" >> "$BUILD_LOG"
+if [[ "${FAIL_BUILD:-0}" == 1 ]]; then exit 1; fi
 SH
 # The image job runs in a rootless docker image where apk cannot write.
 cat > "$tmp/bin/apk" <<'SH'
@@ -96,7 +95,7 @@ export CI_JOB_TOKEN='' CI_SERVER_HOST=example.invalid
 export CI_REGISTRY=registry.example.invalid CI_REGISTRY_USER='' CI_REGISTRY_PASSWORD=''
 export CI_REGISTRY_IMAGE=registry.example.invalid/project
 export CI_COMMIT_SHA=0123456789abcdef CI_PIPELINE_IID=42
-export DOCKER_LOG="$tmp/docker.log"
+export BUILD_LOG="$tmp/build.log"
 export CI_API_V4_URL=https://example.invalid/api/v4 AGENT_PROJECT_ID=845 AGENT_API_TOKEN=test-token
 export GREEN_AGENT_COMMIT="$branch_commit"
 export TAGGED_AGENT_COMMIT="$tagged_commit"
@@ -152,50 +151,42 @@ fi
   fail "untested tag did not reach the pipeline check"
 
 for tag in '' v1.0.0-rc.1 v1.0.0; do
-  for fallback in 0 1; do
-    export CI_COMMIT_TAG="$tag" FAIL_BUILDX="$fallback" FAIL_PUSH=0
-    work="$tmp/build-${tag:-main}-$fallback"
-    mkdir "$work"
-    : > "$DOCKER_LOG"
-    (cd "$work" && bash -eu "$tmp/build.sh") > "$work/output" 2>&1
-    image="$CI_REGISTRY_IMAGE/phpanel:${tag:-$CI_COMMIT_SHA}"
-    grep -qFx "push $image" "$DOCKER_LOG" || fail "${tag:-main} pushes the wrong source image"
-    grep -qF -- "-t $image ." "$DOCKER_LOG" || fail "${tag:-main} builds the wrong source image"
-    grep -qFx "IMAGE_TAG=${tag:-$CI_COMMIT_SHA}" "$work/build.env" || fail "${tag:-main} exports the wrong image tag"
-    case "$tag" in
-      '') alias=latest ;;
-      *-*) alias='' ;;
-      *) alias=stable ;;
-    esac
-    if [[ -n "$alias" ]]; then
-      if [[ "$fallback" == 0 ]]; then
-        grep -qFx "buildx imagetools create --tag $CI_REGISTRY_IMAGE/phpanel:$alias $image" "$DOCKER_LOG" ||
-          fail "${tag:-main} promotes the wrong image via buildx"
-      else
-        grep -qFx "tag $image $CI_REGISTRY_IMAGE/phpanel:$alias" "$DOCKER_LOG" ||
-          fail "${tag:-main} promotes the wrong image via docker tag"
-        grep -qFx "push $CI_REGISTRY_IMAGE/phpanel:$alias" "$DOCKER_LOG" || fail "missing fallback push"
-      fi
+  export CI_COMMIT_TAG="$tag" FAIL_BUILD=0
+  work="$tmp/build-${tag:-main}"
+  mkdir "$work"
+  : > "$BUILD_LOG"
+  (cd "$work" && HOME="$work" bash -eu "$tmp/build.sh") > "$work/output" 2>&1 || fail "${tag:-main} build fails"
+  image="$CI_REGISTRY_IMAGE/phpanel:${tag:-$CI_COMMIT_SHA}"
+  case "$tag" in
+    '') alias=latest ;;
+    *-*) alias='' ;;
+    *) alias=stable ;;
+  esac
+  names="$image"
+  [[ -z "$alias" ]] || names="$names,$CI_REGISTRY_IMAGE/phpanel:$alias"
+  # One build pushes the source image and its alias with the same digest.
+  grep -qFx "type=image,\"name=$names\",push=true" "$BUILD_LOG" || fail "${tag:-main} pushes the wrong image names"
+  grep -qFx "build-arg:BUILD_VERSION=${tag:-$CI_PIPELINE_IID}" "$BUILD_LOG" || fail "${tag:-main} stamps the wrong version"
+  grep -qFx "context=." "$BUILD_LOG" || fail "${tag:-main} builds the wrong context"
+  grep -qFx "dockerfile=deploy" "$BUILD_LOG" || fail "${tag:-main} builds the wrong Dockerfile"
+  grep -qFx "IMAGE_TAG=${tag:-$CI_COMMIT_SHA}" "$work/build.env" || fail "${tag:-main} exports the wrong image tag"
+  grep -qF "\"$CI_REGISTRY\"" "$work/.docker/config.json" || fail "${tag:-main} writes no registry credentials"
+  for forbidden in latest stable "$CI_COMMIT_SHA"; do
+    [[ "$forbidden" != "$alias" && "$forbidden" != "${tag:-$CI_COMMIT_SHA}" ]] || continue
+    if grep '^type=image,' "$BUILD_LOG" | grep -qF "phpanel:$forbidden"; then
+      fail "${tag:-main} writes or promotes the shared $forbidden image"
     fi
-    for forbidden in latest stable "$CI_COMMIT_SHA"; do
-      [[ "$forbidden" != "$alias" && "$forbidden" != "${tag:-$CI_COMMIT_SHA}" ]] || continue
-      if grep -E '^(push|tag|buildx) ' "$DOCKER_LOG" | grep -qF "phpanel:$forbidden"; then
-        fail "${tag:-main} writes or promotes the shared $forbidden image"
-      fi
-    done
   done
 done
 
-# A failed source push must stop before either promotion path or the dotenv output.
-export CI_COMMIT_TAG=v1.0.0 FAIL_PUSH=1 FAIL_BUILDX=0
-mkdir "$tmp/failed-push"
-: > "$DOCKER_LOG"
-if (cd "$tmp/failed-push" && bash -eu "$tmp/build.sh") > "$tmp/failed-push/output" 2>&1; then
-  fail "source push failure is ignored"
+# A failed build must not export an image tag.
+export CI_COMMIT_TAG=v1.0.0 FAIL_BUILD=1
+mkdir "$tmp/failed-build"
+: > "$BUILD_LOG"
+if (cd "$tmp/failed-build" && HOME="$tmp/failed-build" bash -eu "$tmp/build.sh") > "$tmp/failed-build/output" 2>&1; then
+  fail "build failure is ignored"
 fi
-if grep -Eq '^(tag|buildx) ' "$DOCKER_LOG" || [[ -e "$tmp/failed-push/build.env" ]]; then
-  fail "a failed source push still promotes or exports an image"
-fi
+[[ ! -e "$tmp/failed-build/build.env" ]] || fail "a failed build still exports an image"
 
 if ((failures > 0)); then exit 1; fi
 echo "release build tests passed"
