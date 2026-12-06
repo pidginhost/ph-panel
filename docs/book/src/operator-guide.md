@@ -14,6 +14,39 @@ shows a retry action, and plan-based Redis quotas stay unknown until it succeeds
 Leaving a screen stops further page requests; a request already in flight may
 finish. Switching users discards an unfinished list.
 
+## Deployment layouts
+
+**Evaluation: one server.** The panel and a hosting node can share one host.
+Use it to try phpanel or to host your own sites, not to sell hosting. Tenant
+code would run next to the panel database, its secrets and the certificate
+that controls every node, so one sandbox escape exposes all of them. Panel
+upgrades and restarts also interrupt the sites.
+
+On the shared host:
+
+1. Install the panel with its gRPC port off 9090, which the agent uses. Set
+   it on the first run: a rerun keeps the saved port because enrolled agents
+   dial it.
+
+   ```bash
+   sudo PHPANEL_GRPC_PORT=9091 deploy/bare-vm/install.sh http://<host>:7980 <acme-email>
+   ```
+
+2. Run `deploy/bare-vm/install-apps.sh <host> <host>`. The second argument
+   is the mail host webmail connects to, which is this host.
+3. Optionally add HTTPS with `deploy/panel-https/install.sh`.
+4. Open the agent's ports in the firewall: 9090 and the service ports in the
+   agent's [deployment guide](https://github.com/pidginhost/phpanel-server-agent/blob/main/docs/book/src/deployment.md).
+   The panel installer opens only its own.
+5. Add this host as a node with its own IP address and run its install
+   command, as below.
+
+**Production.** Run the panel on its own server with no tenant workloads,
+and hosting on one or more nodes. A compromised node cannot command the
+others: each agent accepts commands only from the panel's certificate.
+Serve the published nameservers from at least two hosts (see
+[Published nameservers](#published-nameservers)).
+
 ## Add a hosting server
 
 1. **Create the node record** in the admin UI (Nodes → New). Supply:
