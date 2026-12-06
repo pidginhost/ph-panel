@@ -3,9 +3,6 @@ module github.com/pidginhost/phpanel/apps/webmail
 go 1.27.0
 
 require (
-	github.com/pidginhost/phpanel-server-agent v0.0.0-00010101000000-000000000000
-	github.com/pidginhost/phpanel/pkg/agentclient v0.0.0-00010101000000-000000000000
-	github.com/pidginhost/phpanel/pkg/metrics v0.0.0
 	github.com/ProtonMail/go-crypto v1.5.2
 	github.com/SherClockHolmes/webpush-go v1.4.0
 	github.com/digitorus/pkcs7 v0.0.0-20261104125046-a476de3098e4
@@ -13,11 +10,14 @@ require (
 	github.com/emersion/go-imap/v2 v2.0.0-beta.9
 	github.com/emersion/go-message v0.18.2
 	github.com/emersion/go-vcard v0.1.0
-	github.com/emersion/go-webdav v0.7.0
+	github.com/emersion/go-webdav v0.8.0
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/google/uuid v1.6.0
 	github.com/hashicorp/golang-lru/v2 v2.0.7
 	github.com/jackc/pgx/v5 v5.13.0
+	github.com/pidginhost/phpanel-server-agent v0.0.0-00010101000000-000000000000
+	github.com/pidginhost/phpanel/pkg/agentclient v0.0.0-00010101000000-000000000000
+	github.com/pidginhost/phpanel/pkg/metrics v0.0.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/stretchr/testify v1.12.1
 	github.com/teambition/rrule-go v1.8.2
