@@ -1802,7 +1802,7 @@ func TestAgentPushHooks_DomainPush_CarriesSoaMname(t *testing.T) {
 		nameservers []string // nil: no zone at all
 		want        string
 	}{
-		{"zone with nameservers", []string{"ns1.[redacted].", "ns2.[redacted]."}, "ns1.[redacted]."},
+		{"zone with nameservers", []string{"ns1.fleet.example.net.", "ns2.fleet.example.net."}, "ns1.fleet.example.net."},
 		{"zone without nameservers", []string{}, ""},
 		{"no zone", nil, ""},
 	}
