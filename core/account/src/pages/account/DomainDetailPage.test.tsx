@@ -1502,7 +1502,7 @@ describe("DomainDetailPage hotlink protection", () => {
 });
 
 describe("DomainDetailPage nameservers", () => {
-  const fleet = ["ns1.[redacted]", "ns2.[redacted]"];
+  const fleet = ["ns1.fleet.example.net", "ns2.fleet.example.net"];
   // Check times relative to now, so "Checked ... ago" holds on any date.
   const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
   const pointedView = {

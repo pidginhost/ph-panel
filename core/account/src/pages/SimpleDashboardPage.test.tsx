@@ -58,7 +58,7 @@ it("shows the nameservers to set at the registrar", async () => {
   nameserversList.mockResolvedValue({
     data: {
       configured: true,
-      nameservers: ["ns1.[redacted]", "ns2.[redacted]"],
+      nameservers: ["ns1.fleet.example.net", "ns2.fleet.example.net"],
       domains: [
         { domain_id: "d1", name: "a.test", status: "pointed", observed_ns: [], sole_parent: false, checked_at: null, stale: true, error: "" },
         { domain_id: "d2", name: "b.test", status: "not_pointed", observed_ns: [], sole_parent: false, checked_at: null, stale: true, error: "" },
@@ -73,7 +73,7 @@ it("shows the nameservers to set at the registrar", async () => {
   );
 
   expect(await screen.findByText("Your nameservers")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Copy ns1.[redacted]" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Copy ns1.fleet.example.net" })).toBeInTheDocument();
   expect(screen.getByText("1 of 2 domains point here")).toBeInTheDocument();
 });
 
