@@ -10,7 +10,7 @@ vi.mock("sonner", () => ({ toast: toastMocks }));
 
 import { NameserversCard } from "./NameserversCard";
 
-const fleet = ["ns1.[redacted]", "ns2.[redacted]"];
+const fleet = ["ns1.fleet.example.net", "ns2.fleet.example.net"];
 
 function view(name: string, status: DelegationStatus): DelegationView {
   return {

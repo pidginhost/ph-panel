@@ -152,7 +152,7 @@ describe("DomainsPage delegation column", () => {
     apiMocks.nameserversList.mockResolvedValue({
       data: {
         configured: true,
-        nameservers: ["ns1.[redacted]", "ns2.[redacted]"],
+        nameservers: ["ns1.fleet.example.net", "ns2.fleet.example.net"],
         domains: [
           { domain_id: "domain-1", name: "inherited.test", status: "pointed", observed_ns: [], sole_parent: false, checked_at: null, stale: true, error: "" },
           { domain_id: "domain-2", name: "override.test", status: "not_delegated", observed_ns: [], sole_parent: false, checked_at: null, stale: true, error: "" },
@@ -456,7 +456,7 @@ describe("DomainsPage in Romanian", () => {
     return found.map((text) => text.trim()).filter((text) => /^[a-z]+[A-Za-z]*\.[A-Za-z0-9_.]+$/.test(text) && !hosts.includes(text));
   }
 
-  const hosts = ["inherited.test", "override.test", "ns1.[redacted]", "ns2.[redacted]"];
+  const hosts = ["inherited.test", "override.test", "ns1.fleet.example.net", "ns2.fleet.example.net"];
 
   beforeEach(async () => {
     await i18n.changeLanguage("ro");
@@ -468,7 +468,7 @@ describe("DomainsPage in Romanian", () => {
     apiMocks.nameserversList.mockResolvedValue({
       data: {
         configured: true,
-        nameservers: ["ns1.[redacted]", "ns2.[redacted]"],
+        nameservers: ["ns1.fleet.example.net", "ns2.fleet.example.net"],
         domains: [
           { domain_id: "domain-1", name: "inherited.test", status: "pointed", observed_ns: [], sole_parent: false, checked_at: null, stale: false, error: "" },
           { domain_id: "domain-2", name: "override.test", status: "not_delegated", observed_ns: [], sole_parent: false, checked_at: null, stale: true, error: "" },

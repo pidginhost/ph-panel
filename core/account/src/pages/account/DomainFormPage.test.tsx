@@ -45,7 +45,7 @@ import i18n from "@phpanel/core-shared/i18n";
 import { TooltipProvider } from "@phpanel/ui/components/tooltip";
 import { DomainFormPage } from "./DomainFormPage";
 
-const fleet = ["ns1.[redacted]", "ns2.[redacted]"];
+const fleet = ["ns1.fleet.example.net", "ns2.fleet.example.net"];
 
 beforeEach(() => {
   quota.error = null;

@@ -58,7 +58,7 @@ func TestValidateNodeIPv4(t *testing.T) {
 	}
 
 	for _, bad := range []string{
-		"cluster8.example",
+		"node8.example",
 		"127.0.0.1",
 		"169.254.1.1",
 		"224.0.0.1",
