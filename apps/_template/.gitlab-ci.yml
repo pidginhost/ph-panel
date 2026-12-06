@@ -1,6 +1,7 @@
 # Jobs run on the kubernetes runners: they reach the private CI image
-# registry and the in-cluster dind service. An untagged job can be picked up
-# by an instance runner that has neither. Jobs that set their own tags keep them.
+# registry. An untagged job can be picked up by an instance runner that
+# cannot. Jobs that set their own tags keep them (the image builds run on
+# runner1-buildkit).
 default:
   tags:
     - kubernetes
@@ -11,8 +12,6 @@ stages:
 
 variables:
   APP_NAME: "APPNAME"
-  DOCKER_TLS_CERTDIR: ""
-  DOCKER_HOST: "tcp://dind.default.svc.cluster.local:2375"
   # The repo's go.work pins ../phpanel-server-agent as a workspace
   # member, but apps/* don't import from the agent. CI clones only
   # this repo, so leaving go.work active makes `go mod download`
@@ -21,7 +20,7 @@ variables:
   GOWORK: "off"
   # Pre-baked CI images; see ci/images/README.md for bump procedure.
   CI_IMAGES_REGISTRY: "registry.pidginhost.cloud/phpanel"
-  CI_IMAGES_TAG: "v11"
+  CI_IMAGES_TAG: "v12"
   GOMODCACHE: "${CI_PROJECT_DIR}/.cache/go-mod"
   # purego: Wails v3's CGO-free Linux backend, so the Go jobs load the
   # desktop packages without GTK 4 and WebKitGTK 6.0 headers in ci-go.
@@ -97,28 +96,30 @@ test-backend:
     - if: $CI_COMMIT_BRANCH == "main"
 
 build-web:
-  image: registry.pidginhost.cloud/pidginhost/container-images/docker:latest
+  image:
+    name: moby/buildkit:v0.35.0-rootless@sha256:5987568f92dafbfb679879de59c1cd8d26597f5f6635c314e166164e2615870c
+    entrypoint: [""]
+  # Rootless BuildKit on gitlab-runner1's buildkit tier (no Docker daemon). The
+  # runner only accepts the BuildKit images allowed in pidginhost/ansible-general.
+  tags:
+    - runner1-buildkit
   stage: build
   interruptible: true
-  variables:
-    DOCKER_BUILDKIT: "1"
   before_script:
-    - docker login -u $CI_REGISTRY_USER -p $CI_REGISTRY_PASSWORD $CI_REGISTRY
   script:
     - |
       set -euo pipefail
       IMAGE_COMMIT="${CI_REGISTRY_IMAGE}/${APP_NAME}:${CI_COMMIT_SHA}"
       IMAGE_LATEST="${CI_REGISTRY_IMAGE}/${APP_NAME}:latest"
 
-      docker build --pull \
-        --build-arg BUILDKIT_INLINE_CACHE=1 \
-        -f apps/${APP_NAME}/deploy/Dockerfile \
-        -t "${IMAGE_COMMIT}" \
-        .
-
-      docker push "${IMAGE_COMMIT}"
-      docker tag "${IMAGE_COMMIT}" "${IMAGE_LATEST}"
-      docker push "${IMAGE_LATEST}"
+      mkdir -p "$HOME/.docker"
+      printf '{"auths":{"%s":{"auth":"%s"}}}\n' "$CI_REGISTRY" \
+        "$(printf '%s:%s' "$CI_REGISTRY_USER" "$CI_REGISTRY_PASSWORD" | base64 | tr -d '\n')" > "$HOME/.docker/config.json"
+      buildctl-daemonless.sh build --progress plain \
+        --frontend dockerfile.v0 \
+        --local context=. --local dockerfile=apps/${APP_NAME}/deploy --opt filename=Dockerfile \
+        --import-cache "type=registry,ref=${IMAGE_LATEST}" --export-cache type=inline \
+        --output "type=image,\"name=${IMAGE_COMMIT},${IMAGE_LATEST}\",push=true"
 
       echo "IMAGE_TAG=${CI_COMMIT_SHA}" > build.env
   artifacts:

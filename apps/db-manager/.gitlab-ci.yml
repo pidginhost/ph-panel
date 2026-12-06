@@ -1,6 +1,7 @@
 # Jobs run on the kubernetes runners: they reach the private CI image
-# registry and the in-cluster dind service. An untagged job can be picked up
-# by an instance runner that has neither. Jobs that set their own tags keep them.
+# registry. An untagged job can be picked up by an instance runner that
+# cannot. Jobs that set their own tags keep them (the image builds run on
+# runner1-buildkit).
 default:
   tags:
     - kubernetes
@@ -19,7 +20,7 @@ variables:
   GOWORK: "off"
   # Pre-baked CI images; see ci/images/README.md.
   CI_IMAGES_REGISTRY: "registry.pidginhost.cloud/phpanel"
-  CI_IMAGES_TAG: "v11"
+  CI_IMAGES_TAG: "v12"
   # Redirect Go module cache + pnpm store into CI_PROJECT_DIR so GitLab
   # cache can capture them. -modcacherw keeps the mod cache writable for
   # cache save/restore.

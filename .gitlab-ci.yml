@@ -1,6 +1,7 @@
 # Jobs run on the kubernetes runners: they reach the private CI image
-# registry and the in-cluster dind service. An untagged job can be picked up
-# by an instance runner that has neither. Jobs that set their own tags keep them.
+# registry. An untagged job can be picked up by an instance runner that
+# cannot. Jobs that set their own tags keep them (the image builds run on
+# runner1-buildkit).
 default:
   tags:
     - kubernetes
@@ -14,11 +15,12 @@ stages:
   - pages
   - github
 
-# CI_IMAGES_TAG was bumped to v11 (ci/images/.gitlab-ci.yml) so the
-# digest-pinned base images are pulled fresh rather than served from a
-# runner's cached v10. Editing this file makes the build-ci-image-* jobs
-# fire so all four images republish at v11 in the ci-images stage, before the
-# trigger stage spawns child pipelines.
+# CI_IMAGES_TAG was bumped to v12 (ci/images/.gitlab-ci.yml) when the image
+# builds moved from the in-cluster dind daemon to rootless BuildKit on
+# runner1-buildkit: same Dockerfiles, new builder, so a new tag rather than a
+# republished v11. Editing this file makes the build-ci-image-* jobs fire so
+# all four images publish at v12 in the ci-images stage, before the trigger
+# stage spawns child pipelines.
 include:
   - local: ci/images/.gitlab-ci.yml
 

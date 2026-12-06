@@ -1,6 +1,7 @@
 # Jobs run on the kubernetes runners: they reach the private CI image
-# registry and the in-cluster dind service. An untagged job can be picked up
-# by an instance runner that has neither. Jobs that set their own tags keep them.
+# registry. An untagged job can be picked up by an instance runner that
+# cannot. Jobs that set their own tags keep them (the image builds run on
+# runner1-buildkit).
 default:
   tags:
     - kubernetes
@@ -11,13 +12,11 @@ stages:
   - build
 
 variables:
-  DOCKER_TLS_CERTDIR: ""
-  DOCKER_HOST: "tcp://dind.default.svc.cluster.local:2375"
   # Pre-baked CI images live here; tag is bumped only when an image's
   # Dockerfile under ci/images/ changes. See ci/images/README.md for the
   # bootstrap + version-bump workflow.
   CI_IMAGES_REGISTRY: "registry.pidginhost.cloud/phpanel"
-  CI_IMAGES_TAG: "v11"
+  CI_IMAGES_TAG: "v12"
   # Redirect Go's module cache + pnpm's store into project-relative
   # paths so GitLab cache (which only captures CI_PROJECT_DIR) can hold
   # them across runs. -modcacherw makes the mod cache writable so
@@ -345,13 +344,16 @@ vuln-backend:
     - if: $CI_COMMIT_BRANCH == "main"
 
 build:
-  image: registry.pidginhost.cloud/pidginhost/container-images/docker:latest
+  image:
+    name: moby/buildkit:v0.35.0-rootless@sha256:5987568f92dafbfb679879de59c1cd8d26597f5f6635c314e166164e2615870c
+    entrypoint: [""]
+  # Rootless BuildKit on gitlab-runner1's buildkit tier (no Docker daemon). The
+  # runner only accepts the BuildKit images allowed in pidginhost/ansible-general.
+  tags:
+    - runner1-buildkit
   stage: build
   interruptible: true
-  variables:
-    DOCKER_BUILDKIT: "1"
   before_script:
-    - docker login -u $CI_REGISTRY_USER -p $CI_REGISTRY_PASSWORD $CI_REGISTRY
     # Bring the sibling agent repo INTO the Docker build context (as a
     # subdirectory of the panel repo). The combined Dockerfile reads it
     # via go.work. Local dev keeps it as a true sibling — that path only
@@ -374,25 +376,21 @@ build:
         *) EXTRA_TAGS="${CI_REGISTRY_IMAGE}/phpanel:stable" ;;
       esac
 
-      docker pull "${IMAGE_LATEST}" >/dev/null 2>&1 || true
+      NAMES="${IMAGE_COMMIT}"
+      for image in ${EXTRA_TAGS}; do NAMES="${NAMES},${image}"; done
 
-      docker build --pull \
-        --build-arg BUILDKIT_INLINE_CACHE=1 \
-        --build-arg BUILD_VERSION="${CI_COMMIT_TAG:-${CI_PIPELINE_IID:-dev}}" \
-        -f deploy/Dockerfile \
-        -t "${IMAGE_COMMIT}" \
-        .
+      mkdir -p "$HOME/.docker"
+      printf '{"auths":{"%s":{"auth":"%s"}}}\n' "$CI_REGISTRY" \
+        "$(printf '%s:%s' "$CI_REGISTRY_USER" "$CI_REGISTRY_PASSWORD" | base64 | tr -d '\n')" > "$HOME/.docker/config.json"
 
-      docker push "${IMAGE_COMMIT}"
-
-      for image in ${EXTRA_TAGS}; do
-        if docker buildx imagetools create --tag "${image}" "${IMAGE_COMMIT}"; then
-          echo "Retagged image remotely via imagetools"
-        else
-          docker tag "${IMAGE_COMMIT}" "${image}"
-          docker push "${image}"
-        fi
-      done
+      # One build pushes the commit tag and the extra tags (same digest). The
+      # previous latest image carries inline cache metadata for the layers.
+      buildctl-daemonless.sh build --progress plain \
+        --frontend dockerfile.v0 \
+        --local context=. --local dockerfile=deploy --opt filename=Dockerfile \
+        --opt build-arg:BUILD_VERSION="${CI_COMMIT_TAG:-${CI_PIPELINE_IID:-dev}}" \
+        --import-cache "type=registry,ref=${IMAGE_LATEST}" --export-cache type=inline \
+        --output "type=image,\"name=${NAMES}\",push=true"
 
       echo "IMAGE_TAG=${IMAGE_TAG}" > build.env
   artifacts:
