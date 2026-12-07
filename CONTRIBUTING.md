@@ -4,7 +4,7 @@
 
 **Requirements:**
 - Go 1.27+
-- Node.js 26+ and `pnpm` (`npm install -g pnpm`; the repo pins its version)
+- Node.js 26+ and the pnpm version pinned in `package.json`
 - `make`
 - PostgreSQL 18 and Redis/DragonflyDB (local Docker Compose is available)
 - `golangci-lint`, `gosec`, `govulncheck` (all installed by `make tools`)
@@ -19,11 +19,12 @@ git clone https://github.com/pidginhost/ph-panel.git
 git clone https://github.com/pidginhost/ph-panel-agent.git phpanel-server-agent
 ```
 
-**Clone and build:**
+**Build from the new checkout:**
 ```bash
-cd ph-panel/core
-make tools        # install pinned lint/sec/vuln binaries
-make build        # bin/phpanel + bin/phpanelctl + admin/account SPAs
+cd ph-panel
+pnpm install --frozen-lockfile
+make -C core tools    # install pinned lint/sec/vuln binaries
+make -C core build    # core/bin/phpanel, core/bin/phpanelctl and both SPAs
 ```
 
 **Run the dev stack:**
@@ -103,7 +104,7 @@ The GitHub repository mirrors our internal repository. Open issues and pull requ
 
 ## Developer Certificate of Origin
 
-Every commit in a pull request must be signed off under the [Developer Certificate of Origin 1.1](https://developercertificate.org/). The sign-off certifies that you wrote the change or otherwise have the right to submit it under the project's AGPL-3.0 license.
+Every commit in a pull request must be signed off under the [Developer Certificate of Origin 1.1](https://developercertificate.org/). By signing off, you certify that you have the right to submit the contribution under the project's AGPL-3.0-or-later license and accept the terms of the DCO.
 
 Add it with `git commit -s`, which appends:
 
@@ -111,7 +112,7 @@ Add it with `git commit -s`, which appends:
 Signed-off-by: Your Name <you@example.com>
 ```
 
-The name and email must match the commit author. A pull request with an unsigned commit is not merged until every commit carries a sign-off; `git rebase --signoff main` adds it to existing commits.
+Use the same name and email for your author identity and sign-off. To add a missing sign-off to your latest commit, run `git commit --amend --no-edit --signoff`. For an earlier commit, edit it with interactive rebase. Each author signs off their own commits before merge.
 
 ## Merge Request Process
 

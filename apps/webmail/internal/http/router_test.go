@@ -376,7 +376,7 @@ func TestNewRouter_ServesValidFaviconManifest(t *testing.T) {
 	if err := dec.Decode(&body); err != nil {
 		t.Fatalf("decode manifest: %v", err)
 	}
-	if body.Name != "phpanel Webmail" || body.ShortName != "Webmail" {
+	if body.Name != "PH Panel Webmail" || body.ShortName != "Webmail" {
 		t.Fatalf("unexpected app names: name=%q short_name=%q", body.Name, body.ShortName)
 	}
 	if body.StartURL != "/inbox" || body.Display != "standalone" {

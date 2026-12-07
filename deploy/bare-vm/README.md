@@ -1,6 +1,6 @@
-# Bare-VM phpanel deploy
+# Bare-VM PH Panel deployment
 
-One-shot install of the phpanel control plane (panel + 4 per-tenant
+One-shot install of the PH Panel control plane (panel + 4 per-tenant
 apps + agent binaries) on a fresh Ubuntu 26.04, Ubuntu 24.04, or Debian 13
 host. The installers are apt-only and refuse any other distro before
 changing the host. AlmaLinux and other RHEL-family hosts are not

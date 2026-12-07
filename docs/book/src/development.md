@@ -12,7 +12,7 @@ How to work on PH Panel itself. This page assumes you've read [Getting Started](
 # Edit code, write tests first.
 make fmt        # gofmt + goimports
 make ci         # lint -> test (including smoke-script harnesses) -> build
-git commit -m "feat(scope): ..."
+git commit -s -m "feat(scope): ..."
 git push
 ```
 

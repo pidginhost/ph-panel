@@ -17,7 +17,7 @@ finish. Switching users discards an unfinished list.
 ## Deployment layouts
 
 **Evaluation: one server.** The panel and a hosting node can share one host.
-Use it to try phpanel or to host your own sites, not to sell hosting. Tenant
+Use it to try PH Panel or to host your own sites, not to sell hosting. Tenant
 code would run next to the panel database, its secrets and the certificate
 that controls every node, so one sandbox escape exposes all of them. Panel
 upgrades and restarts also interrupt the sites.

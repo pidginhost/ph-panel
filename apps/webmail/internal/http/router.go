@@ -684,7 +684,7 @@ func manifestHandler(w http.ResponseWriter, _ *http.Request) {
 }
 
 const webmailManifestJSON = `{
-  "name": "phpanel Webmail",
+  "name": "PH Panel Webmail",
   "short_name": "Webmail",
   "start_url": "/inbox",
   "display": "standalone",

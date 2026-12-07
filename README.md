@@ -60,7 +60,12 @@ installers refuse them, and the open RHEL-family gaps are listed in
 
 ## Local Development
 
+From the panel checkout, clone the matching agent revision into the sibling
+directory used by the Go workspace. For release builds, check out the same
+tag in both repositories.
+
 ```bash
+git clone https://github.com/pidginhost/ph-panel-agent.git ../phpanel-server-agent
 make doctor
 ./scripts/bootstrap.sh
 docker compose -f docker-compose.dev.yml up -d

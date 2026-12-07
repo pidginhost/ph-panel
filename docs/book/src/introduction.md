@@ -5,7 +5,7 @@ PH Panel is a self-hosted control panel for web, mail, DNS, and database service
 ## What this repo contains
 
 - **`core/`** — the panel itself: Go backend (chi router, Postgres, Redis), React admin and account frontends, and the operator CLI (`phpanelctl`).
-- **`apps/*`** — standalone products the panel integrates with: db-manager, dns-manager, file-manager, webmail. Each ships both as a web app and a desktop Wails build.
+- **`apps/*`** — standalone products the panel integrates with: db-manager, dns-manager, file-manager, webmail. The three managers also have Wails desktop builds. Webmail ships as an installable web app.
 - **`ui/`** — shared React component library consumed by core and by each app frontend.
 - **`pkg/*`** — shared Go infrastructure such as agent gRPC clients, app helpers, metrics, and desktop updates.
 - **`deploy/`** — monorepo-wide deploy artifacts (combined Docker image, Helm chart).

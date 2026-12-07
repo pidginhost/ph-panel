@@ -39,13 +39,13 @@ PH Panel is a Go + React monorepo. The panel itself (`core/`) is the control pla
 ## Top-level layout
 
 ```
-phpanel/
+ph-panel/
 ├── core/               Panel backend, admin + account frontends, phpanelctl CLI
 ├── apps/
-│   ├── db-manager/     Standalone database manager        (full proxy)
-│   ├── file-manager/   Standalone file manager            (full proxy)
-│   ├── dns-manager/    Standalone DNS zone manager        (full proxy)
-│   ├── webmail/        Standalone webmail client           (direct-only)
+│   ├── db-manager/     Standalone database manager        (web and desktop)
+│   ├── file-manager/   Standalone file manager            (web and desktop)
+│   ├── dns-manager/    Standalone DNS zone manager        (web and desktop)
+│   ├── webmail/        Standalone webmail client           (web and PWA)
 │   └── _template/      Scaffold for future apps
 ├── ui/                 Shared React component library
 ├── pkg/
@@ -66,22 +66,15 @@ phpanel/
 - Module registry, cross-app preferences.
 - Panel ↔ agent mTLS: CA, bootstrap, `agentclient` (outbound to agents), `grpcsrv` (inbound from agents).
 - Operator CLI (`phpanelctl`).
-- Admin and account web UIs (React + Vite in `frontend/`).
-
-Core does **not** understand domain protocols — it never speaks MySQL, SFTP, IMAP, or DNS directly. Those live in the apps.
+- Admin and account web UIs (React + Vite in `core/admin` and `core/account`).
 
 ## App boundary
 
-Each `apps/*` directory is a **standalone product**. Apps can run in two modes:
+The database, file and DNS managers accept a signed form launch from core. For panel-hosted resources, the file and database managers call the account agent proxy, and the DNS manager calls the account DNS API. The Wails desktop apps open their configured backends through Go services.
 
-- **Web mode** — the app server talks to the real backing service via its `DirectAdapter` (e.g. a real MySQL driver). The panel authenticates the user and hands the app server a short-lived bootstrap token with the embedded service credentials.
-- **Desktop mode** — a Wails build, either standalone (user provides full connection details) or via-core (user provides their core account, the Wails app's `HTTPAdapter` calls the app server through the panel).
+Webmail runs as a separate web service with mailbox login, its own session API and an installable React app. See [Webmail](webmail.md).
 
-**Hard rules:**
-
-- Apps must not `import "github.com/pidginhost/ph-panel/core/..."`.
-- Integration between core and apps happens through explicit HTTP/JSON contracts: `/api/health`, `/api/info`, the form-POST launch at `POST /`, `/api/session/me`, `/api/preferences`.
-- The full contract is in [`docs/app-contracts.md`](https://github.com/pidginhost/ph-panel/blob/main/docs/app-contracts.md).
+Apps integrate with core over the documented HTTP interfaces. Keep core Go packages out of app imports. See [App Contracts](https://github.com/pidginhost/ph-panel/blob/main/docs/app-contracts.md).
 
 ## Panel ↔ Agent channel
 
@@ -121,5 +114,4 @@ See the [agent repo's control-channel docs](https://github.com/pidginhost/ph-pan
 
 ## Intentionally open
 
-- mdBook site publishing to GitLab Pages (this doc tree is young).
 - Desktop signing / updater model for `apps/*/cmd/desktop/`.

@@ -10,7 +10,6 @@ variables and registry credentials.
 |---|---|---|
 | `CI_REGISTRY` / `CI_REGISTRY_IMAGE` | GitLab provided | Container image destination. |
 | `CI_JOB_TOKEN` | GitLab provided | Clones the sibling agent repo during panel builds when the projects share a GitLab group. |
-| `PHPANEL_AGENT_REPO` | project/group | HTTPS clone URL for `phpanel-server-agent` when the default sibling path is not available. |
 | `PHPANEL_RELEASE_GPG_KEY` | protected, masked | ASCII-armored private key used only by release jobs that sign apt/RPM metadata. |
 | `PHPANEL_RELEASE_GPG_KEY_ID` | protected | Key id/fingerprint expected by package signing jobs. |
 | `PHPANEL_CONTAINER_REGISTRY_USER` | protected | Registry user for release image pushes when the GitLab defaults are not used. |
@@ -27,9 +26,8 @@ variables and registry credentials.
 
 ## Fork Setup
 
-1. Mirror or fork `phpanel-server-agent` beside the panel repo.
-2. Set `PHPANEL_AGENT_REPO` if the sibling checkout is not available at
-   `../phpanel-server-agent`.
+1. Mirror or fork `ph-panel-agent` alongside the panel project.
+2. Point the CI agent clone commands at your fork and keep their checkout directory named `phpanel-server-agent`.
 3. Mark signing variables as protected and masked.
 4. Restrict release jobs to protected tags.
 5. Run non-release CI first; release jobs should only add signing and publishing.

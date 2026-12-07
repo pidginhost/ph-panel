@@ -20,10 +20,10 @@ Repository layout:
 ph-panel/
 ├── core/               Central panel application
 ├── apps/
-│   ├── db-manager/     Standalone database manager        (full proxy)
-│   ├── file-manager/   Standalone file manager            (full proxy)
-│   ├── dns-manager/    Standalone DNS zone manager        (full proxy)
-│   ├── webmail/        Standalone webmail client           (direct-only)
+│   ├── db-manager/     Database manager (web and desktop)
+│   ├── file-manager/   File manager (web and desktop)
+│   ├── dns-manager/    DNS manager (web and desktop)
+│   ├── webmail/        Webmail service and React PWA
 │   └── _template/      Scaffold for future apps
 ├── ui/                 Shared React component library
 ├── pkg/
@@ -37,8 +37,8 @@ ph-panel/
 ```
 
 Component boundaries:
-- `core/` owns authentication, sessions, credential vault, account metadata, quotas, module registry, and cross-app preferences. Core does not understand domain protocols (MySQL, SFTP, IMAP, DNS).
-- `apps/*` are standalone products that can run in web mode or desktop mode. Each app owns its domain adapter (the component that talks to the actual service).
+- `core/` owns authentication, sessions, credential vault, account metadata, quotas, module registry, and cross-app preferences. Core also owns panel-side integrations such as DNS checks and agent proxies.
+- `apps/*` own their service integrations. Each has a web server. The three managers also have Wails desktop builds.
 - `ui/` provides shared presentation primitives and theme infrastructure, not app-specific business logic.
 - `pkg/*` is shared infrastructure, not product-facing app logic.
 
@@ -47,43 +47,23 @@ Hard boundary:
 - Integration between `core/` and apps happens through explicit HTTP/API contracts and session bootstrapping.
 - The full contract specification lives in [`docs/app-contracts.md`](docs/app-contracts.md).
 
-### App Types
-
-Apps fall into two types based on desktop-via-core capability:
-
-**Full proxy apps** (db-manager, file-manager, dns-manager):
-- Web mode: credentials from core session bootstrap, app server uses DirectAdapter.
-- Desktop standalone: user provides full connection details, Wails app uses DirectAdapter.
-- Desktop via core: user provides core account + password, Wails app uses HTTPAdapter over HTTPS to core, which routes to the app server.
-
-**Direct-only apps** (webmail):
-- Web mode: credentials from core session bootstrap, app server uses DirectAdapter.
-- Desktop standalone: user provides full connection details (IMAP/SMTP), Wails app uses DirectAdapter.
-- No desktop-via-core mode. No HTTPAdapter.
-
 ## Runtime Model
 
 ### Core
 - Go backend with chi router.
-- Two React SPAs: the admin panel in `core/admin` and the account panel in `core/account` (shared code in `core/shared`). Served at `/admin` and the account root respectively.
+- Two React SPAs: the admin panel in `core/admin` and the account panel in `core/account` (shared code in `core/shared`). Each is served at the root of its own HTTP listener.
 - PostgreSQL, with migrations in `core/migrations/`.
 - Redis for sessions, rate limits and caches.
 
 ### Standalone apps
-- Two entry points:
-  - `cmd/server/` for web deployment
-  - `main.go` at the module root for Wails desktop builds, so it can embed `frontend/dist`
-- Shared app logic belongs in `internal/`.
-- Web and desktop modes should share domain logic where possible; only transport/runtime concerns should differ.
-- Each app defines a domain adapter interface in `internal/adapter/` with a DirectAdapter implementation that talks to the actual service (MySQL driver, SFTP client, IMAP library, DNS API client).
-
-### Adapter architecture
-- **DirectAdapter**: uses the actual service driver. Used by the app server always, and by desktop in standalone mode.
-- **HTTPAdapter**: HTTPS client that calls the app server's API through core. Used by desktop in via-core mode. Only exists for full proxy apps.
-- The app server's API is the contract that both the web frontend and the desktop HTTPAdapter consume. The request format is identical — only the auth mechanism differs (session cookie for web, JWT-over-HTTPS for desktop via core).
+- All four apps have a web entry point in `cmd/server/`. Webmail serves an installable React app and authenticates mailbox users through its own session API.
+- File, database and DNS managers accept panel-signed form launches. For tenant agent sessions the file and database managers call core's account proxy. DNS Manager's panel provider calls the account DNS API.
+- Each manager also has a Wails entry point in `main.go` that embeds `frontend/dist`. The desktop UI calls Go services that open the selected backend through `internal/adapter/`.
+- Keep shared web and desktop domain logic in `internal/`.
+- Check the app README and its adapter constructors for the supported backends in each mode.
 
 ### Panel↔Agent channel
-- Agents dial the panel's `ControlService` (`Heartbeat`, `ReportEvents`) over mTLS. See the agent repo's [`docs/book/src/control-channel.md`](https://github.com/pidginhost/ph-panel-agent/blob/main/docs/book/src/control-channel.md).
+- Agents dial the panel's `ControlService` (`Heartbeat`, `ReportEvents`, `RenewCert`) over mTLS. See the agent repo's [`docs/book/src/control-channel.md`](https://github.com/pidginhost/ph-panel-agent/blob/main/docs/book/src/control-channel.md).
 - The panel initiates outbound calls to agents for `SyncState`, `ApplyChange`, and `ListResources` through `pkg/agentclient`.
 - PKI is owned by the panel: `core/internal/ca` manages the root CA, `core/internal/bootstrap` walks the per-agent registration flow. `phpanelctl` is the operator CLI for these actions.
 
@@ -203,9 +183,9 @@ The goal is to catch the bug BEFORE the operator does.
 ### CI
 On main and `v*` release tags, the root GitLab pipeline runs the shared checks and triggers all five component pipelines. A newer commit does not cancel an earlier main pipeline. Merge requests select component pipelines by changed paths.
 
-GitLab is the source of truth; the GitHub repository is a read-only mirror that `deploy:github` publishes. Outside pull requests are applied on GitLab and published from there.
+GitLab is the source of truth. The `deploy:github` job publishes the GitHub mirror. When landing a GitHub pull request, preserve its DCO sign-offs and add the contributor to the mirror identity map so their public commits retain their authorship.
 
-The panel repo depends on the agent repo through `go.work`, which expects it checked out next to this one as `../phpanel-server-agent`. Core's CI clones it there before running Go commands; the combined Dockerfile copies it into the build context.
+The panel repo depends on the agent repo through `go.work`, which expects it checked out next to this one as `../phpanel-server-agent`. Core's CI clones it there before running Go commands; CI also stages a copy inside the combined Docker build context.
 
 ## What Is Intentionally Open
 
@@ -213,10 +193,9 @@ These areas are not fully decided and should be treated as active architecture w
 - Desktop runtime responsibilities and updater/signing model.
 
 The following contracts are now defined and should be treated as settled:
-- App types: full proxy vs direct-only (see [`docs/app-contracts.md`](docs/app-contracts.md))
-- Base contract endpoints: `/api/health`, `/api/info`, form launch at `POST /`, `/api/session/me`, `/api/preferences`
-- Session bootstrap flow and bootstrap token shape
-- Adapter pattern: DirectAdapter + HTTPAdapter per app type
+- Manager web endpoints: `/api/health`, `/api/info`, form launch at `POST /`, `/api/session/me`, `/api/preferences`
+- Manager form launch and bootstrap token shape (see [`docs/app-contracts.md`](docs/app-contracts.md))
+- Webmail login and mailbox sessions (see [Webmail](docs/book/src/webmail.md))
 - Panel↔Agent gRPC contract: `agent.v1.*` + `panel.v1.*` (hosted in the agent repo)
 - Panel mTLS bootstrap flow (`phpanelctl`, admin bootstrap UI, and `core/internal/{ca,bootstrap}`)
 

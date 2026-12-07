@@ -5,7 +5,7 @@ This page walks through a local development install. Production deploys via Dock
 ## Prerequisites
 
 - Go 1.27.0 or newer.
-- Node.js 26 with `pnpm` (`npm install -g pnpm`; the repo pins its version).
+- Node.js 26 and pnpm 12. Use the exact pnpm version listed in the root `package.json`.
 - Docker (for local Postgres + Redis via Docker Compose).
 - A clone of the `ph-panel-agent` repo next to this one, in a directory named `phpanel-server-agent`. The panel imports generated protobuf types from it through `go.work`:
 
@@ -18,7 +18,7 @@ git clone https://github.com/pidginhost/ph-panel-agent.git phpanel-server-agent
 ## Bring up the backing services
 
 ```bash
-cd phpanel
+cd ph-panel
 docker compose -f docker-compose.dev.yml up -d
 ```
 
@@ -49,6 +49,7 @@ network.
 ## Install tools and build
 
 ```bash
+pnpm install --frozen-lockfile
 cd core
 make tools    # installs pinned golangci-lint, gosec, govulncheck, goimports
 make build    # compiles bin/phpanel + bin/phpanelctl + admin/account SPA assets
@@ -57,7 +58,6 @@ make build    # compiles bin/phpanel + bin/phpanelctl + admin/account SPA assets
 ## Run the dev stack
 
 ```bash
-cd core
 make dev      # backend + admin/account SPAs in parallel
 ```
 

@@ -6,6 +6,7 @@ describe("PWA assets", () => {
   it("declares the SVG favicon and manifest in the app shell", () => {
     const html = readFileSync("index.html", "utf8");
     const doc = new DOMParser().parseFromString(html, "text/html");
+    expect(doc.title).toBe("PH Panel Webmail");
 
     const icon = doc.querySelector('link[rel~="icon"]');
     expect(icon?.getAttribute("href")).toBe("/favicon.svg");
@@ -26,6 +27,7 @@ describe("PWA assets", () => {
     const doc = new DOMParser().parseFromString(svg, "image/svg+xml");
 
     expect(doc.querySelector("parsererror")).toBeNull();
+    expect(doc.documentElement.getAttribute("aria-label")).toBe("PH Panel Webmail");
     expect(svg).not.toMatch(/<script\b/i);
     expect(svg).not.toMatch(/<foreignObject\b/i);
     expect(svg).not.toMatch(

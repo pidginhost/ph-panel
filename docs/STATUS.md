@@ -1,11 +1,11 @@
 # Implementation Status and Gap Analysis
 
-Central status document for the phpanel platform. Covers both repositories:
+Central status document for the PH Panel platform. Covers both repositories:
 
-- **phpanel** (this repo): the control panel. Go core API, React SPAs (admin,
+- **ph-panel** (this repo): the control panel. Go core API, React SPAs (admin,
   account), micro-frontend apps (file-manager, db-manager, dns-manager,
   webmail), shared UI.
-- **phpanel-server-agent** (sibling repo): the per-server agent. Provisions
+- **ph-panel-agent** (sibling repo): the per-server agent. Provisions
   nginx, php-fpm, databases, DNS, mail, certificates, backups, runtimes, and
   PostgreSQL HA on each managed node, driven by the panel over mTLS gRPC.
 
@@ -122,7 +122,7 @@ received across an account switch. Other API clients can ignore the optional det
 
 Operator priority since 2026-06-15: close missing cPanel key features.
 
-Present in phpanel: 2FA, autoresponders, forwarders with catch-all, Sieve
+Present in PH Panel: 2FA, autoresponders, forwarders with catch-all, Sieve
 filters, PHP INI, database users/grants/import-export, redirects, directory
 privacy, cron, DNS with DNSSEC, SSL/AutoSSL, backups, WordPress, app installer,
 error pages, protected directories, hotlink protection, IP blocker, index
@@ -256,10 +256,7 @@ is parked.
 
 ## Release readiness
 
-v1.0.0-rc.1 through v1.0.0-rc.3 are tagged in both repos. Pre-1.0 policy: no
-CHANGELOG entries on phpanel or the agent until 1.0.0 apart from the release
-sections; phase tracking lives in git history, `ROADMAP.md`, and this file. No
-hard blocker remains for a 1.0 tag.
+See [the changelog](../CHANGELOG.md) for released versions and [the roadmap](../ROADMAP.md) for outstanding validation work.
 
 ## Document map
 

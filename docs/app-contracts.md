@@ -4,11 +4,11 @@ Defines the integration contracts between `core` and each standalone app. This i
 
 ## App Types
 
-Every app in `apps/` falls into one of two types based on its desktop-via-core capability:
+The manager contracts cover web and Wails desktop clients. Webmail has its own browser and PWA session contract.
 
 ### Full proxy apps (db-manager, file-manager, dns-manager)
 
-Three runtime modes:
+The managers ship web servers and standalone desktop builds. The desktop-via-core row specifies the proxy design for a future client.
 
 | Mode | Transport | Credential source |
 |------|-----------|-------------------|
@@ -23,32 +23,14 @@ main.go           Wails desktop entry point (module root, embeds frontend/dist)
 cmd/server/       Web server entry point
 internal/
   adapter/        Domain adapter interface + DirectAdapter implementation
-  api/            Server-side API (consumed by both web frontend and HTTPAdapter)
+  api/            Server-side API used by the web frontend
   config/
   storage/        Preference persistence abstraction
 ```
 
-### Direct-only apps (webmail)
+### Webmail
 
-Two runtime modes:
-
-| Mode | Transport | Credential source |
-|------|-----------|-------------------|
-| **Web** | Browser hits app server API directly | Core session bootstrap |
-| **Desktop standalone** | Wails app uses DirectAdapter locally | User provides full connection details (IMAP/SMTP host, email, password) |
-
-No desktop-via-core mode. The desktop version is a standalone mail client only.
-
-Structure:
-
-```
-cmd/server/       Web server entry point
-internal/
-  adapter/        Domain adapter interface + DirectAdapter implementation
-  api/            Server-side API (consumed by web frontend only)
-  config/
-  storage/        Preference persistence abstraction
-```
+Webmail runs as a separate server with its own mailbox login, session cookies and React PWA. Its entry point is `cmd/server/`. See [Webmail](book/src/webmail.md).
 
 ## Base Contract
 
@@ -109,10 +91,10 @@ its own login/session contract.
 6. App validates bootstrap token          -> POST /
 7. App establishes local session          -> stores service credentials in session
 8. App sets session + CSRF cookies         -> redirects browser to the clean SPA root
-9. App uses DirectAdapter with creds       -> connects to actual service (MySQL, SFTP, IMAP, DNS API)
+9. App opens the selected backend         -> calls the panel API or connects to the configured service
 ```
 
-### Desktop via core (full proxy apps only)
+### Desktop via core (design contract)
 
 ```
 1. Desktop app prompts for core URL + account + password
@@ -124,13 +106,13 @@ its own login/session contract.
 7. Response flows back                    -> app server -> core -> HTTPAdapter -> desktop UI
 ```
 
-### Desktop standalone (all apps)
+### Desktop standalone (managers)
 
 ```
 1. Desktop app prompts for connection details (specific to domain)
 2. App passes credentials to DirectAdapter directly
 3. DirectAdapter connects to the service
-4. No core involvement
+4. A panel-backed DNS connection uses the account DNS API
 ```
 
 In file-manager, Wails owns the native file-drop hover marker. React uses
@@ -303,7 +285,7 @@ fields as empty strings. A database lookup failure returns 500
 
 ## Adapter Pattern
 
-Each app defines a domain-specific adapter interface in `internal/adapter/`. The interface captures the operations the app needs regardless of how it connects.
+Each manager defines a domain-specific adapter interface in `internal/adapter/`. The interface captures the operations the app needs regardless of how it connects.
 
 ### Interface (example: db-manager)
 
@@ -318,20 +300,13 @@ type DatabaseAdapter interface {
 
 ### Implementations
 
-| Implementation | Used by | What it does |
-|---|---|---|
-| **DirectAdapter** | App server (always), desktop standalone | Uses the actual service driver (e.g., `database/sql` + MySQL driver, SFTP client, IMAP library, DNS API client) |
-| **HTTPAdapter** | Desktop via core (full proxy apps only) | HTTPS client that calls the app server's API. Core sits in between, handling auth and routing. |
+The manager servers open the backend named in the launch credentials. File and DB Manager can call the panel's account agent proxy or open a direct connection. DNS Manager's panel provider calls the account DNS API.
 
-The app server always uses DirectAdapter — it is the component that talks to the actual service. The HTTPAdapter exists only on the desktop side and only for full proxy apps. It translates local UI operations into HTTPS calls to the app's server-side API.
-
-### Webmail exception
-
-Webmail has a DirectAdapter (IMAP/SMTP client) but no HTTPAdapter. Desktop webmail connects to mail servers directly. There is no desktop-via-core mode for webmail.
+In standalone desktop builds, bound Wails services open the configured backend. The desktop-via-core contract above specifies how an HTTP adapter would instead call the app server through core.
 
 ## Core Responsibilities
 
-Core does not understand domain protocols (MySQL, SFTP, IMAP, DNS). Its responsibilities are:
+Core owns the following parts of app integration.
 
 | Responsibility | Description |
 |---|---|
@@ -340,7 +315,7 @@ Core does not understand domain protocols (MySQL, SFTP, IMAP, DNS). Its responsi
 | **App registry** | Tracks which apps are enabled, routes to app server instances |
 | **Preference store** | Stores per-owner and per-client preferences (cross-app and per-app) |
 | **Bootstrap token issuance** | Signs tokens consumed by the app's form bootstrap handler |
-| **Proxy routing** | For desktop-via-core: validates JWT and forwards requests to the correct app server |
+| **Proxy routing** | Routes account file and database operations to the tenant agent |
 
 ### Preference model
 

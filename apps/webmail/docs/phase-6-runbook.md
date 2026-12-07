@@ -629,5 +629,5 @@ file becomes dormant until the next flip back to agent.
   (100 mailboxes x 10 writes/min for 5 minutes; P50 <= 500 ms,
   P99 <= 5 s).
 
-Agent-side coverage lives in the sibling `phpanel-server-agent`
+Agent-side coverage lives in the sibling `ph-panel-agent`
 repo under `internal/dav/...` and `test/dav/`.

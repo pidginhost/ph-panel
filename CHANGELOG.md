@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- The panel is now called PH Panel in its pages, desktop apps and documentation.
+- The panel now appears as PH Panel in the browser, desktop apps, installed webmail app and documentation.
 
 ### Fixed
 
