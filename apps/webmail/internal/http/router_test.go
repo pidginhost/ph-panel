@@ -88,7 +88,12 @@ func TestNewRouter_RoutesDAVExtensionMethods(t *testing.T) {
 	}
 }
 
-func TestNewRouter_APIInfoReportsAgentLocality(t *testing.T) {
+func TestNewRouter_APIInfoReportsVersionAndAgentLocality(t *testing.T) {
+	const release = "v1.2.3"
+	original := Version
+	Version = release
+	t.Cleanup(func() { Version = original })
+
 	router := NewRouter(RouterDeps{})
 	req := httptest.NewRequest(nethttp.MethodGet, "/api/info", nil)
 	rr := httptest.NewRecorder()
@@ -105,8 +110,8 @@ func TestNewRouter_APIInfoReportsAgentLocality(t *testing.T) {
 	if err := json.NewDecoder(rr.Body).Decode(&body); err != nil {
 		t.Fatal(err)
 	}
-	if body.Version != "phase-6" {
-		t.Fatalf("version = %q, want phase-6", body.Version)
+	if body.Version != release {
+		t.Fatalf("version = %q, want %q", body.Version, release)
 	}
 	if body.StorageLocality != "agent" {
 		t.Fatalf("storage_locality = %q, want agent", body.StorageLocality)

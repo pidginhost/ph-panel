@@ -29,6 +29,9 @@ import (
 	pkgmetrics "github.com/pidginhost/ph-panel/pkg/metrics"
 )
 
+// Version is set by the release bundle linker.
+var Version = "phase-6"
+
 // chi checks its method map before dispatching to mounted handlers.
 // Register the DAV extension verbs served by CalDAV, CardDAV, and the
 // DAV proxy once at package import so every router instance can route
@@ -113,7 +116,7 @@ func NewRouter(d RouterDeps) http.Handler {
 	})
 	r.Get("/api/info", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"version":          "phase-6",
+			"version":          Version,
 			"storage_locality": "agent",
 		})
 	})

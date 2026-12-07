@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The panel is now called PH Panel in its pages, desktop apps and documentation.
 
+### Fixed
+
+- Webmail in the deployment bundle and manager builds with custom binary names now report their release version.
+
 ## [1.4.0] - 2026-11-26
 
 Every page of the admin and client panels was reviewed: plainer wording, confirmation before destructive actions, clearer errors and a full Romanian translation. Paired with server agent 1.4.0.

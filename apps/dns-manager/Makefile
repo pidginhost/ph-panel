@@ -22,7 +22,7 @@ build-desktop:
 
 build-web:
 	CGO_ENABLED=0 go build \
-		-ldflags="-w -s -X 'github.com/pidginhost/ph-panel/apps/$(APP_NAME)/internal/api.Version=$(VERSION)'" \
+		-ldflags="-w -s -X 'github.com/pidginhost/ph-panel/apps/dns-manager/internal/api.Version=$(VERSION)'" \
 		-o bin/$(APP_NAME) ./cmd/server
 	cd frontend && pnpm build
 
