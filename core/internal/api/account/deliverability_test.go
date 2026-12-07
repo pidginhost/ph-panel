@@ -11,8 +11,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	mw "github.com/pidginhost/phpanel/core/internal/middleware"
-	"github.com/pidginhost/phpanel/core/internal/repo"
+	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
 )
 
 type unexpectedDeliverabilityResolver struct {

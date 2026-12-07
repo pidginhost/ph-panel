@@ -10,10 +10,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	domainsession "github.com/pidginhost/phpanel/apps/webmail/internal/domain/session"
-	wmhttp "github.com/pidginhost/phpanel/apps/webmail/internal/http"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/http/methods"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/mailclient"
+	domainsession "github.com/pidginhost/ph-panel/apps/webmail/internal/domain/session"
+	wmhttp "github.com/pidginhost/ph-panel/apps/webmail/internal/http"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/http/methods"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/mailclient"
 )
 
 func TestRevokedLoginClosesAuthenticatedConnection(t *testing.T) {

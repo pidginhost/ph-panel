@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	agentv1 "github.com/pidginhost/phpanel-server-agent/gen/proto/agent/v1"
+	agentv1 "github.com/pidginhost/ph-panel-agent/gen/proto/agent/v1"
 )
 
 func TestAccessStatsToDTOMapsAgentResponse(t *testing.T) {

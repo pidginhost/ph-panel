@@ -10,9 +10,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"github.com/pidginhost/phpanel/core/internal/models"
-	"github.com/pidginhost/phpanel/core/internal/service"
-	"github.com/pidginhost/phpanel/pkg/agentclient"
+	"github.com/pidginhost/ph-panel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/service"
+	"github.com/pidginhost/ph-panel/pkg/agentclient"
 )
 
 func lockDNSZone(t *testing.T, db *sql.DB, zoneID uuid.UUID) (*sql.Tx, int) {

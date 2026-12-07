@@ -1,6 +1,6 @@
 # Getting Started
 
-This page walks through a local development install. Production deploys via Docker and Helm are documented separately; the Helm chart is currently in development (see [ROADMAP](https://github.com/pidginhost/phpanel/blob/main/ROADMAP.md)).
+This page walks through a local development install. Production deploys via Docker and Helm are documented separately; the Helm chart is currently in development (see [ROADMAP](https://github.com/pidginhost/ph-panel/blob/main/ROADMAP.md)).
 
 ## Prerequisites
 
@@ -11,8 +11,8 @@ This page walks through a local development install. Production deploys via Dock
 
 ```bash
 cd /path/to/workspace
-git clone https://github.com/pidginhost/phpanel.git
-git clone https://github.com/pidginhost/phpanel-server-agent.git
+git clone https://github.com/pidginhost/ph-panel.git
+git clone https://github.com/pidginhost/ph-panel-agent.git
 ```
 
 ## Bring up the backing services

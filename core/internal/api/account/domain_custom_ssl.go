@@ -14,11 +14,11 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
-	cryptobox "github.com/pidginhost/phpanel/core/internal/crypto"
-	"github.com/pidginhost/phpanel/core/internal/httputil"
-	mw "github.com/pidginhost/phpanel/core/internal/middleware"
-	"github.com/pidginhost/phpanel/core/internal/models"
-	"github.com/pidginhost/phpanel/core/internal/service"
+	cryptobox "github.com/pidginhost/ph-panel/core/internal/crypto"
+	"github.com/pidginhost/ph-panel/core/internal/httputil"
+	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
+	"github.com/pidginhost/ph-panel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/service"
 )
 
 // uploadCustomSSLRequest: leaf+chain PEM bundle + matching key PEM.

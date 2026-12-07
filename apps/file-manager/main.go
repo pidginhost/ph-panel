@@ -13,7 +13,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 
-	"github.com/pidginhost/phpanel/apps/file-manager/internal/desktop"
+	"github.com/pidginhost/ph-panel/apps/file-manager/internal/desktop"
 )
 
 //go:embed all:frontend/dist

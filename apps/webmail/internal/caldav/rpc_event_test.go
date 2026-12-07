@@ -14,7 +14,7 @@ import (
 	wcaldav "github.com/emersion/go-webdav/caldav"
 	"github.com/google/uuid"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/session"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/session"
 )
 
 func decodeICS(t *testing.T, ics string) *goical.Calendar {

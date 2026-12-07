@@ -24,9 +24,9 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/google/uuid"
 
-	domainsession "github.com/pidginhost/phpanel/apps/webmail/internal/domain/session"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/mailclient"
-	pkgmetrics "github.com/pidginhost/phpanel/pkg/metrics"
+	domainsession "github.com/pidginhost/ph-panel/apps/webmail/internal/domain/session"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/mailclient"
+	pkgmetrics "github.com/pidginhost/ph-panel/pkg/metrics"
 )
 
 // chi checks its method map before dispatching to mounted handlers.

@@ -12,10 +12,10 @@ import (
 
 	"github.com/google/uuid"
 
-	wmhttp "github.com/pidginhost/phpanel/apps/webmail/internal/http"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/http/methods"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/mailclient"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/push"
+	wmhttp "github.com/pidginhost/ph-panel/apps/webmail/internal/http"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/http/methods"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/mailclient"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/push"
 )
 
 func TestPoolIdleSourceTranslatesRawFolderToMailboxID(t *testing.T) {

@@ -7,16 +7,16 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/pidginhost/phpanel/core/internal/api/cpanelmig"
-	"github.com/pidginhost/phpanel/core/internal/bootstrap"
-	"github.com/pidginhost/phpanel/core/internal/ca"
-	"github.com/pidginhost/phpanel/core/internal/config"
-	"github.com/pidginhost/phpanel/core/internal/crypto"
-	"github.com/pidginhost/phpanel/core/internal/provider"
-	"github.com/pidginhost/phpanel/core/internal/redis_store"
-	"github.com/pidginhost/phpanel/core/internal/repo"
-	"github.com/pidginhost/phpanel/core/internal/service"
-	"github.com/pidginhost/phpanel/pkg/agentclient"
+	"github.com/pidginhost/ph-panel/core/internal/api/cpanelmig"
+	"github.com/pidginhost/ph-panel/core/internal/bootstrap"
+	"github.com/pidginhost/ph-panel/core/internal/ca"
+	"github.com/pidginhost/ph-panel/core/internal/config"
+	"github.com/pidginhost/ph-panel/core/internal/crypto"
+	"github.com/pidginhost/ph-panel/core/internal/provider"
+	"github.com/pidginhost/ph-panel/core/internal/redis_store"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
+	"github.com/pidginhost/ph-panel/core/internal/service"
+	"github.com/pidginhost/ph-panel/pkg/agentclient"
 )
 
 // appPusher is the minimal interface the app-catalog fan-out needs.

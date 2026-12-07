@@ -10,10 +10,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"github.com/pidginhost/phpanel/core/internal/ca"
-	"github.com/pidginhost/phpanel/core/internal/config"
-	"github.com/pidginhost/phpanel/core/internal/models"
-	"github.com/pidginhost/phpanel/core/internal/repo"
+	"github.com/pidginhost/ph-panel/core/internal/ca"
+	"github.com/pidginhost/ph-panel/core/internal/config"
+	"github.com/pidginhost/ph-panel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
 )
 
 // Stop at TLS setup so accepted preflights cannot reach a real agent.

@@ -14,7 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/pidginhost/phpanel/core/internal/httputil"
+	"github.com/pidginhost/ph-panel/core/internal/httputil"
 )
 
 // NodeResolver extracts the target node_id from an incoming request.

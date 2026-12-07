@@ -7,7 +7,7 @@ package mail
 import (
 	"time"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/mailclient"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/mailclient"
 )
 
 // MaxReferences is the per-message References cap the IMAP parser

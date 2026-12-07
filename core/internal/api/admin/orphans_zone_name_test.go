@@ -7,7 +7,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"github.com/pidginhost/phpanel/core/internal/domainname/domainnametest"
+	"github.com/pidginhost/ph-panel/core/internal/domainname/domainnametest"
 )
 
 // Adoption creates a domain and its zone, so it applies the zone name cap.

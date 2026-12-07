@@ -39,7 +39,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/mailclient"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/mailclient"
 )
 
 // MaxAttachmentDownloadBytes caps one decoded attachment download. It

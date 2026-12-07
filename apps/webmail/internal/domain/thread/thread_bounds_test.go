@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/mail"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/mail"
 )
 
 // timeLimit scales a wall-clock bound for the race detector. The bounds

@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pidginhost/phpanel/core/internal/crypto"
-	"github.com/pidginhost/phpanel/core/internal/models"
-	"github.com/pidginhost/phpanel/core/internal/provider"
+	"github.com/pidginhost/ph-panel/core/internal/crypto"
+	"github.com/pidginhost/ph-panel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/provider"
 
 	pidginhostsdk "github.com/pidginhost/sdk-go"
 )

@@ -14,11 +14,11 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
-	panelv1 "github.com/pidginhost/phpanel-server-agent/gen/proto/panel/v1"
+	panelv1 "github.com/pidginhost/ph-panel-agent/gen/proto/panel/v1"
 
-	"github.com/pidginhost/phpanel/core/internal/control"
-	"github.com/pidginhost/phpanel/core/internal/models"
-	"github.com/pidginhost/phpanel/core/internal/repo"
+	"github.com/pidginhost/ph-panel/core/internal/control"
+	"github.com/pidginhost/ph-panel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
 )
 
 func startDNSIdentityServer(t *testing.T, svc *control.Service) panelv1.ControlServiceClient {

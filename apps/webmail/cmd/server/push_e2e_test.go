@@ -24,9 +24,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/pushsub"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/mailclient"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/push"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/pushsub"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/mailclient"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/push"
 )
 
 // fakeStore minimally satisfies push.LiveSubscriber + push.FailureRecorder.

@@ -12,7 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/http/methods"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/http/methods"
 )
 
 // AccountStatus reports whether an account row is in a usable state.

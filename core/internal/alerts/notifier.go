@@ -9,7 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/pidginhost/phpanel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/models"
 )
 
 // AlertReader is the narrow interface the Notifier reads from.

@@ -8,7 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/pidginhost/phpanel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/models"
 )
 
 // DbClusterRepo persists Patroni HA clusters, their node membership, and

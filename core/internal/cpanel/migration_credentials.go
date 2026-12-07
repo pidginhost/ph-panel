@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/pidginhost/phpanel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/models"
 )
 
 // prepareImportCredentials commits passwords before any resource can use them.

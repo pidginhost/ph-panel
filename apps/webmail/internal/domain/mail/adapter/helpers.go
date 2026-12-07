@@ -13,11 +13,11 @@ import (
 	"strconv"
 	"time"
 
-	maildom "github.com/pidginhost/phpanel/apps/webmail/internal/domain/mail"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/thread"
-	wmhttp "github.com/pidginhost/phpanel/apps/webmail/internal/http"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/http/methods"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/mailclient"
+	maildom "github.com/pidginhost/ph-panel/apps/webmail/internal/domain/mail"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/thread"
+	wmhttp "github.com/pidginhost/ph-panel/apps/webmail/internal/http"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/http/methods"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/mailclient"
 )
 
 // nowUnix is the time source for Sender.Send. Tests override the

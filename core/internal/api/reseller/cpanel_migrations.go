@@ -3,11 +3,11 @@ package reseller
 import (
 	"github.com/go-chi/chi/v5"
 
-	"github.com/pidginhost/phpanel/core/internal/api/cpanelmig"
-	"github.com/pidginhost/phpanel/core/internal/cpanel"
-	"github.com/pidginhost/phpanel/core/internal/repo"
-	"github.com/pidginhost/phpanel/core/internal/service"
-	"github.com/pidginhost/phpanel/pkg/agentclient"
+	"github.com/pidginhost/ph-panel/core/internal/api/cpanelmig"
+	"github.com/pidginhost/ph-panel/core/internal/cpanel"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
+	"github.com/pidginhost/ph-panel/core/internal/service"
+	"github.com/pidginhost/ph-panel/pkg/agentclient"
 )
 
 // WithAgentDial supplies the mTLS client config the migration routes dial

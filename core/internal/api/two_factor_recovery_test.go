@@ -11,11 +11,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/pidginhost/phpanel/core/internal/auth"
-	"github.com/pidginhost/phpanel/core/internal/crypto"
-	mw "github.com/pidginhost/phpanel/core/internal/middleware"
-	"github.com/pidginhost/phpanel/core/internal/repo"
-	"github.com/pidginhost/phpanel/core/internal/service"
+	"github.com/pidginhost/ph-panel/core/internal/auth"
+	"github.com/pidginhost/ph-panel/core/internal/crypto"
+	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
+	"github.com/pidginhost/ph-panel/core/internal/service"
 )
 
 func TestTwoFactor_BackupRecoveryWithoutDecryption_Integration(t *testing.T) {

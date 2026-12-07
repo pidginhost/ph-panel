@@ -1,4 +1,4 @@
-module github.com/pidginhost/phpanel/pkg/metrics
+module github.com/pidginhost/ph-panel/pkg/metrics
 
 go 1.27.0
 

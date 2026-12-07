@@ -9,8 +9,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/pidginhost/phpanel/core/internal/repo"
-	"github.com/pidginhost/phpanel/core/internal/retention"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
+	"github.com/pidginhost/ph-panel/core/internal/retention"
 )
 
 type fakeStore struct {

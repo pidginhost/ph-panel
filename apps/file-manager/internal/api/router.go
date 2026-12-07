@@ -6,8 +6,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/pidginhost/phpanel/apps/file-manager/internal/adapter"
-	"github.com/pidginhost/phpanel/pkg/appsdk"
+	"github.com/pidginhost/ph-panel/apps/file-manager/internal/adapter"
+	"github.com/pidginhost/ph-panel/pkg/appsdk"
 )
 
 var Version = "dev"

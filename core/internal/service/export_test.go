@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 
-	"github.com/pidginhost/phpanel/core/internal/repo"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
 )
 
 // UseReaderDB repoints one named reader at db. Tests pass a closed pool

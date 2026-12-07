@@ -1,9 +1,9 @@
-module github.com/pidginhost/phpanel/pkg/agentclient
+module github.com/pidginhost/ph-panel/pkg/agentclient
 
 go 1.27.0
 
 require (
-	github.com/pidginhost/phpanel-server-agent v0.0.0-00010101000000-000000000000
+	github.com/pidginhost/ph-panel-agent v0.0.0-00010101000000-000000000000
 	github.com/stretchr/testify v1.12.1
 	google.golang.org/grpc v1.85.0
 )
@@ -17,4 +17,4 @@ require (
 	google.golang.org/protobuf v1.36.12 // indirect
 )
 
-replace github.com/pidginhost/phpanel-server-agent => ../../../phpanel-server-agent
+replace github.com/pidginhost/ph-panel-agent => ../../../phpanel-server-agent

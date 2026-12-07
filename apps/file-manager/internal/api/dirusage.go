@@ -5,8 +5,8 @@ import (
 	"log/slog"
 	"net/http"
 
-	"github.com/pidginhost/phpanel/apps/file-manager/internal/adapter"
-	"github.com/pidginhost/phpanel/pkg/appsdk"
+	"github.com/pidginhost/ph-panel/apps/file-manager/internal/adapter"
+	"github.com/pidginhost/ph-panel/pkg/appsdk"
 )
 
 // HandleFileCapabilities reports features supported by the current session's

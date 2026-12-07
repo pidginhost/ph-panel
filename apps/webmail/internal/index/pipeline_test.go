@@ -10,7 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
-	"github.com/pidginhost/phpanel/pkg/agentclient"
+	"github.com/pidginhost/ph-panel/pkg/agentclient"
 )
 
 func TestNewPipeline_RejectsMissingPool(t *testing.T) {

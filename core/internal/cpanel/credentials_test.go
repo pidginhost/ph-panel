@@ -9,8 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 
-	agentv1 "github.com/pidginhost/phpanel-server-agent/gen/proto/agent/v1"
-	panelcrypto "github.com/pidginhost/phpanel/core/internal/crypto"
+	agentv1 "github.com/pidginhost/ph-panel-agent/gen/proto/agent/v1"
+	panelcrypto "github.com/pidginhost/ph-panel/core/internal/crypto"
 )
 
 type credentialClient struct {

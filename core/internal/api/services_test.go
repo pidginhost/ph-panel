@@ -3,7 +3,7 @@ package api_test
 import (
 	"testing"
 
-	"github.com/pidginhost/phpanel/core/internal/integration"
+	"github.com/pidginhost/ph-panel/core/internal/integration"
 )
 
 func TestLiveServicesReachable(t *testing.T) {

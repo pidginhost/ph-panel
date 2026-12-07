@@ -3,12 +3,12 @@ package api
 import (
 	"net/http"
 
-	accountAPI "github.com/pidginhost/phpanel/core/internal/api/account"
-	"github.com/pidginhost/phpanel/core/internal/httputil"
-	mw "github.com/pidginhost/phpanel/core/internal/middleware"
-	"github.com/pidginhost/phpanel/core/internal/redis_store"
-	"github.com/pidginhost/phpanel/core/internal/repo"
-	"github.com/pidginhost/phpanel/core/internal/service"
+	accountAPI "github.com/pidginhost/ph-panel/core/internal/api/account"
+	"github.com/pidginhost/ph-panel/core/internal/httputil"
+	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
+	"github.com/pidginhost/ph-panel/core/internal/redis_store"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
+	"github.com/pidginhost/ph-panel/core/internal/service"
 )
 
 // MeHandler — GET/PUT for the authenticated user's own profile.

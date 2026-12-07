@@ -12,7 +12,7 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
-	"github.com/pidginhost/phpanel/apps/dns-manager/internal/desktop"
+	"github.com/pidginhost/ph-panel/apps/dns-manager/internal/desktop"
 )
 
 //go:embed all:frontend/dist

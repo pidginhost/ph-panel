@@ -9,7 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/cryptobox"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/cryptobox"
 )
 
 // testEncKey is the deterministic 32-byte hex key used across these

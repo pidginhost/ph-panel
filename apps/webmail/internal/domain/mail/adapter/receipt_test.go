@@ -7,10 +7,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/identity"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/receipts"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/http/methods"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/mailclient"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/identity"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/receipts"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/http/methods"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/mailclient"
 )
 
 type fakeReceiptRecorder struct {

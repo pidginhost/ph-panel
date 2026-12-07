@@ -10,7 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/pidginhost/phpanel/core/internal/cpanel"
+	"github.com/pidginhost/ph-panel/core/internal/cpanel"
 )
 
 // recordedCall is one request the fake cPanel saw, so a test can assert on the

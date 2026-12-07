@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/push"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/push"
 )
 
 // runGenVAPIDKeys prints a fresh VAPID key pair as webmail.env lines.

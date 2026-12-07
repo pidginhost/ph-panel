@@ -49,7 +49,7 @@ formatters:
   settings:
     goimports:
       local-prefixes:
-        - github.com/pidginhost/phpanel
+        - github.com/pidginhost/ph-panel
 
 issues:
   max-issues-per-linter: 0

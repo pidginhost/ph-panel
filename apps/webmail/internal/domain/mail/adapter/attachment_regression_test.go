@@ -9,8 +9,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	wmhttp "github.com/pidginhost/phpanel/apps/webmail/internal/http"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/mailclient"
+	wmhttp "github.com/pidginhost/ph-panel/apps/webmail/internal/http"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/mailclient"
 )
 
 func TestAttachmentFetcherDiscoversMailboxOnColdSession(t *testing.T) {

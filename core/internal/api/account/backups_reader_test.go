@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 
-	agentv1 "github.com/pidginhost/phpanel-server-agent/gen/proto/agent/v1"
+	agentv1 "github.com/pidginhost/ph-panel-agent/gen/proto/agent/v1"
 )
 
 // fakeArchiveClientStream feeds archiveStreamReader canned chunks and an

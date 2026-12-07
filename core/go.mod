@@ -1,11 +1,11 @@
-module github.com/pidginhost/phpanel/core
+module github.com/pidginhost/ph-panel/core
 
 go 1.27.0
 
 require (
-	github.com/pidginhost/phpanel/pkg/agentclient v0.0.0
-	github.com/pidginhost/phpanel/pkg/appsdk v0.0.0
-	github.com/pidginhost/phpanel/pkg/metrics v0.0.0
+	github.com/pidginhost/ph-panel/pkg/agentclient v0.0.0
+	github.com/pidginhost/ph-panel/pkg/appsdk v0.0.0
+	github.com/pidginhost/ph-panel/pkg/metrics v0.0.0
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/golang-migrate/migrate/v4 v4.20.1
@@ -29,11 +29,11 @@ require (
 	google.golang.org/protobuf v1.36.12
 )
 
-replace github.com/pidginhost/phpanel/pkg/agentclient => ../pkg/agentclient
+replace github.com/pidginhost/ph-panel/pkg/agentclient => ../pkg/agentclient
 
-replace github.com/pidginhost/phpanel/pkg/appsdk => ../pkg/appsdk
+replace github.com/pidginhost/ph-panel/pkg/appsdk => ../pkg/appsdk
 
-replace github.com/pidginhost/phpanel/pkg/metrics => ../pkg/metrics
+replace github.com/pidginhost/ph-panel/pkg/metrics => ../pkg/metrics
 
 require (
 	github.com/KyleBanks/depth v1.2.1 // indirect

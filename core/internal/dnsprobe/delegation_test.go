@@ -13,8 +13,8 @@ import (
 	"github.com/miekg/dns"
 	"github.com/stretchr/testify/require"
 
-	"github.com/pidginhost/phpanel/core/internal/dnsprobe/dnsprobetest"
-	"github.com/pidginhost/phpanel/core/internal/netguard"
+	"github.com/pidginhost/ph-panel/core/internal/dnsprobe/dnsprobetest"
+	"github.com/pidginhost/ph-panel/core/internal/netguard"
 )
 
 var fleetNS = []string{"ns1.fleet.test.", "ns2.fleet.test."}

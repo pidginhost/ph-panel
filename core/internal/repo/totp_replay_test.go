@@ -9,7 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/pquerna/otp/totp"
 
-	"github.com/pidginhost/phpanel/core/internal/repo"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
 )
 
 // stepCode returns the code for the time step `steps` periods from now. The

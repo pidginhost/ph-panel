@@ -8,7 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/lib/pq"
 
-	"github.com/pidginhost/phpanel/core/internal/domainname"
+	"github.com/pidginhost/ph-panel/core/internal/domainname"
 )
 
 // Domain and subdomain names share a namespace, including ancestor ownership.

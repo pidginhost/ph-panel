@@ -4,8 +4,8 @@ package appinit
 import (
 	"github.com/go-chi/chi/v5"
 
-	"github.com/pidginhost/phpanel/apps/db-manager/internal/api"
-	"github.com/pidginhost/phpanel/pkg/appsdk"
+	"github.com/pidginhost/ph-panel/apps/db-manager/internal/api"
+	"github.com/pidginhost/ph-panel/pkg/appsdk"
 )
 
 var Version = api.Version

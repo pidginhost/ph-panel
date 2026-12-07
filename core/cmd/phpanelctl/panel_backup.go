@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pidginhost/phpanel/core/internal/config"
-	"github.com/pidginhost/phpanel/core/internal/panelbackup"
+	"github.com/pidginhost/ph-panel/core/internal/config"
+	"github.com/pidginhost/ph-panel/core/internal/panelbackup"
 )
 
 // newPanelBackupService builds a panel-db backup service from the panel

@@ -36,10 +36,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/caldav"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/carddav"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/davclient"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/session"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/caldav"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/carddav"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/davclient"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/session"
 )
 
 // Kind tags a DAVHandler instance as calendar- or contacts-facing. The

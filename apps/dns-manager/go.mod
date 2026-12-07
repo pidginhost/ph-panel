@@ -1,4 +1,4 @@
-module github.com/pidginhost/phpanel/apps/dns-manager
+module github.com/pidginhost/ph-panel/apps/dns-manager
 
 go 1.27.0
 
@@ -11,7 +11,7 @@ require (
 	github.com/digitalocean/godo v1.244.0
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/google/uuid v1.6.0
-	github.com/pidginhost/phpanel/pkg/appsdk v0.0.0
+	github.com/pidginhost/ph-panel/pkg/appsdk v0.0.0
 	github.com/stretchr/testify v1.12.1
 	github.com/vultr/govultr/v3 v3.34.0
 	github.com/wailsapp/wails/v3 v3.1.0
@@ -55,4 +55,4 @@ require (
 	golang.org/x/text v0.44.0 // indirect
 )
 
-replace github.com/pidginhost/phpanel/pkg/appsdk => ../../pkg/appsdk
+replace github.com/pidginhost/ph-panel/pkg/appsdk => ../../pkg/appsdk

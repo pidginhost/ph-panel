@@ -16,14 +16,14 @@ import (
 	"github.com/google/uuid"
 	_ "github.com/lib/pq"
 
-	"github.com/pidginhost/phpanel/core/internal/api/admin"
-	"github.com/pidginhost/phpanel/core/internal/auth"
-	"github.com/pidginhost/phpanel/core/internal/config"
-	coredb "github.com/pidginhost/phpanel/core/internal/db"
-	mw "github.com/pidginhost/phpanel/core/internal/middleware"
-	"github.com/pidginhost/phpanel/core/internal/models"
-	"github.com/pidginhost/phpanel/core/internal/repo"
-	"github.com/pidginhost/phpanel/core/internal/service"
+	"github.com/pidginhost/ph-panel/core/internal/api/admin"
+	"github.com/pidginhost/ph-panel/core/internal/auth"
+	"github.com/pidginhost/ph-panel/core/internal/config"
+	coredb "github.com/pidginhost/ph-panel/core/internal/db"
+	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
+	"github.com/pidginhost/ph-panel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
+	"github.com/pidginhost/ph-panel/core/internal/service"
 )
 
 var (

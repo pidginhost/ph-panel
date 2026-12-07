@@ -19,9 +19,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/config"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/cryptobox"
-	"github.com/pidginhost/phpanel/pkg/agentclient"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/config"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/cryptobox"
+	"github.com/pidginhost/ph-panel/pkg/agentclient"
 )
 
 const indexPipelineTestKey = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"

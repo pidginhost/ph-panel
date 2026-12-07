@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/pidginhost/phpanel/apps/dns-manager/internal/adapter"
+	"github.com/pidginhost/ph-panel/apps/dns-manager/internal/adapter"
 )
 
 func TestWriteRecordErrorClassifiesWrappedInvalidPriorityAsClientError(t *testing.T) {

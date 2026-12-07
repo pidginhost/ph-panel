@@ -12,13 +12,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"github.com/pidginhost/phpanel/core/internal/api/admin"
-	"github.com/pidginhost/phpanel/core/internal/ca/catest"
-	"github.com/pidginhost/phpanel/core/internal/config"
-	mw "github.com/pidginhost/phpanel/core/internal/middleware"
-	"github.com/pidginhost/phpanel/core/internal/models"
-	"github.com/pidginhost/phpanel/core/internal/repo"
-	"github.com/pidginhost/phpanel/core/internal/service"
+	"github.com/pidginhost/ph-panel/core/internal/api/admin"
+	"github.com/pidginhost/ph-panel/core/internal/ca/catest"
+	"github.com/pidginhost/ph-panel/core/internal/config"
+	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
+	"github.com/pidginhost/ph-panel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
+	"github.com/pidginhost/ph-panel/core/internal/service"
 )
 
 // setupInstallCommandRouter wires the admin handler with a CA, so the

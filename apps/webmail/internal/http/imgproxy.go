@@ -48,7 +48,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/push"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/push"
 )
 
 // Public limits and timeouts. Both are conservative on purpose: the

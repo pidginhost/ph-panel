@@ -11,9 +11,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/pidginhost/phpanel/core/internal/api/cpanelmig"
-	"github.com/pidginhost/phpanel/core/internal/cpanel"
-	"github.com/pidginhost/phpanel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/api/cpanelmig"
+	"github.com/pidginhost/ph-panel/core/internal/cpanel"
+	"github.com/pidginhost/ph-panel/core/internal/models"
 )
 
 // The probe answers a reseller with a fixed reason code, never the error

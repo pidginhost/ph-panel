@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	pkgmetrics "github.com/pidginhost/phpanel/pkg/metrics"
+	pkgmetrics "github.com/pidginhost/ph-panel/pkg/metrics"
 )
 
 func TestNewRouter_RoutesDAVExtensionMethods(t *testing.T) {

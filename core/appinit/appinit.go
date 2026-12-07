@@ -10,12 +10,12 @@ import (
 	"log/slog"
 	"net/http"
 
-	core "github.com/pidginhost/phpanel/core"
-	"github.com/pidginhost/phpanel/core/internal/api"
-	"github.com/pidginhost/phpanel/core/internal/config"
-	"github.com/pidginhost/phpanel/core/internal/db"
-	"github.com/pidginhost/phpanel/core/internal/redis_store"
-	"github.com/pidginhost/phpanel/core/internal/repo"
+	core "github.com/pidginhost/ph-panel/core"
+	"github.com/pidginhost/ph-panel/core/internal/api"
+	"github.com/pidginhost/ph-panel/core/internal/config"
+	"github.com/pidginhost/ph-panel/core/internal/db"
+	"github.com/pidginhost/ph-panel/core/internal/redis_store"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
 )
 
 var Version = api.Version

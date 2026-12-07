@@ -20,8 +20,8 @@ import (
 
 	"github.com/google/uuid"
 
-	wmhttp "github.com/pidginhost/phpanel/apps/webmail/internal/http"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/push"
+	wmhttp "github.com/pidginhost/ph-panel/apps/webmail/internal/http"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/push"
 )
 
 // EventStreamTokenCreateIn carries the mailbox the SPA wants to

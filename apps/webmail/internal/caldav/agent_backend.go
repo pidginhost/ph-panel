@@ -22,7 +22,7 @@ import (
 	wcaldav "github.com/emersion/go-webdav/caldav"
 	"github.com/google/uuid"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/tlsutil"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/tlsutil"
 )
 
 // AgentBackend implements wcaldav.Backend by forwarding every verb to

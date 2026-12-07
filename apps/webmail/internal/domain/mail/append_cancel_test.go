@@ -15,32 +15,32 @@ import (
 	"github.com/emersion/go-imap/v2/imapserver"
 	"github.com/emersion/go-imap/v2/imapserver/imapmemserver"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/mailclient"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/mailclient"
 )
 
-//go:linkname afterAppendCommandOpen github.com/pidginhost/phpanel/apps/webmail/internal/mailclient.afterAppendCommandOpen
+//go:linkname afterAppendCommandOpen github.com/pidginhost/ph-panel/apps/webmail/internal/mailclient.afterAppendCommandOpen
 var afterAppendCommandOpen func()
 
-//go:linkname afterAppendLiteralWrite github.com/pidginhost/phpanel/apps/webmail/internal/mailclient.afterAppendLiteralWrite
+//go:linkname afterAppendLiteralWrite github.com/pidginhost/ph-panel/apps/webmail/internal/mailclient.afterAppendLiteralWrite
 var afterAppendLiteralWrite func()
 
-//go:linkname afterAppendCommandClose github.com/pidginhost/phpanel/apps/webmail/internal/mailclient.afterAppendCommandClose
+//go:linkname afterAppendCommandClose github.com/pidginhost/ph-panel/apps/webmail/internal/mailclient.afterAppendCommandClose
 var afterAppendCommandClose func()
 
-//go:linkname writeAndCloseAppendCommand github.com/pidginhost/phpanel/apps/webmail/internal/mailclient.writeAndCloseAppendCommand
+//go:linkname writeAndCloseAppendCommand github.com/pidginhost/ph-panel/apps/webmail/internal/mailclient.writeAndCloseAppendCommand
 func writeAndCloseAppendCommand(context.Context, func() error, interface {
 	Write([]byte) (int, error)
 	Close() error
 }, []byte) (bool, error)
 
-//go:linkname runAppendCommandLifecycle github.com/pidginhost/phpanel/apps/webmail/internal/mailclient.runAppendCommandLifecycle
+//go:linkname runAppendCommandLifecycle github.com/pidginhost/ph-panel/apps/webmail/internal/mailclient.runAppendCommandLifecycle
 func runAppendCommandLifecycle(context.Context, func(), interface {
 	Write([]byte) (int, error)
 	Close() error
 	Wait() (*imap.AppendData, error)
 }, []byte) (bool, *imap.AppendData, error)
 
-//go:linkname newAppendCommand github.com/pidginhost/phpanel/apps/webmail/internal/mailclient.newAppendCommand
+//go:linkname newAppendCommand github.com/pidginhost/ph-panel/apps/webmail/internal/mailclient.newAppendCommand
 var newAppendCommand func(*imapclient.Client, string, int64, *imap.AppendOptions) interface {
 	Write([]byte) (int, error)
 	Close() error

@@ -13,8 +13,8 @@ import (
 	openpgp "github.com/ProtonMail/go-crypto/openpgp/v2"
 	"github.com/google/uuid"
 
-	pgpdom "github.com/pidginhost/phpanel/apps/webmail/internal/domain/openpgp"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/http/methods"
+	pgpdom "github.com/pidginhost/ph-panel/apps/webmail/internal/domain/openpgp"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/http/methods"
 )
 
 const rawMessage = "From: me@example.com\r\n" +

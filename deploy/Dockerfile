@@ -58,7 +58,7 @@ COPY phpanel-server-agent/ ./phpanel-server-agent/
 
 WORKDIR /monorepo/deploy/combined
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
-    -ldflags="-w -s -X 'github.com/pidginhost/phpanel/core/internal/api.Version=${BUILD_VERSION}'" \
+    -ldflags="-w -s -X 'github.com/pidginhost/ph-panel/core/internal/api.Version=${BUILD_VERSION}'" \
     -o /out/phpanel \
     .
 

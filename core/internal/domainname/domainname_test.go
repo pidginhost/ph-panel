@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pidginhost/phpanel/core/internal/domainname/domainnametest"
+	"github.com/pidginhost/ph-panel/core/internal/domainname/domainnametest"
 )
 
 func TestNormalizeAcceptsHostnames(t *testing.T) {

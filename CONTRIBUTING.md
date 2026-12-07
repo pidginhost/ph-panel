@@ -14,8 +14,8 @@
 
 ```bash
 cd /path/to/workspace
-git clone https://github.com/pidginhost/phpanel.git
-git clone https://github.com/pidginhost/phpanel-server-agent.git
+git clone https://github.com/pidginhost/ph-panel.git
+git clone https://github.com/pidginhost/ph-panel-agent.git
 ```
 
 **Clone and build:**

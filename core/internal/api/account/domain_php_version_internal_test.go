@@ -8,7 +8,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	mw "github.com/pidginhost/phpanel/core/internal/middleware"
+	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
 )
 
 func TestDomainPHPVersionRoutesEnforceAPITokenScopes(t *testing.T) {

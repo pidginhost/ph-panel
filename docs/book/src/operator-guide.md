@@ -36,7 +36,7 @@ On the shared host:
    is the mail host webmail connects to, which is this host.
 3. Optionally add HTTPS with `deploy/panel-https/install.sh`.
 4. Open the agent's ports in the firewall: 9090 and the service ports in the
-   agent's [deployment guide](https://github.com/pidginhost/phpanel-server-agent/blob/main/docs/book/src/deployment.md).
+   agent's [deployment guide](https://github.com/pidginhost/ph-panel-agent/blob/main/docs/book/src/deployment.md).
    The panel installer opens only its own.
 5. Add this host as a node with its own IP address and run its install
    command, as below.

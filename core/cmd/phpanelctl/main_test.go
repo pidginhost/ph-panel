@@ -18,7 +18,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"github.com/pidginhost/phpanel/core/internal/cpanel"
+	"github.com/pidginhost/ph-panel/core/internal/cpanel"
 )
 
 func TestDispatch_UnknownCommand(t *testing.T) {

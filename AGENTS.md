@@ -87,7 +87,7 @@ Apps fall into two types based on desktop-via-core capability:
 - The app server's API is the contract that both the web frontend and the desktop HTTPAdapter consume. The request format is identical — only the auth mechanism differs (session cookie for web, JWT-over-HTTPS for desktop via core).
 
 ### Panel↔Agent channel
-- Agents dial the panel's `ControlService` (`Heartbeat`, `ReportEvents`) over mTLS. See the agent repo's [`docs/book/src/control-channel.md`](https://github.com/pidginhost/phpanel-server-agent/blob/main/docs/book/src/control-channel.md).
+- Agents dial the panel's `ControlService` (`Heartbeat`, `ReportEvents`) over mTLS. See the agent repo's [`docs/book/src/control-channel.md`](https://github.com/pidginhost/ph-panel-agent/blob/main/docs/book/src/control-channel.md).
 - The panel initiates outbound calls to agents for `SyncState`, `ApplyChange`, and `ListResources` through `pkg/agentclient`.
 - PKI is owned by the panel: `core/internal/ca` manages the root CA, `core/internal/bootstrap` walks the per-agent registration flow. `phpanelctl` is the operator CLI for these actions.
 
@@ -307,4 +307,4 @@ If you hit one of these, stop and resolve it before moving on. Do not commit aro
 - Foundation planning: [docs/archive/foundation-first-plan.md](docs/archive/foundation-first-plan.md)
 - Contributing: [CONTRIBUTING.md](CONTRIBUTING.md)
 - Security policy: [SECURITY.md](SECURITY.md)
-- Agent repo: https://github.com/pidginhost/phpanel-server-agent
+- Agent repo: https://github.com/pidginhost/ph-panel-agent

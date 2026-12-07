@@ -6,7 +6,7 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
-	"github.com/pidginhost/phpanel/apps/dns-manager/internal/adapter"
+	"github.com/pidginhost/ph-panel/apps/dns-manager/internal/adapter"
 )
 
 var errNotConnected = errors.New("no active connection")

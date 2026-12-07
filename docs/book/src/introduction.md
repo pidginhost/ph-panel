@@ -1,6 +1,6 @@
 # Introduction
 
-PHPanel is a self-hosted control panel for web, mail, DNS, and database services. It is the companion control plane to [`phpanel-server-agent`](https://github.com/pidginhost/phpanel-server-agent), which runs on every hosting server and applies the desired state the panel computes.
+PHPanel is a self-hosted control panel for web, mail, DNS, and database services. It is the companion control plane to [`phpanel-server-agent`](https://github.com/pidginhost/ph-panel-agent), which runs on every hosting server and applies the desired state the panel computes.
 
 ## What this repo contains
 
@@ -12,7 +12,7 @@ PHPanel is a self-hosted control panel for web, mail, DNS, and database services
 
 ## What lives elsewhere
 
-- The hosting-server agent binary and its detailed runtime documentation are in a [sibling repo](https://github.com/pidginhost/phpanel-server-agent). The panel links against its generated protobuf types via a Go workspace; the monorepo developer experience assumes both repos are checked out side-by-side.
+- The hosting-server agent binary and its detailed runtime documentation are in a [sibling repo](https://github.com/pidginhost/ph-panel-agent). The panel links against its generated protobuf types via a Go workspace; the monorepo developer experience assumes both repos are checked out side-by-side.
 - The full panel ↔ agent gRPC contract (`agent.v1.*`, `panel.v1.*`) is defined in the agent repo's `api/proto/` tree.
 
 ## Reading order

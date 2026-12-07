@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pidginhost/phpanel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/models"
 )
 
 // blockingAuditStore blocks every Create until released, recording

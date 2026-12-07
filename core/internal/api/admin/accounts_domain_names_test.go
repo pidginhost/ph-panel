@@ -8,7 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/pidginhost/phpanel/core/internal/domainname/domainnametest"
+	"github.com/pidginhost/ph-panel/core/internal/domainname/domainnametest"
 )
 
 func TestAdminCreateAccountRefusesReservedMainDomain(t *testing.T) {

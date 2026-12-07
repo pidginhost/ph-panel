@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	pkgmetrics "github.com/pidginhost/phpanel/pkg/metrics"
+	pkgmetrics "github.com/pidginhost/ph-panel/pkg/metrics"
 )
 
 // ListenerConfig configures the webmail-process metrics HTTP

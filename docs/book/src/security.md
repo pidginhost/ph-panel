@@ -402,4 +402,4 @@ deadline. A failed lookup or an incomplete fleet list prevents a connection.
 
 ## Reporting vulnerabilities
 
-See [`SECURITY.md`](https://github.com/pidginhost/phpanel/blob/main/SECURITY.md) in the repo root for the reporting channel and disclosure timeline.
+See [`SECURITY.md`](https://github.com/pidginhost/ph-panel/blob/main/SECURITY.md) in the repo root for the reporting channel and disclosure timeline.

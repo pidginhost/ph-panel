@@ -13,8 +13,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	core "github.com/pidginhost/phpanel/core"
-	"github.com/pidginhost/phpanel/core/internal/db"
+	core "github.com/pidginhost/ph-panel/core"
+	"github.com/pidginhost/ph-panel/core/internal/db"
 )
 
 func TestDetachedJobsUpgradeFromBackupHeartbeatSchema(t *testing.T) {

@@ -5,7 +5,7 @@ import (
 	"crypto/subtle"
 	"net/http"
 
-	"github.com/pidginhost/phpanel/core/internal/httputil"
+	"github.com/pidginhost/ph-panel/core/internal/httputil"
 )
 
 // ServiceTokenAuth guards co-located service-to-service endpoints with a

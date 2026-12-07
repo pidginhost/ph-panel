@@ -5,9 +5,9 @@ import (
 	"net/http"
 	"time"
 
-	agentv1 "github.com/pidginhost/phpanel-server-agent/gen/proto/agent/v1"
+	agentv1 "github.com/pidginhost/ph-panel-agent/gen/proto/agent/v1"
 
-	"github.com/pidginhost/phpanel/core/internal/httputil"
+	"github.com/pidginhost/ph-panel/core/internal/httputil"
 )
 
 // accessStatCount is one key with a count, for top paths/referrers and

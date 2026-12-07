@@ -20,7 +20,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/pidginhost/phpanel/core/internal/crypto"
+	"github.com/pidginhost/ph-panel/core/internal/crypto"
 )
 
 func main() {

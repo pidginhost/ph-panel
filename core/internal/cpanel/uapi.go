@@ -19,7 +19,7 @@ import (
 
 	"google.golang.org/grpc/status"
 
-	"github.com/pidginhost/phpanel/core/internal/netguard"
+	"github.com/pidginhost/ph-panel/core/internal/netguard"
 )
 
 // UAPIClient talks to a source cPanel account over UAPI, using a per-account

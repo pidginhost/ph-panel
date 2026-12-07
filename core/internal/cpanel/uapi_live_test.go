@@ -7,7 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/pidginhost/phpanel/core/internal/cpanel"
+	"github.com/pidginhost/ph-panel/core/internal/cpanel"
 )
 
 // TestProbeAgainstALiveCpanel checks the client against a real cPanel account

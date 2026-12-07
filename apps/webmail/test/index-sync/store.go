@@ -9,7 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/index"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/index"
 )
 
 // MemStore is a goroutine-safe in-memory index.Store that mirrors

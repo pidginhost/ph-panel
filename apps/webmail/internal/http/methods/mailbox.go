@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"strings"
 
-	wmhttp "github.com/pidginhost/phpanel/apps/webmail/internal/http"
+	wmhttp "github.com/pidginhost/ph-panel/apps/webmail/internal/http"
 )
 
 // Mailbox is the wire shape Mailbox/get returns. ID is the path-safe

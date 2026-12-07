@@ -8,7 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"github.com/pidginhost/phpanel/core/internal/config"
+	"github.com/pidginhost/ph-panel/core/internal/config"
 )
 
 // The owner routes answer with fleet-wide data (every user's email in the

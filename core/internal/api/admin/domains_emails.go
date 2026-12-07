@@ -3,7 +3,7 @@ package admin
 import (
 	"net/http"
 
-	"github.com/pidginhost/phpanel/core/internal/httputil"
+	"github.com/pidginhost/ph-panel/core/internal/httputil"
 )
 
 func (h *Handler) ListAllDomains(w http.ResponseWriter, r *http.Request) {

@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 
-	wmhttp "github.com/pidginhost/phpanel/apps/webmail/internal/http"
+	wmhttp "github.com/pidginhost/ph-panel/apps/webmail/internal/http"
 )
 
 // Mailbox-management errors. The MailboxManager (the adapter that talks

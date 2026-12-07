@@ -14,10 +14,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/lib/pq"
 
-	agentv1 "github.com/pidginhost/phpanel-server-agent/gen/proto/agent/v1"
+	agentv1 "github.com/pidginhost/ph-panel-agent/gen/proto/agent/v1"
 
-	"github.com/pidginhost/phpanel/core/internal/dbclusterhealth"
-	"github.com/pidginhost/phpanel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/dbclusterhealth"
+	"github.com/pidginhost/ph-panel/core/internal/models"
 )
 
 // migrationAgentDialer returns a per-call agent client for a node. Satisfied by

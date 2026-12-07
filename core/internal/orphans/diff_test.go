@@ -3,7 +3,7 @@ package orphans_test
 import (
 	"testing"
 
-	"github.com/pidginhost/phpanel/core/internal/orphans"
+	"github.com/pidginhost/ph-panel/core/internal/orphans"
 )
 
 func ref(tenant, typ, id string) orphans.Ref {

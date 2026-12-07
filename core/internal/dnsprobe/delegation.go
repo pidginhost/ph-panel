@@ -12,7 +12,7 @@ import (
 	"github.com/miekg/dns"
 	"golang.org/x/net/idna"
 
-	"github.com/pidginhost/phpanel/core/internal/netguard"
+	"github.com/pidginhost/ph-panel/core/internal/netguard"
 )
 
 // Delegation statuses, after normalizing names and comparing NS as sets.

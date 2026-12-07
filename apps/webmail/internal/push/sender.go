@@ -20,7 +20,7 @@ import (
 
 	webpush "github.com/SherClockHolmes/webpush-go"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/pushsub"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/pushsub"
 )
 
 // DefaultPushTTL is the per-message lifetime we hand to the push

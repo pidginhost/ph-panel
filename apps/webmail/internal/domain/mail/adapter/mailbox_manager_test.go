@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/http/methods"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/http/methods"
 )
 
 func newManagerWith(t *testing.T, client *fakeMailClient, seed map[string]string) *MailboxManager {

@@ -13,7 +13,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
-	mw "github.com/pidginhost/phpanel/core/internal/middleware"
+	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
 )
 
 func TestNodeIDFromBody_MissingFieldSkipsGate(t *testing.T) {

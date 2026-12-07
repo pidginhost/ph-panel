@@ -15,7 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"github.com/pidginhost/phpanel/core/internal/config"
+	"github.com/pidginhost/ph-panel/core/internal/config"
 )
 
 func TestAuthLogin_IPv6SubnetLockout_Integration(t *testing.T) {

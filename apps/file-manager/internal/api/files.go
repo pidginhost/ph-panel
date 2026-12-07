@@ -11,8 +11,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/pidginhost/phpanel/apps/file-manager/internal/adapter"
-	"github.com/pidginhost/phpanel/pkg/appsdk"
+	"github.com/pidginhost/ph-panel/apps/file-manager/internal/adapter"
+	"github.com/pidginhost/ph-panel/pkg/appsdk"
 )
 
 // writeAdapterError maps a storage adapter error to an HTTP response. The

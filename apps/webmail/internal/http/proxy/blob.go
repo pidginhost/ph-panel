@@ -34,7 +34,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/davclient"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/davclient"
 )
 
 // BlobConfig is the constructor bundle. Every field is required;

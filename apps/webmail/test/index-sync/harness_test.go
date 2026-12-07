@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/index"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/index"
 )
 
 func newQuietConsumer(store index.Store, resolver index.AccountResolver) *index.Consumer {

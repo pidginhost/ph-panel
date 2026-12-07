@@ -79,9 +79,9 @@ Each `apps/*` directory is a **standalone product**. Apps can run in two modes:
 
 **Hard rules:**
 
-- Apps must not `import "github.com/pidginhost/phpanel/core/..."`.
+- Apps must not `import "github.com/pidginhost/ph-panel/core/..."`.
 - Integration between core and apps happens through explicit HTTP/JSON contracts: `/api/health`, `/api/info`, the form-POST launch at `POST /`, `/api/session/me`, `/api/preferences`.
-- The full contract is in [`docs/app-contracts.md`](https://github.com/pidginhost/phpanel/blob/main/docs/app-contracts.md).
+- The full contract is in [`docs/app-contracts.md`](https://github.com/pidginhost/ph-panel/blob/main/docs/app-contracts.md).
 
 ## Panel ↔ Agent channel
 
@@ -93,7 +93,7 @@ The panel is the control plane; each agent is a dumb executor of desired state.
 
 All traffic is mTLS after bootstrap. Before bootstrap, the panel dials the agent's self-signed bootstrap cert with `InsecureSkipVerify`; mutual authentication is bootstrapped by the pre-shared bootstrap token plus the agent's pinned CA fingerprint.
 
-See the [agent repo's control-channel docs](https://github.com/pidginhost/phpanel-server-agent/blob/main/docs/book/src/control-channel.md) for the full wire-level behaviour.
+See the [agent repo's control-channel docs](https://github.com/pidginhost/ph-panel-agent/blob/main/docs/book/src/control-channel.md) for the full wire-level behaviour.
 
 ## PKI layout
 

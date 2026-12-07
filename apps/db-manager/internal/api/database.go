@@ -7,8 +7,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/pidginhost/phpanel/apps/db-manager/internal/adapter"
-	"github.com/pidginhost/phpanel/pkg/appsdk"
+	"github.com/pidginhost/ph-panel/apps/db-manager/internal/adapter"
+	"github.com/pidginhost/ph-panel/pkg/appsdk"
 )
 
 // writeAdapterError maps a DatabaseAdapter error to an HTTP status.

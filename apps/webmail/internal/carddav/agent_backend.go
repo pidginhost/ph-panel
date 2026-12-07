@@ -22,8 +22,8 @@ import (
 	wcarddav "github.com/emersion/go-webdav/carddav"
 	"github.com/google/uuid"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/caldav"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/tlsutil"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/caldav"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/tlsutil"
 )
 
 // AgentBackend implements wcarddav.Backend by forwarding every verb to

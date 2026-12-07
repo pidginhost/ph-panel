@@ -17,13 +17,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/identity"
-	maildom "github.com/pidginhost/phpanel/apps/webmail/internal/domain/mail"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/smime"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/thread"
-	wmhttp "github.com/pidginhost/phpanel/apps/webmail/internal/http"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/http/methods"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/mailclient"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/identity"
+	maildom "github.com/pidginhost/ph-panel/apps/webmail/internal/domain/mail"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/smime"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/thread"
+	wmhttp "github.com/pidginhost/ph-panel/apps/webmail/internal/http"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/http/methods"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/mailclient"
 )
 
 // --- fake MailClient --------------------------------------------------------

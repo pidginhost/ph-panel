@@ -4,9 +4,9 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/pidginhost/phpanel/core/internal/httputil"
-	"github.com/pidginhost/phpanel/core/internal/mailclient"
-	"github.com/pidginhost/phpanel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/httputil"
+	"github.com/pidginhost/ph-panel/core/internal/mailclient"
+	"github.com/pidginhost/ph-panel/core/internal/models"
 )
 
 // mailClientSettingsResponse names the servers a mail client uses for the

@@ -10,7 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	testpostgres "github.com/pidginhost/phpanel/apps/webmail/internal/testsupport/postgres"
+	testpostgres "github.com/pidginhost/ph-panel/apps/webmail/internal/testsupport/postgres"
 )
 
 // TestRepoCRUD walks Create -> List -> Get -> Update -> Delete on one

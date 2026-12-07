@@ -14,7 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/wailsapp/wails/v3/pkg/application"
 
-	"github.com/pidginhost/phpanel/apps/file-manager/internal/adapter"
+	"github.com/pidginhost/ph-panel/apps/file-manager/internal/adapter"
 )
 
 // Connection represents a saved connection configuration.

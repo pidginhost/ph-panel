@@ -5,8 +5,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/pidginhost/phpanel/core/internal/api/webhookapi"
-	mw "github.com/pidginhost/phpanel/core/internal/middleware"
+	"github.com/pidginhost/ph-panel/core/internal/api/webhookapi"
+	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
 )
 
 func (h *Handler) ListWebhookEvents(w http.ResponseWriter, r *http.Request) {

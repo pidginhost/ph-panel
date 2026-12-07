@@ -19,7 +19,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/tlsutil"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/tlsutil"
 )
 
 // Config captures the operator-supplied dial parameters.

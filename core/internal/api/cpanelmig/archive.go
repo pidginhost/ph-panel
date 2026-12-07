@@ -10,10 +10,10 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/pidginhost/phpanel/core/internal/cpanel"
-	"github.com/pidginhost/phpanel/core/internal/httputil"
-	"github.com/pidginhost/phpanel/core/internal/models"
-	"github.com/pidginhost/phpanel/core/internal/repo"
+	"github.com/pidginhost/ph-panel/core/internal/cpanel"
+	"github.com/pidginhost/ph-panel/core/internal/httputil"
+	"github.com/pidginhost/ph-panel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
 )
 
 // contentRange matches the one form this endpoint accepts. A wildcard total

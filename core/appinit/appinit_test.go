@@ -8,7 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"github.com/pidginhost/phpanel/core/internal/crypto"
+	"github.com/pidginhost/ph-panel/core/internal/crypto"
 )
 
 func TestConnectDBSealsLegacyTOTP(t *testing.T) {

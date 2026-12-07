@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/pidginhost/phpanel/core/internal/redis_store"
+	"github.com/pidginhost/ph-panel/core/internal/redis_store"
 )
 
 // adminMutationsPerMinute is the cap a single admin/reseller user

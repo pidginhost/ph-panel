@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pidginhost/phpanel/core/internal/crypto"
+	"github.com/pidginhost/ph-panel/core/internal/crypto"
 )
 
 func TestLoadOTLPTracingConfig(t *testing.T) {

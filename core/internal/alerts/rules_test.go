@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/pidginhost/phpanel/core/internal/alerts"
+	"github.com/pidginhost/ph-panel/core/internal/alerts"
 )
 
 // stubNodes / stubPKI / stubEvents implement the narrow interfaces the

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pidginhost/phpanel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/models"
 )
 
 func singleSieveQuotedString(value string) bool {

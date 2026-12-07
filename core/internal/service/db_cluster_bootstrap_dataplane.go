@@ -6,7 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
-	agentv1 "github.com/pidginhost/phpanel-server-agent/gen/proto/agent/v1"
+	agentv1 "github.com/pidginhost/ph-panel-agent/gen/proto/agent/v1"
 )
 
 // bootstrapAgentDialer returns a per-call agent client for a node. Satisfied by

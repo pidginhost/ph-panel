@@ -3,9 +3,9 @@ package admin
 import (
 	"github.com/go-chi/chi/v5"
 
-	"github.com/pidginhost/phpanel/core/internal/api/cpanelmig"
-	"github.com/pidginhost/phpanel/core/internal/cpanel"
-	"github.com/pidginhost/phpanel/core/internal/repo"
+	"github.com/pidginhost/ph-panel/core/internal/api/cpanelmig"
+	"github.com/pidginhost/ph-panel/core/internal/cpanel"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
 )
 
 func (h *Handler) newCpanelMigrationHandler() *cpanelmig.Handler {

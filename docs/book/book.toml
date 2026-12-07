@@ -11,6 +11,6 @@ build-dir = "book"
 [output.html]
 default-theme = "light"
 preferred-dark-theme = "ayu"
-git-repository-url = "https://github.com/pidginhost/phpanel"
+git-repository-url = "https://github.com/pidginhost/ph-panel"
 site-url = "/phpanel/"
-edit-url-template = "https://github.com/pidginhost/phpanel/edit/main/docs/book/src/{path}"
+edit-url-template = "https://github.com/pidginhost/ph-panel/edit/main/docs/book/src/{path}"

@@ -10,8 +10,8 @@ import (
 	wcaldav "github.com/emersion/go-webdav/caldav"
 	"github.com/google/uuid"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/session"
-	wmhttp "github.com/pidginhost/phpanel/apps/webmail/internal/http"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/session"
+	wmhttp "github.com/pidginhost/ph-panel/apps/webmail/internal/http"
 )
 
 // listerFunc adapts a function to calendarLister.

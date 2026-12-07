@@ -30,8 +30,8 @@ import (
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/mailaddr"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/tlsutil"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/mailaddr"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/tlsutil"
 )
 
 // ErrUIDValidityMismatch means a persisted UID no longer belongs to

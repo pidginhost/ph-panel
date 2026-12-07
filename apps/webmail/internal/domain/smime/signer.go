@@ -24,7 +24,7 @@ import (
 	"github.com/digitorus/pkcs7"
 	"github.com/google/uuid"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/cryptobox"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/cryptobox"
 )
 
 // ActiveCertSelector picks the cert row the sender should sign with.

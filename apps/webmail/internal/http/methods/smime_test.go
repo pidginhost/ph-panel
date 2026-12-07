@@ -10,9 +10,9 @@ import (
 
 	"github.com/google/uuid"
 
-	domainsession "github.com/pidginhost/phpanel/apps/webmail/internal/domain/session"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/smime"
-	wmhttp "github.com/pidginhost/phpanel/apps/webmail/internal/http"
+	domainsession "github.com/pidginhost/ph-panel/apps/webmail/internal/domain/session"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/smime"
+	wmhttp "github.com/pidginhost/ph-panel/apps/webmail/internal/http"
 )
 
 type fakeSmimeCertService struct {

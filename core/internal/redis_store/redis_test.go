@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/pidginhost/phpanel/core/internal/redis_store"
+	"github.com/pidginhost/ph-panel/core/internal/redis_store"
 )
 
 func TestCredentialAttemptsAreAtomicAndExpire(t *testing.T) {

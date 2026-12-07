@@ -18,7 +18,7 @@ import (
 	"github.com/google/uuid"
 	"software.sslmate.com/src/go-pkcs12"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/cryptobox"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/cryptobox"
 )
 
 // maxPKCS12Bytes caps the operator-supplied PKCS#12 blob at 256 KiB.

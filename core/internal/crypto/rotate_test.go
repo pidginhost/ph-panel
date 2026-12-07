@@ -11,7 +11,7 @@ import (
 	"github.com/google/uuid"
 	_ "github.com/lib/pq"
 
-	"github.com/pidginhost/phpanel/core/internal/crypto"
+	"github.com/pidginhost/ph-panel/core/internal/crypto"
 )
 
 // seedFixture is a small set of FK parents for users, accounts, domains,

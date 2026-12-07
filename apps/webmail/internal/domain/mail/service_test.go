@@ -6,13 +6,13 @@ import (
 	"time"
 	_ "unsafe"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/mailclient"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/mailclient"
 )
 
-//go:linkname parseMailclientReferencesHeader github.com/pidginhost/phpanel/apps/webmail/internal/mailclient.parseReferencesHeader
+//go:linkname parseMailclientReferencesHeader github.com/pidginhost/ph-panel/apps/webmail/internal/mailclient.parseReferencesHeader
 func parseMailclientReferencesHeader([]byte) []string
 
-//go:linkname extractMailclientMessageID github.com/pidginhost/phpanel/apps/webmail/internal/mailclient.extractMessageID
+//go:linkname extractMailclientMessageID github.com/pidginhost/ph-panel/apps/webmail/internal/mailclient.extractMessageID
 func extractMailclientMessageID([]byte) string
 
 type fakeMailClient struct {

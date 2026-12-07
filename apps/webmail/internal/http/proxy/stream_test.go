@@ -13,8 +13,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/davclient"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/session"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/davclient"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/session"
 )
 
 // pipeAgentClient answers every request with status and a body read from

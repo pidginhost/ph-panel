@@ -27,7 +27,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/pushsub"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/pushsub"
 )
 
 // DefaultDeliveryConcurrency is the per-hub cap on parallel Send

@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	mw "github.com/pidginhost/phpanel/core/internal/middleware"
+	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
 )
 
 const (

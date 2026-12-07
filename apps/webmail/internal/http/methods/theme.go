@@ -4,8 +4,8 @@ import (
 	"context"
 	"encoding/json"
 
-	wmhttp "github.com/pidginhost/phpanel/apps/webmail/internal/http"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/theme"
+	wmhttp "github.com/pidginhost/ph-panel/apps/webmail/internal/http"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/theme"
 )
 
 // ThemeWire is the SPA-facing shape of one operator theme manifest. The

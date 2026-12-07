@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	yaml "go.yaml.in/yaml/v4"
 
-	"github.com/pidginhost/phpanel/core/internal/service"
+	"github.com/pidginhost/ph-panel/core/internal/service"
 )
 
 // Checksums for phpanel-agent-tool and phpanel-cgexec. The renderer requires

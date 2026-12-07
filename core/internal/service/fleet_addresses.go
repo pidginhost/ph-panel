@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pidginhost/phpanel/core/internal/models"
-	"github.com/pidginhost/phpanel/core/internal/netguard"
+	"github.com/pidginhost/ph-panel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/netguard"
 )
 
 // fleetAddressTTL is how long a node added to the fleet can still be reached

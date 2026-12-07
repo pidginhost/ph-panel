@@ -4,7 +4,7 @@ How to work on PHPanel itself. This page assumes you've read [Getting Started](g
 
 ## Source of truth
 
-[`AGENTS.md`](https://github.com/pidginhost/phpanel/blob/main/AGENTS.md) in the repo root is the canonical document for engineering rules, code style, commit format, review discipline, and refusal conditions. Read it at the start of every task. Nothing on this page contradicts `AGENTS.md`; everything below is operational detail.
+[`AGENTS.md`](https://github.com/pidginhost/ph-panel/blob/main/AGENTS.md) in the repo root is the canonical document for engineering rules, code style, commit format, review discipline, and refusal conditions. Read it at the start of every task. Nothing on this page contradicts `AGENTS.md`; everything below is operational detail.
 
 ## Workflow
 

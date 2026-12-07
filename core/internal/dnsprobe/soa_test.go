@@ -10,7 +10,7 @@ import (
 	"github.com/miekg/dns"
 	"github.com/stretchr/testify/require"
 
-	"github.com/pidginhost/phpanel/core/internal/dnsprobe/dnsprobetest"
+	"github.com/pidginhost/ph-panel/core/internal/dnsprobe/dnsprobetest"
 )
 
 func TestQuerySOAAndNSReadsServedNames(t *testing.T) {

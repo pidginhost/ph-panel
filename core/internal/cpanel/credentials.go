@@ -7,8 +7,8 @@ import (
 	"errors"
 	"fmt"
 
-	agentv1 "github.com/pidginhost/phpanel-server-agent/gen/proto/agent/v1"
-	panelcrypto "github.com/pidginhost/phpanel/core/internal/crypto"
+	agentv1 "github.com/pidginhost/ph-panel-agent/gen/proto/agent/v1"
+	panelcrypto "github.com/pidginhost/ph-panel/core/internal/crypto"
 )
 
 // LoadDatabaseCredentials recovers the destination's current logins for a

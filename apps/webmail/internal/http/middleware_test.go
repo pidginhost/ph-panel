@@ -13,8 +13,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/cryptobox"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/session"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/cryptobox"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/session"
 )
 
 // testEncKey is the same deterministic 32-byte hex key the session

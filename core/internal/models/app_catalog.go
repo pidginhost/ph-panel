@@ -5,7 +5,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/pidginhost/phpanel/core/internal/appmanifest"
+	"github.com/pidginhost/ph-panel/core/internal/appmanifest"
 )
 
 // AppCatalog is the panel-side record for an operator-authored app

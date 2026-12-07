@@ -22,7 +22,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pidginhost/phpanel/apps/db-manager/internal/testutil"
+	"github.com/pidginhost/ph-panel/apps/db-manager/internal/testutil"
 )
 
 // testEnv holds connection parameters for each engine.

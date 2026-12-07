@@ -17,8 +17,8 @@ import (
 	"context"
 	"errors"
 
-	"github.com/pidginhost/phpanel/core/internal/crypto"
-	"github.com/pidginhost/phpanel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/crypto"
+	"github.com/pidginhost/ph-panel/core/internal/models"
 )
 
 // CreateRequest is the per-VM spec the panel sends to provider.Create.

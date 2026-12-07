@@ -4,7 +4,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/pidginhost/phpanel/pkg/appsdk"
+	"github.com/pidginhost/ph-panel/pkg/appsdk"
 )
 
 type Config struct {

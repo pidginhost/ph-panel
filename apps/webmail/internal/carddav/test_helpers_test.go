@@ -6,7 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/caldav"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/caldav"
 )
 
 func ctxWithAccountAndPassword(t *testing.T, accountID uuid.UUID, mailbox, password string) context.Context {

@@ -15,17 +15,17 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/openpgp"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/pref"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/pushsub"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/receipts"
-	domainsession "github.com/pidginhost/phpanel/apps/webmail/internal/domain/session"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/smime"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/template"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/thread"
-	wmhttp "github.com/pidginhost/phpanel/apps/webmail/internal/http"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/http/methods"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/push"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/openpgp"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/pref"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/pushsub"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/receipts"
+	domainsession "github.com/pidginhost/ph-panel/apps/webmail/internal/domain/session"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/smime"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/template"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/thread"
+	wmhttp "github.com/pidginhost/ph-panel/apps/webmail/internal/http"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/http/methods"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/push"
 )
 
 func TestRegisterHandlersRegistersSavedSearchMethods(t *testing.T) {

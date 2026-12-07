@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/cryptobox"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/cryptobox"
 )
 
 const validEncryptionKey = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
