@@ -10,17 +10,18 @@
 - `golangci-lint`, `gosec`, `govulncheck` (all installed by `make tools`)
 
 **Sibling repo:** the `core` module imports generated protobuf types from
-`phpanel-server-agent` via `go.work`. Clone the sibling next to this repo:
+the agent repo via `go.work`, which expects it next to this repo in a
+directory named `phpanel-server-agent`:
 
 ```bash
 cd /path/to/workspace
 git clone https://github.com/pidginhost/ph-panel.git
-git clone https://github.com/pidginhost/ph-panel-agent.git
+git clone https://github.com/pidginhost/ph-panel-agent.git phpanel-server-agent
 ```
 
 **Clone and build:**
 ```bash
-cd phpanel/core
+cd ph-panel/core
 make tools        # install pinned lint/sec/vuln binaries
 make build        # bin/phpanel + bin/phpanelctl + admin/account SPAs
 ```
@@ -100,7 +101,17 @@ Every behavioural change updates [`CHANGELOG.md`](CHANGELOG.md) and any affected
 
 The GitHub repository mirrors our internal repository. Open issues and pull requests there as usual. A maintainer reviews each pull request, lands it internally with your authorship kept, and closes it once the change reaches the mirror.
 
-By opening a pull request you agree to license your contribution under the project's AGPL-3.0 license.
+## Developer Certificate of Origin
+
+Every commit in a pull request must be signed off under the [Developer Certificate of Origin 1.1](https://developercertificate.org/). The sign-off certifies that you wrote the change or otherwise have the right to submit it under the project's AGPL-3.0 license.
+
+Add it with `git commit -s`, which appends:
+
+```
+Signed-off-by: Your Name <you@example.com>
+```
+
+The name and email must match the commit author. A pull request with an unsigned commit is not merged until every commit carries a sign-off; `git rebase --signoff main` adds it to existing commits.
 
 ## Merge Request Process
 
