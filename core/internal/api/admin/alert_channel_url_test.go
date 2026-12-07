@@ -12,9 +12,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"github.com/pidginhost/phpanel/core/internal/api/admin"
-	"github.com/pidginhost/phpanel/core/internal/config"
-	"github.com/pidginhost/phpanel/core/internal/service"
+	"github.com/pidginhost/ph-panel/core/internal/api/admin"
+	"github.com/pidginhost/ph-panel/core/internal/config"
+	"github.com/pidginhost/ph-panel/core/internal/service"
 )
 
 // Alert channel URLs may point at the operator's private network, but a URL

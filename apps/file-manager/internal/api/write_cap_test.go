@@ -16,8 +16,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/pidginhost/phpanel/apps/file-manager/internal/adapter"
-	"github.com/pidginhost/phpanel/pkg/appsdk"
+	"github.com/pidginhost/ph-panel/apps/file-manager/internal/adapter"
+	"github.com/pidginhost/ph-panel/pkg/appsdk"
 )
 
 type writeCaptureAdapter struct {

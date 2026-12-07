@@ -10,7 +10,7 @@ import (
 func ExportRecordsToBIND(zoneName string, records []Record) string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "; Zone file for %s\n", zoneName)
-	sb.WriteString("; Exported by PHPanel DNS Manager\n")
+	sb.WriteString("; Exported by PH Panel DNS Manager\n")
 	fmt.Fprintf(&sb, "$ORIGIN %s.\n\n", zoneName)
 
 	for _, r := range records {

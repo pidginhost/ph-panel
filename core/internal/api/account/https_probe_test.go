@@ -12,7 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/pidginhost/phpanel/core/internal/netguard"
+	"github.com/pidginhost/ph-panel/core/internal/netguard"
 )
 
 // The tenant controls the domain's DNS, so the HTTPS probe is a dial the

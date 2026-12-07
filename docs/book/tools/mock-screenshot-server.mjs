@@ -153,6 +153,14 @@ function mockAPI(req, res, pathname) {
     ]);
     return true;
   }
+  if (pathname === "/api/account/usage") {
+    json(res, { quota_summary: { domains: { used: 2, limit: 10, unlimited: false } } });
+    return true;
+  }
+  if (pathname === "/api/account/runtime") {
+    json(res, { name: "php", version: "8.3" });
+    return true;
+  }
   if (pathname === "/api/account/domains") {
     json(res, [
       {

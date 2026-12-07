@@ -14,10 +14,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/caldav"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/carddav"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/session"
-	"github.com/pidginhost/phpanel/pkg/metrics"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/caldav"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/carddav"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/session"
+	"github.com/pidginhost/ph-panel/pkg/metrics"
 )
 
 // lazyBody yields size bytes without allocating them and counts how

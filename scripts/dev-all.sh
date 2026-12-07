@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Start all PHPanel services for local development.
+# Start all PH Panel services for local development.
 #
 # Port map:
 #   core          — account :7979   admin :7980   admin-fe :5173   account-fe :5178
@@ -96,7 +96,7 @@ if ! docker ps --format '{{.Names}}' | grep -q phpanel-postgres; then
 fi
 
 # -- banner ----------------------------------------------------------------
-printf "${BOLD}Starting all PHPanel services${NC}\n"
+printf "${BOLD}Starting all PH Panel services${NC}\n"
 if $USE_AIR; then
     printf "${GREEN}air detected — Go backends will live-reload on changes${NC}\n"
 else

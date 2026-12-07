@@ -12,11 +12,11 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
-	"github.com/pidginhost/phpanel/core/internal/alerts"
-	"github.com/pidginhost/phpanel/core/internal/httputil"
-	"github.com/pidginhost/phpanel/core/internal/models"
-	"github.com/pidginhost/phpanel/core/internal/netguard"
-	"github.com/pidginhost/phpanel/core/internal/repo"
+	"github.com/pidginhost/ph-panel/core/internal/alerts"
+	"github.com/pidginhost/ph-panel/core/internal/httputil"
+	"github.com/pidginhost/ph-panel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/netguard"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
 )
 
 // AlertEntry is the per-row shape returned by GET /fleet/alerts. Wraps
@@ -456,7 +456,7 @@ func (h *Handler) TestAlertChannel(w http.ResponseWriter, r *http.Request) {
 		Severity:     models.AlertSeverityWarn,
 		State:        models.AlertStateFiring,
 		ScopeKey:     "test:" + c.Name,
-		Message:      "test alert from PHPanel — channel " + c.Name,
+		Message:      "test alert from PH Panel — channel " + c.Name,
 		FirstFiredAt: now,
 		LastFiredAt:  now,
 		Metadata:     map[string]any{"channel_name": c.Name, "test": true},

@@ -15,7 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/index"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/index"
 )
 
 // Scenario captures one perf-budget run's tunable inputs.

@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/cryptobox"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/cryptobox"
 )
 
 type Config struct {

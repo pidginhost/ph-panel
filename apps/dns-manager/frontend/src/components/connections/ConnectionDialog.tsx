@@ -28,7 +28,7 @@ interface ConnectionDialogProps {
 }
 
 const providers = [
-  { value: "panel", label: "PHPanel" },
+  { value: "panel", label: "PH Panel" },
   { value: "cloudflare", label: "Cloudflare" },
   { value: "powerdns", label: "PowerDNS" },
   { value: "route53", label: "AWS Route53" },
@@ -168,7 +168,7 @@ export function ConnectionDialog({
             </Select>
           </div>
 
-          {/* PHPanel fields */}
+          {/* PH Panel fields */}
           {provider === "panel" && (
             <>
               <div className="space-y-2">

@@ -1,34 +1,29 @@
 # AGENTS.md
 
-Canonical architecture and agent guidance for the PHPanel repository.
+Canonical architecture and agent guidance for the PH Panel repository.
 
 This file is the source of truth for AI coding agents working in this repo. Keep it short, current, and operational. If other agent-specific files exist (e.g. `CLAUDE.md`), they should point back to this file unless they need a tiny compatibility note.
 
 ## Project Status
 
-PHPanel is a hosting control panel built as a Go + React monorepo.
-
-Current reality:
-- The repository has a working `core/`, four standalone apps, shared UI packaging, local scripts, and CI gates.
-- Panel↔Agent contract surfaces (heartbeat, events, cert renewal, `ApplyChange`, `SyncState`, orphan reconciliation, and mTLS bootstrap) ship end-to-end.
-- The active first-release gaps are release-evidence runs against the supported distro matrix; see [`ROADMAP.md`](ROADMAP.md).
+PH Panel is a hosting control panel built as a Go + React monorepo. It ships stable releases; open work is tracked in [`ROADMAP.md`](ROADMAP.md) and [`docs/STATUS.md`](docs/STATUS.md).
 
 Working rule:
-- Treat the repo as release-hardening. Cross-component changes should preserve the documented contracts or update the docs/tests in the same patch.
-- Do not assume a documented target architecture is already implemented. Read the code.
+- Cross-component changes preserve the documented contracts or update the docs and tests in the same patch.
+- Do not assume a documented behaviour is implemented. Read the code.
 
-## Target Architecture
+## Architecture
 
 Repository layout:
 
 ```text
-phpanel/
+ph-panel/
 ├── core/               Central panel application
 ├── apps/
-│   ├── db-manager/     Standalone database manager        (full proxy)
-│   ├── file-manager/   Standalone file manager            (full proxy)
-│   ├── dns-manager/    Standalone DNS zone manager        (full proxy)
-│   ├── webmail/        Standalone webmail client           (direct-only)
+│   ├── db-manager/     Database manager (web and desktop)
+│   ├── file-manager/   File manager (web and desktop)
+│   ├── dns-manager/    DNS manager (web and desktop)
+│   ├── webmail/        Webmail service and React PWA
 │   └── _template/      Scaffold for future apps
 ├── ui/                 Shared React component library
 ├── pkg/
@@ -36,13 +31,14 @@ phpanel/
 │   ├── appsdk/         Shared standalone-app HTTP helpers
 │   ├── metrics/        Shared Prometheus HTTP instrumentation
 │   └── updater/        Shared desktop update package
-├── docs/               Planning and reference docs
-└── scripts/            Repo bootstrap and doctor scripts
+├── deploy/             Install scripts, Docker, Helm chart, monitoring
+├── docs/               Reference docs and the mdBook
+└── scripts/            Repo tooling, CI helpers and their tests
 ```
 
-Planned component boundaries:
-- `core/` owns authentication, sessions, credential vault, account metadata, quotas, module registry, and cross-app preferences. Core does not understand domain protocols (MySQL, SFTP, IMAP, DNS).
-- `apps/*` are standalone products that can run in web mode or desktop mode. Each app owns its domain adapter (the component that talks to the actual service).
+Component boundaries:
+- `core/` owns authentication, sessions, credential vault, account metadata, quotas, module registry, and cross-app preferences. Core also owns panel-side integrations such as DNS checks and agent proxies.
+- `apps/*` own their service integrations. Each has a web server. The three managers also have Wails desktop builds.
 - `ui/` provides shared presentation primitives and theme infrastructure, not app-specific business logic.
 - `pkg/*` is shared infrastructure, not product-facing app logic.
 
@@ -51,43 +47,23 @@ Hard boundary:
 - Integration between `core/` and apps happens through explicit HTTP/API contracts and session bootstrapping.
 - The full contract specification lives in [`docs/app-contracts.md`](docs/app-contracts.md).
 
-### App Types
-
-Apps fall into two types based on desktop-via-core capability:
-
-**Full proxy apps** (db-manager, file-manager, dns-manager):
-- Web mode: credentials from core session bootstrap, app server uses DirectAdapter.
-- Desktop standalone: user provides full connection details, Wails app uses DirectAdapter.
-- Desktop via core: user provides core account + password, Wails app uses HTTPAdapter over HTTPS to core, which routes to the app server.
-
-**Direct-only apps** (webmail):
-- Web mode: credentials from core session bootstrap, app server uses DirectAdapter.
-- Desktop standalone: user provides full connection details (IMAP/SMTP), Wails app uses DirectAdapter.
-- No desktop-via-core mode. No HTTPAdapter.
-
 ## Runtime Model
 
 ### Core
 - Go backend with chi router.
-- Two React SPAs: the admin panel in `core/admin` and the account panel in `core/account` (shared code in `core/shared`). Served at `/admin` and the account root respectively.
-- PostgreSQL-backed once schema and migrations are defined.
-- Redis or DragonflyDB available for cache/session support if needed.
+- Two React SPAs: the admin panel in `core/admin` and the account panel in `core/account` (shared code in `core/shared`). Each is served at the root of its own HTTP listener.
+- PostgreSQL, with migrations in `core/migrations/`.
+- Redis for sessions, rate limits and caches.
 
 ### Standalone apps
-- Two entry points:
-  - `cmd/server/` for web deployment
-  - `main.go` at the module root for Wails desktop builds, so it can embed `frontend/dist`
-- Shared app logic belongs in `internal/`.
-- Web and desktop modes should share domain logic where possible; only transport/runtime concerns should differ.
-- Each app defines a domain adapter interface in `internal/adapter/` with a DirectAdapter implementation that talks to the actual service (MySQL driver, SFTP client, IMAP library, DNS API client).
-
-### Adapter architecture
-- **DirectAdapter**: uses the actual service driver. Used by the app server always, and by desktop in standalone mode.
-- **HTTPAdapter**: HTTPS client that calls the app server's API through core. Used by desktop in via-core mode. Only exists for full proxy apps.
-- The app server's API is the contract that both the web frontend and the desktop HTTPAdapter consume. The request format is identical — only the auth mechanism differs (session cookie for web, JWT-over-HTTPS for desktop via core).
+- All four apps have a web entry point in `cmd/server/`. Webmail serves an installable React app and authenticates mailbox users through its own session API.
+- File, database and DNS managers accept panel-signed form launches. For tenant agent sessions the file and database managers call core's account proxy. DNS Manager's panel provider calls the account DNS API.
+- Each manager also has a Wails entry point in `main.go` that embeds `frontend/dist`. The desktop UI calls Go services that open the selected backend through `internal/adapter/`.
+- Keep shared web and desktop domain logic in `internal/`.
+- Check the app README and its adapter constructors for the supported backends in each mode.
 
 ### Panel↔Agent channel
-- Agents dial the panel's `ControlService` (`Heartbeat`, `ReportEvents`) over mTLS. See the agent repo's [`docs/book/src/control-channel.md`](https://github.com/pidginhost/phpanel-server-agent/blob/main/docs/book/src/control-channel.md).
+- Agents dial the panel's `ControlService` (`Heartbeat`, `ReportEvents`, `RenewCert`) over mTLS. See the agent repo's [`docs/book/src/control-channel.md`](https://github.com/pidginhost/ph-panel-agent/blob/main/docs/book/src/control-channel.md).
 - The panel initiates outbound calls to agents for `SyncState`, `ApplyChange`, and `ListResources` through `pkg/agentclient`.
 - PKI is owned by the panel: `core/internal/ca` manages the root CA, `core/internal/bootstrap` walks the per-agent registration flow. `phpanelctl` is the operator CLI for these actions.
 
@@ -160,9 +136,9 @@ Two limits worth knowing before trusting a green run:
 - It runs the host's architecture, so on Apple Silicon you get `linux/arm64` while CI builds `linux/amd64`. It reproduces Linux, not the CI platform; an amd64-specific failure will not show up here.
 - The first run against a cold Linux cache needs outbound network. The read-only proxy seed supplies module files, but Go still verifies any hash it has not already checked against `sum.golang.org`, and the seed is not a substitute for that. A blip there surfaces as `verifying go.mod: ... i/o timeout` naming some unrelated module, and it is not a repository problem: re-run it, or warm `${XDG_CACHE_HOME:-$HOME/.cache}/phpanel-linux/go-mod` first. Once the cache is warm the wrapper runs offline.
 
-Never point `GOCACHE` at a fresh directory under `/tmp`. Sessions that improvised `mktemp -d /tmp/phpanel-ci.XXXXXX` left 283 GB of never-reused Go caches in `/private/tmp` and still recompiled the workspace from scratch on every run. `scripts/test-go-linux.sh` (part of `make scripts-test`) fails if that pattern returns.
+Never point `GOCACHE` at a fresh directory under `/tmp`: every run recompiles the workspace and the caches pile up. `scripts/test-go-linux.sh` (part of `make scripts-test`) fails if that pattern returns.
 
-Repo tests that hit Postgres skip under `-short` (`if testing.Short() { t.Skip("skipping integration test") }`) because CI runs `-short` against a fresh Postgres service with no migrations applied. Full integration runs use a pre-migrated database locally.
+Tests that need Postgres or Redis skip under `-short` (`if testing.Short() { t.Skip("skipping integration test") }`). `make test` and the CI unit jobs run `-short`; a separate CI integration job runs the rest against real services.
 
 ## Review before committing
 
@@ -182,14 +158,7 @@ The goal is to catch the bug BEFORE the operator does.
 - No emojis anywhere unless the user asks.
 - No `Co-Authored-By: Claude` trailers on commits.
 - Conventional Commits: `feat(scope): ...`, `fix(scope): ...`, `docs(scope): ...`, `chore(scope): ...`, `test(scope): ...`, `build(scope): ...`, `ci(scope): ...`, `style(scope): ...`, `refactor(scope): ...`.
-- **CHANGELOG is on freeze until phpanel cuts 1.0.0.** Do not add `## [Unreleased]` entries to `CHANGELOG.md` in this repo. ROADMAP + commit history are the source of truth until then. Same freeze applies to `phpanel-server-agent`. CSM (separate repo) is not affected by the freeze and follows the usual entry-per-behavioural-change rule.
-- When the freeze lifts: CHANGELOG entries under `## [Unreleased]`, 1-2 sentences max per entry, plain English. No struct field names, byte sizes, sentinel keys, or file paths — those belong in the commit body. Every code fix that changes behaviour updates `CHANGELOG.md` and any affected docs **in the same commit**.
-
-## Ask before acting
-
-- Never push to origin, tag, or create a PR unless the user asked.
-- Show proposed docs, designs, or changelog wording in chat first; write to disk only after the user says yes — except when the user has already authorized the scope.
-- For destructive operations (force push, branch delete, file delete, hard reset), always confirm first.
+- CHANGELOG entries go under `## [Unreleased]`: one plain-English sentence on what the user now sees or gets. No struct field names, byte sizes, sentinel keys, or file paths; those belong in the commit body. Every change that alters behaviour updates `CHANGELOG.md` and any affected docs **in the same commit**.
 
 ## Security posture
 
@@ -205,7 +174,7 @@ The goal is to catch the bug BEFORE the operator does.
 - `testify/assert` + `testify/require`. Table-driven tests for logic with multiple branches.
 - Race detector always on in CI.
 - Tests must have real assertions. "Exercise the function" tests with no `t.Errorf` / `assert.Equal` gate are not acceptable.
-- DB-integration tests use real Postgres, follow the `openTestDB(t)` pattern, and guard with `testing.Short()` so the `-short` CI run skips them.
+- DB-integration tests use real Postgres, follow the `openTestDB(t)` pattern, and guard with `testing.Short()`; the CI integration job runs them.
 - Mockable surfaces: `agentclient.Dialer`, `bootstrap.Dialer`, `bootstrap.NodeRepo` / `TokenRepo`, `ca.PKIRepo`. Use them; don't spin up real gRPC servers in unit tests.
 - Use `t.TempDir()` for any filesystem-state test.
 
@@ -214,38 +183,23 @@ The goal is to catch the bug BEFORE the operator does.
 ### CI
 On main and `v*` release tags, the root GitLab pipeline runs the shared checks and triggers all five component pipelines. A newer commit does not cancel an earlier main pipeline. Merge requests select component pipelines by changed paths.
 
-`deploy:github` publishes a filtered history to the public GitHub mirror on protected `v*` tags, and on protected main when run by hand. Each run publishes main and the release tags together; a moved tag or a diverged public main blocks the push. A job whose mirror tooling differs from main's is refused and must be rerun from current main. Public history starts at the commit that added the mirror. The job strips internal paths, maps identities, and checks the filtered history before pushing. When landing a GitHub pull request internally, add the contributor to `ci/github-mirror/identities.txt` in the same MR.
+GitLab is the source of truth. The `deploy:github` job publishes the GitHub mirror. When landing a GitHub pull request, preserve its DCO sign-offs and add the contributor to the mirror identity map so their public commits retain their authorship.
 
-The panel repo depends on the sibling `phpanel-server-agent` repo through `go.work`. Core's CI clones the sibling into `../phpanel-server-agent` via `CI_JOB_TOKEN` before running Go commands; the combined Dockerfile clones it into the build context.
-
-### When things break in CI
-Don't guess. Use `glab`:
-
-```bash
-glab ci list --repo pidginhost/phpanel/phpanel | head
-glab api projects/837/pipelines/<ID>/bridges
-glab api projects/837/pipelines/<CHILD_ID>/jobs
-glab ci trace <JOB_ID>
-glab variable list --repo pidginhost/phpanel/phpanel
-```
-
-Project IDs: panel is `837`, phpanel-server-agent is `845`.
+The panel repo depends on the agent repo through `go.work`, which expects it checked out next to this one as `../phpanel-server-agent`. Core's CI clones it there before running Go commands; CI also stages a copy inside the combined Docker build context.
 
 ## What Is Intentionally Open
 
 These areas are not fully decided and should be treated as active architecture work:
 - Desktop runtime responsibilities and updater/signing model.
-- GitLab Pages publishing for the mdBook output.
 
 The following contracts are now defined and should be treated as settled:
-- App types: full proxy vs direct-only (see [`docs/app-contracts.md`](docs/app-contracts.md))
-- Base contract endpoints: `/api/health`, `/api/info`, form launch at `POST /`, `/api/session/me`, `/api/preferences`
-- Session bootstrap flow and bootstrap token shape
-- Adapter pattern: DirectAdapter + HTTPAdapter per app type
-- Panel↔Agent gRPC contract: `agent.v1.*` + `panel.v1.*` (hosted in sibling repo)
+- Manager web endpoints: `/api/health`, `/api/info`, form launch at `POST /`, `/api/session/me`, `/api/preferences`
+- Manager form launch and bootstrap token shape (see [`docs/app-contracts.md`](docs/app-contracts.md))
+- Webmail login and mailbox sessions (see [Webmail](docs/book/src/webmail.md))
+- Panel↔Agent gRPC contract: `agent.v1.*` + `panel.v1.*` (hosted in the agent repo)
 - Panel mTLS bootstrap flow (`phpanelctl`, admin bootstrap UI, and `core/internal/{ca,bootstrap}`)
 
-When touching a settled contract, prefer documenting the change first or updating the related issue as part of the work.
+When touching a settled contract, update its documentation in the same change.
 
 ## Keeping Things Current
 
@@ -257,32 +211,13 @@ Files to keep current:
 - `AGENTS.md` — architecture, conventions, open questions (this file)
 - `CHANGELOG.md` — every behavioural change, 1-2 sentences per entry
 - `README.md` — setup instructions, directory layout, quick-start
-- `docs/` — planning docs, foundation plan
+- `docs/` — reference docs, `docs/STATUS.md`
 - mdBook at `docs/book/src/`
 
 Rules:
 - Keep docs short and operational. Remove stale content rather than appending.
 - Do not add speculative or aspirational content — document what is true now.
 - If a doc section contradicts the code, fix the doc.
-
-### GitLab issues
-
-Use `glab` CLI for all issue operations.
-
-When completing work:
-- Close issues that are resolved by the work.
-- Update issue descriptions if the scope or approach changed during implementation.
-- Add comments to issues when partial progress is made or blockers are discovered.
-
-When discovering gaps:
-- Create new issues for undocumented work, missing infrastructure, or new decisions.
-- Link child issues to parent #1 if they are MVP features.
-- Every feature issue must specify its component (`core`, `apps/file-manager`, `apps/db-manager`, `apps/webmail`).
-
-General:
-- Feature issues should include exact UI scope, backend/API scope, dependencies, permissions, edge cases, and acceptance criteria.
-- Platform issues should describe the concrete repo or contract gap being resolved.
-- If the repo reality changes, update the affected issue instead of letting planning drift.
 
 ## Refusal conditions
 
@@ -304,7 +239,6 @@ If you hit one of these, stop and resolve it before moving on. Do not commit aro
 - Roadmap: [ROADMAP.md](ROADMAP.md)
 - Changelog: [CHANGELOG.md](CHANGELOG.md)
 - App contracts: [docs/app-contracts.md](docs/app-contracts.md)
-- Foundation planning: [docs/archive/foundation-first-plan.md](docs/archive/foundation-first-plan.md)
 - Contributing: [CONTRIBUTING.md](CONTRIBUTING.md)
 - Security policy: [SECURITY.md](SECURITY.md)
-- Agent repo: https://github.com/pidginhost/phpanel-server-agent
+- Agent repo: https://github.com/pidginhost/ph-panel-agent

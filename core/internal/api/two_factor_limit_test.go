@@ -11,7 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	mw "github.com/pidginhost/phpanel/core/internal/middleware"
+	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
 )
 
 func TestTwoFactor_ConcurrentRoutesShareLimit_Integration(t *testing.T) {

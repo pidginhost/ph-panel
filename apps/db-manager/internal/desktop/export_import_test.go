@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pidginhost/phpanel/apps/db-manager/internal/adapter"
-	"github.com/pidginhost/phpanel/apps/db-manager/internal/testutil"
+	"github.com/pidginhost/ph-panel/apps/db-manager/internal/adapter"
+	"github.com/pidginhost/ph-panel/apps/db-manager/internal/testutil"
 )
 
 // Integration tests for database export/import.

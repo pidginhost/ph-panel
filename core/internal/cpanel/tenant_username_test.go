@@ -6,7 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/pidginhost/phpanel/core/internal/service"
+	"github.com/pidginhost/ph-panel/core/internal/service"
 )
 
 // The importer names the new tenant after the cPanel account. A zero

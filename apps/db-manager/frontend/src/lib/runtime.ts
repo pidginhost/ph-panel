@@ -14,7 +14,7 @@ export const runtime = {
 // import, so only the desktop build loads it.
 export const wails = isDesktop ? import("@wailsio/runtime") : null;
 
-const services = "github.com/pidginhost/phpanel/apps/db-manager/internal/desktop";
+const services = "github.com/pidginhost/ph-panel/apps/db-manager/internal/desktop";
 
 // callService calls a method on a bound Go service, e.g. "DBService.ListTables".
 // A Go error rejects with its message string, as it did under Wails v2.

@@ -13,7 +13,7 @@ import (
 	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
 
-	"github.com/pidginhost/phpanel/core/internal/appmanifest"
+	"github.com/pidginhost/ph-panel/core/internal/appmanifest"
 )
 
 // Nextcloud 32 refuses PHP 8.5, the only PHP Ubuntu 26.04 ships, so the seed

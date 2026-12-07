@@ -17,7 +17,7 @@ finish. Switching users discards an unfinished list.
 ## Deployment layouts
 
 **Evaluation: one server.** The panel and a hosting node can share one host.
-Use it to try phpanel or to host your own sites, not to sell hosting. Tenant
+Use it to try PH Panel or to host your own sites, not to sell hosting. Tenant
 code would run next to the panel database, its secrets and the certificate
 that controls every node, so one sandbox escape exposes all of them. Panel
 upgrades and restarts also interrupt the sites.
@@ -36,7 +36,7 @@ On the shared host:
    is the mail host webmail connects to, which is this host.
 3. Optionally add HTTPS with `deploy/panel-https/install.sh`.
 4. Open the agent's ports in the firewall: 9090 and the service ports in the
-   agent's [deployment guide](https://github.com/pidginhost/phpanel-server-agent/blob/main/docs/book/src/deployment.md).
+   agent's [deployment guide](https://github.com/pidginhost/ph-panel-agent/blob/main/docs/book/src/deployment.md).
    The panel installer opens only its own.
 5. Add this host as a node with its own IP address and run its install
    command, as below.
@@ -1607,7 +1607,7 @@ for another confirmed attempt.
 
 ## File access policy
 
-PHPanel's supported tenant file-management paths are:
+PH Panel's supported tenant file-management paths are:
 
 - the panel-integrated file-manager app for browser-based browse/read/write,
   search, archive, extract, chmod, move, copy, and delete workflows;
@@ -1629,11 +1629,11 @@ hosted domains:
 - `POST /autodiscover/autodiscover.xml` with an Outlook Autodiscover request body.
 
 The response is domain scoped, not mailbox scoped. The panel validates that the
-requested email domain is active in PHPanel and still uses local mail routing,
+requested email domain is active in PH Panel and still uses local mail routing,
 then returns IMAP and SMTP settings without checking whether the local part
 exists. This avoids turning the endpoint into a mailbox enumeration oracle and
 also covers aliases/forwarders. Domains switched to remote mail routing return
-404 so clients do not auto-configure against the PHPanel mail stack by mistake.
+404 so clients do not auto-configure against the PH Panel mail stack by mistake.
 
 Returned settings use the same convention as the mail DNS automation:
 

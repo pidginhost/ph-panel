@@ -9,8 +9,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"github.com/pidginhost/phpanel/core/internal/ca"
-	"github.com/pidginhost/phpanel/core/internal/ca/catest"
+	"github.com/pidginhost/ph-panel/core/internal/ca"
+	"github.com/pidginhost/ph-panel/core/internal/ca/catest"
 )
 
 // handshakeWith runs a real TLS handshake from client against a server

@@ -3,7 +3,7 @@ package service
 import (
 	"github.com/google/uuid"
 
-	"github.com/pidginhost/phpanel/pkg/agentclient"
+	"github.com/pidginhost/ph-panel/pkg/agentclient"
 )
 
 // AgentDialer opens a client to the agent of nodeID, reachable at

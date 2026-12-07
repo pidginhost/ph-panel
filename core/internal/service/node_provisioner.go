@@ -14,11 +14,11 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/pidginhost/phpanel/core/internal/bootstrap"
-	"github.com/pidginhost/phpanel/core/internal/crypto"
-	"github.com/pidginhost/phpanel/core/internal/models"
-	"github.com/pidginhost/phpanel/core/internal/provider"
-	"github.com/pidginhost/phpanel/core/internal/repo"
+	"github.com/pidginhost/ph-panel/core/internal/bootstrap"
+	"github.com/pidginhost/ph-panel/core/internal/crypto"
+	"github.com/pidginhost/ph-panel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/provider"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
 )
 
 // ErrPanelURLNotConfigured reports that PHPANEL_PUBLIC_URL is unset. The

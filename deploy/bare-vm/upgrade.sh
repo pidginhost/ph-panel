@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Moves this host to a newer CI-built PHPanel bundle from the GitLab package
+# Moves this host to a newer CI-built PH Panel bundle from the GitLab package
 # registry, keeps a backup, and rolls back when the new build fails its
 # health gate.
 #

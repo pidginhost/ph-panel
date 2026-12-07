@@ -1,4 +1,4 @@
-// Combined PHPanel server — serves core (admin + account) and all tool apps
+// Combined PH Panel server — serves core (admin + account) and all tool apps
 // from a single binary. Tool apps are mounted under prefix paths:
 //
 //	/                   → account panel
@@ -24,12 +24,12 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	coreInit "github.com/pidginhost/phpanel/core/appinit"
+	coreInit "github.com/pidginhost/ph-panel/core/appinit"
 
-	dbManager "github.com/pidginhost/phpanel/apps/db-manager/appinit"
-	dnsManager "github.com/pidginhost/phpanel/apps/dns-manager/appinit"
-	fileManager "github.com/pidginhost/phpanel/apps/file-manager/appinit"
-	"github.com/pidginhost/phpanel/pkg/appsdk"
+	dbManager "github.com/pidginhost/ph-panel/apps/db-manager/appinit"
+	dnsManager "github.com/pidginhost/ph-panel/apps/dns-manager/appinit"
+	fileManager "github.com/pidginhost/ph-panel/apps/file-manager/appinit"
+	"github.com/pidginhost/ph-panel/pkg/appsdk"
 )
 
 func main() {

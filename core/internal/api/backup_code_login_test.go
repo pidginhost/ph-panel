@@ -16,12 +16,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"github.com/pidginhost/phpanel/core/internal/auth"
-	"github.com/pidginhost/phpanel/core/internal/config"
-	"github.com/pidginhost/phpanel/core/internal/crypto"
-	"github.com/pidginhost/phpanel/core/internal/redis_store"
-	"github.com/pidginhost/phpanel/core/internal/repo"
-	"github.com/pidginhost/phpanel/core/internal/service"
+	"github.com/pidginhost/ph-panel/core/internal/auth"
+	"github.com/pidginhost/ph-panel/core/internal/config"
+	"github.com/pidginhost/ph-panel/core/internal/crypto"
+	"github.com/pidginhost/ph-panel/core/internal/redis_store"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
+	"github.com/pidginhost/ph-panel/core/internal/service"
 )
 
 func backupCodeLoginFixture(t *testing.T, db *sql.DB, redis *redis_store.Store) (*AuthHandler, uuid.UUID, string, []string) {

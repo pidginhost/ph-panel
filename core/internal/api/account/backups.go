@@ -13,13 +13,13 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
-	agentv1 "github.com/pidginhost/phpanel-server-agent/gen/proto/agent/v1"
+	agentv1 "github.com/pidginhost/ph-panel-agent/gen/proto/agent/v1"
 
-	"github.com/pidginhost/phpanel/core/internal/httputil"
-	mw "github.com/pidginhost/phpanel/core/internal/middleware"
-	"github.com/pidginhost/phpanel/core/internal/models"
-	"github.com/pidginhost/phpanel/core/internal/repo"
-	"github.com/pidginhost/phpanel/core/internal/service"
+	"github.com/pidginhost/ph-panel/core/internal/httputil"
+	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
+	"github.com/pidginhost/ph-panel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
+	"github.com/pidginhost/ph-panel/core/internal/service"
 )
 
 // backupDownloadTimeout bounds a single archive stream. It is generous

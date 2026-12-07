@@ -1,6 +1,6 @@
 # File Manager
 
-Tenant file browser and editor for PHPanel.
+Tenant file browser and editor for PH Panel.
 
 ## Backends
 

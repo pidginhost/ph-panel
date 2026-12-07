@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/pidginhost/phpanel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/models"
 )
 
 // MTA-STS (RFC 8461) lets a domain advertise that sending MTAs should

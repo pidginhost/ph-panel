@@ -10,10 +10,10 @@ import (
 
 	"time"
 
-	"github.com/pidginhost/phpanel/core/internal/appmanifest"
-	"github.com/pidginhost/phpanel/core/internal/auth"
-	"github.com/pidginhost/phpanel/core/internal/models"
-	"github.com/pidginhost/phpanel/core/internal/repo"
+	"github.com/pidginhost/ph-panel/core/internal/appmanifest"
+	"github.com/pidginhost/ph-panel/core/internal/auth"
+	"github.com/pidginhost/ph-panel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
 )
 
 // validManifest returns a minimal valid appmanifest.Manifest for tests.

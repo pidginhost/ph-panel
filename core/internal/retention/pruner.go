@@ -14,7 +14,7 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/pidginhost/phpanel/core/internal/repo"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
 )
 
 // Policy is how long each class of row is kept.

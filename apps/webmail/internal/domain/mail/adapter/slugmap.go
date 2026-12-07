@@ -23,7 +23,7 @@ import (
 	"encoding/base64"
 	"sync"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/mailclient"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/mailclient"
 )
 
 // slugPrefix matches the canonical mailbox slug computed by

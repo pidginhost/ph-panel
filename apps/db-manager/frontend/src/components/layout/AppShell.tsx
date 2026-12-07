@@ -160,7 +160,7 @@ export function AppShell() {
               )}
               <PlugZap className="w-12 h-12 text-muted-foreground/30" />
               <div>
-                <h2 className="text-lg font-medium">PHPanel Database Manager</h2>
+                <h2 className="text-lg font-medium">PH Panel Database Manager</h2>
                 <p className="text-sm text-muted-foreground mt-1">
                   Select a saved connection or create a new one to get started
                 </p>

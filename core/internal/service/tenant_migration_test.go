@@ -13,11 +13,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	core "github.com/pidginhost/phpanel/core"
-	"github.com/pidginhost/phpanel/core/internal/db"
-	"github.com/pidginhost/phpanel/core/internal/models"
-	"github.com/pidginhost/phpanel/core/internal/repo"
-	"github.com/pidginhost/phpanel/core/internal/service"
+	core "github.com/pidginhost/ph-panel/core"
+	"github.com/pidginhost/ph-panel/core/internal/db"
+	"github.com/pidginhost/ph-panel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
+	"github.com/pidginhost/ph-panel/core/internal/service"
 )
 
 type fakeMigrationBackup struct {

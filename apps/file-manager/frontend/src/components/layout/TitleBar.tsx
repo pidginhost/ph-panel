@@ -21,7 +21,7 @@ export function TitleBar() {
       }
     >
       <span className="text-xs text-muted-foreground font-medium">
-        PHPanel File Manager
+        PH Panel File Manager
       </span>
     </div>
   );

@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/mail"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/mail"
 )
 
 func mkHeader(uid uint32, msgID, inReplyTo string, refs []string, subject string, date string) mail.Header {

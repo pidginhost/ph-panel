@@ -8,7 +8,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/pidginhost/phpanel/pkg/metrics"
+	"github.com/pidginhost/ph-panel/pkg/metrics"
 )
 
 // TestHTTPMiddleware_RoutePattern verifies the middleware labels

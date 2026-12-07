@@ -67,7 +67,7 @@ export function InstallPrompt() {
       aria-live="polite"
       className="fixed bottom-4 right-4 z-50 max-w-xs rounded border bg-popover p-3 text-popover-foreground shadow-lg"
     >
-      <p className="text-sm">Install phpanel Webmail as an app?</p>
+      <p className="text-sm">Install PH Panel Webmail as an app?</p>
       <div className="mt-2 flex gap-2">
         <button
           type="button"

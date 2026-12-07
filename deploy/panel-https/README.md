@@ -46,8 +46,8 @@ After it finishes:
 
 | URL | Backend |
 |-----|---------|
-| `https://panel.<base>/` | phpanel account UI (`:7979`) |
-| `https://admin.<base>/` | phpanel admin UI (`:7980`) |
+| `https://panel.<base>/` | PH Panel account UI (`:7979`) |
+| `https://admin.<base>/` | PH Panel admin UI (`:7980`) |
 | `https://webmail.<base>/` | webmail SPA (`:5177`) |
 | `https://files.<base>/` | file-manager SPA (`:8081`) |
 | `https://db.<base>/` | db-manager SPA (`:8082`) |

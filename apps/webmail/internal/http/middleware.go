@@ -12,7 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/session"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/session"
 )
 
 // Cookie names for the webmail SPA. CookieSession is the opaque session

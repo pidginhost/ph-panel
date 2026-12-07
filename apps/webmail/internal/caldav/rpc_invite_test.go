@@ -6,7 +6,7 @@ import (
 
 	goical "github.com/emersion/go-ical"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/session"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/session"
 )
 
 const acceptedEventICS = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n" +

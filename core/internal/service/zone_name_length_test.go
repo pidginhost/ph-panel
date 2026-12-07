@@ -7,11 +7,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	agentv1 "github.com/pidginhost/phpanel-server-agent/gen/proto/agent/v1"
+	agentv1 "github.com/pidginhost/ph-panel-agent/gen/proto/agent/v1"
 
-	"github.com/pidginhost/phpanel/core/internal/domainname"
-	"github.com/pidginhost/phpanel/core/internal/domainname/domainnametest"
-	"github.com/pidginhost/phpanel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/domainname"
+	"github.com/pidginhost/ph-panel/core/internal/domainname/domainnametest"
+	"github.com/pidginhost/ph-panel/core/internal/models"
 )
 
 // maxDNSName is the longest presentation-format DNS name without the

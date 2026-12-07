@@ -10,11 +10,11 @@ import (
 	"testing"
 )
 
-const forbiddenCoreInternalPrefix = "github.com/pidginhost/phpanel/core/internal/"
+const forbiddenCoreInternalPrefix = "github.com/pidginhost/ph-panel/core/internal/"
 
 // TestNoCoreInternalImports enforces the standalone-app boundary:
 // production code under apps/webmail/ must not import any package
-// under github.com/pidginhost/phpanel/core/internal/*.
+// under github.com/pidginhost/ph-panel/core/internal/*.
 // Reusable helpers live in pkg/*. Phase 6.1 hoists the agent dialer
 // and the shared Prometheus registry out of core/internal so the
 // webmail index pipeline can consume them without breaking the
@@ -85,22 +85,22 @@ func TestForbiddenCoreInternalImportDetection(t *testing.T) {
 	}{
 		{
 			name:    "double quoted core internal path",
-			literal: `"github.com/pidginhost/phpanel/core/internal/agentclient"`,
+			literal: `"github.com/pidginhost/ph-panel/core/internal/agentclient"`,
 			want:    true,
 		},
 		{
 			name:    "raw quoted core internal path",
-			literal: "`github.com/pidginhost/phpanel/core/internal/agentclient`",
+			literal: "`github.com/pidginhost/ph-panel/core/internal/agentclient`",
 			want:    true,
 		},
 		{
 			name:    "shared package path",
-			literal: `"github.com/pidginhost/phpanel/pkg/agentclient"`,
+			literal: `"github.com/pidginhost/ph-panel/pkg/agentclient"`,
 			want:    false,
 		},
 		{
 			name:    "lookalike prefix",
-			literal: `"github.com/pidginhost/phpanel/core/internalx/agentclient"`,
+			literal: `"github.com/pidginhost/ph-panel/core/internalx/agentclient"`,
 			want:    false,
 		},
 	}

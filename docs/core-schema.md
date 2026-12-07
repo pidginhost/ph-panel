@@ -1,6 +1,6 @@
 # Core Database Schema
 
-PostgreSQL schema for the PHPanel core application.
+PostgreSQL schema for the PH Panel core application.
 
 ## Role Hierarchy
 

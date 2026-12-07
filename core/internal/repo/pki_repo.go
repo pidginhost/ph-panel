@@ -11,8 +11,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/pidginhost/phpanel/core/internal/crypto"
-	"github.com/pidginhost/phpanel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/crypto"
+	"github.com/pidginhost/ph-panel/core/internal/models"
 )
 
 // ErrPKINotFound is returned when the requested pki_material row does not

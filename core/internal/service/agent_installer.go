@@ -21,8 +21,8 @@ import (
 	"strings"
 	"text/template"
 
-	"github.com/pidginhost/phpanel/core/internal/config"
-	"github.com/pidginhost/phpanel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/config"
+	"github.com/pidginhost/ph-panel/core/internal/models"
 )
 
 // Grammars for the values the install script carries. The script runs as

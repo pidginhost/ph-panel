@@ -3,8 +3,8 @@ package account
 import (
 	"net/http"
 
-	"github.com/pidginhost/phpanel/core/internal/httputil"
-	mw "github.com/pidginhost/phpanel/core/internal/middleware"
+	"github.com/pidginhost/ph-panel/core/internal/httputil"
+	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
 )
 
 type onboardingStep struct {

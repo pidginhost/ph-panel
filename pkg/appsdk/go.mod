@@ -1,4 +1,4 @@
-module github.com/pidginhost/phpanel/pkg/appsdk
+module github.com/pidginhost/ph-panel/pkg/appsdk
 
 go 1.27.0
 

@@ -8,7 +8,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/require"
 
-	"github.com/pidginhost/phpanel/core/internal/config"
+	"github.com/pidginhost/ph-panel/core/internal/config"
 )
 
 // Rejected origins must stop before credentials are loaded or tokens minted.

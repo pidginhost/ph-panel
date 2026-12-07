@@ -154,17 +154,17 @@ import (
 	"google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
 
-	agentv1 "github.com/pidginhost/phpanel-server-agent/gen/proto/agent/v1"
-	"github.com/pidginhost/phpanel/core/internal/bootstrap"
-	"github.com/pidginhost/phpanel/core/internal/ca"
-	"github.com/pidginhost/phpanel/core/internal/config"
-	"github.com/pidginhost/phpanel/core/internal/cpanel"
-	"github.com/pidginhost/phpanel/core/internal/crypto"
-	"github.com/pidginhost/phpanel/core/internal/db"
-	"github.com/pidginhost/phpanel/core/internal/models"
-	"github.com/pidginhost/phpanel/core/internal/repo"
-	"github.com/pidginhost/phpanel/core/internal/service"
-	"github.com/pidginhost/phpanel/pkg/agentclient"
+	agentv1 "github.com/pidginhost/ph-panel-agent/gen/proto/agent/v1"
+	"github.com/pidginhost/ph-panel/core/internal/bootstrap"
+	"github.com/pidginhost/ph-panel/core/internal/ca"
+	"github.com/pidginhost/ph-panel/core/internal/config"
+	"github.com/pidginhost/ph-panel/core/internal/cpanel"
+	"github.com/pidginhost/ph-panel/core/internal/crypto"
+	"github.com/pidginhost/ph-panel/core/internal/db"
+	"github.com/pidginhost/ph-panel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
+	"github.com/pidginhost/ph-panel/core/internal/service"
+	"github.com/pidginhost/ph-panel/pkg/agentclient"
 )
 
 // tokenTTL is the operator-facing default. 15 minutes is long enough for
@@ -266,7 +266,7 @@ func dispatch(cmd string, args []string) error {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, `phpanelctl — PHPanel operator CLI
+	fmt.Fprintln(os.Stderr, `phpanelctl — PH Panel operator CLI
 
 Usage:
   phpanelctl info
@@ -3604,7 +3604,7 @@ func runMigrateAccount(args []string) error {
 }
 
 // runImportCpanel parses a cPanel transfer archive and, by default,
-// prints the migration plan it maps into PHPanel without touching the
+// prints the migration plan it maps into PH Panel without touching the
 // panel database or an agent. With --apply it creates the account and
 // its resources (domains, subdomains, databases, mailboxes, forwarders)
 // and emits the agent push events, returning the generated credentials.
@@ -3618,7 +3618,7 @@ func runImportCpanel(args []string) error {
 	transferData := fs.Bool("transfer-data", false, "upload the archive to the account's node to restore files, databases, and Maildirs")
 	resellerFlag := fs.String("reseller-id", "", "owning reseller/operator UUID (required with --apply)")
 	nodeFlag := fs.String("node-id", "", "hosting node UUID (optional; auto-placed when omitted)")
-	planFlag := fs.String("plan-id", "", "PHPanel plan UUID to assign (optional)")
+	planFlag := fs.String("plan-id", "", "PH Panel plan UUID to assign (optional)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}

@@ -148,7 +148,7 @@ USAGE
 
 print_env_template() {
   cat <<'ENV_TEMPLATE'
-# PHPanel release evidence inputs.
+# PH Panel release evidence inputs.
 # Fill this per disposable validation host, then run:
 #   set -a
 #   . ./release-evidence.env

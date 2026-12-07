@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/pidginhost/phpanel/core/internal/config"
+	"github.com/pidginhost/ph-panel/core/internal/config"
 )
 
 func listOwnSessions(t *testing.T, router http.Handler, token string) map[string]bool {

@@ -1,6 +1,6 @@
 apiVersion: v2
 name: phpanel
-description: PHPanel — hosting control panel with integrated DNS, file, and database management
+description: PH Panel — hosting control panel with integrated DNS, file, and database management
 type: application
 version: 0.1.0
 appVersion: "0.1.0"

@@ -15,7 +15,7 @@ import (
 	wcarddav "github.com/emersion/go-webdav/carddav"
 	"github.com/google/uuid"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/caldav"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/caldav"
 )
 
 // queryingAgentDAV is a wcarddav.Backend fake tailored to the REPORT

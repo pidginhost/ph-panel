@@ -12,10 +12,10 @@ import (
 
 	"github.com/google/uuid"
 
-	maildom "github.com/pidginhost/phpanel/apps/webmail/internal/domain/mail"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/session"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/thread"
-	wmhttp "github.com/pidginhost/phpanel/apps/webmail/internal/http"
+	maildom "github.com/pidginhost/ph-panel/apps/webmail/internal/domain/mail"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/session"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/thread"
+	wmhttp "github.com/pidginhost/ph-panel/apps/webmail/internal/http"
 )
 
 // fakeEmailQuerier is the EmailQuerier double the tests share. The

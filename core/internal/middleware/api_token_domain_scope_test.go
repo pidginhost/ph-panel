@@ -8,7 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 
-	mw "github.com/pidginhost/phpanel/core/internal/middleware"
+	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
 )
 
 func TestHasDomainScopeMatchesUUIDFormats(t *testing.T) {

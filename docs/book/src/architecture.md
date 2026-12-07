@@ -1,6 +1,6 @@
 # Architecture
 
-PHPanel is a Go + React monorepo. The panel itself (`core/`) is the control plane; every hosting server runs the `phpanel-server-agent` companion binary. Agents talk back to the panel over gRPC + mTLS.
+PH Panel is a Go + React monorepo. The panel itself (`core/`) is the control plane; every hosting server runs the companion agent (`phpanel-agent`, from the `ph-panel-agent` repo). Agents talk back to the panel over gRPC + mTLS.
 
 ## System diagram
 
@@ -9,7 +9,7 @@ PHPanel is a Go + React monorepo. The panel itself (`core/`) is the control plan
                               |
                               v
                     +--------------------+
-                    | PHPanel core HTTP  |
+                    | PH Panel core HTTP |
                     | admin/account APIs |
                     +---------+----------+
                               |
@@ -24,7 +24,7 @@ PHPanel is a Go + React monorepo. The panel itself (`core/`) is the control plan
          | desired state, bootstrap certs, audit rows
          v
   +----------------------------------------------------------+
-  | PHPanel core gRPC                                        |
+  | PH Panel core gRPC                                       |
   | - ControlService receives heartbeat/events from agents   |
   | - agentclient dials Provisioning/Files/DB/Mail services  |
   +---------------------+-------------------+----------------+
@@ -39,13 +39,13 @@ PHPanel is a Go + React monorepo. The panel itself (`core/`) is the control plan
 ## Top-level layout
 
 ```
-phpanel/
+ph-panel/
 ├── core/               Panel backend, admin + account frontends, phpanelctl CLI
 ├── apps/
-│   ├── db-manager/     Standalone database manager        (full proxy)
-│   ├── file-manager/   Standalone file manager            (full proxy)
-│   ├── dns-manager/    Standalone DNS zone manager        (full proxy)
-│   ├── webmail/        Standalone webmail client           (direct-only)
+│   ├── db-manager/     Standalone database manager        (web and desktop)
+│   ├── file-manager/   Standalone file manager            (web and desktop)
+│   ├── dns-manager/    Standalone DNS zone manager        (web and desktop)
+│   ├── webmail/        Standalone webmail client           (web and PWA)
 │   └── _template/      Scaffold for future apps
 ├── ui/                 Shared React component library
 ├── pkg/
@@ -66,22 +66,15 @@ phpanel/
 - Module registry, cross-app preferences.
 - Panel ↔ agent mTLS: CA, bootstrap, `agentclient` (outbound to agents), `grpcsrv` (inbound from agents).
 - Operator CLI (`phpanelctl`).
-- Admin and account web UIs (React + Vite in `frontend/`).
-
-Core does **not** understand domain protocols — it never speaks MySQL, SFTP, IMAP, or DNS directly. Those live in the apps.
+- Admin and account web UIs (React + Vite in `core/admin` and `core/account`).
 
 ## App boundary
 
-Each `apps/*` directory is a **standalone product**. Apps can run in two modes:
+The database, file and DNS managers accept a signed form launch from core. For panel-hosted resources, the file and database managers call the account agent proxy, and the DNS manager calls the account DNS API. The Wails desktop apps open their configured backends through Go services.
 
-- **Web mode** — the app server talks to the real backing service via its `DirectAdapter` (e.g. a real MySQL driver). The panel authenticates the user and hands the app server a short-lived bootstrap token with the embedded service credentials.
-- **Desktop mode** — a Wails build, either standalone (user provides full connection details) or via-core (user provides their core account, the Wails app's `HTTPAdapter` calls the app server through the panel).
+Webmail runs as a separate web service with mailbox login, its own session API and an installable React app. See [Webmail](webmail.md).
 
-**Hard rules:**
-
-- Apps must not `import "github.com/pidginhost/phpanel/core/..."`.
-- Integration between core and apps happens through explicit HTTP/JSON contracts: `/api/health`, `/api/info`, the form-POST launch at `POST /`, `/api/session/me`, `/api/preferences`.
-- The full contract is in [`docs/app-contracts.md`](https://github.com/pidginhost/phpanel/blob/main/docs/app-contracts.md).
+Apps integrate with core over the documented HTTP interfaces. Keep core Go packages out of app imports. See [App Contracts](https://github.com/pidginhost/ph-panel/blob/main/docs/app-contracts.md).
 
 ## Panel ↔ Agent channel
 
@@ -93,7 +86,7 @@ The panel is the control plane; each agent is a dumb executor of desired state.
 
 All traffic is mTLS after bootstrap. Before bootstrap, the panel dials the agent's self-signed bootstrap cert with `InsecureSkipVerify`; mutual authentication is bootstrapped by the pre-shared bootstrap token plus the agent's pinned CA fingerprint.
 
-See the [agent repo's control-channel docs](https://github.com/pidginhost/phpanel-server-agent/blob/main/docs/book/src/control-channel.md) for the full wire-level behaviour.
+See the [agent repo's control-channel docs](https://github.com/pidginhost/ph-panel-agent/blob/main/docs/book/src/control-channel.md) for the full wire-level behaviour.
 
 ## PKI layout
 
@@ -121,5 +114,4 @@ See the [agent repo's control-channel docs](https://github.com/pidginhost/phpane
 
 ## Intentionally open
 
-- mdBook site publishing to GitLab Pages (this doc tree is young).
 - Desktop signing / updater model for `apps/*/cmd/desktop/`.

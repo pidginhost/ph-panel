@@ -13,7 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/mailclient"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/mailclient"
 )
 
 type attachmentFetcherFunc func(context.Context, func(mailclient.AttachmentMeta, io.Reader) error) error

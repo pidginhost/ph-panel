@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	pkgmetrics "github.com/pidginhost/phpanel/pkg/metrics"
+	pkgmetrics "github.com/pidginhost/ph-panel/pkg/metrics"
 )
 
 func TestRecordersPublishThroughSharedRegistry(t *testing.T) {

@@ -12,7 +12,7 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
-	"github.com/pidginhost/phpanel/apps/dns-manager/internal/desktop"
+	"github.com/pidginhost/ph-panel/apps/dns-manager/internal/desktop"
 )
 
 //go:embed all:frontend/dist
@@ -31,7 +31,7 @@ func main() {
 
 	app := application.New(application.Options{
 		// Name and Description fill the macOS About box.
-		Name:        "PHPanel DNS Manager",
+		Name:        "PH Panel DNS Manager",
 		Description: "A modern DNS zone manager for hosting panels",
 		Services: []application.Service{
 			application.NewService(logService),
@@ -49,7 +49,7 @@ func main() {
 	})
 
 	app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Title:            "PHPanel DNS Manager",
+		Title:            "PH Panel DNS Manager",
 		Width:            1400,
 		Height:           900,
 		MinWidth:         1000,

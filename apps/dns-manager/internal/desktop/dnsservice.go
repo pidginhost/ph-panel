@@ -6,7 +6,7 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
-	"github.com/pidginhost/phpanel/apps/dns-manager/internal/adapter"
+	"github.com/pidginhost/ph-panel/apps/dns-manager/internal/adapter"
 )
 
 var errNotConnected = errors.New("no active connection")
@@ -109,7 +109,7 @@ func (s *DNSService) ConnectVultr(apiKey string) error {
 	return nil
 }
 
-// ConnectPanel creates a Panel adapter for managing DNS via a PHPanel instance.
+// ConnectPanel creates a Panel adapter for managing DNS via a PH Panel instance.
 func (s *DNSService) ConnectPanel(panelURL, apiToken string) error {
 	a, err := adapter.NewPanelAdapter(adapter.PanelConfig{
 		PanelURL: panelURL, APIToken: apiToken,

@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	coredb "github.com/pidginhost/phpanel/core/internal/db"
+	coredb "github.com/pidginhost/ph-panel/core/internal/db"
 )
 
 // TestClusterDeletionMigrationUpDownUp applies every migration to an

@@ -5,8 +5,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/pidginhost/phpanel/core/internal/httputil"
-	"github.com/pidginhost/phpanel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/httputil"
+	"github.com/pidginhost/ph-panel/core/internal/models"
 )
 
 func (h *Handler) ListOperationalReports(w http.ResponseWriter, r *http.Request) {

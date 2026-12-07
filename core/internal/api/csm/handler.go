@@ -21,11 +21,11 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
-	"github.com/pidginhost/phpanel/core/internal/domainname"
-	"github.com/pidginhost/phpanel/core/internal/httputil"
-	"github.com/pidginhost/phpanel/core/internal/models"
-	"github.com/pidginhost/phpanel/core/internal/repo"
-	"github.com/pidginhost/phpanel/core/internal/service"
+	"github.com/pidginhost/ph-panel/core/internal/domainname"
+	"github.com/pidginhost/ph-panel/core/internal/httputil"
+	"github.com/pidginhost/ph-panel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
+	"github.com/pidginhost/ph-panel/core/internal/service"
 )
 
 const maxCSMBodyBytes = 1 << 20

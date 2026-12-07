@@ -16,11 +16,11 @@ import (
 	"github.com/miekg/dns"
 	"github.com/stretchr/testify/require"
 
-	"github.com/pidginhost/phpanel/core/internal/dnsprobe"
-	"github.com/pidginhost/phpanel/core/internal/dnsprobe/dnsprobetest"
-	"github.com/pidginhost/phpanel/core/internal/models"
-	"github.com/pidginhost/phpanel/core/internal/repo"
-	"github.com/pidginhost/phpanel/core/internal/service"
+	"github.com/pidginhost/ph-panel/core/internal/dnsprobe"
+	"github.com/pidginhost/ph-panel/core/internal/dnsprobe/dnsprobetest"
+	"github.com/pidginhost/ph-panel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
+	"github.com/pidginhost/ph-panel/core/internal/service"
 )
 
 var nsApplyOld = []string{"old1.apply.test.", "old2.apply.test."}

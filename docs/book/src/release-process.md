@@ -1,6 +1,6 @@
 # Release Process
 
-This is the public release checklist for PHPanel and the companion agent.
+This is the public release checklist for PH Panel and the companion agent.
 
 ## Versioning
 
@@ -9,7 +9,7 @@ for example `v1.0.0-rc.1`. Every release tags both repos with the same
 version, agent first:
 
 ```bash
-# in phpanel-server-agent, then in phpanel
+# in the agent checkout, then in the panel checkout
 git tag -s v1.0.0-rc.1 -m "v1.0.0-rc.1"
 git push origin v1.0.0-rc.1
 ```

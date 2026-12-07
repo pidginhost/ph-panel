@@ -27,13 +27,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/identity"
-	maildom "github.com/pidginhost/phpanel/apps/webmail/internal/domain/mail"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/receipts"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/smime"
-	wmhttp "github.com/pidginhost/phpanel/apps/webmail/internal/http"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/http/methods"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/mailclient"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/identity"
+	maildom "github.com/pidginhost/ph-panel/apps/webmail/internal/domain/mail"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/receipts"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/smime"
+	wmhttp "github.com/pidginhost/ph-panel/apps/webmail/internal/http"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/http/methods"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/mailclient"
 )
 
 // ErrUIDValidityMismatch is returned when a persisted UID's mailbox

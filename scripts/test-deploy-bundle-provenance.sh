@@ -26,10 +26,11 @@ cat >"$tmp/bin/go" <<'SH'
 set -euo pipefail
 if [[ "$1" == version && "$2" == -m ]]; then cat "$3"; exit; fi
 [[ "$1" == build ]] || exit 2
+build_args=("$@")
 while (($#)); do
   if [[ "$1" == -o ]]; then
     mkdir -p "$(dirname "$2")"
-    printf 'panel binary\n' >"$2"
+    printf '%s\n' "${build_args[@]}" >"$2"
     exit
   fi
   shift
@@ -44,12 +45,14 @@ for name in phpanel-agent phpanel-agent-tool phpanel-cgexec; do
   printf '\tbuild\tvcs.revision=%s\n\tbuild\tvcs.modified=false\n' "$agent_sha" >"$tmp/external-agent/$name-linux-amd64"
 done
 build() {
-  env -u AGENT_TOOL_BINARY -u AGENT_CGEXEC_BINARY VERSION=dev AGENT_BINARY="$1" \
+  env -u AGENT_TOOL_BINARY -u AGENT_CGEXEC_BINARY VERSION=v1.2.3 AGENT_BINARY="$1" \
     bash "$tmp/panel/scripts/build-deploy-bundle.sh" >"$tmp/output" 2>&1
 }
 build "$tmp/external-agent/phpanel-agent-linux-amd64" || fail "external agent build failed"
 mkdir "$tmp/unpacked"
 tar -xzf "$tmp/panel/dist/phpanel-deploy.tar.gz" -C "$tmp/unpacked"
+grep -Fq -- "-X 'github.com/pidginhost/ph-panel/apps/webmail/internal/http.Version=v1.2.3'" \
+  "$tmp/unpacked/phpanel-deploy/apps/webmail/webmail" || fail "webmail release version was not stamped"
 cmp "$tmp/panel/dist/BUILD-INFO" "$tmp/unpacked/phpanel-deploy/BUILD-INFO" || fail "external and embedded metadata differ"
 grep -qx "AGENT_COMMIT=$agent_sha" "$tmp/panel/dist/BUILD-INFO" || fail "metadata used the sibling checkout instead of the external binary"
 for name in phpanel-agent phpanel-agent-tool phpanel-cgexec; do

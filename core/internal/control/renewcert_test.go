@@ -25,9 +25,9 @@ import (
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 
-	panelv1 "github.com/pidginhost/phpanel-server-agent/gen/proto/panel/v1"
-	"github.com/pidginhost/phpanel/core/internal/ca"
-	"github.com/pidginhost/phpanel/core/internal/models"
+	panelv1 "github.com/pidginhost/ph-panel-agent/gen/proto/panel/v1"
+	"github.com/pidginhost/ph-panel/core/internal/ca"
+	"github.com/pidginhost/ph-panel/core/internal/models"
 )
 
 // fakeNodeRepo is an in-memory NodeRenewRepo for the rate-limit

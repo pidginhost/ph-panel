@@ -9,7 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/pidginhost/phpanel/core/internal/domainname/domainnametest"
+	"github.com/pidginhost/ph-panel/core/internal/domainname/domainnametest"
 )
 
 // The main domain of a new account goes through the same name rules as

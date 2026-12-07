@@ -11,10 +11,10 @@ import (
 
 	"github.com/google/uuid"
 
-	maildom "github.com/pidginhost/phpanel/apps/webmail/internal/domain/mail"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/thread"
-	wmhttp "github.com/pidginhost/phpanel/apps/webmail/internal/http"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/mailaddr"
+	maildom "github.com/pidginhost/ph-panel/apps/webmail/internal/domain/mail"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/thread"
+	wmhttp "github.com/pidginhost/ph-panel/apps/webmail/internal/http"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/mailaddr"
 )
 
 // emailIDPrefix is the leading marker every Email/* identifier carries.

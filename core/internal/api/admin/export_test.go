@@ -1,8 +1,8 @@
 package admin
 
 import (
-	"github.com/pidginhost/phpanel/core/internal/repo"
-	"github.com/pidginhost/phpanel/core/internal/service"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
+	"github.com/pidginhost/ph-panel/core/internal/service"
 )
 
 // WithApplyDialer routes the handler's agent pushes through dial so tests

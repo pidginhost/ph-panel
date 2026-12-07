@@ -92,7 +92,7 @@ export function LoginPage() {
                 <Shield className="h-4 w-4 text-amber-400/90" />
               </div>
               <span className="text-lg font-semibold tracking-tight text-white/90">
-                PHPanel
+                PH Panel
               </span>
             </div>
             <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/20 mb-14">
@@ -125,7 +125,7 @@ export function LoginPage() {
             </div>
             <div>
               <span className="text-lg font-semibold tracking-tight block leading-tight">
-                PHPanel
+                PH Panel
               </span>
               <span className="text-[10px] font-medium text-amber-600 dark:text-amber-400 tracking-wide">
                 {t("auth.adminArea")}

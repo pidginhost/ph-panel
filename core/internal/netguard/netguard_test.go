@@ -10,7 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/pidginhost/phpanel/core/internal/netguard"
+	"github.com/pidginhost/ph-panel/core/internal/netguard"
 )
 
 // The operator names the cPanel host and the panel then connects to it. Without

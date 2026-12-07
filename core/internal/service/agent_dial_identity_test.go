@@ -10,10 +10,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	agentv1 "github.com/pidginhost/phpanel-server-agent/gen/proto/agent/v1"
+	agentv1 "github.com/pidginhost/ph-panel-agent/gen/proto/agent/v1"
 
-	"github.com/pidginhost/phpanel/core/internal/ca/catest"
-	"github.com/pidginhost/phpanel/core/internal/service"
+	"github.com/pidginhost/ph-panel/core/internal/ca/catest"
+	"github.com/pidginhost/ph-panel/core/internal/service"
 )
 
 // pointNodeAt serves leaf on loopback and makes it nodeID's agent_url,

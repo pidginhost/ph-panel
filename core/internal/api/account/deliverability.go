@@ -5,9 +5,9 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/pidginhost/phpanel/core/internal/httputil"
-	mw "github.com/pidginhost/phpanel/core/internal/middleware"
-	"github.com/pidginhost/phpanel/core/internal/service/deliverability"
+	"github.com/pidginhost/ph-panel/core/internal/httputil"
+	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
+	"github.com/pidginhost/ph-panel/core/internal/service/deliverability"
 )
 
 // GetDomainDeliverability checks whether the domain's published mail

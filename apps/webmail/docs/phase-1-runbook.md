@@ -1,6 +1,6 @@
 # Webmail Phase 1 runbook
 
-Operational notes for running `apps/webmail` in a phpanel deployment. See
+Operational notes for running `apps/webmail` in a PH Panel deployment. See
 `../../docs/superpowers/specs/2026-05-21-webmail-rebuild-phase-1-design.md`
 for the design and `../../docs/superpowers/plans/2026-05-21-webmail-rebuild-phase-1.md`
 for the implementation history.

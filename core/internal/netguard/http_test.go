@@ -16,8 +16,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/pidginhost/phpanel/core/internal/netguard"
-	"github.com/pidginhost/phpanel/core/internal/netguard/netguardtest"
+	"github.com/pidginhost/ph-panel/core/internal/netguard"
+	"github.com/pidginhost/ph-panel/core/internal/netguard/netguardtest"
 )
 
 // With the real resolver and dialer, a client that does not allow private

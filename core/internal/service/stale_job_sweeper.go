@@ -6,7 +6,7 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/pidginhost/phpanel/core/internal/repo"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
 )
 
 // StaleJobSweeper fails running rows whose run stopped heartbeating. A panel

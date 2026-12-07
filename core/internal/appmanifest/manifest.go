@@ -6,7 +6,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/pidginhost/phpanel/core/internal/httputil"
+	"github.com/pidginhost/ph-panel/core/internal/httputil"
 )
 
 type Manifest struct {

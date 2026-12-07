@@ -9,7 +9,7 @@ package mail
 import (
 	"context"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/mailclient"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/mailclient"
 )
 
 // Client is the narrow surface domain code consumes. It exists so

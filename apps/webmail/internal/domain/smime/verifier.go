@@ -28,7 +28,7 @@ import (
 	"github.com/digitorus/pkcs7"
 	"github.com/google/uuid"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/mailclient"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/mailclient"
 )
 
 // SignatureStatus is one of the fixed allowlist values matching the

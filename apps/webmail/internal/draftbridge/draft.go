@@ -26,9 +26,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/davclient"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/session"
-	wmhttp "github.com/pidginhost/phpanel/apps/webmail/internal/http"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/davclient"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/session"
+	wmhttp "github.com/pidginhost/ph-panel/apps/webmail/internal/http"
 )
 
 // Header names the agent draft API uses.

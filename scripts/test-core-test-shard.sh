@@ -5,7 +5,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT="$ROOT_DIR/scripts/core-test-shard.sh"
-p=github.com/pidginhost/phpanel/core
+p=github.com/pidginhost/ph-panel/core
 list="$p
 $p/internal/api
 $p/internal/api/account

@@ -1,28 +1,30 @@
-# Contributing to PHPanel
+# Contributing to PH Panel
 
 ## Development Environment
 
 **Requirements:**
 - Go 1.27+
-- Node.js 26+ and `pnpm` (`npm install -g pnpm`; the repo pins its version)
+- Node.js 26+ and the pnpm version pinned in `package.json`
 - `make`
 - PostgreSQL 18 and Redis/DragonflyDB (local Docker Compose is available)
 - `golangci-lint`, `gosec`, `govulncheck` (all installed by `make tools`)
 
 **Sibling repo:** the `core` module imports generated protobuf types from
-`phpanel-server-agent` via `go.work`. Clone the sibling next to this repo:
+the agent repo via `go.work`, which expects it next to this repo in a
+directory named `phpanel-server-agent`:
 
 ```bash
 cd /path/to/workspace
-git clone https://github.com/pidginhost/phpanel.git
-git clone https://github.com/pidginhost/phpanel-server-agent.git
+git clone https://github.com/pidginhost/ph-panel.git
+git clone https://github.com/pidginhost/ph-panel-agent.git phpanel-server-agent
 ```
 
-**Clone and build:**
+**Build from the new checkout:**
 ```bash
-cd phpanel/core
-make tools        # install pinned lint/sec/vuln binaries
-make build        # bin/phpanel + bin/phpanelctl + admin/account SPAs
+cd ph-panel
+pnpm install --frozen-lockfile
+make -C core tools    # install pinned lint/sec/vuln binaries
+make -C core build    # core/bin/phpanel, core/bin/phpanelctl and both SPAs
 ```
 
 **Run the dev stack:**
@@ -100,7 +102,17 @@ Every behavioural change updates [`CHANGELOG.md`](CHANGELOG.md) and any affected
 
 The GitHub repository mirrors our internal repository. Open issues and pull requests there as usual. A maintainer reviews each pull request, lands it internally with your authorship kept, and closes it once the change reaches the mirror.
 
-By opening a pull request you agree to license your contribution under the project's AGPL-3.0 license.
+## Developer Certificate of Origin
+
+Every commit in a pull request must be signed off under the [Developer Certificate of Origin 1.1](https://developercertificate.org/). By signing off, you certify that you have the right to submit the contribution under the project's AGPL-3.0-or-later license and accept the terms of the DCO.
+
+Add it with `git commit -s`, which appends:
+
+```
+Signed-off-by: Your Name <you@example.com>
+```
+
+Use the same name and email for your author identity and sign-off. To add a missing sign-off to your latest commit, run `git commit --amend --no-edit --signoff`. For an earlier commit, edit it with interactive rebase. Each author signs off their own commits before merge.
 
 ## Merge Request Process
 

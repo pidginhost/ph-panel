@@ -1,13 +1,13 @@
-module github.com/pidginhost/phpanel/deploy/combined
+module github.com/pidginhost/ph-panel/deploy/combined
 
 go 1.27.0
 
 require (
-	github.com/pidginhost/phpanel/apps/db-manager v0.0.0
-	github.com/pidginhost/phpanel/apps/dns-manager v0.0.0
-	github.com/pidginhost/phpanel/apps/file-manager v0.0.0
-	github.com/pidginhost/phpanel/core v0.0.0
-	github.com/pidginhost/phpanel/pkg/appsdk v0.0.0
+	github.com/pidginhost/ph-panel/apps/db-manager v0.0.0
+	github.com/pidginhost/ph-panel/apps/dns-manager v0.0.0
+	github.com/pidginhost/ph-panel/apps/file-manager v0.0.0
+	github.com/pidginhost/ph-panel/core v0.0.0
+	github.com/pidginhost/ph-panel/pkg/appsdk v0.0.0
 	github.com/go-chi/chi/v5 v5.5.0
 )
 
@@ -105,9 +105,9 @@ require (
 )
 
 replace (
-	github.com/pidginhost/phpanel/apps/db-manager => ../../apps/db-manager
-	github.com/pidginhost/phpanel/apps/dns-manager => ../../apps/dns-manager
-	github.com/pidginhost/phpanel/apps/file-manager => ../../apps/file-manager
-	github.com/pidginhost/phpanel/core => ../../core
-	github.com/pidginhost/phpanel/pkg/appsdk => ../../pkg/appsdk
+	github.com/pidginhost/ph-panel/apps/db-manager => ../../apps/db-manager
+	github.com/pidginhost/ph-panel/apps/dns-manager => ../../apps/dns-manager
+	github.com/pidginhost/ph-panel/apps/file-manager => ../../apps/file-manager
+	github.com/pidginhost/ph-panel/core => ../../core
+	github.com/pidginhost/ph-panel/pkg/appsdk => ../../pkg/appsdk
 )

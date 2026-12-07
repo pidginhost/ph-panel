@@ -24,7 +24,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
-	"github.com/pidginhost/phpanel/core/internal/grpcsrv"
+	"github.com/pidginhost/ph-panel/core/internal/grpcsrv"
 )
 
 const bufConnSize = 1024 * 1024

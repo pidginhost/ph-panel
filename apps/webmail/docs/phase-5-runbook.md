@@ -127,7 +127,7 @@ without configuration. The vCard bodies live in `webmail_contact.raw_vcard`
   `Contact/get`, `Contact/set`, and friends. Unknown errors land
   with `operation=create|update|destroy`.
 - The CardDAV handler delegates normal response shaping to
-  `github.com/emersion/go-webdav`. PHPanel wraps that handler so a
+  `github.com/emersion/go-webdav`. PH Panel wraps that handler so a
   backend 5xx lands as `500 Internal Server Error` with a generic
   body instead of the underlying error text.
 

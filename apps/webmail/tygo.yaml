@@ -1,5 +1,5 @@
 packages:
-  - path: "github.com/pidginhost/phpanel/apps/webmail/internal/http/methods"
+  - path: "github.com/pidginhost/ph-panel/apps/webmail/internal/http/methods"
     output_path: "frontend/src/lib/types.ts"
     # The login limiter is server-side state, not a wire type.
     exclude_files:

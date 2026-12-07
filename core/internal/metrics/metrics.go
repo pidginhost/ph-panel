@@ -20,7 +20,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
-	pkgmetrics "github.com/pidginhost/phpanel/pkg/metrics"
+	pkgmetrics "github.com/pidginhost/ph-panel/pkg/metrics"
 )
 
 var (

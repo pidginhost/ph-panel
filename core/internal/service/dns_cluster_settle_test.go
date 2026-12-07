@@ -7,9 +7,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	agentv1 "github.com/pidginhost/phpanel-server-agent/gen/proto/agent/v1"
-	"github.com/pidginhost/phpanel/core/internal/alerts"
-	"github.com/pidginhost/phpanel/core/internal/repo"
+	agentv1 "github.com/pidginhost/ph-panel-agent/gen/proto/agent/v1"
+	"github.com/pidginhost/ph-panel/core/internal/alerts"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
 )
 
 // Matching snapshot content must not erase evidence of an unresolved problem.

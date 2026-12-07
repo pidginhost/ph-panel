@@ -8,8 +8,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/receipts"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/mailclient"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/receipts"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/mailclient"
 )
 
 type fakeReceiptMatcher struct {

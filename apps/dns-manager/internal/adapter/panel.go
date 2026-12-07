@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// PanelConfig holds connection details for a PHPanel instance.
+// PanelConfig holds connection details for a PH Panel instance.
 type PanelConfig struct {
 	PanelURL string
 	APIToken string
@@ -23,14 +23,14 @@ type PanelConfig struct {
 // the normal end of a web session, not a server fault.
 var ErrPanelUnauthorized = errors.New("panel rejected the session token")
 
-// PanelAdapter implements DNSAdapter by calling the PHPanel core DNS API.
+// PanelAdapter implements DNSAdapter by calling the PH Panel core DNS API.
 type PanelAdapter struct {
 	client   *http.Client
 	baseURL  string
 	apiToken string
 }
 
-// NewPanelAdapter creates a new adapter that connects to a PHPanel instance.
+// NewPanelAdapter creates a new adapter that connects to a PH Panel instance.
 func NewPanelAdapter(cfg PanelConfig) (*PanelAdapter, error) {
 	if cfg.PanelURL == "" {
 		return nil, fmt.Errorf("panel URL is required")
@@ -134,7 +134,7 @@ func (a *PanelAdapter) ImportZone(ctx context.Context, zoneID string, bindData s
 // HTTP helpers
 // ---------------------------------------------------------------------------
 
-// jsonEnvelope is the response shape from PHPanel core (httputil.RespondJSON).
+// jsonEnvelope is the response shape from PH Panel core (httputil.RespondJSON).
 type jsonEnvelope struct {
 	Data  json.RawMessage `json:"data"`
 	Error string          `json:"error"`

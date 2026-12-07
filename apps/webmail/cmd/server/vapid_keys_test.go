@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/push"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/push"
 )
 
 func genVAPIDEnv(t *testing.T) map[string]string {

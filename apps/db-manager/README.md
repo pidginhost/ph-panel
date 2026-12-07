@@ -1,6 +1,6 @@
 # DB Manager
 
-Tenant database browser and SQL workbench for PHPanel.
+Tenant database browser and SQL workbench for PH Panel.
 
 ## Backends
 

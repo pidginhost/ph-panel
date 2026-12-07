@@ -14,7 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
-	wmhttp "github.com/pidginhost/phpanel/apps/webmail/internal/http"
+	wmhttp "github.com/pidginhost/ph-panel/apps/webmail/internal/http"
 )
 
 func newTestLimiter(now *time.Time) *MemoryRateLimiter {

@@ -20,7 +20,7 @@ podLabels: {}
 podSecurityContext: {}
 securityContext: {}
 
-# -- PHPanel configuration
+# -- PH Panel configuration
 phpanel:
   # PostgreSQL connection string (required)
   databaseURL: "postgres://phpanel:phpanel@postgres:5432/phpanel?sslmode=disable"

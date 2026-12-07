@@ -13,12 +13,12 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/pidginhost/phpanel/core/internal/auth"
-	"github.com/pidginhost/phpanel/core/internal/dbident"
-	"github.com/pidginhost/phpanel/core/internal/domainname"
-	"github.com/pidginhost/phpanel/core/internal/models"
-	"github.com/pidginhost/phpanel/core/internal/repo"
-	"github.com/pidginhost/phpanel/core/internal/service"
+	"github.com/pidginhost/ph-panel/core/internal/auth"
+	"github.com/pidginhost/ph-panel/core/internal/dbident"
+	"github.com/pidginhost/ph-panel/core/internal/domainname"
+	"github.com/pidginhost/ph-panel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
+	"github.com/pidginhost/ph-panel/core/internal/service"
 )
 
 // importedUserEngine is the engine of every migrated database user: cPanel
@@ -104,7 +104,7 @@ type ImportOptions struct {
 	// NodeID pins the hosting node. nil lets the account service pick
 	// an eligible node.
 	NodeID *uuid.UUID
-	// PlanID assigns a PHPanel plan. nil leaves the account planless.
+	// PlanID assigns a PH Panel plan. nil leaves the account planless.
 	PlanID *uuid.UUID
 	// Apply switches from dry-run (the default — nothing is written)
 	// to actually creating resources and emitting agent push events.

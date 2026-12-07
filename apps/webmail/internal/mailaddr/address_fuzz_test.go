@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/mailaddr"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/mailaddr"
 )
 
 // FuzzParseMailbox drives the mailbox address parser with adversarial

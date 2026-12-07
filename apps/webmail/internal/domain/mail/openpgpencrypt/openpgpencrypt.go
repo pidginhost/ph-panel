@@ -13,9 +13,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/mail/pgpmime"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/openpgp"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/http/methods"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/mail/pgpmime"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/openpgp"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/http/methods"
 )
 
 // RingLister is the narrow surface this encryptor consumes. Production

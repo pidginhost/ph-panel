@@ -21,7 +21,7 @@ COPY pkg/appsdk/ /monorepo/pkg/appsdk/
 COPY apps/db-manager/ .
 
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
-    -ldflags="-w -s -X 'github.com/pidginhost/phpanel/apps/db-manager/internal/api.Version=${BUILD_VERSION}'" \
+    -ldflags="-w -s -X 'github.com/pidginhost/ph-panel/apps/db-manager/internal/api.Version=${BUILD_VERSION}'" \
     -o /out/app \
     ./cmd/server
 

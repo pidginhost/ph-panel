@@ -6,7 +6,7 @@ import (
 
 	wcarddav "github.com/emersion/go-webdav/carddav"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/caldav"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/caldav"
 )
 
 // HandlerConfig collects the collaborators NewHTTPHandler needs. DAV

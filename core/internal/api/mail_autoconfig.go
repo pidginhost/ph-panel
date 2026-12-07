@@ -8,8 +8,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/pidginhost/phpanel/core/internal/mailclient"
-	"github.com/pidginhost/phpanel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/mailclient"
+	"github.com/pidginhost/ph-panel/core/internal/models"
 )
 
 const (

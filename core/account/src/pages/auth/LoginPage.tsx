@@ -39,7 +39,7 @@ export function LoginPage() {
     fetchPublic();
   }, [fetchPublic]);
 
-  const brandName = wl?.brand_name || "PHPanel";
+  const brandName = wl?.brand_name || "PH Panel";
   const logoUrl = wl?.logo_url;
   const accentColor = wl?.primary_color;
   const contactEmail = wl?.contact_email;

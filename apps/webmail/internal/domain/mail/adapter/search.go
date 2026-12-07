@@ -38,7 +38,7 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/http/methods"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/http/methods"
 )
 
 // ErrUnknownFilterOperator is returned when validateFilter has

@@ -49,6 +49,8 @@ npm-debug.log*
 docs/book/book/
 apps/webmail/server
 apps/file-manager/server
+apps/db-manager/server
+apps/dns-manager/server
 core/phpanelctl
 # stray `go build` output in the repo root
 /server

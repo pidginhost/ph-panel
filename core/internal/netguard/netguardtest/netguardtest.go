@@ -7,7 +7,7 @@ import (
 	"net"
 	"net/netip"
 
-	"github.com/pidginhost/phpanel/core/internal/netguard"
+	"github.com/pidginhost/ph-panel/core/internal/netguard"
 )
 
 // Route sends a name to a local listener while the guard sees Addr as the

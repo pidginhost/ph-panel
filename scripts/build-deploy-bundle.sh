@@ -58,7 +58,7 @@ mkdir -p "$BUNDLE_ROOT/bin" \
 echo "==> build core binaries (linux/amd64)"
 ( cd core
   CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
-      -ldflags="-w -s -X 'github.com/pidginhost/phpanel/core/internal/api.Version=$VERSION'" \
+      -ldflags="-w -s -X 'github.com/pidginhost/ph-panel/core/internal/api.Version=$VERSION'" \
       -o "$BUNDLE_ROOT/bin/phpanel" ./cmd/phpanel
   CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
       -ldflags="-w -s" \
@@ -75,8 +75,12 @@ echo "==> build per-tenant apps"
 for app in file-manager db-manager dns-manager webmail; do
     echo "    $app"
     ( cd "apps/$app"
+      version_package="github.com/pidginhost/ph-panel/apps/$app/internal/api"
+      if [[ "$app" == webmail ]]; then
+          version_package="github.com/pidginhost/ph-panel/apps/webmail/internal/http"
+      fi
       CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
-          -ldflags="-w -s -X 'github.com/pidginhost/phpanel/apps/$app/internal/api.Version=$VERSION'" \
+          -ldflags="-w -s -X '$version_package.Version=$VERSION'" \
           -o "$BUNDLE_ROOT/apps/$app/$app" ./cmd/server
     )
     pnpm --filter "@phpanel/${app}-frontend" build >/dev/null

@@ -1,9 +1,9 @@
-module github.com/pidginhost/phpanel/apps/db-manager
+module github.com/pidginhost/ph-panel/apps/db-manager
 
 go 1.27.0
 
 require (
-	github.com/pidginhost/phpanel/pkg/appsdk v0.0.0
+	github.com/pidginhost/ph-panel/pkg/appsdk v0.0.0
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/go-sql-driver/mysql v1.10.2
 	github.com/google/uuid v1.6.0
@@ -39,4 +39,4 @@ require (
 	modernc.org/memory v1.12.1 // indirect
 )
 
-replace github.com/pidginhost/phpanel/pkg/appsdk => ../../pkg/appsdk
+replace github.com/pidginhost/ph-panel/pkg/appsdk => ../../pkg/appsdk

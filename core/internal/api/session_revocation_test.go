@@ -10,8 +10,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/pidginhost/phpanel/core/internal/auth"
-	"github.com/pidginhost/phpanel/core/internal/config"
+	"github.com/pidginhost/ph-panel/core/internal/auth"
+	"github.com/pidginhost/ph-panel/core/internal/config"
 )
 
 type issuedSession struct {

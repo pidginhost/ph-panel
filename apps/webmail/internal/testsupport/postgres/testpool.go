@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	storagepg "github.com/pidginhost/phpanel/apps/webmail/internal/storage/postgres"
+	storagepg "github.com/pidginhost/ph-panel/apps/webmail/internal/storage/postgres"
 )
 
 // OpenTestPool returns a pool against the URL in TEST_DATABASE_URL.

@@ -6,8 +6,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/thread"
-	wmhttp "github.com/pidginhost/phpanel/apps/webmail/internal/http"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/thread"
+	wmhttp "github.com/pidginhost/ph-panel/apps/webmail/internal/http"
 )
 
 // ThreadGetIn is the JMAP-shape Thread/get arguments. Properties is

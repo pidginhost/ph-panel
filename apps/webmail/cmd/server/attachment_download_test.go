@@ -31,11 +31,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	mailadapter "github.com/pidginhost/phpanel/apps/webmail/internal/domain/mail/adapter"
-	domainsession "github.com/pidginhost/phpanel/apps/webmail/internal/domain/session"
-	wmhttp "github.com/pidginhost/phpanel/apps/webmail/internal/http"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/http/methods"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/mailclient"
+	mailadapter "github.com/pidginhost/ph-panel/apps/webmail/internal/domain/mail/adapter"
+	domainsession "github.com/pidginhost/ph-panel/apps/webmail/internal/domain/session"
+	wmhttp "github.com/pidginhost/ph-panel/apps/webmail/internal/http"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/http/methods"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/mailclient"
 )
 
 const (

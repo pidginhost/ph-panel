@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"io"
 
-	agentv1 "github.com/pidginhost/phpanel-server-agent/gen/proto/agent/v1"
+	agentv1 "github.com/pidginhost/ph-panel-agent/gen/proto/agent/v1"
 )
 
 // uploadSender is the sending half of the agent's UploadArchive stream.

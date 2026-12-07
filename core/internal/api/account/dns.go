@@ -13,11 +13,11 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
-	"github.com/pidginhost/phpanel/core/internal/httputil"
-	mw "github.com/pidginhost/phpanel/core/internal/middleware"
-	"github.com/pidginhost/phpanel/core/internal/models"
-	"github.com/pidginhost/phpanel/core/internal/repo"
-	"github.com/pidginhost/phpanel/core/internal/service"
+	"github.com/pidginhost/ph-panel/core/internal/httputil"
+	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
+	"github.com/pidginhost/ph-panel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
+	"github.com/pidginhost/ph-panel/core/internal/service"
 )
 
 var supportedRecordTypes = map[string]bool{
@@ -647,7 +647,7 @@ func (h *Handler) getOrCreateZone(w http.ResponseWriter, r *http.Request, domain
 func exportRecordsToBIND(zoneName string, records []models.DnsRecord) string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "; Zone file for %s\n", zoneName)
-	sb.WriteString("; Exported by PHPanel\n")
+	sb.WriteString("; Exported by PH Panel\n")
 	fmt.Fprintf(&sb, "$ORIGIN %s.\n\n", zoneName)
 
 	for _, r := range records {

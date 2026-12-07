@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
-	testpostgres "github.com/pidginhost/phpanel/apps/webmail/internal/testsupport/postgres"
+	testpostgres "github.com/pidginhost/ph-panel/apps/webmail/internal/testsupport/postgres"
 )
 
 func TestPGStore_RecipientLookup_EmptyQueryRanksByHitCount(t *testing.T) {

@@ -184,7 +184,7 @@ test -f "$tmp/evidence/Ubuntu_24.04/summary.tsv"
 
 hosts_file="$tmp/hosts.txt"
 cat >"$hosts_file" <<HOSTS
-# PHPanel release validation hosts
+# PH Panel release validation hosts
 Ubuntu 26.04|ubuntu-host|$tmp/ubuntu|$tmp/ubuntu/release-evidence.env
 
 Debian 13|debian-host|$tmp/debian|$tmp/debian/release-evidence.env

@@ -26,7 +26,7 @@ dev-account:
 
 build:
 	CGO_ENABLED=0 go build \
-		-ldflags="-w -s -X 'github.com/pidginhost/phpanel/core/internal/api.Version=$(VERSION)'" \
+		-ldflags="-w -s -X 'github.com/pidginhost/ph-panel/core/internal/api.Version=$(VERSION)'" \
 		-o bin/phpanel ./cmd/phpanel
 	CGO_ENABLED=0 go build -ldflags="-w -s" -o bin/phpanelctl ./cmd/phpanelctl
 	cd admin && pnpm build
@@ -55,7 +55,7 @@ vet:
 
 fmt:
 	gofmt -w -s .
-	@test -f $(GOBIN)/goimports && $(GOBIN)/goimports -w -local github.com/pidginhost/phpanel . || true
+	@test -f $(GOBIN)/goimports && $(GOBIN)/goimports -w -local github.com/pidginhost/ph-panel . || true
 
 # fmt-check fails if any Go file is not gofmt-clean. CI runs this first
 # because a formatting miss is the cheapest failure to surface.

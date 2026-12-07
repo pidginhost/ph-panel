@@ -22,7 +22,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/mailclient"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/mailclient"
 )
 
 // attachmentFetcher is the slice of MailClientI applyAttachmentFilter

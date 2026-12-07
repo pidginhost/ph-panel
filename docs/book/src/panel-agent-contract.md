@@ -232,7 +232,7 @@ The check answers `{"data": {"ip": "203.0.113.7", "covering": [<block>, ...]}}` 
 
 ## Event taxonomy
 
-Events carry a `type` + a structured body. Known types are documented in the agent repo's [`grpc-services.md`](https://github.com/pidginhost/phpanel-server-agent/blob/main/docs/book/src/grpc-services.md). Panel-side storage is in `node_events` (see migration `000034`).
+Events carry a `type` + a structured body. Known types are documented in the agent repo's [`grpc-services.md`](https://github.com/pidginhost/ph-panel-agent/blob/main/docs/book/src/grpc-services.md). Panel-side storage is in `node_events` (see migration `000034`).
 
 Not every reported event earns a durable `node_events` row. `ReportEvents`
 acknowledges every successfully handled event -- an event the panel deliberately

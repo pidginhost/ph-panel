@@ -5,7 +5,7 @@ import (
 	"testing"
 	"text/template"
 
-	"github.com/pidginhost/phpanel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/models"
 )
 
 // The agent places every tenant runtime socket itself and refuses a

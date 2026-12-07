@@ -3,7 +3,7 @@ package account
 import (
 	"testing"
 
-	"github.com/pidginhost/phpanel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/models"
 )
 
 // A record whose RDATA is a domain name is relative to the zone origin

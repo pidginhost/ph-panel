@@ -16,9 +16,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/lib/pq"
 
-	panelv1 "github.com/pidginhost/phpanel-server-agent/gen/proto/panel/v1"
+	panelv1 "github.com/pidginhost/ph-panel-agent/gen/proto/panel/v1"
 
-	"github.com/pidginhost/phpanel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/models"
 )
 
 // ErrDNSPinNotPending means the pin an operator asked to approve is not

@@ -16,11 +16,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
-	mailadapter "github.com/pidginhost/phpanel/apps/webmail/internal/domain/mail/adapter"
-	domainsession "github.com/pidginhost/phpanel/apps/webmail/internal/domain/session"
-	wmhttp "github.com/pidginhost/phpanel/apps/webmail/internal/http"
-	"github.com/pidginhost/phpanel/apps/webmail/internal/http/methods"
-	testpostgres "github.com/pidginhost/phpanel/apps/webmail/internal/testsupport/postgres"
+	mailadapter "github.com/pidginhost/ph-panel/apps/webmail/internal/domain/mail/adapter"
+	domainsession "github.com/pidginhost/ph-panel/apps/webmail/internal/domain/session"
+	wmhttp "github.com/pidginhost/ph-panel/apps/webmail/internal/http"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/http/methods"
+	testpostgres "github.com/pidginhost/ph-panel/apps/webmail/internal/testsupport/postgres"
 )
 
 // A webmail session keeps the mailbox password for up to 30 days. A

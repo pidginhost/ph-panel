@@ -13,7 +13,7 @@ import (
 	"context"
 	"strings"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/http/methods"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/http/methods"
 )
 
 // MailboxManager implements methods.MailboxManager over the per-session

@@ -63,6 +63,15 @@ for app in db-manager dns-manager file-manager; do
   fi
 done
 
+for app in db-manager dns-manager file-manager _template; do
+  app_dir="$ROOT_DIR/apps/$app"
+  module="$(awk '$1 == "module" {print $2}' "$app_dir/go.mod")"
+  output="$(make --no-print-directory -C "$app_dir" -n build-web APP_NAME=custom-name VERSION=test-version)"
+  if [[ "$output" != *"bin/custom-name"* || "$output" != *"$module/internal/api.Version=test-version"* ]]; then
+    fail "$app changes its version symbol when the output binary is renamed"
+  fi
+done
+
 for ci_file in \
   apps/db-manager/.gitlab-ci.yml \
   apps/dns-manager/.gitlab-ci.yml \

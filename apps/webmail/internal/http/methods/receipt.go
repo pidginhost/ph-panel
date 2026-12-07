@@ -6,8 +6,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/receipts"
-	wmhttp "github.com/pidginhost/phpanel/apps/webmail/internal/http"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/receipts"
+	wmhttp "github.com/pidginhost/ph-panel/apps/webmail/internal/http"
 )
 
 // ReceiptLister is the narrow surface Receipt/list consumes. The

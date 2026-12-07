@@ -27,8 +27,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/teambition/rrule-go"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/session"
-	wmhttp "github.com/pidginhost/phpanel/apps/webmail/internal/http"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/session"
+	wmhttp "github.com/pidginhost/ph-panel/apps/webmail/internal/http"
 )
 
 // EventInstanceWire is one expanded occurrence the SPA grid renders. Field

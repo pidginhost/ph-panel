@@ -13,7 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
-	mw "github.com/pidginhost/phpanel/core/internal/middleware"
+	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
 )
 
 type stubHealth struct {

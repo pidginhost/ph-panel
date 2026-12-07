@@ -1,9 +1,9 @@
-module github.com/pidginhost/phpanel/apps/file-manager
+module github.com/pidginhost/ph-panel/apps/file-manager
 
 go 1.27.0
 
 require (
-	github.com/pidginhost/phpanel/pkg/appsdk v0.0.0
+	github.com/pidginhost/ph-panel/pkg/appsdk v0.0.0
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/gonzalop/ftp v1.8.0
 	github.com/google/uuid v1.6.0
@@ -26,4 +26,4 @@ require (
 	golang.org/x/term v0.48.0 // indirect
 )
 
-replace github.com/pidginhost/phpanel/pkg/appsdk => ../../pkg/appsdk
+replace github.com/pidginhost/ph-panel/pkg/appsdk => ../../pkg/appsdk

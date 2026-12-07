@@ -8,7 +8,7 @@ import (
 
 	_ "github.com/lib/pq"
 
-	"github.com/pidginhost/phpanel/core/internal/redis_store"
+	"github.com/pidginhost/ph-panel/core/internal/redis_store"
 )
 
 // RequireLiveServices checks the services used by the current shard. Other

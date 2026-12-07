@@ -5,9 +5,9 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/pidginhost/phpanel/core/internal/crypto"
-	"github.com/pidginhost/phpanel/core/internal/models"
-	"github.com/pidginhost/phpanel/core/internal/provider"
+	"github.com/pidginhost/ph-panel/core/internal/crypto"
+	"github.com/pidginhost/ph-panel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/provider"
 )
 
 // fakeAdapter is a minimal Adapter for exercising the registry

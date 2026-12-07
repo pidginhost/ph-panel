@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pidginhost/phpanel/core/internal/metrics"
-	pkgmetrics "github.com/pidginhost/phpanel/pkg/metrics"
+	"github.com/pidginhost/ph-panel/core/internal/metrics"
+	pkgmetrics "github.com/pidginhost/ph-panel/pkg/metrics"
 )
 
 // TestAgentPushCounter verifies the panel-only counter publishes

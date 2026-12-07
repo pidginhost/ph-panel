@@ -15,7 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	testpostgres "github.com/pidginhost/phpanel/apps/webmail/internal/testsupport/postgres"
+	testpostgres "github.com/pidginhost/ph-panel/apps/webmail/internal/testsupport/postgres"
 )
 
 // TestRepo_SetThenGetAll round-trips two scalar JSON prefs and asserts both

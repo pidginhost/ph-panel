@@ -11,8 +11,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/lib/pq"
 
-	"github.com/pidginhost/phpanel/core/internal/auth"
-	"github.com/pidginhost/phpanel/core/internal/crypto"
+	"github.com/pidginhost/ph-panel/core/internal/auth"
+	"github.com/pidginhost/ph-panel/core/internal/crypto"
 )
 
 // ErrTOTPEncryptionNotConfigured reports that the panel has no ENCRYPTION_KEY,

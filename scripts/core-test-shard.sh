@@ -15,7 +15,7 @@ case "${1:-}" in
     ;;
 esac
 
-awk -v shard="$1" -v api="github.com/pidginhost/phpanel/core/internal/api" '
+awk -v shard="$1" -v api="github.com/pidginhost/ph-panel/core/internal/api" '
   {
     group = "rest"
     if ($0 == api) group = "api"

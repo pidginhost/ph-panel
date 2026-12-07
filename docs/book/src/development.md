@@ -1,10 +1,10 @@
 # Development
 
-How to work on PHPanel itself. This page assumes you've read [Getting Started](getting-started.md) and can run `make dev` locally.
+How to work on PH Panel itself. This page assumes you've read [Getting Started](getting-started.md) and can run `make dev` locally.
 
 ## Source of truth
 
-[`AGENTS.md`](https://github.com/pidginhost/phpanel/blob/main/AGENTS.md) in the repo root is the canonical document for engineering rules, code style, commit format, review discipline, and refusal conditions. Read it at the start of every task. Nothing on this page contradicts `AGENTS.md`; everything below is operational detail.
+[`AGENTS.md`](https://github.com/pidginhost/ph-panel/blob/main/AGENTS.md) in the repo root is the canonical document for engineering rules, code style, commit format, review discipline, and refusal conditions. Read it at the start of every task. Nothing on this page contradicts `AGENTS.md`; everything below is operational detail.
 
 ## Workflow
 
@@ -12,7 +12,7 @@ How to work on PHPanel itself. This page assumes you've read [Getting Started](g
 # Edit code, write tests first.
 make fmt        # gofmt + goimports
 make ci         # lint -> test (including smoke-script harnesses) -> build
-git commit -m "feat(scope): ..."
+git commit -s -m "feat(scope): ..."
 git push
 ```
 

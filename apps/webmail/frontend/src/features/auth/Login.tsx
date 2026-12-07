@@ -82,7 +82,7 @@ export default function Login() {
             <span aria-hidden="true">✉</span>
           </div>
           <h1 className="pt-3 text-2xl font-semibold tracking-tight">
-            phpanel Webmail
+            PH Panel Webmail
           </h1>
           <p className="text-sm text-muted-foreground">{t("auth.subtitle")}</p>
         </div>

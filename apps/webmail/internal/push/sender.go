@@ -20,7 +20,7 @@ import (
 
 	webpush "github.com/SherClockHolmes/webpush-go"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/pushsub"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/pushsub"
 )
 
 // DefaultPushTTL is the per-message lifetime we hand to the push
@@ -214,7 +214,7 @@ func base64URLEncode(in []byte) string {
 }
 
 // webpush-go expects a bare email and prefixes mailto: itself. The
-// PHPanel config stores a standards-shaped subject URI, so normalize
+// PH Panel config stores a standards-shaped subject URI, so normalize
 // just before crossing the library boundary.
 func webpushSubscriber(subject string) string {
 	if len(subject) >= len("mailto:") && strings.EqualFold(subject[:len("mailto:")], "mailto:") {

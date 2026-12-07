@@ -4,9 +4,9 @@ import (
 	"log"
 	"os"
 
-	"github.com/pidginhost/phpanel/apps/dns-manager/internal/api"
-	"github.com/pidginhost/phpanel/apps/dns-manager/internal/config"
-	"github.com/pidginhost/phpanel/pkg/appsdk"
+	"github.com/pidginhost/ph-panel/apps/dns-manager/internal/api"
+	"github.com/pidginhost/ph-panel/apps/dns-manager/internal/config"
+	"github.com/pidginhost/ph-panel/pkg/appsdk"
 )
 
 func main() {

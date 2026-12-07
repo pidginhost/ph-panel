@@ -12,7 +12,7 @@ import (
 	"github.com/go-sql-driver/mysql"
 	"github.com/stretchr/testify/require"
 
-	"github.com/pidginhost/phpanel/apps/db-manager/internal/testutil"
+	"github.com/pidginhost/ph-panel/apps/db-manager/internal/testutil"
 )
 
 // TestIntegrationServicesReachable is the integration-suite canary.

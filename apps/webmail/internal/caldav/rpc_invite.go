@@ -20,7 +20,7 @@ import (
 	wcaldav "github.com/emersion/go-webdav/caldav"
 	"github.com/google/uuid"
 
-	"github.com/pidginhost/phpanel/apps/webmail/internal/domain/session"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/session"
 )
 
 // InviteWriter writes an accepted invite into the session's default

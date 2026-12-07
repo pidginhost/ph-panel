@@ -1,4 +1,4 @@
-module github.com/pidginhost/phpanel/apps/webmail
+module github.com/pidginhost/ph-panel/apps/webmail
 
 go 1.27.0
 
@@ -15,9 +15,9 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/hashicorp/golang-lru/v2 v2.0.7
 	github.com/jackc/pgx/v5 v5.13.0
-	github.com/pidginhost/phpanel-server-agent v0.0.0-00010101000000-000000000000
-	github.com/pidginhost/phpanel/pkg/agentclient v0.0.0-00010101000000-000000000000
-	github.com/pidginhost/phpanel/pkg/metrics v0.0.0
+	github.com/pidginhost/ph-panel-agent v0.0.0-00010101000000-000000000000
+	github.com/pidginhost/ph-panel/pkg/agentclient v0.0.0-00010101000000-000000000000
+	github.com/pidginhost/ph-panel/pkg/metrics v0.0.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/stretchr/testify v1.12.1
 	github.com/teambition/rrule-go v1.8.2
@@ -49,8 +49,8 @@ require (
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261110000943-09e21b237f2c // indirect
 )
 
-replace github.com/pidginhost/phpanel/pkg/agentclient => ../../pkg/agentclient
+replace github.com/pidginhost/ph-panel/pkg/agentclient => ../../pkg/agentclient
 
-replace github.com/pidginhost/phpanel/pkg/metrics => ../../pkg/metrics
+replace github.com/pidginhost/ph-panel/pkg/metrics => ../../pkg/metrics
 
-replace github.com/pidginhost/phpanel-server-agent => ../../../phpanel-server-agent
+replace github.com/pidginhost/ph-panel-agent => ../../../phpanel-server-agent

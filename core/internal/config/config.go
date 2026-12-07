@@ -14,9 +14,9 @@ import (
 
 	"golang.org/x/net/idna"
 
-	"github.com/pidginhost/phpanel/pkg/appsdk"
+	"github.com/pidginhost/ph-panel/pkg/appsdk"
 
-	"github.com/pidginhost/phpanel/core/internal/crypto"
+	"github.com/pidginhost/ph-panel/core/internal/crypto"
 )
 
 // devJWTSecret is the built-in JWT signing secret used for local

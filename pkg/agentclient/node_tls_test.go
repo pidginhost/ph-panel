@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pidginhost/phpanel/pkg/agentclient"
+	"github.com/pidginhost/ph-panel/pkg/agentclient"
 )
 
 const (
