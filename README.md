@@ -1,11 +1,11 @@
-# PHPanel
+# PH Panel
 
-PHPanel is a Go + React shared-hosting control panel. It manages owner,
+PH Panel is a Go + React shared-hosting control panel. It manages owner,
 reseller, and tenant workflows for accounts, domains, DNS, email, databases,
 files, cron jobs, runtimes, SSL, backups, node health, and app sessions.
 
 The privileged hosting-server agent lives in the sibling
-`phpanel-server-agent` repository. The panel and agent communicate over mTLS
+`ph-panel-agent` repository. The panel and agent communicate over mTLS
 using the generated protobuf client in this workspace.
 
 ## Repository Layout
@@ -155,7 +155,7 @@ release target is the single-panel, multi-node bare-VM deployment.
 
 AGPL-3.0-or-later. Copyright PidginHost. See [LICENSE](LICENSE).
 
-Running unmodified PHPanel, including commercially as a hosting control plane,
-has no source-disclosure obligation. Redistributing PHPanel or running a
+Running unmodified PH Panel, including commercially as a hosting control plane,
+has no source-disclosure obligation. Redistributing PH Panel or running a
 modified version that users interact with over a network triggers AGPL section
 13's source-availability requirement for that modified version.

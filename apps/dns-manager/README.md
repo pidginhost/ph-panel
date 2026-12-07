@@ -1,11 +1,11 @@
 # DNS Manager
 
-DNS zone and record editor used by PHPanel tenants and standalone DNS-provider
+DNS zone and record editor used by PH Panel tenants and standalone DNS-provider
 workflows.
 
 ## Backends
 
-- `provider=panel`: production PHPanel mode. The app calls the panel account
+- `provider=panel`: production PH Panel mode. The app calls the panel account
   DNS API using a panel-issued app token.
 - Provider adapters: Cloudflare, PowerDNS, Route53, DigitalOcean, and Hetzner.
 

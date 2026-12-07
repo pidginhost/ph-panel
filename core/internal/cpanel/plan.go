@@ -1,7 +1,7 @@
 // Package cpanel parses a cPanel account-transfer archive
 // (cpmove-USER.tar.gz or a full cpbackup) into a structured,
 // read-only MigrationPlan describing what an operator would recreate
-// in PHPanel: the account, its domains, databases, mailboxes,
+// in PH Panel: the account, its domains, databases, mailboxes,
 // forwarders, and DNS zones. Parsing never mutates anything and never
 // touches the panel database or an agent; Importer consumes the plan
 // when an operator chooses to apply it. Anything the parser cannot make
@@ -9,7 +9,7 @@
 // so a partial cPanel backup still yields a usable plan.
 package cpanel
 
-// DomainType classifies a hosted domain the way PHPanel models it.
+// DomainType classifies a hosted domain the way PH Panel models it.
 const (
 	DomainMain      = "main"
 	DomainAddon     = "addon"

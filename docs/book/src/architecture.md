@@ -1,6 +1,6 @@
 # Architecture
 
-PHPanel is a Go + React monorepo. The panel itself (`core/`) is the control plane; every hosting server runs the `phpanel-server-agent` companion binary. Agents talk back to the panel over gRPC + mTLS.
+PH Panel is a Go + React monorepo. The panel itself (`core/`) is the control plane; every hosting server runs the companion agent (`phpanel-agent`, from the `ph-panel-agent` repo). Agents talk back to the panel over gRPC + mTLS.
 
 ## System diagram
 
@@ -9,7 +9,7 @@ PHPanel is a Go + React monorepo. The panel itself (`core/`) is the control plan
                               |
                               v
                     +--------------------+
-                    | PHPanel core HTTP  |
+                    | PH Panel core HTTP |
                     | admin/account APIs |
                     +---------+----------+
                               |
@@ -24,7 +24,7 @@ PHPanel is a Go + React monorepo. The panel itself (`core/`) is the control plan
          | desired state, bootstrap certs, audit rows
          v
   +----------------------------------------------------------+
-  | PHPanel core gRPC                                        |
+  | PH Panel core gRPC                                       |
   | - ControlService receives heartbeat/events from agents   |
   | - agentclient dials Provisioning/Files/DB/Mail services  |
   +---------------------+-------------------+----------------+

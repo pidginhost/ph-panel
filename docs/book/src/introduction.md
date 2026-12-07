@@ -1,6 +1,6 @@
 # Introduction
 
-PHPanel is a self-hosted control panel for web, mail, DNS, and database services. It is the companion control plane to [`phpanel-server-agent`](https://github.com/pidginhost/ph-panel-agent), which runs on every hosting server and applies the desired state the panel computes.
+PH Panel is a self-hosted control panel for web, mail, DNS, and database services. It is the companion control plane to [`ph-panel-agent`](https://github.com/pidginhost/ph-panel-agent), which runs on every hosting server and applies the desired state the panel computes.
 
 ## What this repo contains
 
@@ -17,7 +17,7 @@ PHPanel is a self-hosted control panel for web, mail, DNS, and database services
 
 ## Reading order
 
-New to PHPanel?
+New to PH Panel?
 
 1. Start with [Getting Started](getting-started.md) for local install and first run.
 2. [Architecture](architecture.md) for the panel's moving parts and the core ↔ app boundary.

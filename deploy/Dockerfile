@@ -1,4 +1,4 @@
-# Combined PHPanel image — core + all tool apps in a single binary.
+# Combined PH Panel image — core + all tool apps in a single binary.
 # Build context: monorepo root
 # docker build -f deploy/Dockerfile -t phpanel .
 

@@ -14,7 +14,7 @@ require_cmd() {
   fi
 }
 
-printf "Bootstrapping PHPanel repository\n"
+printf "Bootstrapping PH Panel repository\n"
 
 require_cmd go "Missing required tool: go"
 require_cmd node "Missing required tool: node"

@@ -86,20 +86,20 @@ afterEach(() => {
 });
 
 describe("Sidebar", () => {
-  it("shows the whitelabel brand instead of PHPanel, and no role badge", () => {
+  it("shows the whitelabel brand instead of PH Panel, and no role badge", () => {
     signIn("account");
     useWhitelabelStore.setState({ settings: brand });
     renderSidebar("/", "account");
 
     expect(screen.getByText("Acme Hosting")).toBeInTheDocument();
-    expect(screen.queryByText("PHPanel")).not.toBeInTheDocument();
+    expect(screen.queryByText("PH Panel")).not.toBeInTheDocument();
     expect(screen.queryByText("account")).not.toBeInTheDocument();
   });
 
-  it("falls back to PHPanel without a brand name", () => {
+  it("falls back to PH Panel without a brand name", () => {
     signIn("owner");
     renderSidebar("/");
-    expect(screen.getByText("PHPanel")).toBeInTheDocument();
+    expect(screen.getByText("PH Panel")).toBeInTheDocument();
   });
 
   it("splits the owner menu into five named groups", () => {
@@ -205,7 +205,7 @@ describe("AppShell", () => {
     ["/somewhere-else", "Acme Hosting"],
   ])("titles the tab for %s", async (path, title) => {
     signIn("owner");
-    document.title = "PHPanel Admin";
+    document.title = "PH Panel Admin";
     const view = renderShell(path);
 
     await waitFor(() => expect(document.title).toBe(title));
@@ -213,7 +213,7 @@ describe("AppShell", () => {
     expect(within(screen.getByRole("complementary")).getByText("Acme Hosting")).toBeInTheDocument();
 
     view.unmount();
-    expect(document.title).toBe("PHPanel Admin");
+    expect(document.title).toBe("PH Panel Admin");
   });
 
   // Hidden inputs of switches are absolutely positioned: without a positioned

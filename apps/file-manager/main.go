@@ -36,7 +36,7 @@ func main() {
 
 	app := application.New(application.Options{
 		// Name, Description and Icon fill the macOS About box.
-		Name:        "PHPanel File Manager",
+		Name:        "PH Panel File Manager",
 		Description: "A modern file manager for hosting panels",
 		Icon:        appIcon,
 		Services: []application.Service{
@@ -55,7 +55,7 @@ func main() {
 	})
 
 	window := app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Title:            "PHPanel File Manager",
+		Title:            "PH Panel File Manager",
 		Width:            1280,
 		Height:           800,
 		MinWidth:         900,

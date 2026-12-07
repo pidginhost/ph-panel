@@ -1,6 +1,6 @@
-# PHPanel e2e feature harness
+# PH Panel e2e feature harness
 
-`harness.py` exercises every tenant/admin feature of a **deployed** PHPanel
+`harness.py` exercises every tenant/admin feature of a **deployed** PH Panel
 against its live API (and optionally the agent host over SSH), so you can
 confirm each feature still works after any deploy.
 
@@ -50,7 +50,7 @@ python3 harness.py --config e2e.config.json --no-agent
 ### 3. Read the result
 
 ```
-PHPanel e2e harness → https://panel.example.com (domain e2e-tenant.example.com)
+PH Panel e2e harness → https://panel.example.com (domain e2e-tenant.example.com)
   PASS  auth 0.0s
   PASS  dns 8.3s
   PASS  email 0.2s

@@ -1,7 +1,7 @@
 # Prometheus rules
 
 `phpanel.rules.yml` defines the production alert set for the
-PHPanel control plane.
+PH Panel control plane.
 
 ## Loading
 

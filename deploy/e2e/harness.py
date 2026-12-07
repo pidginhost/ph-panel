@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-PHPanel end-to-end feature harness.
+PH Panel end-to-end feature harness.
 
-Exercises every tenant/admin feature of a *deployed* PHPanel against its live
+Exercises every tenant/admin feature of a *deployed* PH Panel against its live
 API (and, optionally, the agent host over SSH), so you can confirm each feature
 works after any deploy.
 
@@ -149,7 +149,7 @@ def data_of(payload):
 def preclean(ctx, list_path, del_base, match):
     """Delete leftover test resources so the harness is re-runnable against a
     dirty deployment. Lists `list_path`, and for every row where match(row) is
-    truthy, DELETEs `del_base/{id}`. NOTE: PHPanel create routes are nested
+    truthy, DELETEs `del_base/{id}`. NOTE: PH Panel create routes are nested
     under /domains/{id}/..., but the matching DELETE routes are account-level
     (/email-accounts/{id}, /redirects/{id}, ...), so del_base differs from the
     create path."""
@@ -1297,7 +1297,7 @@ TESTS = [
 
 
 def main():
-    ap = argparse.ArgumentParser(description="PHPanel e2e feature harness")
+    ap = argparse.ArgumentParser(description="PH Panel e2e feature harness")
     ap.add_argument("--config", required=True, help="path to JSON config (see e2e.config.example.json)")
     ap.add_argument("--only", help="comma-separated subset of features to run")
     ap.add_argument("--no-agent", action="store_true", help="skip agent-host (SSH) checks")
@@ -1307,7 +1307,7 @@ def main():
         cfg = json.load(f)
 
     ctx = Ctx(cfg)
-    print(color(f"PHPanel e2e harness → {cfg['panel_url']} (domain {cfg['domain_name']})", DIM))
+    print(color(f"PH Panel e2e harness → {cfg['panel_url']} (domain {cfg['domain_name']})", DIM))
     try:
         ctx.login()
         ctx.resolve_domain()

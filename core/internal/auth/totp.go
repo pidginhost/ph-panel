@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	totpIssuer       = "PHPanel"
+	totpIssuer       = "PH Panel"
 	backupCodeCount  = 10
 	backupCodeLength = 8
 	twoFactorTTL     = 5 * time.Minute

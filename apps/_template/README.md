@@ -1,6 +1,6 @@
 # App Template
 
-This is a template for creating new PHPanel apps. To scaffold a new app:
+This is a template for creating new PH Panel apps. To scaffold a new app:
 
 1. Copy this directory to `apps/<your-app-name>/`
 2. Search and replace `APPNAME` with your app name in all files

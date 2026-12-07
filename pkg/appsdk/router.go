@@ -9,7 +9,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 )
 
-// AppConfig holds common configuration for all PHPanel apps.
+// AppConfig holds common configuration for all PH Panel apps.
 type AppConfig struct {
 	Name      string
 	Version   string

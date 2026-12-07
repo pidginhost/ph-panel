@@ -1,6 +1,6 @@
 # Release Process
 
-This is the public release checklist for PHPanel and the companion agent.
+This is the public release checklist for PH Panel and the companion agent.
 
 ## Versioning
 

@@ -1,6 +1,6 @@
 # Webmail
 
-PHPanel ships an in-house webmail client (`apps/webmail`): a Go backend
+PH Panel ships an in-house webmail client (`apps/webmail`): a Go backend
 over the tenant's Postfix/Dovecot mailbox with a React PWA front end. It
 covers mail, threading, search, server-side drafts, calendar (CalDAV),
 contacts (CardDAV), mail filters, S/MIME and OpenPGP, and web push.

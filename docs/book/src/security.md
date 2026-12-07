@@ -274,7 +274,7 @@ agent's `internal/platform/validate.go`; change both together.
 
 ## HTTP rate limits
 
-PHPanel applies a coarse per-IP fixed-window limiter to all HTTP requests after
+PH Panel applies a coarse per-IP fixed-window limiter to all HTTP requests after
 trusted proxy normalization. The default is `600` requests per minute per client
 IP and can be changed with:
 

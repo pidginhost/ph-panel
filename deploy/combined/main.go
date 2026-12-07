@@ -1,4 +1,4 @@
-// Combined PHPanel server — serves core (admin + account) and all tool apps
+// Combined PH Panel server — serves core (admin + account) and all tool apps
 // from a single binary. Tool apps are mounted under prefix paths:
 //
 //	/                   → account panel

@@ -100,7 +100,7 @@ database. Its browser-facing surface adds the following controls.
 
 - Malicious operators with database superuser access and `ENCRYPTION_KEY`.
 - Physical compromise of the panel or agent host.
-- Vulnerabilities in customer application code, except where PHPanel
+- Vulnerabilities in customer application code, except where PH Panel
   isolation or control-plane boundaries fail.
 - Full panel high availability. The single-panel deployment model treats
   Postgres backups and disaster recovery as the availability control.

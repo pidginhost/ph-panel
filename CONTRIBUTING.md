@@ -1,4 +1,4 @@
-# Contributing to PHPanel
+# Contributing to PH Panel
 
 ## Development Environment
 

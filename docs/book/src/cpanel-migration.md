@@ -1,6 +1,6 @@
 # cPanel Migration Assistant
 
-Importing a cPanel account into PHPanel. The panel drives the whole thing from
+Importing a cPanel account into PH Panel. The panel drives the whole thing from
 the browser: you point it at the source account, review what the backup
 contains, and it provisions the account and moves the data. `phpanelctl` is
 still there for an archive you already hold and for scripted runs.
@@ -303,7 +303,7 @@ Only needed if you are not using the panel flow and not using `--apply`. If you
 used either, the account and its resources already exist; skip to Files /
 Databases / Mailboxes for the data transfer. To provision manually:
 
-1. Create the PHPanel account with the target primary domain and plan.
+1. Create the PH Panel account with the target primary domain and plan.
 2. Add addon, parked, and subdomains in Account -> Domains.
 3. Set each domain document root to match the desired cPanel path layout, for
    example `public_html`, `public_html/blog`, or `sites/shop`.
@@ -358,7 +358,7 @@ You can also import a single dump from Account -> Databases using the database
 row's import action.
 
 After import, update application config files in the copied document root with
-the new database name, username, password, and host. PHPanel-generated database
+the new database name, username, password, and host. PH Panel generated database
 passwords are shown once; store them in the application config or your password
 vault before closing the form.
 
@@ -397,11 +397,11 @@ imapsync \
 ```
 
 For large fleets, run archive imports or `imapsync` per mailbox and keep a
-retry log. PHPanel's mailbox usage reporter will update the account UI after
+retry log. PH Panel's mailbox usage reporter will update the account UI after
 the next collection cycle.
 
 Forwarders can be recreated in Account -> Email. For cPanel default-address
-routes, create a catch-all forwarder; PHPanel stores these as `@domain.tld`
+routes, create a catch-all forwarder; PH Panel stores these as `@domain.tld`
 aliases and pushes them through the normal agent forwarder path.
 
 ## DNS zones
@@ -466,6 +466,6 @@ domain's settings, and late saves from a previous visit cannot replace them.
 2. Import final database dumps or run application-level maintenance mode and
    dump once.
 3. Verify HTTP, HTTPS, database login, IMAP login, SMTP submission, and webmail.
-4. Switch authoritative DNS to PHPanel-managed records.
+4. Switch authoritative DNS to PH Panel managed records.
 5. Watch Account -> Usage, Admin -> Events, and Admin -> Mail ops for the first
    delivery and runtime errors.

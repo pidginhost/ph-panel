@@ -1,6 +1,6 @@
 [book]
-title = "PHPanel"
-description = "Documentation for PHPanel — a self-hosted control panel for web, mail, DNS, and database services."
+title = "PH Panel"
+description = "Documentation for PH Panel — a self-hosted control panel for web, mail, DNS, and database services."
 authors = ["PidginHost"]
 language = "en"
 src = "src"

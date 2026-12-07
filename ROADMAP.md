@@ -1,7 +1,7 @@
-# PHPanel Roadmap
+# PH Panel Roadmap
 
-This roadmap covers the panel (`phpanel`) and the server agent
-(`phpanel-server-agent`). The companion agent-only roadmap lives in
+This roadmap covers the panel (`ph-panel`) and the server agent
+(`ph-panel-agent`). The companion agent-only roadmap lives in
 `../phpanel-server-agent/ROADMAP.md`. For the full implemented/missing/gaps
 matrix across both repos see `docs/STATUS.md`.
 
@@ -9,7 +9,7 @@ Last updated: 2026-10-06.
 
 ## Release goal
 
-PHPanel should be releasable as an OSS, self-hostable shared-hosting control
+PH Panel should be releasable as an OSS, self-hostable shared-hosting control
 panel that can replace cPanel for the common single-panel, multi-node bare-VM
 deployment:
 

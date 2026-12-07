@@ -7,12 +7,12 @@ This page walks through a local development install. Production deploys via Dock
 - Go 1.27.0 or newer.
 - Node.js 26 with `pnpm` (`npm install -g pnpm`; the repo pins its version).
 - Docker (for local Postgres + Redis via Docker Compose).
-- A clone of the sibling `phpanel-server-agent` repo next to this one. The panel imports generated protobuf types from it through `go.work`:
+- A clone of the `ph-panel-agent` repo next to this one, in a directory named `phpanel-server-agent`. The panel imports generated protobuf types from it through `go.work`:
 
 ```bash
 cd /path/to/workspace
 git clone https://github.com/pidginhost/ph-panel.git
-git clone https://github.com/pidginhost/ph-panel-agent.git
+git clone https://github.com/pidginhost/ph-panel-agent.git phpanel-server-agent
 ```
 
 ## Bring up the backing services

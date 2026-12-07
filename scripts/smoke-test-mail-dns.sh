@@ -10,7 +10,7 @@ usage() {
   cat <<USAGE
 usage: PHPANEL_MAIL_DNS_DOMAIN=example.com $0
 
-Verifies the public mail DNS records PHPanel expects for local mail routing.
+Verifies the public mail DNS records PH Panel expects for local mail routing.
 
 Required environment:
   PHPANEL_MAIL_DNS_DOMAIN      domain to query

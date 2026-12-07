@@ -1,6 +1,6 @@
 # Screenshots
 
-These screenshots are generated from the built PHPanel SPAs against a
+These screenshots are generated from the built PH Panel SPAs against a
 local mock API fixture. They are meant for release docs and README
 previews, not as live validation evidence.
 

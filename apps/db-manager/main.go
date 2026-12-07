@@ -34,7 +34,7 @@ func main() {
 
 	app := application.New(application.Options{
 		// Name, Description and Icon fill the macOS About box.
-		Name:        "PHPanel Database Manager",
+		Name:        "PH Panel Database Manager",
 		Description: "A modern database manager for hosting panels",
 		Icon:        appIcon,
 		Services: []application.Service{
@@ -53,7 +53,7 @@ func main() {
 	})
 
 	app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Title:            "PHPanel Database Manager",
+		Title:            "PH Panel Database Manager",
 		Width:            1400,
 		Height:           900,
 		MinWidth:         1000,

@@ -1,4 +1,4 @@
-PHPanel has been deployed.
+PH Panel has been deployed.
 
 Account panel (+ tool apps):
 {{- if .Values.ingress.enabled }}

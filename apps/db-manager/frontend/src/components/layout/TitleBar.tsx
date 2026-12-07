@@ -14,7 +14,7 @@ export function TitleBar() {
       }
     >
       <span className="text-xs text-muted-foreground font-medium">
-        PHPanel Database Manager
+        PH Panel Database Manager
       </span>
     </div>
   );

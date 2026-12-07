@@ -310,7 +310,7 @@ export function DatabaseTree() {
           <AlertDialogHeader>
             <AlertDialogTitle>Import into "{importDb}"</AlertDialogTitle>
             <AlertDialogDescription>
-              Select a ZIP file exported from PHPanel DB Manager. Tables and data will be imported into the database.
+              Select a ZIP file exported from PH Panel DB Manager. Tables and data will be imported into the database.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <div className="flex items-center gap-2 py-2">

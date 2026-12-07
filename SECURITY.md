@@ -36,7 +36,7 @@ Please include:
 **Out of scope:**
 - Third-party dependencies — report those upstream.
 - Deployments of the panel that you do not own or have explicit permission to test.
-- Issues in the `phpanel-server-agent` repo — use that repo's SECURITY.md.
+- Issues in the `ph-panel-agent` repo — use that repo's SECURITY.md.
 
 ## Cryptographic Assumptions
 

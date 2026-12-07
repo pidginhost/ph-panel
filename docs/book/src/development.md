@@ -1,6 +1,6 @@
 # Development
 
-How to work on PHPanel itself. This page assumes you've read [Getting Started](getting-started.md) and can run `make dev` locally.
+How to work on PH Panel itself. This page assumes you've read [Getting Started](getting-started.md) and can run `make dev` locally.
 
 ## Source of truth
 

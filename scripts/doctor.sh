@@ -32,7 +32,7 @@ print_version() {
   fi
 }
 
-printf "PHPanel repo doctor\n"
+printf "PH Panel repo doctor\n"
 printf "Repository: %s\n\n" "$ROOT_DIR"
 
 check_cmd go "Go"

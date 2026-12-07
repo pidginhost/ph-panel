@@ -456,7 +456,7 @@ func (h *Handler) TestAlertChannel(w http.ResponseWriter, r *http.Request) {
 		Severity:     models.AlertSeverityWarn,
 		State:        models.AlertStateFiring,
 		ScopeKey:     "test:" + c.Name,
-		Message:      "test alert from PHPanel — channel " + c.Name,
+		Message:      "test alert from PH Panel — channel " + c.Name,
 		FirstFiredAt: now,
 		LastFiredAt:  now,
 		Metadata:     map[string]any{"channel_name": c.Name, "test": true},

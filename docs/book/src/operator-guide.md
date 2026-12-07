@@ -1607,7 +1607,7 @@ for another confirmed attempt.
 
 ## File access policy
 
-PHPanel's supported tenant file-management paths are:
+PH Panel's supported tenant file-management paths are:
 
 - the panel-integrated file-manager app for browser-based browse/read/write,
   search, archive, extract, chmod, move, copy, and delete workflows;
@@ -1629,11 +1629,11 @@ hosted domains:
 - `POST /autodiscover/autodiscover.xml` with an Outlook Autodiscover request body.
 
 The response is domain scoped, not mailbox scoped. The panel validates that the
-requested email domain is active in PHPanel and still uses local mail routing,
+requested email domain is active in PH Panel and still uses local mail routing,
 then returns IMAP and SMTP settings without checking whether the local part
 exists. This avoids turning the endpoint into a mailbox enumeration oracle and
 also covers aliases/forwarders. Domains switched to remote mail routing return
-404 so clients do not auto-configure against the PHPanel mail stack by mistake.
+404 so clients do not auto-configure against the PH Panel mail stack by mistake.
 
 Returned settings use the same convention as the mail DNS automation:
 

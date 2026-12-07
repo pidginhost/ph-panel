@@ -1,10 +1,10 @@
 package api
 
-// Swagger/OpenAPI annotations for the PHPanel Core API.
+// Swagger/OpenAPI annotations for the PH Panel Core API.
 // Run `swag init -g internal/api/swagger.go -o docs/swagger --parseDependency --parseInternal`
 // from the core/ directory to regenerate.
 
-// @title PHPanel Core API
+// @title PH Panel Core API
 // @version 1.0
 // @description Hosting control panel API with role-based access (owner, reseller, account).
 

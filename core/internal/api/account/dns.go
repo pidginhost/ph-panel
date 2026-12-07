@@ -647,7 +647,7 @@ func (h *Handler) getOrCreateZone(w http.ResponseWriter, r *http.Request, domain
 func exportRecordsToBIND(zoneName string, records []models.DnsRecord) string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "; Zone file for %s\n", zoneName)
-	sb.WriteString("; Exported by PHPanel\n")
+	sb.WriteString("; Exported by PH Panel\n")
 	fmt.Fprintf(&sb, "$ORIGIN %s.\n\n", zoneName)
 
 	for _, r := range records {

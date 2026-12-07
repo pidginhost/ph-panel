@@ -339,7 +339,7 @@ release:
     - echo "Creating release for ${CI_COMMIT_TAG}"
   release:
     tag_name: $CI_COMMIT_TAG
-    name: "PHPanel $CI_COMMIT_TAG"
+    name: "PH Panel $CI_COMMIT_TAG"
     description: release-notes.md
     assets:
       links:

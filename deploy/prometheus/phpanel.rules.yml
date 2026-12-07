@@ -1,4 +1,4 @@
-# Prometheus alert rules for the PHPanel control plane.
+# Prometheus alert rules for the PH Panel control plane.
 #
 # Scrape config (panel exposes :9080, agent exposes :9100):
 #
