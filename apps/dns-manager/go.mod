@@ -3,10 +3,10 @@ module github.com/pidginhost/ph-panel/apps/dns-manager
 go 1.27.0
 
 require (
-	github.com/aws/aws-sdk-go-v2 v1.48.2
-	github.com/aws/aws-sdk-go-v2/config v1.33.23
-	github.com/aws/aws-sdk-go-v2/credentials v1.21.5
-	github.com/aws/aws-sdk-go-v2/service/route53 v1.73.2
+	github.com/aws/aws-sdk-go-v2 v1.49.0
+	github.com/aws/aws-sdk-go-v2/config v1.33.24
+	github.com/aws/aws-sdk-go-v2/credentials v1.21.6
+	github.com/aws/aws-sdk-go-v2/service/route53 v1.73.3
 	github.com/cloudflare/cloudflare-go/v7 v7.15.0
 	github.com/digitalocean/godo v1.244.0
 	github.com/go-chi/chi/v5 v5.5.0
