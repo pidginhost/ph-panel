@@ -25,7 +25,7 @@ variables:
   GOWORK: "off"
   # Pre-baked CI images; see ci/images/README.md.
   CI_IMAGES_REGISTRY: "registry.pidginhost.cloud/phpanel"
-  CI_IMAGES_TAG: "v12"
+  CI_IMAGES_TAG: "v13"
   GOMODCACHE: "${CI_PROJECT_DIR}/.cache/go-mod"
   GOFLAGS: "-modcacherw"
   npm_config_store_dir: "${CI_PROJECT_DIR}/.cache/pnpm-store"
@@ -181,7 +181,7 @@ integration-be:
   cache:
     - *cache_go
   services:
-    - name: postgres:17@sha256:223efeb196329b55b3b9a13db144956411dbc18e727e59f681c3e0aede6475cf
+    - name: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
       alias: pg
   variables:
     POSTGRES_USER: "postgres"
@@ -316,7 +316,7 @@ e2e:
   cache:
     - *cache_pnpm
   before_script:
-    - npm install -g pnpm@12.24.0
+    - npm install -g pnpm@12.25.1
     - pnpm install --frozen-lockfile --filter @phpanel/${APP_NAME}-frontend...
   script:
     - cd apps/${APP_NAME}/frontend
