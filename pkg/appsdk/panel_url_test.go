@@ -83,7 +83,7 @@ func TestSessionMe_ReturnsLaunchingPanelURL(t *testing.T) {
 	const (
 		secret    = "test-secret"
 		staticCfg = "http://10.0.0.5:7979"      // static per-node config (the "IP host")
-		origin    = "https://panel.[redacted].ro" // host that actually launched us
+		origin    = "https://panel.example.com" // host that actually launched us
 	)
 	store := NewStore[stubAdapter]()
 	token := launchTokenWithCreds(t, secret, map[string]any{"origin_panel_url": origin})
@@ -99,7 +99,7 @@ func TestSessionMe_ReturnsLaunchingPanelURL(t *testing.T) {
 func TestSessionMe_FallsBackToConfig(t *testing.T) {
 	const (
 		secret    = "test-secret"
-		staticCfg = "https://panel.[redacted].ro"
+		staticCfg = "https://panel.example.com"
 	)
 	store := NewStore[stubAdapter]()
 	token := launchTokenWithCreds(t, secret, map[string]any{"host": "example.test"})
