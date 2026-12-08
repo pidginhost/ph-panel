@@ -16,7 +16,7 @@ variables:
   # Dockerfile under ci/images/ changes. See ci/images/README.md for the
   # bootstrap + version-bump workflow.
   CI_IMAGES_REGISTRY: "registry.pidginhost.cloud/phpanel"
-  CI_IMAGES_TAG: "v12"
+  CI_IMAGES_TAG: "v13"
   # Redirect Go's module cache + pnpm's store into project-relative
   # paths so GitLab cache (which only captures CI_PROJECT_DIR) can hold
   # them across runs. -modcacherw makes the mod cache writable so
