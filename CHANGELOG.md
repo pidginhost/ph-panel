@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Failed mirror tests report content mismatches without printing private hostnames.
 - Webmail in the deployment bundle and manager builds with custom binary names now report their release version.
 
 ## [1.4.0] - 2026-11-26
