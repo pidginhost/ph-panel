@@ -491,6 +491,7 @@ deploy:github:
   stage: github
   image: alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
   resource_group: github-mirror
+  dependencies: []
   before_script: *mirror_tools
   script:
     - sh ci/github-mirror/mirror.sh "${CI_REPOSITORY_URL}" "${CI_PROJECT_DIR}/mirror.git" https://github.com/pidginhost/ph-panel.git

@@ -35,7 +35,9 @@ if [[ "$job" != *"$rules" ]]; then
   echo "deploy:github must run on release tags and manually, non-blocking, on main" >&2
   fail=1
 fi
-for line in '  stage: github' '  resource_group: github-mirror' '  before_script: *mirror_tools'; do
+# It uses no artifacts; expired ones would fail a later manual run.
+for line in '  stage: github' '  resource_group: github-mirror' '  dependencies: []' \
+  '  before_script: *mirror_tools'; do
   if ! grep -qxF "$line" <<<"$job"; then
     echo "deploy:github must have: $line" >&2
     fail=1
