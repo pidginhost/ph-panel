@@ -346,6 +346,11 @@ A tag pipeline publishes:
 Cleanup keeps every release, the current main build and the four newest
 other main build versions in the package registry. SBOMs are not produced yet.
 
+Retrying the GitHub release job keeps matching downloads and uploads missing
+ones. A different published download stops the job. For drafts, the job can
+replace an incomplete or different download. An unexpected attachment stops
+the job before it publishes the draft.
+
 ## Signing
 
 Sign tags with a maintainer GPG or Sigstore identity. Package repositories must
