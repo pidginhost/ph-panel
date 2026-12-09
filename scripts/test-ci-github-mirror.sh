@@ -68,14 +68,16 @@ if [[ "$release_job" != *"$release_rules" ]]; then
   echo "release:github must run on protected release tags only" >&2
   fail=1
 fi
-for line in '  stage: github' '  needs: [deploy:github]'; do
+for line in '  stage: github' '  needs: ["deploy:github", deploy-bundle]' '  resource_group: github-mirror' \
+  '    - (cd dist && sha256sum -c phpanel-deploy.tar.gz.sha256)'; do
   if ! grep -qxF "$line" <<<"$release_job"; then
     echo "release:github must have: $line" >&2
     fail=1
   fi
 done
-if ! grep -qF 'sh ci/github-mirror/release.sh pidginhost/ph-panel ' <<<"$release_job"; then
-  echo "release:github must run ci/github-mirror/release.sh for pidginhost/ph-panel" >&2
+publish='    - sh ci/github-mirror/release.sh pidginhost/ph-panel "$CI_COMMIT_TAG" "PH Panel $CI_COMMIT_TAG"'
+if ! grep -qxF "$publish release-notes.md dist/phpanel-deploy.tar.gz dist/phpanel-deploy.tar.gz.sha256" <<<"$release_job"; then
+  echo "release:github must publish only the bundle and checksum to pidginhost/ph-panel" >&2
   fail=1
 fi
 

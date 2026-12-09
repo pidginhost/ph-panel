@@ -183,7 +183,7 @@ The goal is to catch the bug BEFORE the operator does.
 ### CI
 On main and `v*` release tags, the root GitLab pipeline runs the shared checks and triggers all five component pipelines. A newer commit does not cancel an earlier main pipeline. Merge requests select component pipelines by changed paths.
 
-GitLab is the source of truth. The `deploy:github` job publishes the GitHub mirror. On a tag, `release:github` then publishes the GitHub release with the deploy bundle; `ci/github-mirror/release.sh` refuses anything matching the mirror denylist. When landing a GitHub pull request, preserve its DCO sign-offs and add the contributor to the mirror identity map so their public commits retain their authorship.
+GitLab is the source of truth. The `deploy:github` job publishes the GitHub mirror. On a protected release tag, `release:github` checks the notes and bundle against the mirror denylist and publishes the release with the bundle and checksum from that pipeline. Retrying the job keeps matching assets and finishes interrupted drafts. When landing a GitHub pull request, preserve its DCO sign-offs and add the contributor to the mirror identity map so their public commits retain their authorship.
 
 The panel repo depends on the agent repo through `go.work`, which expects it checked out next to this one as `../phpanel-server-agent`. Core's CI clones it there before running Go commands; CI also stages a copy inside the combined Docker build context.
 
