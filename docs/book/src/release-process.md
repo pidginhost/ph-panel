@@ -28,8 +28,8 @@ that the agent's signing and mirror keys reach their pipelines.
 
 Each tag pipeline runs every check, then fails before building anything when
 `CHANGELOG.md` has no `## [<version>]` section for the tag
-(`## [1.0.0-rc.1]` for `v1.0.0-rc.1`). That section becomes the GitLab
-release description.
+(`## [1.0.0-rc.1]` for `v1.0.0-rc.1`). That section supplies the notes for the
+GitLab and GitHub releases.
 
 ## Pre-Tag Gate
 
@@ -331,7 +331,9 @@ A tag pipeline publishes:
 
 - panel: the deploy bundle (`phpanel`, `phpanelctl`, the apps and the agent
   binaries of the same tag, linux/amd64) and its SHA-256 file in the package
-  registry under the tag, linked from the GitLab release
+  registry under the tag, linked from the GitLab release. After the tag is
+  mirrored, GitHub publishes the same bundle and checksum with the release.
+  Release candidates appear as prereleases.
 - panel: the container image `phpanel:<tag>`; a release without a prerelease
   suffix also moves `phpanel:stable`, while `main` moves only `phpanel:latest`
   and publishes `phpanel:<commit-sha>`. Tag builds do not overwrite that image.
@@ -343,6 +345,11 @@ A tag pipeline publishes:
 
 Cleanup keeps every release, the current main build and the four newest
 other main build versions in the package registry. SBOMs are not produced yet.
+
+Retrying the GitHub release job keeps matching downloads and uploads missing
+ones. A different published download stops the job. For drafts, the job can
+replace an incomplete or different download. An unexpected attachment stops
+the job before it publishes the draft.
 
 ## Signing
 

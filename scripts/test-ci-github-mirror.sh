@@ -52,6 +52,34 @@ if ! grep -qxF '  before_script: *mirror_tools' <<<"$test_job" ||
   echo "mirror:test must run mirror_test.sh with the mirror's tools" >&2
   fail=1
 fi
+if ! grep -qF 'sh ci/github-mirror/release_test.sh' <<<"$test_job"; then
+  echo "mirror:test must run release_test.sh" >&2
+  fail=1
+fi
+
+# The GitHub release follows the mirror push of its tag, on protected tags only.
+release_job="$(section release:github:)"
+release_rules='  rules:
+    - if: $CI_COMMIT_REF_PROTECTED != "true"
+      when: never
+    - if: $CI_COMMIT_TAG =~ /^v/
+      exists: [ci/github-mirror/release.sh]'
+if [[ "$release_job" != *"$release_rules" ]]; then
+  echo "release:github must run on protected release tags only" >&2
+  fail=1
+fi
+for line in '  stage: github' '  needs: ["deploy:github", deploy-bundle]' '  resource_group: github-mirror' \
+  '    - (cd dist && sha256sum -c phpanel-deploy.tar.gz.sha256)'; do
+  if ! grep -qxF "$line" <<<"$release_job"; then
+    echo "release:github must have: $line" >&2
+    fail=1
+  fi
+done
+publish='    - sh ci/github-mirror/release.sh pidginhost/ph-panel "$CI_COMMIT_TAG" "PH Panel $CI_COMMIT_TAG"'
+if ! grep -qxF "$publish release-notes.md dist/phpanel-deploy.tar.gz dist/phpanel-deploy.tar.gz.sha256" <<<"$release_job"; then
+  echo "release:github must publish only the bundle and checksum to pidginhost/ph-panel" >&2
+  fail=1
+fi
 
 if [[ "$test_job" != *'    - if: $CI_COMMIT_BRANCH == "main"
       exists: [ci/github-mirror/mirror_test.sh]
