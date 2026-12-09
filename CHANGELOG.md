@@ -9,8 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- New GitHub releases include their release notes, deploy bundle and checksum at publication.
-- GitHub labels release candidates as prereleases.
+- Each GitHub release now includes its release notes, deploy bundle and checksum, and release candidates are marked as prereleases.
 
 ## [1.5.0] - 2026-12-09
 
