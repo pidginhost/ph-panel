@@ -8,7 +8,7 @@ FROM node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6
 
 # pnpm version mirrors the "packageManager" field in the repo root
 # package.json; scripts/test-pnpm-pins.sh fails when they differ.
-ENV PNPM_VERSION=12.25.1
+ENV PNPM_VERSION=12.26.0
 
 RUN apk add --no-cache git && \
     npm install -g pnpm@${PNPM_VERSION} && \

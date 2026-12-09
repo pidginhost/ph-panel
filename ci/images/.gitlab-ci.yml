@@ -19,7 +19,7 @@
 
 variables:
   CI_IMAGES_REGISTRY: "registry.pidginhost.cloud/phpanel"
-  CI_IMAGES_TAG: "v13"
+  CI_IMAGES_TAG: "v14"
 
 .build-ci-image:
   image:
