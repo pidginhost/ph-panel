@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Each release on GitHub now has its release notes and the deploy bundle with its checksum.
+
 ## [1.5.0] - 2026-12-09
 
 First public release, under the new PH Panel name. Paired with server agent 1.5.0.
