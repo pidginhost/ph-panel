@@ -15,11 +15,12 @@ stages:
   - pages
   - github
 
-# CI_IMAGES_TAG was bumped to v13 (ci/images/.gitlab-ci.yml) so the
-# refreshed ci-node image (pnpm 12.25.1) is pulled fresh rather than served
-# from a runner's cached v12. Editing this file makes the build-ci-image-*
-# jobs fire so all four images publish at v13 in the ci-images stage, before
-# the trigger stage spawns child pipelines.
+# CI_IMAGES_TAG was bumped to v14 (ci/images/.gitlab-ci.yml) so the
+# refreshed ci-node (pnpm 12.26.0) and ci-go (golang 1.27.4 digest) images
+# are pulled fresh rather than served from a runner's cached v13. Editing
+# this file makes the build-ci-image-* jobs fire so all four images publish
+# at v14 in the ci-images stage, before the trigger stage spawns child
+# pipelines.
 include:
   - local: ci/images/.gitlab-ci.yml
 
@@ -217,7 +218,7 @@ audit:prod:
   script:
     # Keep the audit CLI independent of package.json's install version.
     # The audit reads the lockfile without installing workspace dependencies.
-    - npx --yes pnpm@12.25.1 audit --prod --audit-level moderate --pm-on-fail=ignore
+    - npx --yes pnpm@12.26.0 audit --prod --audit-level moderate --pm-on-fail=ignore
   rules:
     - *skip-feature-pushes
     # Advisory data changes independently of the lockfile, so this must gate

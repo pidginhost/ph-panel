@@ -20,7 +20,7 @@ variables:
   GOWORK: "off"
   # Pre-baked CI images; see ci/images/README.md for bump procedure.
   CI_IMAGES_REGISTRY: "registry.pidginhost.cloud/phpanel"
-  CI_IMAGES_TAG: "v13"
+  CI_IMAGES_TAG: "v14"
   GOMODCACHE: "${CI_PROJECT_DIR}/.cache/go-mod"
   # purego: Wails v3's CGO-free Linux backend, so the Go jobs load the
   # desktop packages without GTK 4 and WebKitGTK 6.0 headers in ci-go.
