@@ -1363,8 +1363,8 @@ describe("DomainDetailPage app uninstall the panel refuses", () => {
   });
 
   it("says that the scheduled tasks of an unconfirmed install were not set up", () => {
-    expect(en["domainDetail.appUnconfirmedHint"]).toMatch(/scheduled tasks \(cron jobs\) were not set up/i);
-    expect(ro["domainDetail.appUnconfirmedHint"]).toMatch(/sarcinile programate \(cron\) ale aplicației nu au fost configurate/i);
+    expect(en["domainDetail.appUnconfirmedHint"]).toMatch(/if the app uses scheduled tasks \(cron jobs\), they were not set up/i);
+    expect(ro["domainDetail.appUnconfirmedHint"]).toMatch(/dacă aplicația folosește sarcini programate \(cron\), acestea nu au fost configurate/i);
   });
 
   it("says afterwards that the files were kept", async () => {

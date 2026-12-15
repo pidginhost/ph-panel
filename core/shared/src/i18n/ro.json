@@ -1695,7 +1695,7 @@
   "domainDetail.appsInstall": "Instalați {{name}}",
   "domainDetail.appStatus.installing": "Se instalează...",
   "domainDetail.appStatus.unconfirmed": "Instalare neconfirmată",
-  "domainDetail.appUnconfirmedHint": "Serverul nu a putut confirma cum s-a încheiat această instalare. Deschideți site-ul: ar putea funcționa. Sarcinile programate (cron) ale aplicației nu au fost configurate. Dacă site-ul nu funcționează, dezinstalați aplicația, ștergeți-i fișierele din Manager de fișiere, apoi instalați-o din nou.",
+  "domainDetail.appUnconfirmedHint": "Serverul nu a putut confirma cum s-a încheiat această instalare. Deschideți site-ul: ar putea funcționa. Dacă aplicația folosește sarcini programate (cron), acestea nu au fost configurate. Dacă site-ul nu funcționează, dezinstalați aplicația, ștergeți-i fișierele din Manager de fișiere, apoi instalați-o din nou.",
   "domainDetail.appStatus.failed": "Instalarea nu a reușit",
   "domainDetail.customSSLTitle": "Certificat SSL propriu",
   "domainDetail.customSSLActive": "Acest domeniu folosește un certificat încărcat de dumneavoastră. Treceți înapoi la Let's Encrypt pentru a-l elimina.",

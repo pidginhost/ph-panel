@@ -1909,7 +1909,7 @@
   "domainDetail.appsInstall": "Install {{name}}",
   "domainDetail.appStatus.installing": "Installing...",
   "domainDetail.appStatus.unconfirmed": "Installation not confirmed",
-  "domainDetail.appUnconfirmedHint": "The server could not confirm how this installation ended. Open the site: it may work. The app's scheduled tasks (cron jobs) were not set up. If the site does not work, uninstall the app, delete its files in the File Manager, then install it again.",
+  "domainDetail.appUnconfirmedHint": "The server could not confirm how this installation ended. Open the site: it may work. If the app uses scheduled tasks (cron jobs), they were not set up. If the site does not work, uninstall the app, delete its files in the File Manager, then install it again.",
   "domainDetail.appStatus.failed": "Installation failed",
   "domainDetail.customSSLTitle": "Custom SSL certificate",
   "domainDetail.customSSLActive": "This domain is using a certificate you uploaded. Switch back to Let's Encrypt to remove it.",
