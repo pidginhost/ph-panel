@@ -105,7 +105,7 @@ func (s *Service) undoUnlessPublished(ctx context.Context, domainID, release uui
 // transaction with an error.
 type publishSteps struct {
 	// abandoned is the site as ListAbandoned returned it. Unless it still is
-	// like that, publish changes nothing and answers errNotAbandoned; the
+	// like that, switchRoots changes nothing and answers errNotAbandoned; the
 	// switch then claims it, as it changes the row.
 	abandoned *models.StaticSite
 	// switching runs when the roots are switched.
@@ -126,6 +126,9 @@ type switchedSite struct {
 	account *models.Account
 	domain  *models.Domain
 	parked  []uuid.UUID
+	// again is set when the roots were switched before: only the push and
+	// the confirmation are repeated.
+	again bool
 }
 
 // publish is Publish without taking anything back: after an error a switch
@@ -136,10 +139,16 @@ func (s *Service) publish(ctx context.Context, domainID, release uuid.UUID, step
 	if err != nil || sw == nil {
 		return err
 	}
+	return s.serve(ctx, sw, release, steps)
+}
+
+// serve pushes a switched site and records the version once the node
+// serves it.
+func (s *Service) serve(ctx context.Context, sw *switchedSite, release uuid.UUID, steps publishSteps) error {
 	pushCtx, cancel := context.WithTimeout(ctx, publishPushTime)
 	defer cancel()
 	awaited, result := service.AwaitedAgentPushes(pushCtx)
-	err = s.emitUpdates(awaited, append([]uuid.UUID{domainID}, sw.parked...))
+	err := s.emitUpdates(awaited, append([]uuid.UUID{sw.domain.ID}, sw.parked...), sw.again)
 	if err := errors.Join(err, result()); err != nil {
 		// A push also fails for a stage that has nothing to do with the
 		// site. Only what the node serves decides.
@@ -147,10 +156,12 @@ func (s *Service) publish(ctx context.Context, domainID, release uuid.UUID, step
 	}
 	err = s.awaitVhost(ctx, sw, release)
 	if err == nil {
-		err = s.confirm(ctx, domainID, release, steps)
+		err = s.confirm(ctx, sw.domain.ID, release, steps)
 	}
 	if err != nil {
-		s.pushIfReplaced(ctx, sw, release)
+		s.pushIfReplaced(ctx, sw.domain.ID, sw.parked, func(site *models.StaticSite) bool {
+			return site.ActiveRelease != nil && *site.ActiveRelease == release
+		})
 	}
 	return err
 }
@@ -170,23 +181,28 @@ func (s *Service) confirm(ctx context.Context, domainID, release uuid.UUID, step
 	})
 }
 
-// pushIfReplaced sends the stored state of a site that is no longer
-// switched to release: it was turned off, perhaps on again, or another
-// version took its place while publish waited. The push of the switch may
-// have been built before that and have reached the node after the pushes of
-// the other change.
-func (s *Service) pushIfReplaced(ctx context.Context, sw *switchedSite, release uuid.UUID) {
+// pushIfReplaced sends the stored state of a site that is not as current
+// expects any more, and reports whether it did: the site was turned off,
+// perhaps on again, or another version took its place while the panel pushed
+// a switch or its undoing. That push may have been built before the change
+// and have reached the node after the pushes of it.
+func (s *Service) pushIfReplaced(ctx context.Context, siteID uuid.UUID, parked []uuid.UUID, current func(*models.StaticSite) bool) bool {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.nodeTimeout)
 	defer cancel()
-	site, err := repo.NewStaticSiteRepo(s.db).Find(ctx, sw.domain.ID)
-	switch {
-	case err != nil:
-		slog.ErrorContext(ctx, "static site: look up a site after an unfinished switch", "domain", sw.domain.Name, "error", err)
-	case site == nil || site.ActiveRelease == nil:
-		_ = s.pushParkedFirst(ctx, sw.domain.ID, sw.parked) // logged there
-	case *site.ActiveRelease != release:
-		s.pushSiteFirst(ctx, sw.domain.ID)
+	site, err := repo.NewStaticSiteRepo(s.db).Find(ctx, siteID)
+	if err != nil {
+		slog.ErrorContext(ctx, "static site: look up a site after a push", "domain_id", siteID, "error", err)
+		return false
 	}
+	if site != nil && current(site) {
+		return false
+	}
+	if site != nil && site.ActiveRelease != nil {
+		s.pushSiteFirst(ctx, siteID, true)
+	} else {
+		_ = s.pushParkedFirst(ctx, siteID, parked, true) // logged there
+	}
+	return true
 }
 
 // switchRoots stores release as the live version and, in the same
@@ -251,11 +267,12 @@ func (s *Service) switchRoots(ctx context.Context, domainID, release uuid.UUID, 
 		if err := sites.Upsert(ctx, site); err != nil {
 			return err
 		}
-		parked, err := moveRoots(ctx, domains, account.HomeDir, domain, models.StaticDocumentRoot(domain.Name))
+		root := models.StaticDocumentRoot(domain.Name)
+		parked, err := moveRoots(ctx, domains, account.HomeDir, domain, root)
 		if err != nil {
 			return err
 		}
-		sw = &switchedSite{account: account, domain: domain, parked: parked}
+		sw = &switchedSite{account: account, domain: domain, parked: parked, again: domain.DocumentRoot == root}
 		return runStep(ctx, tx, steps.switching)
 	})
 	if err != nil {
@@ -343,6 +360,8 @@ type takenBack struct {
 	// at is the site's updated_at as the undoing stored it. Any other says
 	// that somebody changed the site since.
 	at time.Time
+	// again is set when the restored roots were sent before.
+	again bool
 }
 
 // takeBack undoes the switch of site to release in the caller's
@@ -401,7 +420,13 @@ func (s *Service) pushTakenBack(ctx context.Context, back *takenBack) {
 		return
 	}
 	ctx = context.WithoutCancel(ctx)
-	err := s.pushParkedFirst(ctx, back.site, back.parked)
+	err := s.pushParkedFirst(ctx, back.site, back.parked, back.again)
+	// Whatever the push answered, it may have reached the node.
+	if s.pushIfReplaced(ctx, back.site, back.parked, func(site *models.StaticSite) bool {
+		return site.UpdatedAt.Equal(back.at)
+	}) {
+		return
+	}
 	ctx, cancel := context.WithTimeout(ctx, takeBackTime)
 	defer cancel()
 	if err == nil {
@@ -512,9 +537,13 @@ func (s *Service) finishAbandoned(ctx context.Context, site models.StaticSite) (
 		}
 		return ignoreNotAbandoned(err)
 	}
-	err = s.publish(ctx, site.DomainID, *site.ActiveRelease, publishSteps{abandoned: &site})
-	if errors.Is(err, errNotAbandoned) || ctx.Err() != nil {
-		return ignoreNotAbandoned(err)
+	sw, err := s.switchRoots(ctx, site.DomainID, *site.ActiveRelease, publishSteps{abandoned: &site})
+	if err != nil {
+		return ignoreNotAbandoned(err) // not claimed, so not this panel's to undo
+	}
+	err = s.serve(ctx, sw, *site.ActiveRelease, publishSteps{})
+	if ctx.Err() != nil {
+		return err
 	}
 	return s.undoUnlessPublished(ctx, site.DomainID, *site.ActiveRelease, err)
 }
@@ -529,7 +558,7 @@ func ignoreNotAbandoned(err error) error {
 // claimUndoing takes up an abandoned undoing: storing the site again keeps
 // it from every other panel for abandonedSwitchTime.
 func (s *Service) claimUndoing(ctx context.Context, listed models.StaticSite) (*takenBack, error) {
-	back := &takenBack{site: listed.DomainID}
+	back := &takenBack{site: listed.DomainID, again: true}
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		sites := repo.NewStaticSiteRepo(tx)
 		site, err := sites.FindForUpdate(ctx, listed.DomainID)
@@ -622,7 +651,16 @@ func (s *Service) storeReleases(ctx context.Context, domainID uuid.UUID, before 
 				return err
 			}
 		}
-		return repo.NewStaticDeployRepo(tx).SyncReleases(ctx, domainID, live, present)
+		deploys := repo.NewStaticDeployRepo(tx)
+		if err := deploys.SyncReleases(ctx, domainID, live, present); err != nil || live == nil {
+			return err
+		}
+		for _, r := range onNode {
+			if r.GetLive() {
+				return deploys.RecordSize(ctx, *live, clampInt32(r.GetFiles()), clampInt64(r.GetBytes()))
+			}
+		}
+		return nil
 	})
 	return current, err
 }

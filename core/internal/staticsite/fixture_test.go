@@ -345,8 +345,9 @@ type siteFixture struct {
 	svc     *staticsite.Service
 	account *models.Account
 
-	mu     sync.Mutex
-	events []service.Event
+	mu      sync.Mutex
+	events  []service.Event
+	notices []string
 }
 
 func openSiteDB(t *testing.T) *sql.DB {
@@ -427,6 +428,14 @@ func (f *siteFixture) newService(db *sql.DB) *staticsite.Service {
 			f.events = append(f.events, e)
 		})
 	}
+	events.On(service.EventDomainUpdated, func(_ context.Context, e service.Event) {
+		if e.Replay {
+			return // the customer's webhooks skip it
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.notices = append(f.notices, e.Domain.Name)
+	})
 	sites := func(context.Context, uuid.UUID) (agentv1.SiteServiceClient, func() error, error) {
 		conn, err := f.dial()
 		if err != nil {
@@ -546,6 +555,16 @@ func (f *siteFixture) site(t *testing.T, id uuid.UUID) *models.StaticSite {
 	s, err := repo.NewStaticSiteRepo(f.db).Find(t.Context(), id)
 	require.NoError(t, err)
 	return s
+}
+
+// takeNotices returns the domains whose change the customer's webhooks were
+// told of so far, in order.
+func (f *siteFixture) takeNotices() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := f.notices
+	f.notices = nil
+	return out
 }
 
 // takeEvents returns "<type> <deploy id>" of the deploy events so far.

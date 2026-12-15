@@ -105,14 +105,14 @@ const abandonedStaticSites = `
 		JOIN domains d ON d.id = s.domain_id
 		JOIN accounts a ON a.id = d.account_id
 		WHERE NOT s.confirmed AND s.previous_document_root IS NOT NULL
-		  AND d.status <> 'deleted' AND a.status <> 'deleted'
+		  AND d.status <> 'deleted' AND a.status = 'active'
 		  AND NOT EXISTS (SELECT 1 FROM static_deploys p WHERE p.domain_id = s.domain_id AND p.state = 'applying')
 		  AND NOT EXISTS (SELECT 1 FROM static_activations v WHERE v.domain_id = s.domain_id AND v.running_until IS NOT NULL)`
 
 // ListAbandoned returns the sites whose switch, or its undoing, was left
 // unfinished: not confirmed, with a previous document root, unchanged for
 // age, and with no applying deploy or unfinished activation, which finishes
-// it.
+// it. Those of an account that is not active wait for it, as its deploys do.
 func (r *StaticSiteRepo) ListAbandoned(ctx context.Context, age time.Duration) ([]models.StaticSite, error) {
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT s.domain_id, s.spa_mode, s.previous_document_root, s.active_release, s.confirmed, s.created_at, s.updated_at`+

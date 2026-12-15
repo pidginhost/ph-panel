@@ -241,13 +241,15 @@ the domain and the parked domains that follow it to `sites/<domain>/current`.
 a minute of the push, the roots go back and `active_release` is cleared in
 one transaction. `previous_document_root` is cleared only when the node
 accepted the restored roots and has no static vhost loaded for the domain and
-those parked domains. So a row that is not confirmed and has a previous root is a
-switch or an undoing that is not finished. One that stays unchanged for ten
+those parked domains. So a row that is not confirmed and has a previous root is
+a switch or an undoing that is not finished. One that stays unchanged for ten
 minutes, with no applying deploy or unfinished activation on the domain, lost
-its panel process or did not reach the node, and a runner finishes it. The runner takes it up in a
-transaction that locks the row, requires it to be as it was listed and stores it
-again; the new `updated_at` keeps other panels away and puts off the next try
-by ten minutes. On a confirmed site a new version only changes `active_release`.
+its panel process or did not reach the node, and a runner finishes it once the
+account is active. The runner takes it up in a transaction that locks the row,
+requires it to be as it was listed and stores it again; the new `updated_at`
+keeps other panels away and puts off the next try by ten minutes. Sending the
+same roots again is no `domain.updated` for the customer's webhooks. On a
+confirmed site a new version only changes `active_release`.
 
 The switch also sets `accounts.had_static_site`. A version made over SFTP has
 no deploy row, and after a turning off whose push was lost this mark is what
@@ -361,7 +363,8 @@ only. One hour after `finished_at` the deploy ends `failed`, whatever the state
 of its account: `node_unreachable` (whatever kept the version from going live,
 also a full node), `account_suspended` or `site_removed`. After the first two
 the runner reads the versions from the node once more; when this one is live on
-a confirmed site, the deploy becomes `active` after all. The other codes a
+a confirmed site, the deploy becomes `active` after all, with the files and
+bytes the node lists and `skipped` 0. The other codes a
 runner sets are `node_unsupported`, `vhost_not_confirmed`, `limit_exceeded`
 (the archive is above a limit lowered since its upload; checked before the
 first attempt only, as the node may have the version after it) and

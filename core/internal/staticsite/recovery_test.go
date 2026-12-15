@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"sync"
@@ -288,33 +289,195 @@ func TestRunnerSendsAnUndoingUntilTheNodeFollows(t *testing.T) {
 	}
 }
 
-// What the node says of an undoing counts for nothing when the site was
-// switched again meanwhile: the new switch has its own previous root.
+// While the node is sent the restored roots, the site changes. That push may
+// be the last to arrive: the node must still end with what is stored, and
+// the undoing does not touch the new state.
 func TestPublishDuringAnUndoing(t *testing.T) {
+	for _, claimed := range []bool{false, true} {
+		for _, change := range []string{"another version live", "turned off, then another folder", "off and on again with another folder"} {
+			name := "the first undoing, "
+			if claimed {
+				name = "a claimed undoing, "
+			}
+			t.Run(name+change, func(t *testing.T) {
+				f := setupSites(t)
+				site := f.addSite(t)
+				parked := f.addDomain(t, models.DomainTypeParked, site.DocumentRoot, &site.ID)
+				ctx := context.WithoutCancel(t.Context())
+				f.node.set(func(n *deployNode) { n.neverLoads = true })
+				undo := func() error {
+					if err := f.svc.Publish(ctx, site, uuid.New()); !errors.Is(err, staticsite.ErrVhostNotConfirmed) {
+						return fmt.Errorf("published: %w", err)
+					}
+					return nil
+				}
+				if claimed {
+					f.node.set(func(n *deployNode) {
+						n.dropPush = func(d *agentv1.Domain) (*agentv1.ChangeResult, error) {
+							if d.GetStaticSite() == nil {
+								return &agentv1.ChangeResult{Message: "not now"}, nil
+							}
+							return nil, nil
+						}
+					})
+					require.NoError(t, undo())
+					f.node.set(func(n *deployNode) { n.dropPush = nil })
+					f.exec(t, `UPDATE static_sites SET updated_at=NOW() - INTERVAL '11 minutes' WHERE domain_id=$1`, site.ID)
+					undo = func() error { return f.svc.FinishAbandoned(ctx) }
+				}
+
+				arrived, leave := make(chan struct{}), make(chan struct{})
+				var held atomic.Bool
+				f.node.set(func(n *deployNode) {
+					n.beforePush = func(d *agentv1.Domain) {
+						if d.GetName() == site.Name && d.GetStaticSite() == nil && held.CompareAndSwap(false, true) {
+							close(arrived)
+							<-leave
+						}
+					}
+				})
+				done := make(chan error, 1)
+				go func() { done <- undo() }()
+				<-arrived
+
+				root := "elsewhere"
+				other := f.newService(f.db)
+				next := f.onNode(site)
+				if change == "another version live" {
+					f.node.set(func(n *deployNode) { n.neverLoads = false })
+					require.NoError(t, other.Publish(t.Context(), site, next))
+					root = models.StaticDocumentRoot(site.Name)
+				} else {
+					require.NoError(t, other.Disable(t.Context(), f.domain(t, site.ID), false))
+					require.NoError(t, repo.NewDomainRepo(f.db).SetDocumentRoot(t.Context(), site.ID, root))
+					if change != "turned off, then another folder" {
+						f.turnOn(t, site)
+					}
+				}
+				f.takeNotices()
+				close(leave)
+				require.NoError(t, <-done)
+
+				require.Eventually(t, func() bool { return f.pushedRoot(site) == root }, 5*time.Second, 5*time.Millisecond,
+					"the node ends with the root that is stored")
+				var undone []string
+				if !claimed {
+					undone = []string{site.Name}
+				}
+				assert.Equal(t, undone, f.takeNotices(), "sending the stored state again is no change")
+				if change != "another version live" {
+					assert.False(t, f.isStatic(site))
+					if row := f.site(t, site.ID); row != nil {
+						assert.Nil(t, row.PreviousDocumentRoot)
+					}
+					return
+				}
+				require.Eventually(t, func() bool { return f.isStatic(site) && f.isStatic(parked) }, 5*time.Second, 5*time.Millisecond)
+				f.requireLive(t, site, next)
+				assert.NotNil(t, f.site(t, site.ID).PreviousDocumentRoot)
+			})
+		}
+	}
+}
+
+func (f *siteFixture) pushedRoot(d *models.Domain) string {
+	f.node.mu.Lock()
+	defer f.node.mu.Unlock()
+	return f.node.pushed[d.Name].GetDocumentRoot()
+}
+
+// The same for a switch that is taken up again: turned off while the node
+// is sent the site, and perhaps on again, the domain ends as it is stored.
+func TestFinishAbandonedWhileTheSiteIsTurnedOff(t *testing.T) {
+	for _, again := range []bool{false, true} {
+		t.Run(fmt.Sprintf("on again %t", again), func(t *testing.T) {
+			f := setupSites(t)
+			site := f.addSite(t)
+			f.abandon(t, site, "11 minutes")
+			arrived, leave := f.holdPush(t, site)
+			done := make(chan error, 1)
+			go func() { done <- f.svc.FinishAbandoned(context.WithoutCancel(t.Context())) }()
+			<-arrived
+			require.NoError(t, f.newService(f.db).Disable(t.Context(), f.domain(t, site.ID), false))
+			want := staticsite.ErrStaticSiteOff
+			if again {
+				f.turnOn(t, site)
+				want = staticsite.ErrSuperseded
+			}
+			f.takeNotices()
+			// The node never serves the version, so only the change ends the wait.
+			f.node.set(func(n *deployNode) { n.neverLoads = true })
+			leave()
+			require.ErrorIs(t, <-done, want)
+			assert.Equal(t, site.DocumentRoot, f.pushedRoot(site))
+			assert.False(t, f.isStatic(site))
+			assert.Empty(t, f.takeNotices())
+		})
+	}
+}
+
+// The customer's webhooks are told of a domain when its root changes, not
+// each time the panel sends the same root again.
+func TestRepeatedPushesNotifyNobody(t *testing.T) {
 	f := setupSites(t)
 	site := f.addSite(t)
-	f.node.set(func(n *deployNode) { n.neverLoads = true })
-	restored, leave := make(chan struct{}), make(chan struct{})
-	var once sync.Once
+	parked := f.addDomain(t, models.DomainTypeParked, site.DocumentRoot, &site.ID)
 	f.node.set(func(n *deployNode) {
-		n.onPush = func(d *agentv1.Domain) {
+		n.neverLoads = true
+		n.dropPush = func(d *agentv1.Domain) (*agentv1.ChangeResult, error) {
 			if d.GetStaticSite() == nil {
-				once.Do(func() { close(restored); <-leave })
+				return &agentv1.ChangeResult{Message: "not now"}, nil
 			}
+			return nil, nil
 		}
 	})
+	age := func() {
+		f.exec(t, `UPDATE static_sites SET updated_at=NOW() - INTERVAL '11 minutes' WHERE domain_id=$1`, site.ID)
+	}
+	require.ErrorIs(t, f.svc.Publish(t.Context(), site, f.onNode(site)), staticsite.ErrVhostNotConfirmed)
+	assert.Equal(t, []string{site.Name, parked.Name, parked.Name, site.Name}, f.takeNotices(), "switched and taken back")
+
+	age()
+	f.node.takeCalls()
+	require.NoError(t, f.svc.FinishAbandoned(t.Context()))
+	assert.Equal(t, []string{pushCall(parked, site.DocumentRoot, ""), pushCall(site, site.DocumentRoot, "")}, f.node.takeCalls())
+	assert.Empty(t, f.takeNotices(), "the undoing again")
+
+	// A switch taken up again is no change either; its undoing is one.
+	f.exec(t, `UPDATE domains SET document_root=$2 WHERE id IN ($1, $3)`, site.ID, models.StaticDocumentRoot(site.Name), parked.ID)
+	f.exec(t, `UPDATE static_sites SET active_release=$2 WHERE domain_id=$1`, site.ID, f.onNode(site))
+	age()
+	require.ErrorIs(t, f.svc.FinishAbandoned(t.Context()), staticsite.ErrVhostNotConfirmed)
+	assert.Len(t, f.node.takeCalls(), 4)
+	assert.Equal(t, []string{parked.Name, site.Name}, f.takeNotices())
+}
+
+// A panel whose database fails before it took a switch up has nothing to
+// take back: another panel may be at work on it.
+func TestFinishAbandonedUndoesOnlyWhatItClaimed(t *testing.T) {
+	f := setupSites(t)
+	site := f.addSite(t)
+	release := f.abandon(t, site, "11 minutes")
+	arrived, leave := f.holdPush(t, site)
+	ctx := context.WithoutCancel(t.Context())
 	first := make(chan error, 1)
-	go func() { first <- f.svc.Publish(context.WithoutCancel(t.Context()), site, uuid.New()) }()
-	<-restored
-	next := uuid.New()
-	require.NoError(t, repo.NewStaticSiteRepo(f.db).Upsert(t.Context(), &models.StaticSite{
-		DomainID: site.ID, SPAMode: models.StaticSPAModeAuto, PreviousDocumentRoot: &site.DocumentRoot, ActiveRelease: &next,
+	connections := 0
+	second := f.newService(f.hooked(t, func() error {
+		if connections++; connections != 2 {
+			return nil
+		}
+		go func() { first <- f.svc.FinishAbandoned(ctx) }()
+		<-arrived
+		return errors.New("connection refused")
 	}))
-	close(leave)
-	require.ErrorIs(t, <-first, staticsite.ErrVhostNotConfirmed)
+	require.ErrorContains(t, second.FinishAbandoned(ctx), "connection refused")
 	row := f.site(t, site.ID)
-	require.NotNil(t, row.PreviousDocumentRoot)
-	assert.Equal(t, site.DocumentRoot, *row.PreviousDocumentRoot)
+	if assert.NotNil(t, row.ActiveRelease, "the switch of the other panel") {
+		assert.Equal(t, release, *row.ActiveRelease)
+	}
+	leave()
+	require.NoError(t, <-first)
+	f.requireLive(t, site, release)
 }
 
 // A panic over one abandoned site is that site's error.
@@ -485,6 +648,8 @@ func TestRunnerAsksTheNodeAfterTheHour(t *testing.T) {
 	f.exec(t, `UPDATE static_deploys SET finished_at=NOW() - INTERVAL '1 hour', next_attempt_at=NULL WHERE id=$1`, second.ID)
 	got := f.waitState(t, second.ID, models.StaticDeployActive)
 	assert.Empty(t, got.ErrorCode)
+	assert.Equal(t, 3, got.Files, "as the node lists them")
+	assert.Equal(t, int64(4096), got.Bytes)
 	f.requireLive(t, site, second.ID)
 	var events []string
 	require.Eventually(t, func() bool {
@@ -492,6 +657,48 @@ func TestRunnerAsksTheNodeAfterTheHour(t *testing.T) {
 		return len(events) > 0
 	}, 5*time.Second, 5*time.Millisecond)
 	assert.Equal(t, []string{"static_site.deployed " + second.ID.String()}, events)
+}
+
+// The version is recorded as live, and then the rest of the question fails
+// or the customer turns the site off: the webhook says that it went live.
+func TestRunnerReportsWhatTheLateQuestionStored(t *testing.T) {
+	for _, off := range []bool{false, true} {
+		t.Run(fmt.Sprintf("turned off %t", off), func(t *testing.T) { reportsWhatTheLateQuestionStored(t, off) })
+	}
+}
+
+func reportsWhatTheLateQuestionStored(t *testing.T, off bool) {
+	f := setupSites(t)
+	site := f.addSite(t)
+	require.NoError(t, f.svc.Publish(t.Context(), site, f.onNode(site)))
+	dep := f.finish(t, site)
+	f.node.set(func(n *deployNode) {
+		n.releases[site.Name] = append(n.releases[site.Name], dep.ID.String())
+		n.live[site.Name] = dep.ID.String()
+		n.listTime = 200 * time.Millisecond // the runner's other work is done by then
+	})
+	f.exec(t, `UPDATE static_deploys SET finished_at=NOW() - INTERVAL '1 hour' WHERE id=$1`, dep.ID)
+	ctx := context.WithoutCancel(t.Context())
+	plain, state := f.newService(f.db), models.StaticDeployActive
+	if off {
+		state = models.StaticDeployKept
+	}
+	var failed atomic.Bool
+	f.svc = f.newService(f.hooked(t, func() error {
+		d, err := repo.NewStaticDeployRepo(f.db).FindByID(ctx, dep.ID)
+		if err == nil && d.State == models.StaticDeployActive && failed.CompareAndSwap(false, true) {
+			if off {
+				return plain.Disable(ctx, f.domain(t, site.ID), false)
+			}
+			return errors.New("connection refused")
+		}
+		return nil
+	}))
+	_, stop := f.start(t, func(c *staticsite.RunnerConfig) { c.Tick, c.LeaseRefresh = time.Hour, time.Hour })
+	f.waitState(t, dep.ID, state)
+	stop()
+	require.True(t, failed.Load())
+	assert.Equal(t, []string{"static_site.deployed " + dep.ID.String()}, f.takeEvents())
 }
 
 // The hour can end for any reason, so the customer's text names none, and

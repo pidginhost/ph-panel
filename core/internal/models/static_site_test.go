@@ -72,11 +72,12 @@ func TestStaticDeployJSONLeavesOutItsInternals(t *testing.T) {
 	now := time.Now()
 	encoded, err := json.Marshal(models.StaticDeploy{
 		TicketExpiresAt: now, StatusExpiresAt: now, StagingID: "slot", Attempts: 1,
-		NextAttemptAt: &now, ClaimedBy: "host/1/x", ClaimedAt: &now,
+		NextAttemptAt: &now, LastError: "dial 10.0.0.1", ClaimedBy: "host/1/x", ClaimedAt: &now,
 	})
 	require.NoError(t, err)
 	for _, field := range []string{
-		"ticket_expires_at", "status_expires_at", "staging_id", "attempts", "next_attempt_at", "claimed_by", "claimed_at",
+		"ticket_expires_at", "status_expires_at", "staging_id", "attempts", "next_attempt_at", "last_error", "claimed_by",
+		"claimed_at",
 	} {
 		require.NotContains(t, string(encoded), field)
 	}

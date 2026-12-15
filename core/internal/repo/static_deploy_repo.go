@@ -296,6 +296,16 @@ func (r *StaticDeployRepo) SyncReleases(ctx context.Context, domainID uuid.UUID,
 	return nil
 }
 
+// RecordSize stores what the node lists for a version that was made live
+// without an answer the runner could read. A size known already stays.
+func (r *StaticDeployRepo) RecordSize(ctx context.Context, id uuid.UUID, files int, bytes int64) error {
+	if _, err := r.db.ExecContext(ctx, `UPDATE static_deploys SET files=$2, bytes=$3, updated_at=NOW()
+		WHERE id=$1 AND state='active' AND files=0 AND bytes=0`, id, files, bytes); err != nil {
+		return fmt.Errorf("record the size of static deploy %s: %w", id, err)
+	}
+	return nil
+}
+
 // WithUpload holds the deploy across one upload request and hands fn the
 // row as it is now. A second request for the same deploy gets ErrUploadBusy
 // at once rather than waiting, so two uploads never write the archive
