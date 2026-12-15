@@ -737,7 +737,10 @@ func TestStaticDeployFail(t *testing.T) {
 	deploys := repo.NewStaticDeployRepo(f.db)
 	ctx := t.Context()
 
-	for _, d := range []*models.StaticDeploy{f.deploy(t, site.ID), f.applying(t, site.ID)} {
+	uploading := f.deploy(t, site.ID)
+	_, err := f.db.ExecContext(ctx, `UPDATE static_deploys SET state='uploading' WHERE id=$1`, uploading.ID)
+	require.NoError(t, err)
+	for _, d := range []*models.StaticDeploy{f.deploy(t, site.ID), uploading} {
 		ended, err := deploys.Fail(ctx, d.ID, "cancelled", "The API token was revoked.")
 		require.NoError(t, err)
 		require.True(t, ended)
@@ -754,4 +757,15 @@ func TestStaticDeployFail(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "cancelled", got.ErrorCode)
 	}
+
+	// Fail ends a deploy before its finish only: a finished one belongs
+	// to whoever applies it.
+	applying := f.applying(t, site.ID)
+	ended, err := deploys.Fail(ctx, applying.ID, "cancelled", "late")
+	require.NoError(t, err)
+	require.False(t, ended)
+	got, err := deploys.FindByID(ctx, applying.ID)
+	require.NoError(t, err)
+	require.Equal(t, models.StaticDeployApplying, got.State)
+	require.Empty(t, got.ErrorCode)
 }

@@ -259,14 +259,24 @@ route. It appears once, in that answer; the panel stores its SHA-256 and
 never logs it. It uploads and finishes its own deploy for one hour, and
 until finish is accepted; it reads the deploy's state for 24 hours after
 opening. A wrong ticket, another deploy's ticket and an unknown id get the
-same `401 invalid_ticket`. A suspended account's tickets get `403`, and
-revoking the API token that opened a deploy ends the deploy. An account
-holds at most ten tickets that still upload.
+same `401 invalid_ticket`. A suspended account's tickets get `403`. Once
+the API token that opened a deploy is gone, revoked or deleted after it
+expired, its ticket gets `401 invalid_ticket` for good; a deploy still
+uploading then ends as `cancelled`, while one whose finish was accepted is
+applied all the same. An account holds at most ten tickets that still
+upload.
 
 Each address may make 300 requests a minute to these routes, beside the
-panel-wide limit, and a slice is at most 16 MiB. The panel holds at most
-eight slices in memory at once (128 MiB per process) and answers
-`429 too_many_uploads` with `Retry-After` beyond that.
+panel-wide limit, and a slice is at most 16 MiB. A slice is read whole into
+memory before it goes to the node, so each takes a place first: one per
+deploy (a second slice of the same deploy gets `409 upload_busy` before
+its body is read), two per account, and eight per panel process (128 MiB).
+Beyond that the panel answers `429 too_many_uploads` with `Retry-After`.
+Each panel process counts its own places. A body must arrive at 32 KiB/s
+or faster, after a 30-second allowance; a slower one is cut off with
+`408 slice_too_slow`. That is about nine minutes for a 16 MiB slice, so
+clients on a slow line should send smaller slices, such as 1 to 4 MiB.
+Writing the slice to the node has its own one-minute limit.
 
 A browser page on another origin, such as a billing portal, may call these
 routes when its origin is listed in `PHPANEL_UPLOAD_ORIGINS`

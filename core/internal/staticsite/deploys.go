@@ -12,7 +12,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -43,10 +45,30 @@ const (
 	// maxBufferedSlices bounds the slices held in memory at once by the
 	// whole process, so uploads take at most this many times SliceBytes.
 	maxBufferedSlices = 8
+	// maxSlicesPerAccount is the share of those one account may hold, so
+	// one account cannot keep the others waiting.
+	maxSlicesPerAccount = 2
 	// UploadCapacityRetry is how long a slice refused for want of memory
 	// waits before it is sent again.
 	UploadCapacityRetry = 5 * time.Second
+	// MinSlicePace is the slowest a slice body may arrive, in bytes a
+	// second: 256 kbit/s, which a poor mobile line still makes. A 16 MiB
+	// slice gets about nine minutes; on a slow line smaller slices hold
+	// their place for less time and lose less when cut off.
+	MinSlicePace = 32 << 10
+	// sliceReadAllowance is added to every slice's read time for the
+	// connection's own start.
+	sliceReadAllowance = 30 * time.Second
+	// defaultNodeWriteTime bounds writing one slice to the node, and so
+	// how long the deploy row stays locked for it.
+	defaultNodeWriteTime = time.Minute
 )
+
+// SliceReadTime is how long a slice body of length bytes may take to
+// arrive before it is cut off.
+func SliceReadTime(length int64) time.Duration {
+	return sliceReadAllowance + time.Duration(length)*time.Second/MinSlicePace
+}
 
 // Error codes a deploy ends with before it is finished.
 const (
@@ -54,10 +76,61 @@ const (
 	UploadLostCode = "upload_lost"
 )
 
-// sliceMemory holds a place for each slice read into memory. It is shared
+// slicePlaces holds a place for each slice read into memory. It is shared
 // by every Deploys of the process, as the panel serves the ticket routes
-// on more than one listener.
-var sliceMemory = make(chan struct{}, maxBufferedSlices)
+// on more than one listener; each panel process has its own.
+var slicePlaces = newUploadSlots(maxBufferedSlices, maxSlicesPerAccount)
+
+// uploadSlots counts the slices held in memory: in all, per account, and
+// one per deploy.
+type uploadSlots struct {
+	mu         sync.Mutex
+	total      int
+	perAccount int
+	used       int
+	accounts   map[uuid.UUID]int
+	deploys    map[uuid.UUID]bool
+}
+
+func newUploadSlots(total, perAccount int) *uploadSlots {
+	return &uploadSlots{total: total, perAccount: perAccount, accounts: map[uuid.UUID]int{}, deploys: map[uuid.UUID]bool{}}
+}
+
+// acquire takes a place for a slice of deploy, of account. A deploy that
+// holds one already gives repo.ErrUploadBusy, a full account or process
+// ErrUploadCapacity. release gives the place back; calling it again does
+// nothing.
+func (s *uploadSlots) acquire(deploy, account uuid.UUID) (release func(), err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case s.deploys[deploy]:
+		return nil, repo.ErrUploadBusy
+	case s.accounts[account] >= s.perAccount, s.used >= s.total:
+		return nil, ErrUploadCapacity
+	}
+	s.deploys[deploy] = true
+	s.accounts[account]++
+	s.used++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			delete(s.deploys, deploy)
+			if s.accounts[account]--; s.accounts[account] <= 0 {
+				delete(s.accounts, account)
+			}
+			s.used--
+		})
+	}, nil
+}
+
+func (s *uploadSlots) inUse() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.used
+}
 
 var (
 	ErrStaticSiteOff      = errors.New("static hosting is off for this domain")
@@ -78,9 +151,12 @@ var (
 	ErrSliceLength          = errors.New("the slice body does not match its range")
 	ErrArchiveRangeGap      = errors.New("the slice does not continue what the node holds")
 	ErrArchiveTotalMismatch = errors.New("the archive total differs from the first slice")
-	// ErrUploadCapacity: the panel holds as many slices in memory as it
-	// takes; the slice is sent again after UploadCapacityRetry.
+	// ErrUploadCapacity: the panel, or the account, holds as many slices
+	// in memory as it may; the slice is sent again after
+	// UploadCapacityRetry.
 	ErrUploadCapacity = errors.New("too many slices are being uploaded")
+	// ErrSliceTooSlow: the body arrived slower than MinSlicePace allows.
+	ErrSliceTooSlow = errors.New("the slice arrived too slowly")
 	// ErrNodeRefused: the node refused the slice for a reason of its own.
 	ErrNodeRefused      = errors.New("the node refused the slice")
 	ErrUploadIncomplete = errors.New("the archive is not uploaded whole")
@@ -102,14 +178,26 @@ type Deploys struct {
 	dialSites   SiteDialer
 	staleAfter  time.Duration
 	nodeTimeout time.Duration
-	now         func() time.Time
+	// nodeWriteTime bounds the node's part of one slice, apart from the
+	// client's: reading the body has its own limit.
+	nodeWriteTime time.Duration
+	now           func() time.Time
 }
 
 // NewDeploys builds the deploy service. A nil dialer reads as a node that
 // does not answer; staleAfter is the heartbeat age after which a node's
 // capabilities no longer count.
 func NewDeploys(db *sql.DB, sites SiteDialer, staleAfter time.Duration) *Deploys {
-	return &Deploys{db: db, dialSites: sites, staleAfter: staleAfter, nodeTimeout: defaultNodeTimeout, now: time.Now}
+	return &Deploys{
+		db: db, dialSites: sites, staleAfter: staleAfter,
+		nodeTimeout: defaultNodeTimeout, nodeWriteTime: defaultNodeWriteTime, now: time.Now,
+	}
+}
+
+// WithNodeWriteTime sets how long the node may take to write one slice.
+func (d *Deploys) WithNodeWriteTime(limit time.Duration) *Deploys {
+	d.nodeWriteTime = limit
+	return d
 }
 
 // OpenInput is who opens a deploy of which domain.
@@ -254,8 +342,9 @@ func (d *Deploys) Open(ctx context.Context, in OpenInput) (*models.StaticDeploy,
 // Authorize returns deploy id when ticket is its ticket and still allows
 // the call: reading for a day after opening, or, with write, uploading
 // for an hour and until finish. A suspended account's tickets do nothing.
-// When the API token that opened the deploy is gone, the deploy ends with
-// CancelledCode and the ticket is invalid for good.
+// When the API token that opened the deploy is gone (revoked, or deleted
+// once expired), the ticket is invalid for good, and a deploy not yet
+// finished ends with CancelledCode.
 func (d *Deploys) Authorize(ctx context.Context, id uuid.UUID, ticket string, write bool) (*models.StaticDeploy, error) {
 	if !strings.HasPrefix(ticket, TicketPrefix) {
 		return nil, ErrInvalidTicket
@@ -274,8 +363,12 @@ func (d *Deploys) Authorize(ctx context.Context, id uuid.UUID, ticket string, wr
 			return nil, fmt.Errorf("look up the token of deploy %s: %w", dep.ID, err)
 		}
 		if token == nil {
-			if err := d.end(ctx, dep, CancelledCode, "The API token that opened this deploy was revoked."); err != nil {
-				return nil, err
+			// Revoking the token takes back what it may still do: upload.
+			// A deploy whose finish was accepted is applied all the same.
+			if dep.State == models.StaticDeployPending || dep.State == models.StaticDeployUploading {
+				if err := d.end(ctx, dep, CancelledCode, "The API token that opened this deploy was revoked."); err != nil {
+					return nil, err
+				}
 			}
 			return nil, ErrInvalidTicket
 		}
@@ -345,8 +438,8 @@ func uploadable(dep *models.StaticDeploy, now time.Time) error {
 	return nil
 }
 
-// end fails a deploy that has not ended, holding its site as whoever ends
-// a deploy does.
+// end fails a deploy that has not been finished, holding its site first,
+// as whoever ends a deploy does.
 func (d *Deploys) end(ctx context.Context, dep *models.StaticDeploy, code, message string) error {
 	return inTx(ctx, d.db, func(tx *sql.Tx) error {
 		if _, err := repo.NewStaticSiteRepo(tx).FindForUpdate(ctx, dep.DomainID); err != nil {
@@ -445,11 +538,14 @@ func closeQuietly(ctx context.Context, closeClient func() error) {
 }
 
 // Upload sends one slice of deploy id's archive to the node and returns
-// how much of the archive the node holds. The slice is read whole before
-// the deploy is locked, so a slow client never holds the lock; the lock
-// covers only the node's write. A slice the node holds already is
-// accepted without sending it again. A node that lost the archive ends
-// the deploy with UploadLostCode.
+// how much of the archive the node holds. The slice takes a place in
+// memory (one per deploy, two per account, eight per process) before its
+// body is read, and is read whole before the deploy is locked, so a slow
+// client never holds the lock; the lock covers only the node's write,
+// which has its own time limit. A slice the node holds already is accepted
+// without sending it again. A node that lost the archive ends the deploy
+// with UploadLostCode, and a domain removed or a site turned off with
+// SiteRemovedCode.
 func (d *Deploys) Upload(ctx context.Context, id uuid.UUID, span cpanel.ArchiveRange, body io.Reader) (int64, error) {
 	if span.Validate() != nil {
 		return 0, ErrInvalidRange
@@ -457,11 +553,9 @@ func (d *Deploys) Upload(ctx context.Context, id uuid.UUID, span cpanel.ArchiveR
 	if span.End-span.Start > SliceBytes {
 		return 0, ErrSliceTooLarge
 	}
-	select {
-	case sliceMemory <- struct{}{}:
-		defer func() { <-sliceMemory }()
-	default:
-		return 0, ErrUploadCapacity
+	dep, err := d.Get(ctx, id)
+	if err != nil {
+		return 0, err
 	}
 	limits, err := d.Limits(ctx)
 	if err != nil {
@@ -470,22 +564,44 @@ func (d *Deploys) Upload(ctx context.Context, id uuid.UUID, span cpanel.ArchiveR
 	if span.Total > limits.ArchiveBytes {
 		return 0, ErrArchiveTooLarge
 	}
-	data := make([]byte, span.End-span.Start)
-	if _, err := io.ReadFull(body, data); err != nil {
-		return 0, fmt.Errorf("%w: %w", ErrSliceLength, err)
-	}
-	if extra, err := io.CopyN(io.Discard, body, 1); extra > 0 || (err != nil && !errors.Is(err, io.EOF)) {
-		return 0, ErrSliceLength
-	}
-
-	dep, err := repo.NewStaticDeployRepo(d.db).FindByID(ctx, id)
+	release, err := slicePlaces.acquire(dep.ID, dep.AccountID)
 	if err != nil {
 		return 0, err
 	}
-	if dep == nil {
-		return 0, ErrDeployNotFound
+	defer release()
+	data := make([]byte, span.End-span.Start)
+	if _, err := io.ReadFull(body, data); err != nil {
+		return 0, readError(err)
 	}
-	client, closeClient, err := d.dial(ctx, dep)
+	extra, err := io.CopyN(io.Discard, body, 1)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return 0, readError(err)
+	}
+	if extra > 0 {
+		return 0, ErrSliceLength
+	}
+	return d.write(ctx, dep, span, data)
+}
+
+// readError sorts a failed body read: too slow, or not as long as its
+// range.
+func readError(err error) error {
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		return fmt.Errorf("%w: %w", ErrSliceTooSlow, err)
+	}
+	return fmt.Errorf("%w: %w", ErrSliceLength, err)
+}
+
+// errDeployEnded leaves WithUpload without a change when the deploy must
+// end; it is ended after the lock is let go, in the order of locks.
+var errDeployEnded = errors.New("the deploy must end")
+
+// write sends data, the slice span of dep's archive, to the node under the
+// deploy's lock.
+func (d *Deploys) write(ctx context.Context, dep *models.StaticDeploy, span cpanel.ArchiveRange, data []byte) (int64, error) {
+	nodeCtx, cancel := context.WithTimeout(ctx, d.nodeWriteTime)
+	defer cancel()
+	client, closeClient, err := d.dial(nodeCtx, dep)
 	if err != nil {
 		return 0, err
 	}
@@ -493,23 +609,34 @@ func (d *Deploys) Upload(ctx context.Context, id uuid.UUID, span cpanel.ArchiveR
 
 	var (
 		received int64
-		lost     bool
+		ended    string
 	)
-	err = repo.NewStaticDeployRepo(d.db).WithUpload(ctx, id, func(cur *models.StaticDeploy) error {
+	err = repo.NewStaticDeployRepo(d.db).WithUpload(nodeCtx, dep.ID, func(cur *models.StaticDeploy) error {
 		if err := uploadable(cur, d.now()); err != nil {
 			return err
 		}
 		if cur.TotalBytes != 0 && cur.TotalBytes != span.Total {
 			return ErrArchiveTotalMismatch
 		}
-		staged, found, err := d.staged(ctx, client, cur)
+		// Read without a lock: the site's row comes before this one in
+		// the order of locks. Turning the site off ends its deploys under
+		// its own lock; this catches what that does not, such as the
+		// domain removed.
+		removed, err := d.siteRemoved(nodeCtx, cur.DomainID)
+		if err != nil {
+			return err
+		}
+		if removed {
+			ended = SiteRemovedCode
+			return errDeployEnded
+		}
+		staged, found, err := d.staged(nodeCtx, client, cur)
 		if err != nil {
 			return nodeError(err)
 		}
 		if !found {
-			lost = true
-			markLost(cur)
-			return nil
+			ended = UploadLostCode
+			return errDeployEnded
 		}
 		switch {
 		case staged > span.Total:
@@ -522,12 +649,11 @@ func (d *Deploys) Upload(ctx context.Context, id uuid.UUID, span cpanel.ArchiveR
 			received = staged
 			return nil
 		}
-		slot, err := d.send(ctx, client, cur, span, data)
+		slot, err := d.send(nodeCtx, client, cur, span, data)
 		if err != nil {
 			if cur.StagingID != "" && status.Code(err) == codes.NotFound {
-				lost = true
-				markLost(cur)
-				return nil
+				ended = UploadLostCode
+				return errDeployEnded
 			}
 			return nodeError(err)
 		}
@@ -538,19 +664,38 @@ func (d *Deploys) Upload(ctx context.Context, id uuid.UUID, span cpanel.ArchiveR
 		received = span.End
 		return nil
 	})
+	if errors.Is(err, errDeployEnded) {
+		if err := d.end(ctx, dep, ended, endMessages[ended]); err != nil {
+			return 0, err
+		}
+		return 0, &EndedError{Code: ended}
+	}
 	if err != nil {
 		return 0, err
-	}
-	if lost {
-		return 0, &EndedError{Code: UploadLostCode}
 	}
 	return received, nil
 }
 
-func markLost(dep *models.StaticDeploy) {
-	dep.State = models.StaticDeployFailed
-	dep.ErrorCode = UploadLostCode
-	dep.ErrorMessage = "The server no longer holds the uploaded archive. Open a new deploy."
+var endMessages = map[string]string{
+	UploadLostCode:  "The server no longer holds the uploaded archive. Open a new deploy.",
+	SiteRemovedCode: "The domain was removed or its static hosting was turned off.",
+}
+
+// siteRemoved reports whether the domain is gone or no longer has static
+// hosting.
+func (d *Deploys) siteRemoved(ctx context.Context, domainID uuid.UUID) (bool, error) {
+	site, err := repo.NewStaticSiteRepo(d.db).Find(ctx, domainID)
+	if err != nil {
+		return false, err
+	}
+	if site == nil {
+		return true, nil
+	}
+	domain, err := repo.NewDomainRepo(d.db).FindByID(ctx, domainID)
+	if err != nil {
+		return false, err
+	}
+	return domain == nil || domain.Status == models.DomainStatusDeleted, nil
 }
 
 // send streams data, the slice span of dep's archive, into dep's slot.
@@ -568,6 +713,9 @@ func (d *Deploys) send(ctx context.Context, client agentv1.SiteServiceClient, de
 // nodeError sorts a node's answer to a slice: no answer, no SiteService,
 // or a refusal of its own.
 func nodeError(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("%w: %w", ErrNodeUnavailable, err)
+	}
 	switch status.Code(err) {
 	case codes.Unavailable, codes.DeadlineExceeded, codes.Canceled:
 		return fmt.Errorf("%w: %w", ErrNodeUnavailable, err)
@@ -600,20 +748,18 @@ func (s siteArchiveStream) CloseAndRecv() (string, uint64, error) {
 // Finish starts deploy id once its archive is uploaded whole, with sum,
 // the SHA-256 the node checks the archive against. It asks the node
 // nothing: an unreachable node is retried by whoever applies the deploy.
-// Finishing again with the same hash succeeds and changes nothing. A site
+// Finishing again with the same hash succeeds and changes nothing; the
+// bool reports whether this call started the deploy. A site
 // turned off or a domain removed ends the deploy with SiteRemovedCode.
-func (d *Deploys) Finish(ctx context.Context, id uuid.UUID, sum []byte) error {
+func (d *Deploys) Finish(ctx context.Context, id uuid.UUID, sum []byte) (bool, error) {
 	if len(sum) != sha256.Size {
-		return ErrInvalidSHA256
+		return false, ErrInvalidSHA256
 	}
-	dep, err := repo.NewStaticDeployRepo(d.db).FindByID(ctx, id)
+	dep, err := d.Get(ctx, id)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if dep == nil {
-		return ErrDeployNotFound
-	}
-	removed := false
+	removed, finished := false, false
 	err = inTx(ctx, d.db, func(tx *sql.Tx) error {
 		// The site first: finish order is the order of finish_seq only
 		// while every finish of the site holds this row (see
@@ -645,21 +791,22 @@ func (d *Deploys) Finish(ctx context.Context, id uuid.UUID, sum []byte) error {
 		}
 		if site == nil || domain == nil || domain.Status == models.DomainStatusDeleted {
 			removed = true
-			_, err := deploys.Fail(ctx, id, SiteRemovedCode, "The domain no longer has static hosting.")
+			_, err := deploys.Fail(ctx, id, SiteRemovedCode, endMessages[SiteRemovedCode])
 			return err
 		}
 		if cur.TotalBytes == 0 || cur.ReceivedBytes < cur.TotalBytes {
 			return ErrUploadIncomplete
 		}
+		finished = true
 		return deploys.MarkFinished(ctx, id, sum)
 	})
 	if err != nil {
-		return err
+		return false, err
 	}
 	if removed {
-		return &EndedError{Code: SiteRemovedCode}
+		return false, &EndedError{Code: SiteRemovedCode}
 	}
-	return nil
+	return finished, nil
 }
 
 func loadAccount(ctx context.Context, db *sql.DB, d *models.Domain) (*models.Account, error) {

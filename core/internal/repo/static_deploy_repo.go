@@ -165,13 +165,14 @@ func (r *StaticDeployRepo) MarkFinished(ctx context.Context, id uuid.UUID, sha25
 	return requireOneRow(res, ErrStaticDeployNotUploading)
 }
 
-// Fail ends the deploy as failed with code and message unless it has
-// ended already, and reports whether it ended it now. An earlier end keeps
-// its own error.
+// Fail ends a deploy that has not been finished (pending or uploading)
+// as failed with code and message, and reports whether it ended it now.
+// An earlier end keeps its own error, and a finished deploy belongs to
+// whoever applies it.
 func (r *StaticDeployRepo) Fail(ctx context.Context, id uuid.UUID, code, message string) (bool, error) {
 	res, err := r.db.ExecContext(ctx, `UPDATE static_deploys
 		SET state='failed', error_code=$2, error_message=$3, error_line=0, updated_at=NOW()
-		WHERE id=$1 AND state IN ('pending', 'uploading', 'applying')`, id, code, message)
+		WHERE id=$1 AND state IN ('pending', 'uploading')`, id, code, message)
 	if err != nil {
 		return false, fmt.Errorf("fail static deploy %s: %w", id, err)
 	}

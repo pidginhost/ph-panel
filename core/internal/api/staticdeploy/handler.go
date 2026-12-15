@@ -5,7 +5,6 @@
 package staticdeploy
 
 import (
-	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -32,12 +31,13 @@ const (
 	// archive is many slices, and a browser polls the state while the
 	// site is applied.
 	requestsPerMinute = 300
-	// sliceReadTime bounds the read of one slice, so a client that stops
-	// mid-slice gives its place back.
-	sliceReadTime = 2 * time.Minute
 	// maxFinishBody is far more than {"sha256":"<64 hex>"} needs.
 	maxFinishBody = 4 << 10
 )
+
+// sliceReadTime is how long a slice body may take to arrive; tests
+// shorten it.
+var sliceReadTime = staticsite.SliceReadTime
 
 // Handler serves /api/static-deploys.
 type Handler struct {
@@ -135,23 +135,16 @@ func (h *Handler) UploadArchive(w http.ResponseWriter, r *http.Request) {
 		httputil.RespondError(w, http.StatusBadRequest, "archive_range_length_mismatch")
 		return
 	}
-	// Header timeouts do not bound a body that stops mid-slice.
-	deadline := time.Now().Add(sliceReadTime)
+	// Header timeouts do not bound a body that stops mid-slice. Only the
+	// read is bounded here: the node's write has its own limit, so a slow
+	// client is not taken for a slow node.
+	deadline := time.Now().Add(sliceReadTime(length))
 	if err := http.NewResponseController(w).SetReadDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		httputil.RespondError(w, http.StatusInternalServerError, "archive_upload_failed")
 		return
 	}
-	ctx, cancel := context.WithDeadline(r.Context(), deadline)
-	defer cancel()
-	// One byte past the range shows a body longer than it says.
-	body := http.MaxBytesReader(w, r.Body, length+1)
-	received, err := h.deploys.Upload(ctx, dep.ID, span, body)
+	received, err := h.deploys.Upload(r.Context(), dep.ID, span, r.Body)
 	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			httputil.RespondError(w, http.StatusRequestEntityTooLarge, "archive_range_length_mismatch")
-			return
-		}
 		respondError(w, r, err)
 		return
 	}
@@ -188,11 +181,12 @@ func (h *Handler) Finish(w http.ResponseWriter, r *http.Request) {
 		httputil.RespondError(w, http.StatusUnprocessableEntity, "invalid_sha256")
 		return
 	}
-	if err := h.deploys.Finish(r.Context(), dep.ID, sum); err != nil {
+	started, err := h.deploys.Finish(r.Context(), dep.ID, sum)
+	if err != nil {
 		respondError(w, r, err)
 		return
 	}
-	if dep.FinishSeq == nil {
+	if started {
 		h.auditFinish(r, dep)
 	}
 	current, err := h.deploys.Get(r.Context(), dep.ID)
@@ -250,6 +244,8 @@ func respondError(w http.ResponseWriter, r *http.Request, err error) {
 		httputil.RespondError(w, http.StatusRequestEntityTooLarge, "archive_too_large")
 	case errors.Is(err, staticsite.ErrSliceLength):
 		httputil.RespondError(w, http.StatusBadRequest, "archive_range_length_mismatch")
+	case errors.Is(err, staticsite.ErrSliceTooSlow):
+		httputil.RespondError(w, http.StatusRequestTimeout, "slice_too_slow")
 	case errors.Is(err, staticsite.ErrArchiveRangeGap), errors.Is(err, cpanel.ErrArchiveRangeGap):
 		httputil.RespondError(w, http.StatusConflict, "archive_range_gap")
 	case errors.Is(err, staticsite.ErrArchiveTotalMismatch), errors.Is(err, cpanel.ErrArchiveTotalMismatch):
@@ -270,8 +266,6 @@ func respondError(w http.ResponseWriter, r *http.Request, err error) {
 		httputil.RespondError(w, http.StatusUnprocessableEntity, "invalid_sha256")
 	case errors.Is(err, staticsite.ErrAlreadyFinished):
 		httputil.RespondError(w, http.StatusConflict, "already_finished")
-	case errors.Is(err, context.DeadlineExceeded):
-		httputil.RespondError(w, http.StatusBadRequest, "archive_range_length_mismatch")
 	default:
 		slog.ErrorContext(r.Context(), "static deploy request failed", "path", r.URL.Path, "error", err)
 		httputil.RespondError(w, http.StatusInternalServerError, "internal_error")

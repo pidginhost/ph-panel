@@ -53,6 +53,8 @@ type siteNode struct {
 	entered chan struct{}
 	// down fails every call, as a node that does not answer.
 	down bool
+	// uploads counts the upload streams the node was sent.
+	uploads int
 }
 
 type stagedSlot struct {
@@ -63,6 +65,9 @@ type stagedSlot struct {
 func newSiteNode() *siteNode { return &siteNode{slots: map[string]*stagedSlot{}} }
 
 func (n *siteNode) UploadArchive(stream agentv1.SiteService_UploadArchiveServer) error {
+	n.mu.Lock()
+	n.uploads++
+	n.mu.Unlock()
 	var id string
 	for first := true; ; first = false {
 		req, err := stream.Recv()
@@ -111,6 +116,12 @@ func (n *siteNode) open(req *agentv1.UploadSiteArchiveRequest) (string, error) {
 		return "", status.Error(codes.PermissionDenied, "slot of another tenant")
 	}
 	return id, nil
+}
+
+func (n *siteNode) uploadCount() int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.uploads
 }
 
 func (n *siteNode) held() chan struct{} {
