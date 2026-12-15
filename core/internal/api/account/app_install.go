@@ -508,15 +508,17 @@ func (h *Handler) runAppInstall(
 
 // InstallStatus polls the agent for the current state of an async install and
 // finalizes the panel row (ready+url+cron, or failed+db-rollback) on first
-// terminal state. Subsequent calls on a terminal row are idempotent — the
-// stored state is returned directly without re-contacting the agent.
+// terminal state. When the agent cannot tell how the install ended, the row
+// becomes unconfirmed and nothing is deleted. Subsequent calls on a terminal
+// row are idempotent — the stored state is returned directly without
+// re-contacting the agent.
 //
 // @Summary Get async install status
 // @Tags Account
 // @Security BearerAuth
 // @Param domainID path string true "Domain ID"
 // @Param installID path string true "Install ID"
-// @Success 200 {string} string
+// @Success 200 {string} string "status is installing, or one of the final ready, failed and unconfirmed. unconfirmed: the server no longer knows how the install ended; the site may work, and its database is kept until the app is uninstalled"
 // @Router /account/domains/{domainID}/apps/installs/{installID} [get]
 func (h *Handler) InstallStatus(w http.ResponseWriter, r *http.Request) {
 	accountID := mw.AccountIDFromCtx(r.Context())
@@ -549,21 +551,8 @@ func (h *Handler) InstallStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if account.NodeID == nil {
-		// No node — cannot poll; mark failed immediately.
-		row.Status = "failed"
-		if row.DatabaseOwned && row.DatabaseID != nil {
-			// Account had a node when the install fired (install requires a node), so the
-			// physical DB was provisioned. Without a node now we cannot push the DELETE;
-			// log a warning so an operator can clean it up manually.
-			slog.Warn("install status: no-node rollback — cannot drop physical DB, node removed after install; delete panel row only",
-				"install_id", installID, "db_id", *row.DatabaseID) // #nosec G706 -- slog JSON handler escapes structured values
-			if delErr := h.databases.Delete(r.Context(), *row.DatabaseID); delErr != nil {
-				slog.Warn("install status: no-node rollback db row failed", "install_id", installID, "db_id", *row.DatabaseID, "error", delErr) // #nosec G706 -- slog JSON handler escapes structured values
-			}
-		}
-		_ = h.installedApps.Update(r.Context(), row)
-		row, _ = h.installedApps.FindByID(r.Context(), installID)
-		httputil.RespondJSON(w, http.StatusOK, row)
+		// No node to ask: the install may have succeeded before the account left it.
+		h.respondUnconfirmedInstall(w, r, row)
 		return
 	}
 
@@ -596,13 +585,11 @@ func (h *Handler) InstallStatus(w http.ResponseWriter, r *http.Request) {
 		httputil.RespondJSON(w, http.StatusOK, row)
 		return
 
-	default:
-		// FAILED, not found on the agent (found=false lands here via SUCCEEDED guard — M1
-		// defensive fix), or any other non-running terminal state — finalize as failed.
-		// So is an install with its own new database for which the node found an earlier
-		// install of the app in the folder: it wrote nothing, and the files there do not
+	case installFailed(row, st):
+		// An install with its own new database for which the node found an earlier
+		// install of the app in the folder has failed too: it wrote nothing, and the files there do not
 		// use that database. Any other failure may have left files.
-		row.WroteNothing = st.GetFound() && st.GetAlreadyInstalled()
+		row.WroteNothing = st.GetAlreadyInstalled()
 		if row.WroteNothing {
 			slog.Warn("install status: the folder already holds an install of the app; nothing was installed", "install_id", installID, "slug", row.AppSlug) // #nosec G706 -- slog JSON handler escapes structured values
 		}
@@ -644,7 +631,34 @@ func (h *Handler) InstallStatus(w http.ResponseWriter, r *http.Request) {
 			row = fresh
 		}
 		httputil.RespondJSON(w, http.StatusOK, row)
+
+	default:
+		// The node does not know the job: it restarted, or the job ended long ago.
+		h.respondUnconfirmedInstall(w, r, row)
 	}
+}
+
+// respondUnconfirmedInstall stores that nobody can tell how the install of
+// row ended, and answers with the row. The site may work, so nothing is
+// deleted, its database included: only the uninstall removes that.
+func (h *Handler) respondUnconfirmedInstall(w http.ResponseWriter, r *http.Request, row *models.InstalledApp) {
+	slog.Warn("install status: the outcome is unknown; keeping the database", "install_id", row.ID, "slug", row.AppSlug) // #nosec G706 -- slog JSON handler escapes structured values
+	if _, err := h.installedApps.MarkEnded(r.Context(), row.ID, "unconfirmed", false); err != nil {
+		slog.Error("install status: unconfirmed state not stored", "install_id", row.ID, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
+		httputil.RespondError(w, http.StatusInternalServerError, "app_install_state_unknown")
+		return
+	}
+	// Another request may have stored the outcome first.
+	fresh, err := h.installedApps.FindByID(r.Context(), row.ID)
+	if err != nil {
+		httputil.RespondError(w, http.StatusInternalServerError, "install_lookup_failed")
+		return
+	}
+	if fresh == nil {
+		httputil.RespondError(w, http.StatusNotFound, "install_not_found")
+		return
+	}
+	httputil.RespondJSON(w, http.StatusOK, fresh)
 }
 
 // installSucceeded reports whether the node has finished the install of row.
@@ -653,6 +667,13 @@ func (h *Handler) InstallStatus(w http.ResponseWriter, r *http.Request) {
 func installSucceeded(row *models.InstalledApp, st *agentv1.InstallAppStatusResponse) bool {
 	return st.GetState() == agentv1.InstallJobState_SUCCEEDED && st.GetFound() &&
 		(!st.GetAlreadyInstalled() || !row.DatabaseOwned)
+}
+
+// installFailed reports whether the node knows the install of row and says
+// that it did not succeed. Without that, nothing of it may be deleted.
+func installFailed(row *models.InstalledApp, st *agentv1.InstallAppStatusResponse) bool {
+	return st.GetFound() && !installSucceeded(row, st) &&
+		(st.GetState() == agentv1.InstallJobState_FAILED || st.GetState() == agentv1.InstallJobState_SUCCEEDED)
 }
 
 // markInstallReady stores that the node has finished the install of row and

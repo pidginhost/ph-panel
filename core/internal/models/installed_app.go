@@ -21,6 +21,8 @@ import (
 // WroteNothing is true when the node found an earlier install of the app in
 // the folder and wrote nothing: the files there are not this install's, and
 // its uninstall removes only the record.
+// Status is installing, then ready, failed (the node said so), or unconfirmed
+// when nobody can tell how the install ended: the site may work.
 type InstalledApp struct {
 	ID            uuid.UUID  `json:"id"`
 	AccountID     uuid.UUID  `json:"account_id"`

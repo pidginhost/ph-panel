@@ -114,8 +114,8 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Files are deleted only for an install the node has confirmed as finished
-	// and as having written them. A failed one may have written nothing, and
-	// its folder may hold a site the panel does not know.
+	// and as having written them. A failed or unconfirmed one may have written
+	// nothing, and its folder may hold a site the panel does not know.
 	confirmed := row.Status == "ready" && !row.WroteNothing
 	if !confirmed {
 		keepFiles = true
@@ -372,8 +372,11 @@ func (h *Handler) settleInstall(ctx context.Context, account *models.Account, ro
 		}
 		return http.StatusInternalServerError, code
 	}
-	row.Status = "failed"
-	row.WroteNothing = st.GetFound() && st.GetAlreadyInstalled()
+	row.Status = "unconfirmed"
+	if installFailed(row, st) {
+		row.Status = "failed"
+		row.WroteNothing = st.GetAlreadyInstalled()
+	}
 	if err := h.installedApps.Update(ctx, row); err != nil {
 		slog.Error("app uninstall: install state not stored; nothing removed", // #nosec G706 -- slog JSON handler escapes structured values
 			"install_id", row.ID, "slug", row.AppSlug, "error", err)

@@ -38,7 +38,7 @@ export interface AppInstallFormProps {
   app: InstallableApp;
   domainId: string;
   onInstalled?: (r: InstallRecord) => void;
-  // A failed install stays in the list of installed apps until it is removed.
+  // A failed or unconfirmed install stays in the list of installed apps until it is removed.
   onFailed?: () => void;
 }
 
@@ -156,6 +156,13 @@ export function AppInstallForm({ app, domainId, onInstalled, onFailed }: AppInst
           setInstalling(null);
           setSubmitting(false);
           toast.error(record.wrote_nothing ? t("appInstallForm.filesPresent", { name: app.name }) : record.message || t("appInstallForm.failed"));
+          onFailed?.();
+        } else if (record.status === "unconfirmed") {
+          // The server no longer knows how the install ended: the site may work.
+          setInstalling(null);
+          setSubmitting(false);
+          const text = t("appInstallForm.unconfirmed", { name: app.name });
+          toast.warning(record.database_owned && record.database_id ? `${text} ${t("appInstallForm.unconfirmedDatabase")}` : text);
           onFailed?.();
         } else {
           // Still installing — schedule the next tick

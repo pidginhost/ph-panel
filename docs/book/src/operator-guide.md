@@ -890,6 +890,14 @@ the node installs nothing where it finds an earlier install, and the record is
 marked `wrote_nothing`. An install that got its own new database then ends as
 failed, and that database is removed.
 
+`GET` on the same address answers with the status of an install: `installing`,
+or one of the final `ready`, `failed` and `unconfirmed`. Only a failure that the
+node confirms removes the app's own new database. When the node no longer knows
+the install, after a restart of its agent or about an hour after the end, or the
+account has no node, the status is `unconfirmed`: the site may work, so the
+panel deletes nothing. Uninstalling such an entry keeps its files and removes
+its database.
+
 The account stays locked while the node removes the files, for at most 30
 seconds. A removal that takes longer goes on at the node, but the panel no
 longer waits: it answers 502 `uninstall_incomplete_retry` and keeps the record.

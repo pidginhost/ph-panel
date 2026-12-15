@@ -242,6 +242,26 @@ func (r *InstalledAppRepo) MarkReady(ctx context.Context, id uuid.UUID, url stri
 	return n > 0, nil
 }
 
+// MarkEnded stores how an install ended that did not become ready: failed, or
+// unconfirmed when nobody can tell. Like MarkReady it changes only a row that
+// is still installing, and returns false when another request was first.
+func (r *InstalledAppRepo) MarkEnded(ctx context.Context, id uuid.UUID, status string, wroteNothing bool) (bool, error) {
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE installed_apps
+		    SET status = $2, wrote_nothing = $3, updated_at = NOW()
+		  WHERE id = $1 AND status = 'installing'`,
+		id, status, wroteNothing,
+	)
+	if err != nil {
+		return false, fmt.Errorf("mark installed_app %s: %w", status, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("mark installed_app %s: rows affected: %w", status, err)
+	}
+	return n > 0, nil
+}
+
 // Delete removes an installed_app row. Missing rows are NOT an error —
 // repeated deletes are idempotent, matching agent-side DELETE semantics.
 func (r *InstalledAppRepo) Delete(ctx context.Context, id uuid.UUID) error {

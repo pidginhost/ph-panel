@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An app's cron jobs are no longer lost when the panel cannot read the database at the moment the install finishes.
 - Installing an app over files kept from an earlier install of it is now reported as failed, with the reason, when the app got a new database, which those files do not use.
 - Uninstalling an app now deletes files only when the server has confirmed that the install finished and wrote them; removing a failed install, or one over files that were already there, keeps the files, and an install that is still running cannot be removed. Before, removing a failed entry emptied its folder, including a site uploaded there by hand.
+- Checking on an app install no longer deletes the database of a site that may work. When the server can no longer say how the install ended, for example after it was restarted, the app is now listed as "Installation not confirmed" and keeps its database until you uninstall it; before, it was marked as failed and its database was deleted.
 
 ## [1.5.0] - 2026-12-09
 

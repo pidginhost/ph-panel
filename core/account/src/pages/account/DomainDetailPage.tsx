@@ -112,7 +112,14 @@ const deleteDescriptionKeys: Record<string, string> = {
 function uninstallFilesKey(status?: string, wroteNothing?: boolean): string {
   if (wroteNothing) return "domainDetail.uninstallAppNothing";
   if (status === "ready") return "domainDetail.uninstallAppReady";
+  if (status === "unconfirmed") return "domainDetail.uninstallAppUnconfirmed";
   return status === "installing" ? "domainDetail.uninstallAppInstalling" : "domainDetail.uninstallAppFailed";
+}
+
+// What else it removes. A site whose install is not confirmed may work, and stops without its database.
+function uninstallRemovesKey(status?: string, databaseOwned?: boolean): string {
+  if (!databaseOwned) return "domainDetail.appKeepFilesRemovesNoDatabase";
+  return status === "installing" || status === "unconfirmed" ? "domainDetail.uninstallAppRemovesDatabase" : "domainDetail.appKeepFilesRemoves";
 }
 
 function sortDirectoryIndexRules(rules: DomainDirectoryIndexRule[]): DomainDirectoryIndexRule[] {
@@ -1715,6 +1722,9 @@ export function DomainDetailPage() {
                     {install.status && install.status !== "ready" && (
                       <div className="text-xs text-muted-foreground">{appStatusLabel(install.status)}</div>
                     )}
+                    {install.status === "unconfirmed" && (
+                      <div className="text-xs text-muted-foreground">{t("domainDetail.appUnconfirmedHint")}</div>
+                    )}
                   </div>
                 ))}
               </CardContent>
@@ -1815,7 +1825,7 @@ export function DomainDetailPage() {
                 {deleteTarget?.type === "app_install" ? (
                   <AlertDialogDescription>
                     <span className="block">{t(uninstallFilesKey(deleteTarget.status, deleteTarget.wroteNothing))}</span>
-                    <span className="mt-2 block">{t(deleteTarget.databaseOwned ? "domainDetail.appKeepFilesRemoves" : "domainDetail.appKeepFilesRemovesNoDatabase")}</span>
+                    <span className="mt-2 block">{t(uninstallRemovesKey(deleteTarget.status, deleteTarget.databaseOwned))}</span>
                   </AlertDialogDescription>
                 ) : (
                   <AlertDialogDescription>{t(deleteDescriptionKeys[deleteTarget?.type ?? ""] ?? "domainDetail.deleteDescription")}</AlertDialogDescription>

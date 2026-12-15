@@ -263,3 +263,38 @@ func TestInstalledAppDocumentRoot(t *testing.T) {
 		t.Errorf("document root = %v, wrote_nothing = %v, want nil and false", got.DocumentRoot, got.WroteNothing)
 	}
 }
+
+// MarkEnded stores an outcome once: a row that is no longer installing keeps
+// the one it has.
+func TestInstalledAppRepoMarkEnded(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	db := openTestDB(t)
+	defer db.Close() //nolint:errcheck
+
+	accountID, domainID, cleanup := seedInstalledAppAccount(t, db)
+	defer cleanup()
+	r := repo.NewInstalledAppRepo(db)
+	app := &models.InstalledApp{
+		AccountID: accountID, DomainID: domainID, AppSlug: "wordpress", AppVersion: "6.5.0",
+		InstallPath: "/ended", Status: "installing",
+	}
+	if err := r.Create(t.Context(), app); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	for _, step := range []struct {
+		status       string
+		wroteNothing bool
+		first        bool
+	}{{"failed", true, true}, {"unconfirmed", false, false}} {
+		ok, err := r.MarkEnded(t.Context(), app.ID, step.status, step.wroteNothing)
+		if err != nil || ok != step.first {
+			t.Fatalf("mark %s: %v %v, want %v", step.status, ok, err, step.first)
+		}
+		got, err := r.FindByID(t.Context(), app.ID)
+		if err != nil || got == nil || got.Status != "failed" || !got.WroteNothing {
+			t.Fatalf("after %s: %+v %v", step.status, got, err)
+		}
+	}
+}
