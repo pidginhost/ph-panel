@@ -805,8 +805,13 @@ export const apps_installer = {
     apiGet<InstallRecord>(`/api/account/domains/${domainID}/apps/installs/${installID}`),
   listInstalledApps: (domainID: string) =>
     apiGet<{ apps: InstalledAppEntry[] }>(`/api/account/domains/${domainID}/apps`),
-  uninstallApp: (domainID: string, installID: string) =>
-    apiDelete<{ status: string }>(`/api/account/domains/${domainID}/apps/installs/${installID}`),
+  // keepFiles removes the app from the panel, its own database and cron jobs
+  // included, without deleting any file. The server asks for it with
+  // app_folder_unknown when it does not know the app's folder.
+  uninstallApp: (domainID: string, installID: string, opts?: { keepFiles?: boolean }) =>
+    apiDelete<{ status: string }>(
+      `/api/account/domains/${domainID}/apps/installs/${installID}${opts?.keepFiles ? "?keep_files=true" : ""}`,
+    ),
 };
 
 // Generic app-installer types (Plan 2 backend).
@@ -841,6 +846,8 @@ export interface InstalledAppEntry {
   app_version: string;
   install_path: string;
   database_id?: string;
+  // True when the install created its database; uninstall removes only such a database.
+  database_owned?: boolean;
   status: string;
   url: string;
 }

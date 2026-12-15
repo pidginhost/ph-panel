@@ -850,7 +850,8 @@ of the previous version while an upgrade rolls out. For such an install,
 `DELETE /api/account/domains/{id}/apps/installs/{installID}` answers 409
 `app_folder_unknown` and changes nothing; with `?keep_files=true` it removes
 the record, the app's own database and its cron jobs and leaves every file in
-place, for the tenant to delete with the File Manager. A subdomain install
+place, for the tenant to delete with the File Manager. The domain page offers
+this "Remove from the panel, keep the files" choice only after that 409. A subdomain install
 without a recorded folder uses the subdomain's root, which cannot change.
 
 Deleting a subdomain or a mailbox keeps its row, marked deleted, for history
