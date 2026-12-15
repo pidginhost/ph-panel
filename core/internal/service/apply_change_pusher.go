@@ -299,30 +299,6 @@ func (p *ApplyChangePusher) WordPressInventory(ctx context.Context, nodeID uuid.
 	return client.WordPressInventory(ctx, req)
 }
 
-// UninstallWordPress wipes a WordPress install from a tenant
-// docroot. Panel-side caller is responsible for cleaning up the
-// associated database (ApplyChange{Database DELETE}); the agent
-// only owns the file tree. Use after a failed install (operator
-// retries with a different config) or to repurpose a docroot.
-func (p *ApplyChangePusher) UninstallWordPress(ctx context.Context, nodeID uuid.UUID, req *agentv1.UninstallWordPressRequest) (*agentv1.UninstallWordPressResponse, error) {
-	node, err := p.nodes.FindByID(ctx, nodeID)
-	if err != nil {
-		return nil, fmt.Errorf("lookup node %s: %w", nodeID, err)
-	}
-	if node == nil {
-		return nil, fmt.Errorf("node %s not found", nodeID)
-	}
-	if node.AgentURL == "" {
-		return nil, fmt.Errorf("node %s has no agent_url", nodeID)
-	}
-	client, err := p.dial(node.ID, node.AgentURL)
-	if err != nil {
-		return nil, fmt.Errorf("dial agent %s: %w", node.AgentURL, err)
-	}
-	defer func() { _ = client.Close() }()
-	return client.UninstallWordPress(ctx, req)
-}
-
 // SetFleetConfig pushes panel-owned, fleet-scoped settings (today
 // the ACME registration email) to the agent managing nodeID. The
 // agent persists the values in bbolt; consumers (the renewer, future

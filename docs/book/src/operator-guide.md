@@ -939,6 +939,60 @@ agent through wp-cli, including available update versions. Inventory failures
 are shown per install so one broken WordPress tree does not hide other installs
 on the domain.
 
+Each WordPress install also records the folder it was sent to
+(`databases.document_root`), and uninstall, update and the list use that folder
+after the domain's root changes. The links in the list still open the domain,
+which may show another site by then. Migration 000197 filled in existing
+installs by the rules of migration 000196 above, with the same remaining risk;
+installs of deleted domains and those stored by a panel of the previous version
+stay unknown (NULL). For an unknown folder, list and update look in the
+domain's current root.
+
+`DELETE /api/account/domains/{id}/install/wordpress` answers 409 and deletes
+nothing in these cases:
+
+- `app_folder_unknown`: the panel does not know the folder.
+- `app_folder_shared`: the folder is also the folder of another live site or
+  install of the account, one of them is inside its `wp-admin`, `wp-content` or
+  `wp-includes`, or another install of the account is in an unknown folder;
+  `data.blocked_by` names the first one, as for apps. The node removes only
+  WordPress's own files, so sites in other folders inside it do not count.
+- `wordpress_files_not_found`: the `wp-config.php` in the folder is missing,
+  cannot be read, or does not name the database of this install. The site may
+  have been moved and still use the database.
+- `app_install_in_progress`: the panel has no answer of the node to an install
+  started less than 10 minutes ago.
+- `wordpress_managed_as_app`: the database belongs to an installed app; uninstall
+  that app instead.
+
+After one of the first three, `?keep_files=true` drops the database, removes the
+record and leaves every file in place; for a WordPress the panel can remove it
+answers 409 `app_keep_files_not_needed`. The domain page offers this only after such an
+answer.
+
+Before the node deletes anything, the panel reads `wp-config.php` in the folder
+and looks for the name of the install's database. The panel makes up that name
+for each install and only the node gets it, so it also proves which files belong
+to installs from before this release. A site whose `wp-config.php` was rewritten
+to take the name from elsewhere cannot be recognized: its files stay. When the
+node cannot be asked, the answer is 502 and nothing changes:
+`app_install_state_unknown` for an install whose result is not recorded,
+`wordpress_uninstall_failed` for any other.
+
+`databases.files_state` records how the install ended: `written`, `failed`,
+`none` (the node found a WordPress already there), `removed`
+after an uninstall, or NULL when the answer is not known, as for older installs.
+For `failed` and `none` an uninstall removes only the database and the record,
+and every file stays; the domain page says so before the customer confirms. In
+every other case the database is dropped without asking again only after the node
+confirmed the removal of the files. When only the drop fails (502
+`uninstall_incomplete_retry`), the next uninstall therefore finishes without
+asking again. When the answer to a removal was lost, the next uninstall answers
+`wordpress_files_not_found`.
+
+A WordPress that the panel did not install has no record: uninstall looks for it
+only in the domain's current root, and touches no database.
+
 ## Domain names
 
 Every path that creates a domain checks the name the same way: a tenant adding

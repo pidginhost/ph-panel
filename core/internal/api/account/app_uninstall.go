@@ -155,7 +155,7 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 				defer func() { _ = client.Close() }()
 			}
 		}
-		folder, refusal, nodeErr, err := h.clearInstallFolder(r.Context(), row, sub, keepFiles, func(ctx context.Context, folder string) error {
+		folder, refusal, nodeErr, err := h.clearInstallFolder(r.Context(), row, sub, keepFiles, documentRootInUse, func(ctx context.Context, folder string) error {
 			if clientErr != nil {
 				return clientErr
 			}
@@ -185,11 +185,7 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !keepFiles && refusal != nil {
-			if refusal.blockedBy == nil {
-				httputil.RespondError(w, http.StatusConflict, refusal.code)
-			} else {
-				httputil.RespondErrorData(w, http.StatusConflict, refusal.code, map[string]any{"blocked_by": refusal.blockedBy})
-			}
+			refusal.respond(w)
 			return
 		}
 		if nodeErr != nil {
@@ -415,6 +411,14 @@ type folderRefusal struct {
 	blockedBy *folderUser // for app_folder_shared, when it is certain
 }
 
+func (f *folderRefusal) respond(w http.ResponseWriter) {
+	if f.blockedBy == nil {
+		httputil.RespondError(w, http.StatusConflict, f.code)
+		return
+	}
+	httputil.RespondErrorData(w, http.StatusConflict, f.code, map[string]any{"blocked_by": f.blockedBy})
+}
+
 // folderUser is a site or an app of the account and its folder.
 type folderUser struct {
 	Kind string `json:"kind"` // site, app, or app_unknown_folder; empty when not known
@@ -425,7 +429,9 @@ type folderUser struct {
 
 // clearInstallFolder checks the folder of row and, when nothing refuses it
 // and the files are not to be kept, has remove empty it on the node.
-// Emptying the folder takes everything in it, so nobody else may be there.
+// inUse reports whether the removal would take files of one of the other
+// folders: an app's takes everything in the folder, so nobody else may be
+// there, while a WordPress's takes less.
 // The account lock, which creates and document-root changes take too, is
 // held until the node has answered: no site can claim the folder in
 // between. The node goes on deleting when the customer leaves the page, so
@@ -434,6 +440,7 @@ type folderUser struct {
 // this lock.
 func (h *Handler) clearInstallFolder(
 	ctx context.Context, row *models.InstalledApp, sub *models.Subdomain, keepFiles bool,
+	inUse func(home, root string, others []string) bool,
 	remove func(ctx context.Context, folder string) error,
 ) (folder string, refusal *folderRefusal, nodeErr, err error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), appFolderLockLimit)
@@ -443,7 +450,7 @@ func (h *Handler) clearInstallFolder(
 		return "", nil, nil, fmt.Errorf("begin folder check: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck
-	folder, refusal, err = uninstallFolder(ctx, tx, row, sub)
+	folder, refusal, err = uninstallFolder(ctx, tx, row, sub, inUse)
 	if err != nil || refusal != nil || keepFiles {
 		return "", refusal, nil, err
 	}
@@ -456,7 +463,10 @@ func (h *Handler) clearInstallFolder(
 // row empties on the node, or the refusal: the folder is not known, or
 // another site or app is, or may be, in it. sub is the install's subdomain,
 // nil for an install on a domain; it may be deleted.
-func uninstallFolder(ctx context.Context, tx *sql.Tx, row *models.InstalledApp, sub *models.Subdomain) (string, *folderRefusal, error) {
+func uninstallFolder(
+	ctx context.Context, tx *sql.Tx, row *models.InstalledApp, sub *models.Subdomain,
+	inUse func(home, root string, others []string) bool,
+) (string, *folderRefusal, error) {
 	account, err := repo.NewAccountRepo(tx).FindByIDForUpdate(ctx, row.AccountID)
 	if err != nil {
 		return "", nil, fmt.Errorf("lock account: %w", err)
@@ -477,7 +487,7 @@ func uninstallFolder(ctx context.Context, tx *sql.Tx, row *models.InstalledApp, 
 	}
 	for i := range others {
 		unknown := others[i].Kind == "app_unknown_folder"
-		if !unknown && !documentRootInUse(account.HomeDir, domainDocumentRootOrDefault(folder), []string{others[i].root}) {
+		if !unknown && !inUse(account.HomeDir, domainDocumentRootOrDefault(folder), []string{others[i].root}) {
 			continue
 		}
 		refusal := &folderRefusal{code: "app_folder_shared"}
@@ -585,12 +595,12 @@ func otherFolders(ctx context.Context, tx *sql.Tx, account *models.Account, row 
 	}
 
 	// WordPress has no installed_apps row: a database linked to a domain
-	// stands for the install at that path. Its folder is not recorded, so it
-	// counts in the domain's root and, on the domain of row, also under the
-	// root row was installed in.
+	// stands for the install at that path. When row is a WordPress, its own
+	// database is left out.
 	for i := range databases {
 		db := &databases[i]
-		if db.DomainID == nil || appDatabases[db.ID] || live[*db.DomainID] == nil {
+		if db.DomainID == nil || appDatabases[db.ID] || live[*db.DomainID] == nil ||
+			(row.DatabaseOwned && row.DatabaseID != nil && db.ID == *row.DatabaseID) || withoutFiles(db) {
 			continue
 		}
 		domain := live[*db.DomainID]
@@ -599,17 +609,23 @@ func otherFolders(ctx context.Context, tx *sql.Tx, account *models.Account, row 
 			others = append(others, folderUser{root: db.InstallPath})
 			continue
 		}
-		// Only the WordPress installer names databases wp_. Others are left
-		// from app installs that did not start, or are about to.
-		var user folderUser
 		if strings.HasPrefix(db.Name, "wp_") {
-			user = folderUser{Kind: "app", Name: domain.Name + db.InstallPath, App: "wordpress"}
-		}
-		user.root = domainDocumentRootOrDefault(domain.DocumentRoot) + db.InstallPath
-		others = append(others, user)
-		if domain.ID == row.DomainID && row.SubdomainID == nil && row.InstallPath == "" {
-			user.root = domainDocumentRootOrDefault(folder) + db.InstallPath
+			user := folderUser{Kind: "app", Name: domain.Name + db.InstallPath, App: "wordpress"}
+			if db.DocumentRoot == nil {
+				user.Kind = "app_unknown_folder"
+			} else {
+				user.root = *db.DocumentRoot
+			}
 			others = append(others, user)
+			continue
+		}
+		// Only the WordPress installer names databases wp_. Others are left
+		// from app installs that did not start, or are about to. Their folder
+		// is not recorded, so they count in the domain's root and, on the
+		// domain of row, also under the root row was installed in.
+		others = append(others, folderUser{root: domainDocumentRootOrDefault(domain.DocumentRoot) + db.InstallPath})
+		if domain.ID == row.DomainID && row.SubdomainID == nil && row.InstallPath == "" {
+			others = append(others, folderUser{root: domainDocumentRootOrDefault(folder) + db.InstallPath})
 		}
 	}
 	return others, nil

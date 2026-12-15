@@ -1,12 +1,15 @@
 package account
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/base32"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -14,11 +17,14 @@ import (
 	"net/netip"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	agentv1 "github.com/pidginhost/ph-panel-agent/gen/proto/agent/v1"
 
@@ -262,13 +268,18 @@ func (h *Handler) InstallWordPress(w http.ResponseWriter, r *http.Request) {
 	// Persist the panel-side database row first so the orphan
 	// scanner doesn't flag the agent's database as orphaned. The
 	// engine string mirrors what the agent's DB provisioner expects.
+	// The row keeps the folder exactly as the node is sent it below: the
+	// domain's root can change later, the install stays where it is. The agent
+	// resolves a relative docroot against the tenant's home dir.
+	docRoot := wordpressDocumentRoot(domain, installPath)
 	dbRow := &models.Database{
-		AccountID:   accountID,
-		DomainID:    &domainID,
-		InstallPath: installPath,
-		Name:        dbName,
-		Engine:      "mariadb",
-		Username:    dbUser,
+		AccountID:    accountID,
+		DomainID:     &domainID,
+		InstallPath:  installPath,
+		DocumentRoot: &docRoot,
+		Name:         dbName,
+		Engine:       "mariadb",
+		Username:     dbUser,
 	}
 	if err := h.limits.AddDatabase(r.Context(), dbRow); err != nil {
 		if respondLimitError(w, err) {
@@ -277,6 +288,21 @@ func (h *Handler) InstallWordPress(w http.ResponseWriter, r *http.Request) {
 		httputil.RespondError(w, http.StatusInternalServerError, "db_record_create_failed")
 		return
 	}
+
+	// What becomes of the files, recorded however the install ends: an
+	// uninstall deletes only files this install wrote. It stays empty while
+	// the node has the install and has not answered.
+	filesState := models.DatabaseFilesFailed
+	defer func() {
+		if filesState == "" {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
+		defer cancel()
+		if err := h.databases.SetFilesState(ctx, dbRow.ID, filesState); err != nil {
+			slog.Error("wp install: recording the result failed", "db_id", dbRow.ID, "files_state", filesState, "error", err)
+		}
+	}()
 
 	// Step 0: ensure the tenant actually exists on the agent. The
 	// agent rejects Database CREATE for an unknown tenant. Two
@@ -338,12 +364,7 @@ func (h *Handler) InstallWordPress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Compute the install's effective docroot (the dir wp-cli will
-	// `core install` into) and site_url (the URL that lands in
-	// WP_HOME / WP_SITEURL). The agent only knows about the tenant's
-	// home dir; we encode the sub-path here on the panel side. For
-	// "domain root" installs both stay backward-compatible with the
-	// pre-#47 single-install flow.
+	// Compute the site_url (the URL that lands in WP_HOME / WP_SITEURL).
 	// scheme picks https only when the domain actually answers on
 	// port 443. SSLEnabled alone is a panel-side intent flag — agent
 	// nginx may still be serving plain http while ACME is mid-flight
@@ -358,12 +379,6 @@ func (h *Handler) InstallWordPress(w http.ResponseWriter, r *http.Request) {
 	if domain.SSLEnabled && h.probeAccountHTTPS(r.Context(), account, domain.Name) {
 		scheme = "https"
 	}
-	// The agent resolves a relative docroot against the tenant's
-	// home dir. Empty domain.DocumentRoot uses the agent's
-	// "public_html" default, but we have to materialise that here
-	// before appending a sub-path or the join would yield an
-	// absolute "/blog" path that escapes the home dir.
-	docRoot := wordpressDocumentRoot(domain, installPath)
 	siteURL := scheme + "://" + domain.Name + installPath
 
 	// WordPress uses MariaDB credentials. Keep wp-config on localhost until
@@ -388,13 +403,19 @@ func (h *Handler) InstallWordPress(w http.ResponseWriter, r *http.Request) {
 		AdminEmail:    req.AdminEmail,
 		AdminPassword: req.AdminPassword,
 	}
+	filesState = ""
 	installResult, err := h.applyPusher.InstallWordPress(installCtx, *account.NodeID, installReq)
 	if err != nil {
 		slog.Error("wp install: agent rpc failed", "account_id", accountID, "domain", domain.Name, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
 		httputil.RespondError(w, http.StatusBadGateway, "wordpress_install_failed")
 		return
 	}
+	filesState = models.DatabaseFilesWritten
+	if installResult.GetAlreadyInstalled() {
+		filesState = models.DatabaseFilesNone
+	}
 	if !installResult.GetSuccess() {
+		filesState = models.DatabaseFilesFailed
 		slog.Error("wp install: agent reported failure", "account_id", accountID, "domain", domain.Name, "message", installResult.GetMessage()) // #nosec G706 -- slog JSON handler escapes structured values
 		httputil.RespondError(w, http.StatusBadGateway, "wordpress_install_failed_on_agent: "+installResult.GetMessage())
 		return
@@ -485,15 +506,15 @@ func (h *Handler) UpdateWordPress(w http.ResponseWriter, r *http.Request) {
 	}
 
 	dbs, _ := h.databases.ListByDomain(r.Context(), domainID)
-	found := false
-	for _, d := range dbs {
-		if d.InstallPath == installPath {
-			found = true
-			break
-		}
-	}
-	if !found {
+	dbRow := databaseAtPath(dbs, installPath)
+	if dbRow == nil {
 		httputil.RespondError(w, http.StatusNotFound, "wordpress_install_not_found")
+		return
+	}
+	apps, err := h.appsByDatabase(r.Context(), domainID)
+	if err != nil {
+		slog.Error("wp update: installed apps lookup failed", "domain_id", domainID, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
+		httputil.RespondError(w, http.StatusInternalServerError, "install_lookup_failed")
 		return
 	}
 
@@ -510,7 +531,7 @@ func (h *Handler) UpdateWordPress(w http.ResponseWriter, r *http.Request) {
 	defer cancelUpdate()
 	updateResult, err := h.applyPusher.UpdateWordPress(updateCtx, *account.NodeID, &agentv1.UpdateWordPressRequest{
 		TenantId:     accountID.String(),
-		DocumentRoot: wordpressDocumentRoot(domain, installPath),
+		DocumentRoot: wordpressFolderInUse(domain, dbRow, apps[dbRow.ID]),
 	})
 	if err != nil {
 		slog.Error("wp update: agent rpc failed", "account_id", accountID, "domain", domain.Name, "error", err) // #nosec G706 -- slog structured fields escape values; no concatenation into the log line
@@ -537,13 +558,26 @@ func (h *Handler) UpdateWordPress(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// UninstallWordPress wipes a WordPress install — file tree on the
-// agent, database row + agent-side DB DELETE on the panel — for
-// the (domain, install_path) pair the caller specifies. Idempotent
-// against a partially-rolled-back install: a missing file tree or
-// a missing database row each return success-with-warning so the
-// SPA can converge on the post-uninstall state.
+// UninstallWordPress removes the WordPress of the (domain, install_path)
+// pair the caller names: its files on the node, then its database.
 //
+// The node is sent the folder the install went to, not the domain's current
+// root, which may have changed since, and only when the wp-config.php there
+// names the install's database: an earlier or later WordPress in the folder
+// is not this install's. The database is dropped when the node confirms the
+// removal, now or on an earlier try, or when the install failed or wrote
+// nothing; the files in the folder then stay. Any other WordPress that is
+// not found keeps its database. Every refusal leaves files, database and record as
+// they are.
+//
+// @Summary Uninstall WordPress
+// @Tags Account
+// @Security BearerAuth
+// @Param domainID path string true "Domain ID"
+// @Param keep_files query bool false "Leave all files in place and remove only the database and the record. For a WordPress the panel can remove itself it is accepted only after app_folder_unknown, app_folder_shared or wordpress_files_not_found"
+// @Success 200 {object} httputil.JSONResponse "files is kept when the panel left every file in place: always for an install that failed or found a WordPress already there"
+// @Failure 409 {string} string "No file and no database was deleted. app_folder_unknown: the folder of the install is not known; app_folder_shared: the removal would, or may, take files of another site or app, and data.blocked_by names the first one; wordpress_files_not_found: the node found no WordPress with the database of this install in the folder; app_install_in_progress: the install may still be running; wordpress_managed_as_app: the install belongs to the list of installed apps; app_keep_files_not_needed: keep_files=true without one of the first three"
+// @Failure 502 {string} string "The node did not confirm the removal; the record is kept for a retry. app_install_state_unknown: the panel has no answer to the install and the node could not be asked, so nothing was changed"
 // @Router /account/domains/{domainID}/install/wordpress [delete]
 func (h *Handler) UninstallWordPress(w http.ResponseWriter, r *http.Request) {
 	if h.applyPusher == nil {
@@ -576,6 +610,7 @@ func (h *Handler) UninstallWordPress(w http.ResponseWriter, r *http.Request) {
 		httputil.RespondError(w, http.StatusBadRequest, "invalid_path")
 		return
 	}
+	keepFiles := r.URL.Query().Get("keep_files") == "true"
 
 	account, err := h.accounts.FindByID(r.Context(), accountID)
 	if err != nil || account == nil {
@@ -587,79 +622,359 @@ func (h *Handler) UninstallWordPress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Find the panel's record for this install. Used for the
-	// agent-side DB DELETE and as the authoritative DB row to drop
-	// when the uninstall finishes.
-	dbs, _ := h.databases.ListByDomain(r.Context(), domainID)
-	var dbRow *models.Database
-	for i := range dbs {
-		if dbs[i].InstallPath == installPath {
-			dbRow = &dbs[i]
-			break
-		}
-	}
-
-	// Compute the same docroot the install handler computed so the
-	// agent finds the WP file tree. Mirrors the InstallWordPress
-	// branch — keep them in lockstep when changing one.
-	docRoot := wordpressDocumentRoot(domain, installPath)
-
-	// Step 1: agent removes the WP file tree. RemoveRoot=true for
-	// sub-path installs; the docroot dir there exists only because
-	// of the install. Root installs share the docroot with other
-	// tenant content, so we leave the dir intact.
-	uninstallCtx, cancelUninstall := context.WithTimeout(r.Context(), 60*time.Second)
-	defer cancelUninstall()
-	uninstallReq := &agentv1.UninstallWordPressRequest{
-		TenantId:     accountID.String(),
-		DocumentRoot: docRoot,
-		RemoveRoot:   installPath != "",
-	}
-	uninstallResult, err := h.applyPusher.UninstallWordPress(uninstallCtx, *account.NodeID, uninstallReq)
+	// A failed read must not look like a WordPress without a record.
+	dbs, err := h.databases.ListByDomain(r.Context(), domainID)
 	if err != nil {
-		slog.Error("wp uninstall: agent rpc failed", "account_id", accountID, "domain", domain.Name, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
-		httputil.RespondError(w, http.StatusBadGateway, "wordpress_uninstall_failed")
+		slog.Error("wp uninstall: database lookup failed", "domain_id", domainID, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
+		httputil.RespondError(w, http.StatusInternalServerError, "database_lookup_failed")
 		return
 	}
-	if !uninstallResult.GetSuccess() {
-		slog.Error("wp uninstall: agent reported failure", "account_id", accountID, "domain", domain.Name, "message", uninstallResult.GetMessage()) // #nosec G706 -- slog JSON handler escapes structured values
-		httputil.RespondError(w, http.StatusBadGateway, "wordpress_uninstall_failed_on_agent: "+uninstallResult.GetMessage())
+	dbRow := databaseAtPath(dbs, installPath)
+	if dbRow == nil && keepFiles {
+		httputil.RespondError(w, http.StatusNotFound, "wordpress_install_not_found")
 		return
 	}
-
-	// Step 2: drop the database. Best-effort — file tree is gone so
-	// stopping here would leave an orphan DB the operator has no UI
-	// to clean up. Log + carry on if the agent or panel-side delete
-	// fails; the operator can drop the DB by hand if needed.
 	if dbRow != nil {
-		dbReq := &agentv1.ChangeRequest{
-			TenantId: accountID.String(),
-			Type:     agentv1.ChangeType_DELETE,
-			Change: &agentv1.ChangeRequest_Database{Database: &agentv1.Database{
-				Name: dbRow.Name,
-			}},
+		apps, err := h.appsByDatabase(r.Context(), domainID)
+		if err != nil {
+			slog.Error("wp uninstall: installed apps lookup failed", "domain_id", domainID, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
+			httputil.RespondError(w, http.StatusInternalServerError, "install_lookup_failed")
+			return
 		}
-		dbCtx, cancelDB := context.WithTimeout(r.Context(), 30*time.Second)
-		defer cancelDB()
-		if _, derr := h.applyPusher.PushWithRetry(dbCtx, *account.NodeID, dbReq, service.DefaultRetryPolicy()); derr != nil {
-			slog.Warn("wp uninstall: agent db delete failed; orphan db may remain", "account_id", accountID, "db_name", dbRow.Name, "error", derr) // #nosec G706 -- slog JSON handler escapes structured values
-		}
-		if derr := h.databases.Delete(r.Context(), dbRow.ID); derr != nil {
-			slog.Warn("wp uninstall: panel db row delete failed", "account_id", accountID, "db_id", dbRow.ID, "error", derr) // #nosec G706 -- slog JSON handler escapes structured values
+		if apps[dbRow.ID] != nil {
+			httputil.RespondError(w, http.StatusConflict, "wordpress_managed_as_app")
+			return
 		}
 	}
 
-	h.audit.Log(r, models.AuditDelete, "wordpress_install", domain.ID.String(), map[string]string{
-		"domain": domain.Name,
-		"path":   installPath,
-	})
+	if dbRow != nil && dbRow.FilesState == nil && time.Since(dbRow.CreatedAt) < wordPressInstallLimit {
+		httputil.RespondError(w, http.StatusConflict, "app_install_in_progress")
+		return
+	}
 
+	// The install as the folder check knows it. Without a record, the
+	// WordPress can only be in the domain's current folder; a deleted domain
+	// has none.
+	install := &models.InstalledApp{AccountID: accountID, DomainID: domainID, InstallPath: installPath}
+	if dbRow != nil {
+		install.DocumentRoot, install.DatabaseID, install.DatabaseOwned = dbRow.DocumentRoot, &dbRow.ID, true
+	} else if domain.Status != models.DomainStatusDeleted {
+		folder := wordpressDocumentRoot(domain, installPath)
+		install.DocumentRoot = &folder
+	}
+
+	// The work finishes even when the client goes away: a removal whose answer
+	// is lost cannot be told from a site that is missing.
+	ctx := context.WithoutCancel(r.Context())
+
+	// The node's client is made before the folder check opens its
+	// transaction. An error counts as a failed call below, after the check
+	// had its say.
+	client, clientErr := h.applyPusher.FilesClient(ctx, *account.NodeID)
+	if clientErr == nil {
+		defer func() { _ = client.Close() }()
+	}
+	// ownFiles reports whether the WordPress in folder is the one of dbRow.
+	ownFiles := func(ctx context.Context, folder string) (bool, error) {
+		if clientErr != nil {
+			return false, clientErr
+		}
+		return wordPressUsesDatabase(ctx, client, account, folder, dbRow.Name)
+	}
+	removalSent := false
+	nodeFailed := func(err error) {
+		slog.Error("wp uninstall: agent rpc failed", "account_id", accountID, "domain", domain.Name, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
+		if dbRow != nil && dbRow.FilesState == nil && !removalSent {
+			httputil.RespondError(w, http.StatusBadGateway, "app_install_state_unknown")
+			return
+		}
+		httputil.RespondError(w, http.StatusBadGateway, "wordpress_uninstall_failed")
+	}
+
+	// Files are deleted only for an install the node finished. One that
+	// failed or wrote nothing leaves its database and record to remove, and so
+	// does one whose files an earlier uninstall removed, unless they are back.
+	entryOnly := dbRow != nil && entryOnlyInstall(dbRow)
+	if dbRow != nil && !entryOnly && withoutFiles(dbRow) && dbRow.DocumentRoot != nil {
+		own, err := ownFiles(ctx, *dbRow.DocumentRoot)
+		if err != nil {
+			nodeFailed(err)
+			return
+		}
+		entryOnly = !own
+	}
+
+	var docRoot string
+	var result *agentv1.UninstallWordPressResponse
+	if !entryOnly {
+		folder, refusal, nodeErr, err := h.clearInstallFolder(ctx, install, nil, keepFiles, wordPressFolderShared,
+			func(ctx context.Context, folder string) error {
+				// The node removes any WordPress it finds in the folder.
+				if dbRow != nil {
+					own, err := ownFiles(ctx, folder)
+					if err != nil {
+						return err
+					}
+					if !own {
+						return errNotThisWordPress
+					}
+				}
+				if clientErr != nil {
+					return clientErr
+				}
+				removalSent = true
+				var err error
+				result, err = client.UninstallWordPress(ctx, &agentv1.UninstallWordPressRequest{
+					TenantId:     accountID.String(),
+					DocumentRoot: folder,
+					// A sub-path install owns its directory. A root install shares
+					// the site's with other content, so the directory stays.
+					RemoveRoot: installPath != "",
+				})
+				return err
+			})
+		if err != nil {
+			slog.Error("wp uninstall: folder check failed", "domain_id", domainID, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
+			httputil.RespondError(w, http.StatusInternalServerError, "app_folder_check_failed")
+			return
+		}
+		switch {
+		case keepFiles && refusal == nil:
+			own, err := ownFiles(ctx, *dbRow.DocumentRoot)
+			if err != nil {
+				nodeFailed(err)
+				return
+			}
+			if own {
+				httputil.RespondError(w, http.StatusConflict, "app_keep_files_not_needed")
+				return
+			}
+		case keepFiles:
+		case refusal != nil:
+			refusal.respond(w)
+			return
+		case errors.Is(nodeErr, errNotThisWordPress), nodeErr == nil && dbRow != nil && result.GetAlreadyUninstalled():
+			httputil.RespondError(w, http.StatusConflict, "wordpress_files_not_found")
+			return
+		case nodeErr != nil:
+			nodeFailed(nodeErr)
+			return
+		case !result.GetSuccess():
+			slog.Error("wp uninstall: agent reported failure", "account_id", accountID, "domain", domain.Name, "message", result.GetMessage()) // #nosec G706 -- slog JSON handler escapes structured values
+			httputil.RespondError(w, http.StatusBadGateway, "wordpress_uninstall_failed_on_agent: "+result.GetMessage())
+			return
+		case dbRow != nil:
+			// Without the mark a retry asks the customer before it drops the
+			// database, so the uninstall can go on.
+			if err := h.databases.SetFilesState(ctx, dbRow.ID, models.DatabaseFilesRemoved); err != nil {
+				slog.Error("wp uninstall: recording the node's answer failed", "db_id", dbRow.ID, "error", err)
+			}
+		}
+		docRoot = folder
+	}
+
+	if dbRow != nil {
+		// The row stays until the node confirms the drop, so a retry can
+		// finish the uninstall.
+		if err := h.dropWordPressDatabase(ctx, *account.NodeID, dbRow); err != nil {
+			slog.Warn("wp uninstall: agent db delete not confirmed; retaining record for retry", "account_id", accountID, "db_name", dbRow.Name, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
+			httputil.RespondError(w, http.StatusBadGateway, "uninstall_incomplete_retry")
+			return
+		}
+		if err := h.databases.Delete(ctx, dbRow.ID); err != nil {
+			slog.Error("wp uninstall: panel db row delete failed", "account_id", accountID, "db_id", dbRow.ID, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
+			httputil.RespondError(w, http.StatusInternalServerError, "database_record_delete_failed")
+			return
+		}
+	}
+
+	details := map[string]string{
+		"domain":     domain.Name,
+		"path":       installPath,
+		"keep_files": strconv.FormatBool(keepFiles),
+	}
+	if entryOnly {
+		details["files_state"] = *dbRow.FilesState // no file was this install's
+	} else if !keepFiles {
+		details["document_root"] = docRoot // as sent to the node
+	}
+	h.audit.Log(r, models.AuditDelete, "wordpress_install", domain.ID.String(), details)
+
+	files := "wiped"
+	if keepFiles || (dbRow != nil && entryOnlyInstall(dbRow)) {
+		files = "kept"
+	}
 	httputil.RespondJSON(w, http.StatusOK, map[string]any{
 		"success":             true,
-		"already_uninstalled": uninstallResult.GetAlreadyUninstalled(),
+		"files":               files,
+		"already_uninstalled": entryOnly || result.GetAlreadyUninstalled(),
 		"path":                installPath,
-		"message":             uninstallResult.GetMessage(),
+		"message":             result.GetMessage(),
 	})
+}
+
+// wordPressFolderShared reports whether removing the WordPress in folder
+// would take files of one of the others with it. The node removes
+// WordPress's own files from the folder and the three directories below, and
+// the folder itself only when nothing is left in it, so a site in any other
+// directory inside the folder is safe. A folder that cannot be placed inside
+// the home counts as shared.
+func wordPressFolderShared(home, folder string, others []string) bool {
+	root, ok := homeRelativeDocumentRoot(home, domainDocumentRootOrDefault(folder))
+	if !ok {
+		return true
+	}
+	for _, other := range others {
+		rel, ok := homeRelativeDocumentRoot(home, domainDocumentRootOrDefault(other))
+		if !ok || rel == root {
+			return true
+		}
+		for _, dir := range []string{"wp-admin", "wp-content", "wp-includes"} {
+			if rel == root+"/"+dir || strings.HasPrefix(rel, root+"/"+dir+"/") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// wordPressInstallLimit is longer than an install can take, its calls to the
+// node included. Younger installs without a recorded end may still run.
+const wordPressInstallLimit = 10 * time.Minute
+
+// errNotThisWordPress stops an uninstall whose folder has no WordPress, or
+// one that uses another database.
+var errNotThisWordPress = errors.New("the folder does not hold this WordPress")
+
+// withoutFiles reports whether the install of db is known to have no files.
+// After a failed install some may be left.
+func withoutFiles(db *models.Database) bool {
+	return db.FilesState != nil && (*db.FilesState == models.DatabaseFilesNone || *db.FilesState == models.DatabaseFilesRemoved)
+}
+
+// entryOnlyInstall reports whether the node said that the install of db did
+// not end with files of its own.
+func entryOnlyInstall(db *models.Database) bool {
+	return db.FilesState != nil && (*db.FilesState == models.DatabaseFilesNone || *db.FilesState == models.DatabaseFilesFailed)
+}
+
+// wordPressUsesDatabase reports whether the wp-config.php in docRoot names
+// the database. The panel makes up that name for one install and sends it
+// only to the node, which writes it there, so it tells this install from an
+// earlier or later WordPress in the same folder. A config that cannot be
+// read proves nothing and counts as another one; an error means that the
+// node could not be asked.
+func wordPressUsesDatabase(ctx context.Context, client *service.FilesClient, account *models.Account, docRoot, database string) (bool, error) {
+	rel, ok := homeRelativeDocumentRoot(account.HomeDir, domainDocumentRootOrDefault(docRoot))
+	if !ok {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	stream, err := client.Files().Read(ctx, &agentv1.FileReadRequest{TenantId: account.ID.String(), Path: rel + "/wp-config.php"})
+	var config []byte
+	for err == nil && len(config) < 1<<20 {
+		var chunk *agentv1.FileChunk
+		chunk, err = stream.Recv()
+		config = append(config, chunk.GetData()...)
+	}
+	if err == nil || errors.Is(err, io.EOF) {
+		return bytes.Contains(config, []byte(database)), nil
+	}
+	// The file service reports a missing file without a typed code.
+	if code := status.Code(err); code == codes.Unknown || code == codes.NotFound {
+		return false, nil
+	}
+	return false, fmt.Errorf("read wp-config.php: %w", err)
+}
+
+// dropWordPressDatabase drops the database on the node and returns nil only
+// when it is gone. The node rejects the delete of a database it does not
+// have, which is what a retry meets after an earlier drop, so its absence is
+// then confirmed by a read; a missing tenant answers that read the same way
+// and proves nothing.
+func (h *Handler) dropWordPressDatabase(ctx context.Context, nodeID uuid.UUID, db *models.Database) error {
+	tenantID := db.AccountID.String()
+	dropCtx, cancelDrop := context.WithTimeout(ctx, 30*time.Second)
+	defer cancelDrop()
+	result, err := h.applyPusher.PushWithRetry(dropCtx, nodeID, &agentv1.ChangeRequest{
+		TenantId: tenantID,
+		Type:     agentv1.ChangeType_DELETE,
+		Change:   &agentv1.ChangeRequest_Database{Database: &agentv1.Database{Name: db.Name}},
+	}, service.DefaultRetryPolicy())
+	if err == nil && result.GetSuccess() {
+		return nil
+	}
+	if err == nil {
+		err = fmt.Errorf("node rejected the delete: %s", result.GetMessage())
+	}
+	verifyCtx, cancelVerify := context.WithTimeout(ctx, 10*time.Second)
+	defer cancelVerify()
+	if _, verr := h.applyPusher.GetResource(verifyCtx, nodeID, tenantID, "database", db.Name); status.Code(verr) != codes.NotFound {
+		return err
+	}
+	tenant, terr := h.applyPusher.GetResource(verifyCtx, nodeID, tenantID, "tenant", tenantID)
+	if terr != nil || tenant.GetTenant() == nil {
+		return err
+	}
+	return nil
+}
+
+// databaseAtPath returns the record of the install at installPath, or nil.
+func databaseAtPath(dbs []models.Database, installPath string) *models.Database {
+	for i := range dbs {
+		if dbs[i].InstallPath == installPath {
+			return &dbs[i]
+		}
+	}
+	return nil
+}
+
+// appsByDatabase returns the installed apps of a domain by their database.
+// Their databases rows carry an install path like those of WordPress, but
+// the app list manages them.
+func (h *Handler) appsByDatabase(ctx context.Context, domainID uuid.UUID) (map[uuid.UUID]*models.InstalledApp, error) {
+	apps, err := h.installedApps.ListByDomain(ctx, domainID)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uuid.UUID]*models.InstalledApp, len(apps))
+	for i := range apps {
+		if apps[i].DatabaseID != nil {
+			out[*apps[i].DatabaseID] = &apps[i]
+		}
+	}
+	return out, nil
+}
+
+// wordpressFolderInUse returns the folder status and update look in: the one
+// recorded for the install, so that they act on the WordPress uninstall
+// would remove, or the domain's current one when none is recorded. Neither
+// deletes anything, so that guess is safe there. app is the installed app
+// that owns the database, if any.
+func wordpressFolderInUse(domain *models.Domain, db *models.Database, app *models.InstalledApp) string {
+	recorded := db.DocumentRoot
+	if app != nil && app.DatabaseOwned {
+		recorded = app.DocumentRoot
+	}
+	if recorded != nil {
+		return *recorded
+	}
+	return wordpressDocumentRoot(domain, db.InstallPath)
+}
+
+// wordPressConfigFound asks the file service for wp-config.php. The service
+// takes paths relative to the tenant home, while a stored docroot may be the
+// absolute path on the node.
+func wordPressConfigFound(ctx context.Context, client *service.FilesClient, account *models.Account, docRoot string) bool {
+	rel, ok := homeRelativeDocumentRoot(account.HomeDir, domainDocumentRootOrDefault(docRoot))
+	if !ok {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	_, err := client.Files().Stat(ctx, &agentv1.StatRequest{TenantId: account.ID.String(), Path: rel + "/wp-config.php"})
+	return err == nil
 }
 
 // installEntry mirrors one row of the SPA's "installed apps" list.
@@ -682,6 +997,14 @@ type installEntry struct {
 	// "cert pending" badge alongside the https link so a 502 on
 	// click is explainable instead of confusing.
 	SSLPending bool `json:"ssl_pending"`
+	// ManagedAsApp is true for an install made from the app list. It is
+	// uninstalled there; UninstallWordPress refuses it.
+	ManagedAsApp bool `json:"managed_as_app,omitempty"`
+	// Status is "failed" for an install that did not finish, and
+	// WroteNothing is true for one that found a WordPress already there.
+	// Their uninstall deletes only the database and the entry.
+	Status       string `json:"status,omitempty"`
+	WroteNothing bool   `json:"wrote_nothing,omitempty"`
 }
 
 type wordPressExtension struct {
@@ -756,58 +1079,41 @@ func (h *Handler) WordPressStatus(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	docroot := domain.DocumentRoot
-	if docroot == "" {
-		docroot = "public_html"
-	}
-	// The FileService RPC takes a path relative to the tenant home
-	// dir (the agent's file-worker chroots/confines to HomeDir).
-	// When the panel stores docroot as the absolute on-host path
-	// (e.g. /home/tenant/public_html), passing it through would
-	// make the worker resolve /home/tenant + /home/tenant/
-	// public_html/wp-config.php and Stat returns "not found" even
-	// though wp-config.php is on disk. Strip the home prefix so the
-	// worker sees public_html/wp-config.php.
-	docrootRel := docroot
-	if account.HomeDir != "" {
-		docrootRel = strings.TrimPrefix(docrootRel, strings.TrimRight(account.HomeDir, "/")+"/")
-		docrootRel = strings.TrimPrefix(docrootRel, account.HomeDir)
-	}
-	docrootRel = strings.TrimLeft(docrootRel, "/")
-	if docrootRel == "" {
-		docrootRel = "public_html"
+	apps, err := h.appsByDatabase(r.Context(), domainID)
+	if err != nil {
+		slog.Error("wp status: installed apps lookup failed", "domain_id", domainID, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
+		httputil.RespondError(w, http.StatusInternalServerError, "install_lookup_failed")
+		return
 	}
 
 	entries := make([]installEntry, 0, len(dbs))
 	rootInstalled := false
 	for _, d := range dbs {
 		path := d.InstallPath
-		installed := false
-		if fileClient != nil {
-			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-			target := strings.TrimRight(docrootRel, "/") + path + "/wp-config.php"
-			if _, serr := fileClient.Files().Stat(ctx, &agentv1.StatRequest{
-				TenantId: accountID.String(),
-				Path:     target,
-			}); serr == nil {
-				installed = true
-			}
-			cancel()
-		}
+		app := apps[d.ID]
+		docRoot := wordpressFolderInUse(domain, &d, app)
+		installed := fileClient != nil && wordPressConfigFound(r.Context(), fileClient, account, docRoot)
 		entry := installEntry{
-			Path:       path,
-			SiteURL:    scheme + "://" + domain.Name + path,
-			LoginURL:   scheme + "://" + domain.Name + path + "/wp-login.php",
-			DBName:     d.Name,
-			DBUser:     d.Username,
-			Installed:  installed,
-			SSLPending: sslPending,
+			Path:         path,
+			SiteURL:      scheme + "://" + domain.Name + path,
+			LoginURL:     scheme + "://" + domain.Name + path + "/wp-login.php",
+			DBName:       d.Name,
+			DBUser:       d.Username,
+			Installed:    installed,
+			SSLPending:   sslPending,
+			ManagedAsApp: app != nil,
+		}
+		if app == nil && d.FilesState != nil {
+			entry.WroteNothing = *d.FilesState == models.DatabaseFilesNone
+			if *d.FilesState == models.DatabaseFilesFailed {
+				entry.Status = "failed"
+			}
 		}
 		if installed && h.applyPusher != nil && account.NodeID != nil {
 			ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 			inventory, ierr := h.applyPusher.WordPressInventory(ctx, *account.NodeID, &agentv1.WordPressInventoryRequest{
 				TenantId:     accountID.String(),
-				DocumentRoot: wordpressDocumentRoot(domain, path),
+				DocumentRoot: docRoot,
 			})
 			cancel()
 			if ierr != nil {
@@ -874,6 +1180,9 @@ func dbIdent(prefix string, randLen int) (string, error) {
 	return prefix + enc, nil
 }
 
+// wordpressDocumentRoot returns the folder for installPath under the domain's
+// current root. An empty root is the node's public_html default, named here
+// before a path is appended, or "/blog" would leave the home dir.
 func wordpressDocumentRoot(domain *models.Domain, installPath string) string {
 	docRoot := domain.DocumentRoot
 	if installPath == "" {

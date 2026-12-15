@@ -20,6 +20,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An app's cron jobs are no longer lost when the panel cannot read the database at the moment the install finishes.
 - Installing an app over files kept from an earlier install of it is now reported as failed, with the reason, when the app got a new database, which those files do not use.
 - Uninstalling an app now deletes files only when the server has confirmed that the install finished and wrote them; removing a failed install, or one over files that were already there, keeps the files, and an install that is still running cannot be removed. Before, removing a failed entry emptied its folder, including a site uploaded there by hand.
+- Uninstalling WordPress from a domain whose folder was changed after the install now removes the WordPress that was installed, together with its database. Before, the database was deleted while the files stayed, or another WordPress in the domain's new folder was deleted.
+- Uninstalling WordPress now deletes files only when the WordPress in the folder uses the database of that installation. A WordPress that was there before, or was put there later, is no longer deleted.
+- Uninstalling WordPress no longer deletes its database when the server does not find that WordPress in its folder. The panel keeps the database, says so, and offers to remove both the entry and the database after a second confirmation.
+- Uninstalling a WordPress whose installation failed, or found another WordPress in the folder, removes only its entry and its new database, and one that is still being installed cannot be uninstalled.
+- Uninstalling WordPress now deletes nothing when the panel does not know its folder, or when another website or app uses that folder, and offers to remove it from the panel while keeping its files.
+- A WordPress installed from the app catalog can now be uninstalled only from the list of installed apps. Before, the WordPress list could delete its database and leave the app behind.
+- The WordPress list and WordPress updates keep working on the installed WordPress after the domain's folder is changed.
 
 ## [1.5.0] - 2026-12-09
 
