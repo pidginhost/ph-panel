@@ -411,6 +411,7 @@ type folderRefusal struct {
 	status    int // 409 when zero
 	code      string
 	blockedBy *folderUser // for app_folder_shared, when it is certain
+	files     string      // for wordpress_database_in_use: what became of the files, when known
 }
 
 func (f *folderRefusal) respond(w http.ResponseWriter) {
@@ -418,7 +419,11 @@ func (f *folderRefusal) respond(w http.ResponseWriter) {
 		httputil.RespondError(w, cmp.Or(f.status, http.StatusConflict), f.code)
 		return
 	}
-	httputil.RespondErrorData(w, http.StatusConflict, f.code, map[string]any{"blocked_by": f.blockedBy})
+	data := map[string]any{"blocked_by": f.blockedBy}
+	if f.files != "" {
+		data["files"] = f.files
+	}
+	httputil.RespondErrorData(w, http.StatusConflict, f.code, data)
 }
 
 // folderUser is a site or an app of the account and its folder.

@@ -253,9 +253,12 @@ func (r *DatabaseRepo) SetFilesState(ctx context.Context, id uuid.UUID, state st
 
 // Touch records a metadata-only mutation, such as credential rotation.
 // Database passwords are never stored in the panel, but updated_at should still
-// reflect that a tenant-visible database change happened.
+// reflect that a tenant-visible database change happened. While a removal of
+// files has no answer, updated_at tells how old that removal is, and stays.
 func (r *DatabaseRepo) Touch(ctx context.Context, id uuid.UUID) error {
-	_, err := r.db.ExecContext(ctx, `UPDATE databases SET updated_at = NOW() WHERE id = $1`, id)
+	_, err := r.db.ExecContext(ctx,
+		`UPDATE databases SET updated_at = NOW() WHERE id = $1 AND files_state IS DISTINCT FROM $2`,
+		id, models.DatabaseFilesRemoving)
 	if err != nil {
 		return fmt.Errorf("touch database: %w", err)
 	}

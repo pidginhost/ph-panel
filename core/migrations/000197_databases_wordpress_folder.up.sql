@@ -7,8 +7,9 @@
 -- node finished it, 'failed' when it did not finish, 'none' when a WordPress
 -- was already there and it wrote nothing, 'removing' when the node was asked
 -- to remove them and did not say that it finished, 'refused' when it could
--- not and the install is still there, 'removed' when it removed them. NULL means that the answer of the node is not known, as for every
--- install from before this column.
+-- not and the install is still there, 'removed' when it removed them. NULL
+-- means that the answer of the node is not known, as for every install from
+-- before this column.
 --
 -- Nullable columns without a default do not rewrite the table. A panel of
 -- the previous version names its columns and leaves these NULL.

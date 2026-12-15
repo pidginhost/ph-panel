@@ -1364,3 +1364,89 @@ func TestUninstallWordPressRemovedWhileTheRetryAsks(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	f.requireGone(t, db)
 }
+
+// A lost answer explains a missing WordPress only for a day. After that the
+// customer may have moved a site that the node never touched.
+func TestUninstallWordPressLongAfterALostAnswer(t *testing.T) {
+	setup := func(t *testing.T, age string) (*wpFixture, string) {
+		t.Helper()
+		f := setupWPFixture(t)
+		db := f.installWP(t, "")
+		f.node.answerUninstall(status.Error(codes.DeadlineExceeded, "context deadline exceeded"), "")
+		require.Equal(t, http.StatusBadGateway, f.uninstallWP(t, "", "").Code)
+		f.node.answerUninstall(nil, "")
+		f.exec(t, `UPDATE databases SET updated_at = NOW() - $2::interval WHERE name = $1`, db, age)
+		return f, db
+	}
+	requireAsked := func(t *testing.T, f *wpFixture, db string) {
+		t.Helper()
+		rec := f.uninstallWP(t, "", "")
+		require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+		requireErrorCode(t, rec.Body.Bytes(), "wordpress_files_not_found")
+		f.requireKept(t, db)
+	}
+
+	t.Run("within a day", func(t *testing.T) {
+		f, db := setup(t, "23 hours")
+		f.node.drop("public_html")
+		rec := f.uninstallWP(t, "", "")
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		f.requireGone(t, db)
+	})
+	t.Run("later", func(t *testing.T) {
+		f, db := setup(t, "25 hours")
+		f.node.drop("public_html")
+		requireAsked(t, f, db)
+		rec := f.uninstallWP(t, "", "?keep_files=true")
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), `"files":"partial"`)
+		f.requireGone(t, db)
+	})
+	t.Run("moved away while the panel asks the node", func(t *testing.T) {
+		f, db := setup(t, "25 hours")
+		f.node.onUninstall = func() { delete(f.node.sites, "public_html") }
+		requireAsked(t, f, db)
+	})
+	// Moving a site by hand often includes a new database password.
+	t.Run("later with a new password", func(t *testing.T) {
+		f, db := setup(t, "25 hours")
+		var id uuid.UUID
+		require.NoError(t, f.db.QueryRowContext(t.Context(), `SELECT id FROM databases WHERE name = $1`, db).Scan(&id))
+		require.NoError(t, repo.NewDatabaseRepo(f.db).Touch(t.Context(), id))
+		f.node.drop("public_html")
+		requireAsked(t, f, db)
+	})
+	t.Run("still there", func(t *testing.T) {
+		f, db := setup(t, "25 hours")
+		rec := f.uninstallWP(t, "", "")
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		f.requireGone(t, db)
+	})
+}
+
+// An app install into an existing database does not wait for the account
+// lock, so it can start while the node removes the files.
+func TestUninstallWordPressBesideAnAppInstallIntoItsDatabase(t *testing.T) {
+	f := setupWPFixture(t)
+	other := f.addDomain(t, "sites/other")
+	db := f.installWP(t, "")
+	slug := ""
+	f.node.onUninstall = func() { slug = f.useDatabase(t, f.db, other, db, false) }
+	for range 2 {
+		rec := f.uninstallWP(t, "", "")
+		require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+		requireErrorCode(t, rec.Body.Bytes(), "wordpress_database_in_use")
+		assert.Contains(t, rec.Body.String(), `"app":"`+slug+`"`)
+		assert.Contains(t, rec.Body.String(), `"files":"wiped"`, "the answer says that the files are gone")
+		assert.False(t, f.node.has("public_html"))
+		assert.Equal(t, "removed", f.filesState(t, db))
+		f.requireKept(t, db)
+	}
+
+	// The app is gone: the next try finishes without asking.
+	f.exec(t, `DELETE FROM installed_apps WHERE app_slug = $1`, slug)
+	rec := f.uninstallWP(t, "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Len(t, f.node.asked(), 1)
+	f.requireGone(t, db)
+}

@@ -2278,6 +2278,23 @@ describe("DomainDetailPage delete confirmations", () => {
     expect(within(dialog).queryByRole("button", { name: /keep the files/i })).not.toBeInTheDocument();
   });
 
+  it("says that the files are gone when an app took the database meanwhile", async () => {
+    await refusedUninstall("wordpress_database_in_use", { blocked_by: { kind: "app", name: "shop.example.com", app: "joomla" }, files: "wiped" });
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/files of this WordPress are deleted.*joomla on shop\.example\.com uses its database/i)));
+  });
+
+  it("does not say only Deleted when files of a WordPress may remain", async () => {
+    const { user, dialog } = await refusedUninstall("wordpress_files_not_found");
+    apiMocks.wordPressUninstall.mockReset();
+    apiMocks.wordPressUninstall.mockResolvedValue({ data: { success: true, files: "partial" } });
+    const choice = await within(dialog).findByRole("button", { name: /remove from the panel, keep the files/i });
+    await waitFor(() => expect(choice).toBeEnabled(), { timeout: 3000 });
+    await user.click(choice);
+
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Removed from the panel. Some files may still be in the folder."));
+  });
+
   it("drops a WordPress that is already uninstalled from the list", async () => {
     await refusedUninstall("wordpress_install_not_found");
 

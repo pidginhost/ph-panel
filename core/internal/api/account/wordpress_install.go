@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
-	"database/sql"
 	"encoding/base32"
 	"encoding/json"
 	"errors"
@@ -593,7 +592,7 @@ func (h *Handler) UpdateWordPress(w http.ResponseWriter, r *http.Request) {
 // @Param keep_files query bool false "Leave all files in place and remove only the database and the record. For a WordPress the panel can remove itself it is accepted only after app_folder_unknown, app_folder_shared, wordpress_files_not_found, wordpress_files_unreadable or wordpress_uninstall_failed_on_agent"
 // @Success 200 {object} httputil.JSONResponse "files is wiped; kept when no file was deleted: always for an install that failed or found a WordPress already there; or partial when an earlier try may have deleted some"
 // @Failure 404 {string} string "wordpress_install_not_found: the panel has no record of a WordPress at this path; nothing was deleted"
-// @Failure 409 {string} string "This request deleted nothing. app_folder_unknown: the folder of the install is not known; app_folder_shared: the removal would, or may, take files of another site or app, and data.blocked_by names the first one; wordpress_files_not_found: no WordPress with the database of this install is in the folder; wordpress_files_unreadable: the wp-config.php there does not tell its database; app_install_in_progress: the install may still be running; wordpress_managed_as_app: the install belongs to the list of installed apps; wordpress_database_in_use: an app uses the database, and data.blocked_by names it; app_keep_files_not_needed: keep_files=true for a WordPress the panel can remove"
+// @Failure 409 {string} string "This request deleted nothing, except for wordpress_database_in_use with data.files wiped. app_folder_unknown: the folder of the install is not known; app_folder_shared: the removal would, or may, take files of another site or app, and data.blocked_by names the first one; wordpress_files_not_found: no WordPress with the database of this install is in the folder; wordpress_files_unreadable: the wp-config.php there does not tell its database; app_install_in_progress: the install may still be running; wordpress_managed_as_app: the install belongs to the list of installed apps; wordpress_database_in_use: an app uses the database, data.blocked_by names it, and data.files is wiped when the files of the WordPress are already deleted; app_keep_files_not_needed: keep_files=true for a WordPress the panel can remove"
 // @Failure 502 {string} string "The node did not confirm the removal; the record is kept for a retry. app_install_state_unknown: the panel has no answer to the install and the node could not be asked, so nothing was changed"
 // @Router /account/domains/{domainID}/install/wordpress [delete]
 func (h *Handler) UninstallWordPress(w http.ResponseWriter, r *http.Request) {
@@ -671,6 +670,20 @@ func (h *Handler) UninstallWordPress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// An app install into an existing database does not take the account lock,
+	// so one may have started while the node removed the files.
+	inUse, err := databaseInUse(ctx, h.db, dbRow)
+	if err != nil {
+		slog.Error("wp uninstall: second check for apps failed; retaining record for retry", "account_id", accountID, "db_name", dbRow.Name, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
+		httputil.RespondError(w, http.StatusInternalServerError, "uninstall_incomplete_retry")
+		return
+	}
+	if inUse != nil {
+		inUse.files = removal.files
+		inUse.respond(w)
+		return
+	}
+
 	// The row stays until the node confirms the drop, so a retry can finish
 	// the uninstall.
 	if err := h.dropWordPressDatabase(ctx, *account.NodeID, dbRow); err != nil {
@@ -719,11 +732,10 @@ type wordPressRemoval struct {
 // the files, and records in the database's row how that ended.
 //
 // All of it happens under the account lock and on the row as it is then, so
-// a second uninstall, an install, a folder change or an app that starts to
-// use the database comes either before or after it. The node removes any
-// WordPress it finds, so it is asked only when the wp-config.php in the
-// recorded folder names the install's own database. No query runs outside
-// the transaction while it is open.
+// a second uninstall, an install or a folder change comes either before or
+// after it. The node removes any WordPress it finds, so it is asked only when
+// the wp-config.php in the recorded folder names the install's own database.
+// No query runs outside the transaction while it is open.
 func (h *Handler) removeWordPressFiles(ctx context.Context, account *models.Account, databaseID uuid.UUID, keepFiles bool) (*wordPressRemoval, error) {
 	client, clientErr := h.applyPusher.FilesClient(ctx, *account.NodeID)
 	if clientErr == nil {
@@ -747,12 +759,15 @@ func (h *Handler) removeWordPressFiles(ctx context.Context, account *models.Acco
 	if db == nil {
 		return refuseRemoval(http.StatusNotFound, "wordpress_install_not_found"), nil
 	}
-	if refusal, err := databaseInUse(lockCtx, tx, db); err != nil || refusal != nil {
-		return &wordPressRemoval{refusal: refusal}, err
-	}
 	state := ""
 	if db.FilesState != nil {
 		state = *db.FilesState
+	}
+	if refusal, err := databaseInUse(lockCtx, tx, db); err != nil || refusal != nil {
+		if refusal != nil && state == models.DatabaseFilesRemoved {
+			refusal.files = "wiped"
+		}
+		return &wordPressRemoval{refusal: refusal}, err
 	}
 	if state == "" && time.Since(db.CreatedAt) < wordPressInstallLimit {
 		return refuseRemoval(http.StatusConflict, "app_install_in_progress"), nil
@@ -777,6 +792,8 @@ func (h *Handler) removeWordPressFiles(ctx context.Context, account *models.Acco
 	if asked {
 		kept.files = "partial"
 	}
+	// The node may have finished a removal whose answer was lost.
+	unanswered := state == models.DatabaseFilesRemoving && time.Since(db.UpdatedAt) < wordPressRemovalTrust
 	found := configUnclear
 	if db.DocumentRoot != nil && (refusal == nil || asked) {
 		found, err = readWordPressConfig(lockCtx, client, clientErr, account, *db.DocumentRoot, db.Name)
@@ -790,7 +807,7 @@ func (h *Handler) removeWordPressFiles(ctx context.Context, account *models.Acco
 	}
 	switch {
 	case state == models.DatabaseFilesRemoved && (found == configMissing || found == configOther),
-		state == models.DatabaseFilesRemoving && found == configMissing:
+		unanswered && found == configMissing:
 		// An earlier try removed the files and did not get further.
 		return &wordPressRemoval{files: "wiped"}, nil
 	case refusal != nil:
@@ -825,7 +842,7 @@ func (h *Handler) removeWordPressFiles(ctx context.Context, account *models.Acco
 			return out, nil
 		}
 		state = models.DatabaseFilesRemoving
-	case result.GetAlreadyUninstalled() && state != models.DatabaseFilesRemoving:
+	case result.GetAlreadyUninstalled() && !unanswered:
 		// It was there a moment ago, and no earlier request to the node can
 		// have removed it since.
 		return refuseRemoval(http.StatusConflict, "wordpress_files_not_found"), nil
@@ -878,8 +895,8 @@ func removalNotStarted(err error) bool {
 // databaseInUse returns the refusal when an installed app uses the database
 // of a WordPress. An app can be installed into any database of the account,
 // so its domain does not matter, but apps of deleted domains are gone.
-func databaseInUse(ctx context.Context, tx *sql.Tx, db *models.Database) (*folderRefusal, error) {
-	apps, err := repo.NewInstalledAppRepo(tx).ListByAccount(ctx, db.AccountID)
+func databaseInUse(ctx context.Context, q repo.DBTX, db *models.Database) (*folderRefusal, error) {
+	apps, err := repo.NewInstalledAppRepo(q).ListByAccount(ctx, db.AccountID)
 	if err != nil {
 		return nil, err
 	}
@@ -892,7 +909,7 @@ func databaseInUse(ctx context.Context, tx *sql.Tx, db *models.Database) (*folde
 		if app.DatabaseOwned {
 			return &folderRefusal{code: "wordpress_managed_as_app"}, nil
 		}
-		domain, err := repo.NewDomainRepo(tx).FindByID(ctx, app.DomainID)
+		domain, err := repo.NewDomainRepo(q).FindByID(ctx, app.DomainID)
 		if err != nil {
 			return nil, fmt.Errorf("load domain of an app: %w", err)
 		}
@@ -901,7 +918,7 @@ func databaseInUse(ctx context.Context, tx *sql.Tx, db *models.Database) (*folde
 		}
 		name := domain.Name + app.InstallPath
 		if app.SubdomainID != nil {
-			sub, err := repo.NewSubdomainRepo(tx).FindByID(ctx, *app.SubdomainID)
+			sub, err := repo.NewSubdomainRepo(q).FindByID(ctx, *app.SubdomainID)
 			if err != nil {
 				return nil, fmt.Errorf("load subdomain of an app: %w", err)
 			}
@@ -942,6 +959,12 @@ func wordPressFolderShared(home, folder string, others []string) bool {
 // wordPressInstallLimit is longer than an install can take, its calls to the
 // node included. Younger installs without a recorded end may still run.
 const wordPressInstallLimit = 10 * time.Minute
+
+// wordPressRemovalTrust is how long a removal without an answer explains that
+// the WordPress is gone. The node may have stopped before it deleted anything,
+// and later on it is as likely that the customer moved the site, which then
+// still needs its database.
+const wordPressRemovalTrust = 24 * time.Hour
 
 // withoutFiles reports whether the install of db is known to have no files.
 // After a failed install some may be left.

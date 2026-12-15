@@ -553,6 +553,7 @@ export function DomainDetailPage() {
           ? await apps_installer.uninstallWordPress(id, { path: deleteTarget.id }, { keepFiles: true })
           : await apps_installer.uninstallWordPress(id, { path: deleteTarget.id });
         if (res?.data?.files === "kept") done = t("domainDetail.uninstallAppFilesKept");
+        else if (res?.data?.files === "partial") done = t("wpInstall.uninstalledFilesPartial");
       } else if (deleteTarget.type === "app_install") {
         setUninstallingAppID(deleteTarget.id);
         try {
@@ -585,7 +586,9 @@ export function DomainDetailPage() {
         fetchData();
       }
       const user = code === "wordpress_database_in_use" ? folderBlocker(err) : undefined;
-      toast.error(user ? t("wpInstall.databaseInUse", { app: appName(user.app ?? ""), name: user.name }) : err instanceof Error ? err.message : t("domainDetail.deleteFailed"));
+      // An app can start to use the database while the server removes the files.
+      const filesGone = (err as { data?: { files?: string } } | null)?.data?.files === "wiped";
+      toast.error(user ? t(filesGone ? "wpInstall.databaseInUseFilesGone" : "wpInstall.databaseInUse", { app: appName(user.app ?? ""), name: user.name }) : err instanceof Error ? err.message : t("domainDetail.deleteFailed"));
     } finally {
       setDeleting(false);
     }

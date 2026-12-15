@@ -955,8 +955,8 @@ the panel has a record of. For any other, one uploaded by hand included, it
 answers 404 `wordpress_install_not_found` and deletes nothing, so sending the
 same uninstall twice never removes what is in the folder by then.
 
-It decides under the account lock and answers 409 without deleting anything in
-these cases:
+It decides under the account lock and answers 409 without deleting anything,
+with one exception in the last case, in these cases:
 
 - `app_folder_unknown`: the panel does not know the folder.
 - `app_folder_shared`: the folder is also the folder of another live site or
@@ -977,6 +977,10 @@ these cases:
   app instead.
 - `wordpress_database_in_use`: an app on any live domain of the account was
   installed into this database; `data.blocked_by` names it. Uninstall it first.
+  The panel checks this again right before it drops the database. If an app was
+  installed into it while the node removed the files, only the database and the
+  record are left; `data.files` is then `wiped`, and the next uninstall after
+  that of the app finishes.
 
 After one of the first four, and after a 502
 `wordpress_uninstall_failed_on_agent` that left the WordPress in place, for
@@ -1000,7 +1004,7 @@ other.
 | `written` | the node finished the install | removes the files, then the database |
 | `failed` | the install did not finish | removes only the database and the record |
 | `none` | the node found a WordPress already there | removes only the database and the record |
-| `removing` | a removal was sent and did not end clearly | finishes when `wp-config.php` is gone, else tries again |
+| `removing` | a removal was sent and did not end clearly | tries again while this WordPress is there; when its `wp-config.php` is gone, finishes within a day of the removal and asks after that; asks when another WordPress is there |
 | `refused` | the node could not remove the install, which is still there | tries again; accepts `keep_files` |
 | `removed` | the node removed the files, the database drop failed | drops the database |
 | NULL | not known, as for older installs | as `written`, if the config names the database |
