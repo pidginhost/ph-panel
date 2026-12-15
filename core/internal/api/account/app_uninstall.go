@@ -59,6 +59,22 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A row without a job id may belong to an install the node still runs,
+	// which would write its files back after the cleanup. It can be
+	// uninstalled once the node's limit on an install has passed; the
+	// check ends it then, for a customer who never polled its status.
+	if row.Status == "installing" && row.AgentJobID == "" {
+		ended, err := h.installedApps.EndAbandoned(r.Context(), row.ID)
+		if err != nil {
+			httputil.RespondError(w, http.StatusInternalServerError, "install_update_failed")
+			return
+		}
+		if !ended {
+			httputil.RespondError(w, http.StatusConflict, "install_in_progress")
+			return
+		}
+	}
+
 	// Load the account to get the node id for agent calls.
 	account, err := h.accounts.FindByID(r.Context(), accountID)
 	if err != nil || account == nil {

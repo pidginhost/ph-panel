@@ -260,16 +260,14 @@ func (r *InstalledAppRepo) SetJobID(ctx context.Context, id uuid.UUID, jobID str
 	return requireOneRow(res, sql.ErrNoRows)
 }
 
-// abandonedInstall matches a row that has waited for its job id longer
-// than starting an install can take. Rows with a job id are left to the
-// status poll, however long the install runs.
-const abandonedInstall = `status='installing' AND agent_job_id IS NULL AND created_at < NOW() - $2::interval`
-
-// EndAbandoned marks the row failed when it is abandoned, and reports
-// whether it did.
+// EndAbandoned marks the row failed when it is installing without a job id
+// and older than models.InstallStartTimeout, and reports whether it did.
+// Rows with a job id are left to the status poll, however long the install
+// runs.
 func (r *InstalledAppRepo) EndAbandoned(ctx context.Context, id uuid.UUID) (bool, error) {
 	res, err := r.db.ExecContext(ctx, `UPDATE installed_apps SET status='failed', updated_at=NOW()
-		WHERE id=$1 AND `+abandonedInstall, id, intervalArg(models.InstallStartTimeout))
+		WHERE id=$1 AND status='installing' AND agent_job_id IS NULL AND created_at < NOW() - $2::interval`,
+		id, intervalArg(models.InstallStartTimeout))
 	if err != nil {
 		return false, fmt.Errorf("end abandoned install: %w", err)
 	}
@@ -278,13 +276,4 @@ func (r *InstalledAppRepo) EndAbandoned(ctx context.Context, id uuid.UUID) (bool
 		return false, fmt.Errorf("end abandoned install: %w", err)
 	}
 	return n > 0, nil
-}
-
-// EndAbandonedOnDomain marks failed every abandoned row of the domain.
-func (r *InstalledAppRepo) EndAbandonedOnDomain(ctx context.Context, domainID uuid.UUID) error {
-	if _, err := r.db.ExecContext(ctx, `UPDATE installed_apps SET status='failed', updated_at=NOW()
-		WHERE domain_id=$1 AND `+abandonedInstall, domainID, intervalArg(models.InstallStartTimeout)); err != nil {
-		return fmt.Errorf("end abandoned installs of %s: %w", domainID, err)
-	}
-	return nil
 }

@@ -202,22 +202,29 @@ CREATE TABLE static_sites (
 ```
 
 Turning the feature on inserts the row under the account row lock. It is
-refused while the domain has an `installed_apps` row without a subdomain
-(one marked `failed` that never got an `agent_job_id` does not count; an
-`installing` row without one becomes such a row after five minutes), or a
-WordPress install: a `databases` row of the domain that no `installed_apps`
-row owns, whose `wp-config.php` the node still has or which is younger than
-five minutes, or a `wp-config.php` in the document root. An install checks
-for this row under the same lock. An install with its own database or none
-inserts its row as `installing` in that transaction and asks the node only
-after it commits; an install on the account's shared database asks the node
-under the lock and inserts its row after the node answers. When the node
-refuses, the row and the database made for the install are removed. When
-the answer does not show whether the node started the install (a time limit,
-a lost connection, an unexplained error), the row stays `installing` without
-an `agent_job_id`, ends as `failed` after five minutes, and keeps its
-database until the install is uninstalled. Turning it
-off deletes the row in one transaction that also puts
+refused while the domain has any `installed_apps` row without a subdomain,
+whatever its status, until that install is uninstalled, or a WordPress
+install: a `databases` row of the domain that no `installed_apps` row owns,
+whose `wp-config.php` the node still has or which is younger than five
+minutes, or a `wp-config.php` in the document root. An install checks for
+this row under the same lock.
+
+An install with its own database or none inserts its row as `installing` in
+that transaction and asks the node only after it commits. When the node
+refuses, the row and the database made for the install are removed. When the
+answer does not show whether the node started the install (a time limit, a
+lost connection, an unexplained error), the row stays `installing` without an
+`agent_job_id` and keeps its database. The node gives an install at most 15
+minutes, so such a row ends as `failed` after 16 minutes, in the status poll
+or when it is uninstalled; before that, uninstall answers
+`install_in_progress`. Uninstall then removes the files and the database.
+
+An install on the account's shared database works differently: it asks the
+node under the lock and inserts its row only after the node answers, and on
+any error from the node, a clear refusal or not, it stores no row and the
+shared database stays.
+
+Turning the feature off deletes the row in one transaction that also puts
 `previous_document_root` back, as stored, on the domain and on the parked
 domains that follow it from the static folder, ends the domain's pending,
 uploading and applying deploys as `failed` with `error_code`

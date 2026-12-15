@@ -568,9 +568,10 @@ func (h *Handler) InstallStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// No job id yet: the node is still being asked, or the panel stopped
-	// before it stored the answer. There is nothing to ask the node; the
-	// row ends once it has waited longer than starting an install takes.
+	// No job id: the node is still being asked, or the panel stopped, could
+	// not store the answer, or got none it could read. There is nothing to
+	// ask the node; the row ends once the node's own limit on an install
+	// has passed (InstallStartTimeout).
 	if row.AgentJobID == "" {
 		ended, err := h.installedApps.EndAbandoned(r.Context(), installID)
 		if err != nil {
@@ -985,7 +986,8 @@ func (h *Handler) startInstall(w http.ResponseWriter, r *http.Request, client *a
 		}
 		// The node refused: free the path for a new try, and drop what
 		// was made for this install so it blocks nothing either. A row
-		// whose delete fails ends as abandoned after InstallStartTimeout.
+		// whose delete fails ends as failed after InstallStartTimeout and
+		// is uninstalled like any other.
 		if err := h.installedApps.Delete(nodeCtx, row.ID); err != nil {
 			slog.Warn("app install: remove refused install row", "install_id", row.ID, "error", err)
 		}
@@ -998,7 +1000,8 @@ func (h *Handler) startInstall(w http.ResponseWriter, r *http.Request, client *a
 	defer cancelStore()
 	if err := h.installedApps.SetJobID(storeCtx, row.ID, row.AgentJobID); err != nil {
 		// The install runs on the node, but the panel cannot follow it;
-		// the row ends as abandoned after InstallStartTimeout.
+		// the row ends as failed after InstallStartTimeout, once the
+		// node's own limit on the install has passed.
 		slog.Error("app install: store job id failed", "install_id", row.ID, "job_id", row.AgentJobID, "error", err)
 		httputil.RespondError(w, http.StatusInternalServerError, "install_record_failed")
 		return false

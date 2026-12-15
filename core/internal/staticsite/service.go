@@ -396,11 +396,7 @@ func (s *Service) turnOn(ctx context.Context, account *models.Account, d *models
 // checkApps refuses d when an application lives in its document root, and
 // returns the WordPress rows whose wp-config.php the node says is gone.
 func (s *Service) checkApps(ctx context.Context, account *models.Account, d *models.Domain) (map[uuid.UUID]bool, error) {
-	installs := repo.NewInstalledAppRepo(s.db)
-	if err := installs.EndAbandonedOnDomain(ctx, d.ID); err != nil {
-		return nil, err
-	}
-	apps, err := installs.ListByDomain(ctx, d.ID)
+	apps, err := repo.NewInstalledAppRepo(s.db).ListByDomain(ctx, d.ID)
 	if err != nil {
 		return nil, fmt.Errorf("list applications of %s: %w", d.Name, err)
 	}
@@ -458,11 +454,7 @@ func refuseWordPress(ctx context.Context, files nodeFiles, config string) error 
 
 // refuseApps reads, under the account lock, what checkApps read without it.
 func refuseApps(ctx context.Context, tx *sql.Tx, domainID uuid.UUID, checked map[uuid.UUID]bool) error {
-	installs := repo.NewInstalledAppRepo(tx)
-	if err := installs.EndAbandonedOnDomain(ctx, domainID); err != nil {
-		return err
-	}
-	apps, err := installs.ListByDomain(ctx, domainID)
+	apps, err := repo.NewInstalledAppRepo(tx).ListByDomain(ctx, domainID)
 	if err != nil {
 		return fmt.Errorf("list applications of %s: %w", domainID, err)
 	}
@@ -482,13 +474,13 @@ func refuseApps(ctx context.Context, tx *sql.Tx, domainID uuid.UUID, checked map
 }
 
 // hasSiteApp reports an application installed on the domain itself, at its
-// root or in a sub-path. Applications on its subdomains live elsewhere. A
-// row that failed without ever getting a job id never reached the node
-// as far as the panel knows: an abandoned start, ended by
-// EndAbandonedOnDomain. An install in progress counts.
+// root or in a sub-path. Applications on its subdomains live elsewhere.
+// Every row counts until it is uninstalled, whatever its status: a failed
+// install, or one whose node answer was lost, may have left its files in
+// the folder a deploy would take over.
 func hasSiteApp(apps []models.InstalledApp) bool {
 	for _, app := range apps {
-		if app.SubdomainID == nil && (app.Status != "failed" || app.AgentJobID != "") {
+		if app.SubdomainID == nil {
 			return true
 		}
 	}

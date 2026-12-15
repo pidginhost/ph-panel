@@ -944,10 +944,12 @@ func TestStaticSiteInstallRefusedByTheNodeLeavesNothing(t *testing.T) {
 }
 
 // A row the panel stored but never gave a job id, because it stopped
-// before asking the node or could not store the answer, ends after the
-// time it takes to start an install: in the status poll and when static
-// hosting is turned on. Until then it counts as an install in progress.
-func TestStaticSiteAbandonedInstallEnds(t *testing.T) {
+// before asking the node, could not store the answer, or got no clear
+// answer, ends as failed after the node's own limit on an install: in the
+// status poll, and when it is uninstalled. Until then uninstall refuses
+// it, since the install may still write its files. Whatever its state,
+// the row keeps static hosting off until it is uninstalled.
+func TestStaticSiteInstallWithoutJobIDUntilUninstalled(t *testing.T) {
 	f := setupStaticSite(t)
 	insert := func(d models.Domain, installPath string, age time.Duration) uuid.UUID {
 		t.Helper()
@@ -958,6 +960,12 @@ func TestStaticSiteAbandonedInstallEnds(t *testing.T) {
 			f.accountID, d.ID, installPath, age.Seconds()).Scan(&id))
 		return id
 	}
+	age := func(id uuid.UUID, by time.Duration) {
+		t.Helper()
+		_, err := f.db.ExecContext(t.Context(), `UPDATE installed_apps SET created_at = NOW() - make_interval(secs => $2) WHERE id=$1`,
+			id, by.Seconds())
+		require.NoError(t, err)
+	}
 	poll := func(d models.Domain, id uuid.UUID) string {
 		t.Helper()
 		rec := f.do(t, http.MethodGet, "/domains/"+d.ID.String()+"/apps/installs/"+id.String(), "")
@@ -966,11 +974,17 @@ func TestStaticSiteAbandonedInstallEnds(t *testing.T) {
 		decodeData(t, rec.Body.Bytes(), &row)
 		return row.Status
 	}
+	uninstall := func(d models.Domain, id uuid.UUID) *httptest.ResponseRecorder {
+		t.Helper()
+		return f.do(t, http.MethodDelete, "/domains/"+d.ID.String()+"/apps/installs/"+id.String(), "")
+	}
 	late := models.InstallStartTimeout + time.Minute
+	assert.Greater(t, models.InstallStartTimeout, 15*time.Minute, "the node may run an install for 15 minutes")
 
 	// The stub node does not answer status polls: a poll that asked it
 	// would fail.
 	assert.Equal(t, "installing", poll(f.site, insert(f.site, "/young", 10*time.Second)))
+	assert.Equal(t, "installing", poll(f.site, insert(f.site, "/mid", 10*time.Minute)))
 	assert.Equal(t, "failed", poll(f.site, insert(f.site, "/old", late)))
 
 	folder := "abandoned-" + uuid.NewString()[:8]
@@ -981,13 +995,47 @@ func TestStaticSiteAbandonedInstallEnds(t *testing.T) {
 	requireStatus(t, rec, http.StatusConflict)
 	requireErrorCode(t, rec.Body.Bytes(), "domain_has_app")
 
-	_, err := f.db.ExecContext(t.Context(), `UPDATE installed_apps SET created_at = NOW() - make_interval(secs => $2) WHERE id=$1`,
-		id, late.Seconds())
-	require.NoError(t, err)
+	rec = uninstall(d, id)
+	requireStatus(t, rec, http.StatusConflict)
+	requireErrorCode(t, rec.Body.Bytes(), "install_in_progress")
+
+	// Past the limit, nobody polled: turning on still refuses, and the
+	// row is left as it is.
+	age(id, late)
+	rec = f.do(t, http.MethodPut, staticSitePath(d.ID), `{}`)
+	requireStatus(t, rec, http.StatusConflict)
+	requireErrorCode(t, rec.Body.Bytes(), "domain_has_app")
+	poll(d, id) // ends it
+	rec = f.do(t, http.MethodPut, staticSitePath(d.ID), `{}`)
+	// An ended row still counts until it is uninstalled.
+	requireStatus(t, rec, http.StatusConflict)
+	requireErrorCode(t, rec.Body.Bytes(), "domain_has_app")
+
+	requireStatus(t, uninstall(d, id), http.StatusOK)
 	requireStatus(t, f.do(t, http.MethodPut, staticSitePath(d.ID), `{}`), http.StatusOK)
-	row, err := repo.NewInstalledAppRepo(f.db).FindByID(t.Context(), id)
-	require.NoError(t, err)
-	assert.Equal(t, "failed", row.Status)
+}
+
+// Uninstall ends a row past the limit itself, for a customer who never
+// polled; a row with a job id is uninstalled as before, without a check.
+func TestStaticSiteUninstallEndsAnInstallPastItsLimit(t *testing.T) {
+	f := setupStaticSite(t)
+	insert := func(path, job string, age time.Duration) uuid.UUID {
+		t.Helper()
+		var id uuid.UUID
+		require.NoError(t, f.db.QueryRowContext(t.Context(), `INSERT INTO installed_apps
+			(account_id, domain_id, app_slug, app_version, install_path, status, agent_job_id, created_at)
+			VALUES ($1, $2, 'blog', '1.0', $3, 'installing', NULLIF($4, ''), NOW() - make_interval(secs => $5)) RETURNING id`,
+			f.accountID, f.site.ID, path, job, age.Seconds()).Scan(&id))
+		return id
+	}
+	for _, id := range []uuid.UUID{
+		insert("/late", "", models.InstallStartTimeout+time.Minute),
+		insert("/running", "job-9", time.Second),
+	} {
+		rec := f.do(t, http.MethodDelete, "/domains/"+f.site.ID.String()+"/apps/installs/"+id.String(), "")
+		requireStatus(t, rec, http.StatusOK)
+	}
+	assert.Zero(t, countRows(t, f.db, `SELECT COUNT(*) FROM installed_apps WHERE domain_id=$1`, f.site.ID))
 }
 
 // Deleting the versions after turning off deletes only what existed when

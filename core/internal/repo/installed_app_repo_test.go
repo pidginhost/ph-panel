@@ -203,9 +203,9 @@ func TestDeleteInstalledApp(t *testing.T) {
 	}
 }
 
-// An install row waits for its job id only as long as starting the install
-// can take; after that it ends as failed. A row with a job id, or a young
-// one, is left to the status poll.
+// An install row without a job id ends as failed only once the node's own
+// limit on an install has passed. A row with a job id, or a younger one,
+// is left as it is; only the row asked for is ended.
 func TestInstalledAppEndAbandoned(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test")
@@ -227,7 +227,8 @@ func TestInstalledAppEndAbandoned(t *testing.T) {
 	}
 	abandoned := create("/a", "", models.InstallStartTimeout+time.Minute)
 	other := create("/b", "", models.InstallStartTimeout+time.Minute)
-	starting := create("/c", "", time.Second)
+	// Inside the node's own limit on an install, which is 15 minutes.
+	starting := create("/c", "", 14*time.Minute)
 	running := create("/d", "job-1", 24*time.Hour)
 
 	ended, err := r.EndAbandoned(t.Context(), abandoned.ID)
@@ -242,8 +243,7 @@ func TestInstalledAppEndAbandoned(t *testing.T) {
 		require.False(t, ended, a.InstallPath)
 	}
 
-	require.NoError(t, r.EndAbandonedOnDomain(t.Context(), domainID))
-	for id, want := range map[uuid.UUID]string{abandoned.ID: "failed", other.ID: "failed", starting.ID: "installing", running.ID: "installing"} {
+	for id, want := range map[uuid.UUID]string{abandoned.ID: "failed", other.ID: "installing", starting.ID: "installing", running.ID: "installing"} {
 		got, err := r.FindByID(t.Context(), id)
 		require.NoError(t, err)
 		require.Equal(t, want, got.Status)
