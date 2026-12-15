@@ -22,6 +22,7 @@ import (
 	"github.com/pidginhost/ph-panel/core/internal/models"
 	"github.com/pidginhost/ph-panel/core/internal/repo"
 	"github.com/pidginhost/ph-panel/core/internal/service"
+	"github.com/pidginhost/ph-panel/pkg/agentclient"
 )
 
 // ListInstallableApps returns the enabled app catalog entries in their
@@ -474,49 +475,43 @@ func (h *Handler) runAppInstall(
 		DatabaseOwned: dbOwned,
 		Status:        "installing",
 	}
-	failureStatus, failureCode := http.StatusInternalServerError, "db_record_create_failed"
-	// startInstall runs under the account lock, in the transaction that
-	// inserts the row: turning static hosting on takes the same lock to
-	// look for installs, so one of the two always sees the other.
-	startInstall := func(tx *sql.Tx) error {
-		if t.SubdomainID == nil {
-			if err := service.RefuseStaticSite(r.Context(), tx, t.DomainID); err != nil {
-				failureStatus, failureCode = http.StatusConflict, "static_site_enabled"
-				return err
-			}
-		}
-		installs := repo.NewInstalledAppRepo(tx)
-		installCtx, cancelInstall := context.WithTimeout(r.Context(), 30*time.Second)
-		defer cancelInstall()
-		resp, err := client.InstallApp(installCtx, installReq)
-		if err != nil {
-			slog.Error("app install: agent rpc failed", "account_id", accountID, "site_domain", t.SiteDomain, "slug", m.Slug, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
-			failureStatus, failureCode = http.StatusBadGateway, "install_failed"
-			return err
-		}
-		row.AgentJobID = resp.GetJobId()
-		if err := installs.Create(r.Context(), row); err != nil {
-			slog.Error("app install: record create failed", "account_id", accountID, "site_domain", t.SiteDomain, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
-			failureStatus, failureCode = http.StatusInternalServerError, "install_record_failed"
-			return err
-		}
-		return nil
-	}
 	if sharedRow != nil {
+		// The shared database path keeps the node call under the account
+		// lock it holds to reuse or create the shared database, so a failed
+		// first install cannot remove a concurrent install's database.
+		failureStatus, failureCode := http.StatusInternalServerError, "db_record_create_failed"
 		err = h.limits.WithSharedDatabase(r.Context(), sharedRow, func(tx *sql.Tx) error {
 			row.DatabaseID = &sharedRow.ID
-			return startInstall(tx)
+			if t.SubdomainID == nil {
+				if err := service.RefuseStaticSite(r.Context(), tx, t.DomainID); err != nil {
+					failureStatus, failureCode = installRowError(err)
+					return err
+				}
+			}
+			installCtx, cancelInstall := context.WithTimeout(r.Context(), 30*time.Second)
+			defer cancelInstall()
+			resp, err := client.InstallApp(installCtx, installReq)
+			if err != nil {
+				slog.Error("app install: agent rpc failed", "account_id", accountID, "site_domain", t.SiteDomain, "slug", m.Slug, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
+				failureStatus, failureCode = http.StatusBadGateway, "install_failed"
+				return err
+			}
+			row.AgentJobID = resp.GetJobId()
+			if err := repo.NewInstalledAppRepo(tx).Create(r.Context(), row); err != nil {
+				slog.Error("app install: record create failed", "account_id", accountID, "site_domain", t.SiteDomain, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
+				failureStatus, failureCode = installRowError(err)
+				return err
+			}
+			return nil
 		})
-	} else {
-		err = h.limits.WithAccountLock(r.Context(), accountID, func(tx *sql.Tx, _ *models.Account) error {
-			return startInstall(tx)
-		})
-	}
-	if err != nil {
-		if respondLimitError(w, err) {
+		if err != nil {
+			if respondLimitError(w, err) {
+				return
+			}
+			httputil.RespondError(w, failureStatus, failureCode)
 			return
 		}
-		httputil.RespondError(w, failureStatus, failureCode)
+	} else if !h.startInstall(w, r, client, installReq, row, t, dbOwned) {
 		return
 	}
 
@@ -567,6 +562,24 @@ func (h *Handler) InstallStatus(w http.ResponseWriter, r *http.Request) {
 
 	// Terminal rows are returned directly — idempotent, no agent call.
 	if row.Status != "installing" {
+		httputil.RespondJSON(w, http.StatusOK, row)
+		return
+	}
+
+	// No job id yet: the node is still being asked, or the panel stopped
+	// before it stored the answer. There is nothing to ask the node; the
+	// row ends once it has waited longer than starting an install takes.
+	if row.AgentJobID == "" {
+		ended, err := h.installedApps.EndAbandoned(r.Context(), installID)
+		if err != nil {
+			httputil.RespondError(w, http.StatusInternalServerError, "install_update_failed")
+			return
+		}
+		if ended {
+			if fresh, ferr := h.installedApps.FindByID(r.Context(), installID); ferr == nil && fresh != nil {
+				row = fresh
+			}
+		}
 		httputil.RespondJSON(w, http.StatusOK, row)
 		return
 	}
@@ -700,30 +713,7 @@ func (h *Handler) InstallStatus(w http.ResponseWriter, r *http.Request) {
 		// DatabaseOwned=true). Use-existing and shared-db rows are pre-existing tenant
 		// data — never delete them on rollback.
 		if row.DatabaseOwned && row.DatabaseID != nil {
-			dbRow, lerr := h.databases.FindByID(r.Context(), *row.DatabaseID)
-			if lerr == nil && dbRow != nil {
-				// Push a Database DELETE to the agent to drop the physical database that
-				// was provisioned during install. Best-effort: log on error, do not fail
-				// the status response.
-				dbDelCtx, dbDelCancel := context.WithTimeout(r.Context(), 30*time.Second)
-				dbDelReq := &agentv1.ChangeRequest{
-					TenantId: accountID.String(),
-					Type:     agentv1.ChangeType_DELETE,
-					Change: &agentv1.ChangeRequest_Database{Database: &agentv1.Database{
-						Name:     dbRow.Name,
-						Engine:   dbRow.Engine,
-						Username: dbRow.Username,
-					}},
-				}
-				if _, pushErr := h.applyPusher.PushWithRetry(dbDelCtx, *account.NodeID, dbDelReq, service.DefaultRetryPolicy()); pushErr != nil {
-					slog.Warn("install status: rollback db push failed (physical DB may be orphaned)",
-						"install_id", installID, "db_id", *row.DatabaseID, "db_name", dbRow.Name, "error", pushErr) // #nosec G706 -- slog JSON handler escapes structured values
-				}
-				dbDelCancel()
-				if delErr := h.databases.Delete(r.Context(), *row.DatabaseID); delErr != nil {
-					slog.Warn("install status: rollback db row failed", "install_id", installID, "db_id", *row.DatabaseID, "error", delErr) // #nosec G706 -- slog JSON handler escapes structured values
-				}
-			}
+			h.rollbackInstallDatabase(r.Context(), accountID, *account.NodeID, *row.DatabaseID, installID)
 		}
 		if err := h.installedApps.Update(r.Context(), row); err != nil {
 			slog.Error("install status: update to failed failed", "install_id", installID, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
@@ -943,4 +933,119 @@ func respondInstallTargetError(w http.ResponseWriter, err error) {
 		return
 	}
 	httputil.RespondError(w, http.StatusInternalServerError, "install_target_lookup_failed")
+}
+
+// startInstall stores row as installing, asks the node to install, and
+// stores the job id; it writes the error response and returns false on
+// failure. At the domain itself the row goes in under the account lock
+// after RefuseStaticSite, the lock turning static hosting on takes to look
+// for installs, so one of the two always sees the other; the lock is let
+// go before the node is asked. A subdomain install needs no lock.
+func (h *Handler) startInstall(w http.ResponseWriter, r *http.Request, client *agentclient.Client,
+	req *agentv1.InstallAppRequest, row *models.InstalledApp, t installTarget, dbOwned bool,
+) bool {
+	ctx := r.Context()
+	var err error
+	if t.SubdomainID == nil {
+		err = h.limits.WithAccountLock(ctx, row.AccountID, func(tx *sql.Tx, _ *models.Account) error {
+			if err := service.RefuseStaticSite(ctx, tx, t.DomainID); err != nil {
+				return err
+			}
+			return repo.NewInstalledAppRepo(tx).Create(ctx, row)
+		})
+	} else {
+		err = h.installedApps.Create(ctx, row)
+	}
+	if err != nil {
+		slog.Error("app install: record create failed", "account_id", row.AccountID, "site_domain", t.SiteDomain, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
+		h.dropInstallDatabase(context.WithoutCancel(ctx), row, dbOwned)
+		if respondLimitError(w, err) {
+			return false
+		}
+		status, code := installRowError(err)
+		httputil.RespondError(w, status, code)
+		return false
+	}
+
+	installCtx, cancelInstall := context.WithTimeout(ctx, 30*time.Second)
+	defer cancelInstall()
+	resp, err := client.InstallApp(installCtx, req)
+	if err != nil {
+		slog.Error("app install: agent rpc failed", "account_id", row.AccountID, "site_domain", t.SiteDomain, "slug", row.AppSlug, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
+		// Nothing started: free the path for a new try, and drop what was
+		// made for this install so it blocks nothing either. A row whose
+		// delete fails ends as abandoned after InstallStartTimeout.
+		cleanup := context.WithoutCancel(ctx)
+		if err := h.installedApps.Delete(cleanup, row.ID); err != nil {
+			slog.Warn("app install: remove refused install row", "install_id", row.ID, "error", err)
+		}
+		h.dropInstallDatabase(cleanup, row, dbOwned)
+		httputil.RespondError(w, http.StatusBadGateway, "install_failed")
+		return false
+	}
+	row.AgentJobID = resp.GetJobId()
+	if err := h.installedApps.SetJobID(ctx, row.ID, row.AgentJobID); err != nil {
+		// The install runs on the node, but the panel cannot follow it;
+		// the row ends as abandoned after InstallStartTimeout.
+		slog.Error("app install: store job id failed", "install_id", row.ID, "job_id", row.AgentJobID, "error", err)
+		httputil.RespondError(w, http.StatusInternalServerError, "install_record_failed")
+		return false
+	}
+	return true
+}
+
+// dropInstallDatabase drops the database an install made for itself when
+// the install did not start. Best effort: failures are logged.
+func (h *Handler) dropInstallDatabase(ctx context.Context, row *models.InstalledApp, dbOwned bool) {
+	if !dbOwned || row.DatabaseID == nil {
+		return
+	}
+	account, err := h.accounts.FindByID(ctx, row.AccountID)
+	if err != nil || account == nil || account.NodeID == nil {
+		slog.Warn("app install: drop install database: account lookup failed", "account_id", row.AccountID, "error", err)
+		return
+	}
+	h.rollbackInstallDatabase(ctx, row.AccountID, *account.NodeID, *row.DatabaseID, row.ID)
+}
+
+// rollbackInstallDatabase drops the database dbID on the node and its
+// panel row. Best effort: failures are logged.
+func (h *Handler) rollbackInstallDatabase(ctx context.Context, accountID, nodeID, dbID, installID uuid.UUID) {
+	dbRow, err := h.databases.FindByID(ctx, dbID)
+	if err != nil || dbRow == nil {
+		return
+	}
+	// Push a Database DELETE to the agent to drop the physical database that
+	// was provisioned during install. Best-effort: log on error.
+	dbDelCtx, dbDelCancel := context.WithTimeout(ctx, 30*time.Second)
+	defer dbDelCancel()
+	dbDelReq := &agentv1.ChangeRequest{
+		TenantId: accountID.String(),
+		Type:     agentv1.ChangeType_DELETE,
+		Change: &agentv1.ChangeRequest_Database{Database: &agentv1.Database{
+			Name:     dbRow.Name,
+			Engine:   dbRow.Engine,
+			Username: dbRow.Username,
+		}},
+	}
+	if _, pushErr := h.applyPusher.PushWithRetry(dbDelCtx, nodeID, dbDelReq, service.DefaultRetryPolicy()); pushErr != nil {
+		slog.Warn("install status: rollback db push failed (physical DB may be orphaned)",
+			"install_id", installID, "db_id", dbID, "db_name", dbRow.Name, "error", pushErr) // #nosec G706 -- slog JSON handler escapes structured values
+	}
+	if delErr := h.databases.Delete(ctx, dbID); delErr != nil {
+		slog.Warn("install status: rollback db row failed", "install_id", installID, "db_id", dbID, "error", delErr) // #nosec G706 -- slog JSON handler escapes structured values
+	}
+}
+
+// installRowError answers a failed install row: refused by static hosting,
+// taken by a concurrent install at the same path, or a panel failure.
+func installRowError(err error) (int, string) {
+	switch {
+	case errors.Is(err, service.ErrStaticSiteEnabled):
+		return http.StatusConflict, "static_site_enabled"
+	case isUniqueViolation(err):
+		return http.StatusConflict, "install_already_exists_at_path"
+	default:
+		return http.StatusInternalServerError, "install_record_failed"
+	}
 }

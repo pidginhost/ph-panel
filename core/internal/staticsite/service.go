@@ -40,6 +40,9 @@ var (
 	ErrReleasesKept = errors.New("static hosting is off, but its versions were not deleted")
 )
 
+// errSiteOnAgain stops deleting the versions of a site turned on again.
+var errSiteOnAgain = errors.New("static hosting was turned on again")
+
 // Upload limits: the defaults, which are also the upper bounds. A slice is
 // always at most SliceBytes.
 const (
@@ -389,7 +392,11 @@ func (s *Service) turnOn(ctx context.Context, account *models.Account, d *models
 // checkApps refuses d when an application lives in its document root, and
 // returns the WordPress rows whose wp-config.php the node says is gone.
 func (s *Service) checkApps(ctx context.Context, account *models.Account, d *models.Domain) (map[uuid.UUID]bool, error) {
-	apps, err := repo.NewInstalledAppRepo(s.db).ListByDomain(ctx, d.ID)
+	installs := repo.NewInstalledAppRepo(s.db)
+	if err := installs.EndAbandonedOnDomain(ctx, d.ID); err != nil {
+		return nil, err
+	}
+	apps, err := installs.ListByDomain(ctx, d.ID)
 	if err != nil {
 		return nil, fmt.Errorf("list applications of %s: %w", d.Name, err)
 	}
@@ -447,7 +454,11 @@ func refuseWordPress(ctx context.Context, files nodeFiles, config string) error 
 
 // refuseApps reads, under the account lock, what checkApps read without it.
 func refuseApps(ctx context.Context, tx *sql.Tx, domainID uuid.UUID, checked map[uuid.UUID]bool) error {
-	apps, err := repo.NewInstalledAppRepo(tx).ListByDomain(ctx, domainID)
+	installs := repo.NewInstalledAppRepo(tx)
+	if err := installs.EndAbandonedOnDomain(ctx, domainID); err != nil {
+		return err
+	}
+	apps, err := installs.ListByDomain(ctx, domainID)
 	if err != nil {
 		return fmt.Errorf("list applications of %s: %w", domainID, err)
 	}
@@ -467,10 +478,13 @@ func refuseApps(ctx context.Context, tx *sql.Tx, domainID uuid.UUID, checked map
 }
 
 // hasSiteApp reports an application installed on the domain itself, at its
-// root or in a sub-path. Applications on its subdomains live elsewhere.
+// root or in a sub-path. Applications on its subdomains live elsewhere. A
+// row that failed without ever getting a job id never reached the node
+// as far as the panel knows: an abandoned start, ended by
+// EndAbandonedOnDomain. An install in progress counts.
 func hasSiteApp(apps []models.InstalledApp) bool {
 	for _, app := range apps {
-		if app.SubdomainID == nil {
+		if app.SubdomainID == nil && (app.Status != "failed" || app.AgentJobID != "") {
 			return true
 		}
 	}
@@ -511,7 +525,7 @@ func (s *Service) Disable(ctx context.Context, d *models.Domain, deleteReleases 
 		return err
 	}
 	switched := false
-	var restored []uuid.UUID
+	var restored, kept []uuid.UUID
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
 		sites := repo.NewStaticSiteRepo(tx)
 		site, err := sites.FindForUpdate(ctx, d.ID)
@@ -540,7 +554,13 @@ func (s *Service) Disable(ctx context.Context, d *models.Domain, deleteReleases 
 			}
 			switched = true
 		}
-		if _, err := repo.NewStaticDeployRepo(tx).FailRunning(ctx, d.ID, SiteRemovedCode, "Static hosting was turned off."); err != nil {
+		deploys := repo.NewStaticDeployRepo(tx)
+		if _, err := deploys.FailRunning(ctx, d.ID, SiteRemovedCode, "Static hosting was turned off."); err != nil {
+			return err
+		}
+		// The live version stays on the node and can be made live again
+		// after the site is turned back on.
+		if kept, err = deploys.KeepActive(ctx, d.ID); err != nil {
 			return err
 		}
 		return sites.Delete(ctx, d.ID)
@@ -558,7 +578,9 @@ func (s *Service) Disable(ctx context.Context, d *models.Domain, deleteReleases 
 		slog.WarnContext(ctx, "static site: versions not deleted", "domain", d.Name, "error", err)
 		return fmt.Errorf("%w: %w", ErrReleasesKept, err)
 	}
-	return repo.NewStaticDeployRepo(s.db).MarkRemoved(ctx, d.ID)
+	// Only the versions that existed when the site was turned off: a
+	// deploy made since is not among them.
+	return repo.NewStaticDeployRepo(s.db).MarkRemoved(ctx, d.ID, kept)
 }
 
 // restoreRoots puts previous back on site and on the parked domains that
@@ -650,6 +672,15 @@ func (s *Service) removeSite(ctx context.Context, account *models.Account, d *mo
 			slog.WarnContext(ctx, "static site: close site client", "error", err)
 		}
 	}()
+	// The site may have been turned on again since it was turned off;
+	// its versions are its own again then. Asked as late as possible.
+	on, err := s.IsOn(ctx, d.ID)
+	if err != nil {
+		return err
+	}
+	if on {
+		return errSiteOnAgain
+	}
 	_, err = client.RemoveSite(ctx, &agentv1.RemoveSiteRequest{TenantId: account.ID.String(), Domain: d.Name})
 	return err
 }

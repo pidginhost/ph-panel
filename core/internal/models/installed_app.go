@@ -6,6 +6,12 @@ import (
 	"github.com/google/uuid"
 )
 
+// InstallStartTimeout is how long an install row may wait for the job id
+// of its node install. The row is stored before the node is asked, and the
+// call is capped at 30 seconds; a row older than this without a job id was
+// left by a panel that stopped, or that could not store the answer.
+const InstallStartTimeout = 5 * time.Minute
+
 // InstalledApp records the panel's knowledge of an app installed on a
 // domain or subdomain. One row per (domain_id, install_path) pair for
 // domain installs, or per (subdomain_id, install_path) pair for subdomain

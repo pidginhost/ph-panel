@@ -201,14 +201,20 @@ CREATE TABLE static_sites (
 );
 ```
 
-Turning the feature on inserts the row under the account row lock, after
-checking that no application row (`installed_apps` without a subdomain) or
-WordPress database of the domain exists; an install checks for this row
-under the same lock in the transaction that inserts its own. Turning it off
-deletes the row in one transaction that also puts `previous_document_root`
-back, as stored, on the domain and on the parked domains that follow it from
-the static folder, and ends the domain's pending, uploading and applying
-deploys as `failed` with `error_code` `site_removed`. Locks are taken in
+Turning the feature on inserts the row under the account row lock. It is
+refused while the domain has an `installed_apps` row without a subdomain
+(one marked `failed` that never got an `agent_job_id` does not count; an
+`installing` row without one becomes such a row after five minutes), or a
+WordPress install: a `databases` row of the domain that no `installed_apps`
+row owns, whose `wp-config.php` the node still has or which is younger than
+five minutes, or a `wp-config.php` in the document root. An install checks
+for this row under the same lock, in the transaction that inserts its own
+row as `installing`, and asks the node only after that commits. Turning it
+off deletes the row in one transaction that also puts
+`previous_document_root` back, as stored, on the domain and on the parked
+domains that follow it from the static folder, ends the domain's pending,
+uploading and applying deploys as `failed` with `error_code`
+`site_removed`, and makes its `active` deploy `kept`. Locks are taken in
 this order: the `static_sites` row, the account row, domain rows, deploy
 rows.
 

@@ -1,8 +1,17 @@
 package account
 
 import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/lib/pq"
+	"github.com/stretchr/testify/assert"
+
+	"github.com/pidginhost/ph-panel/core/internal/service"
 )
 
 // TestShellSingleQuote verifies the shellSingleQuote helper.
@@ -113,5 +122,25 @@ func TestRenderCronCommand_NoSpacedVariant(t *testing.T) {
 	want := "wp cron event run --path='/home/u/public_html'"
 	if result != want {
 		t.Errorf("got %q, want %q", result, want)
+	}
+}
+
+// Only a static site refuses an install row as static_site_enabled; a
+// failed lookup or insert is the panel's fault.
+func TestInstallRowError(t *testing.T) {
+	for _, tc := range []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{service.ErrStaticSiteEnabled, http.StatusConflict, "static_site_enabled"},
+		{fmt.Errorf("insert: %w", service.ErrStaticSiteEnabled), http.StatusConflict, "static_site_enabled"},
+		{&pq.Error{Code: "23505"}, http.StatusConflict, "install_already_exists_at_path"},
+		{errors.New("connection reset"), http.StatusInternalServerError, "install_record_failed"},
+		{sql.ErrConnDone, http.StatusInternalServerError, "install_record_failed"},
+	} {
+		status, code := installRowError(tc.err)
+		assert.Equal(t, tc.status, status, tc.err.Error())
+		assert.Equal(t, tc.code, code, tc.err.Error())
 	}
 }

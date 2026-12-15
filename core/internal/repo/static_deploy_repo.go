@@ -239,11 +239,52 @@ func (r *StaticDeployRepo) FailRunning(ctx context.Context, domainID uuid.UUID, 
 		RETURNING `+staticDeployColumns, domainID, code, message)
 }
 
-// MarkRemoved records that the node no longer has any version of the
-// domain: its active and kept deploys become removed.
-func (r *StaticDeployRepo) MarkRemoved(ctx context.Context, domainID uuid.UUID) error {
+// KeepActive makes the domain's live deploy kept, as turning the site off
+// leaves its version on the node, and returns every kept deploy of the
+// domain, the one just kept included.
+func (r *StaticDeployRepo) KeepActive(ctx context.Context, domainID uuid.UUID) ([]uuid.UUID, error) {
+	// The outer SELECT reads the rows as they were before the UPDATE, so
+	// the union names both the deploys kept before and the one kept now.
+	rows, err := r.db.QueryContext(ctx, `
+		WITH kept AS (
+		    UPDATE static_deploys SET state='kept', updated_at=NOW()
+		     WHERE domain_id=$1 AND state='active'
+		    RETURNING id
+		)
+		SELECT id FROM kept
+		UNION
+		SELECT id FROM static_deploys WHERE domain_id=$1 AND state='kept'`, domainID)
+	if err != nil {
+		return nil, fmt.Errorf("keep live static deploy of %s: %w", domainID, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan kept static deploy: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list kept static deploys of %s: %w", domainID, err)
+	}
+	return ids, nil
+}
+
+// MarkRemoved records that the node deleted the versions ids of the
+// domain: those still kept become removed. A deploy made live again in the
+// meantime is not touched.
+func (r *StaticDeployRepo) MarkRemoved(ctx context.Context, domainID uuid.UUID, ids []uuid.UUID) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	names := make([]string, len(ids))
+	for i, id := range ids {
+		names[i] = id.String()
+	}
 	if _, err := r.db.ExecContext(ctx, `UPDATE static_deploys SET state='removed', updated_at=NOW()
-		WHERE domain_id=$1 AND state IN ('active', 'kept')`, domainID); err != nil {
+		WHERE domain_id=$1 AND id=ANY($2::uuid[]) AND state='kept'`, domainID, pq.Array(names)); err != nil {
 		return fmt.Errorf("mark static deploys of %s removed: %w", domainID, err)
 	}
 	return nil

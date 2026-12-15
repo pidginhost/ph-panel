@@ -549,7 +549,7 @@ func TestStaticDeployFailRunningEndsWhatHasNotEnded(t *testing.T) {
 	require.NoError(t, deploys.ReleaseLease(t.Context(), applying.ID, "runner-a"))
 }
 
-func TestStaticDeployMarkRemovedEndsTheVersions(t *testing.T) {
+func TestStaticDeployMarkRemovedEndsTheNamedVersions(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test")
 	}
@@ -567,10 +567,50 @@ func TestStaticDeployMarkRemovedEndsTheVersions(t *testing.T) {
 	set(failed.ID, models.StaticDeployFailed)
 	set(elsewhere.ID, models.StaticDeployActive)
 
-	require.NoError(t, deploys.MarkRemoved(t.Context(), site.ID))
+	later := f.applying(t, site.ID)
+	set(later.ID, models.StaticDeployKept)
+
+	// Only the versions named, of this domain, that are not live.
+	require.NoError(t, deploys.MarkRemoved(t.Context(), site.ID, []uuid.UUID{active.ID, kept.ID, failed.ID, elsewhere.ID}))
 	for id, want := range map[uuid.UUID]string{
-		active.ID:    models.StaticDeployRemoved,
+		active.ID:    models.StaticDeployActive,
 		kept.ID:      models.StaticDeployRemoved,
+		failed.ID:    models.StaticDeployFailed,
+		elsewhere.ID: models.StaticDeployActive,
+		later.ID:     models.StaticDeployKept,
+	} {
+		stored, err := deploys.FindByID(t.Context(), id)
+		require.NoError(t, err)
+		require.Equal(t, want, stored.State)
+	}
+}
+
+// Turning a site off keeps its live version: it becomes kept, and the
+// kept versions of the domain are returned, so they can be deleted later.
+func TestStaticDeployKeepActive(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newStaticFixture(t, models.StatusActive)
+	site := f.domain(t, models.DomainTypeAddon, "public_html")
+	other := f.domain(t, models.DomainTypeAddon, "other")
+	deploys := repo.NewStaticDeployRepo(f.db)
+	set := func(id uuid.UUID, state string) {
+		_, err := f.db.ExecContext(t.Context(), `UPDATE static_deploys SET state=$2 WHERE id=$1`, id, state)
+		require.NoError(t, err)
+	}
+	active, kept, failed, elsewhere := f.applying(t, site.ID), f.applying(t, site.ID), f.applying(t, site.ID), f.applying(t, other.ID)
+	set(active.ID, models.StaticDeployActive)
+	set(kept.ID, models.StaticDeployKept)
+	set(failed.ID, models.StaticDeployFailed)
+	set(elsewhere.ID, models.StaticDeployActive)
+
+	ids, err := deploys.KeepActive(t.Context(), site.ID)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []uuid.UUID{active.ID, kept.ID}, ids)
+	for id, want := range map[uuid.UUID]string{
+		active.ID:    models.StaticDeployKept,
+		kept.ID:      models.StaticDeployKept,
 		failed.ID:    models.StaticDeployFailed,
 		elsewhere.ID: models.StaticDeployActive,
 	} {

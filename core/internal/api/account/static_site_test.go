@@ -57,6 +57,12 @@ type staticSiteAgent struct {
 	getSiteErr     error
 	removeSiteErr  error
 	removeSiteSeen []string
+	// installErr fails InstallApp, as a node that refuses the install.
+	installErr error
+	// onInstall and onPush run inside InstallApp and inside each domain
+	// push, so a test can look at the panel while the node is working.
+	onInstall func()
+	onPush    func(call string)
 }
 
 func newStaticSiteAgent() *staticSiteAgent {
@@ -71,7 +77,11 @@ func (a *staticSiteAgent) ApplyChange(_ context.Context, req *agentv1.ChangeRequ
 			call += fmt.Sprintf(" static=%s/%s", s.GetSite(), s.GetSpaMode())
 		}
 		a.calls = append(a.calls, call)
+		hook := a.onPush
 		a.mu.Unlock()
+		if hook != nil {
+			hook(call)
+		}
 	}
 	return &agentv1.ChangeResult{Success: true, Message: "ok"}, nil
 }
@@ -86,6 +96,15 @@ func (a *staticSiteAgent) GetResource(_ context.Context, req *agentv1.GetResourc
 }
 
 func (a *staticSiteAgent) InstallApp(context.Context, *agentv1.InstallAppRequest) (*agentv1.InstallAppResponse, error) {
+	a.mu.Lock()
+	hook, err := a.onInstall, a.installErr
+	a.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	if err != nil {
+		return nil, err
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.installs++
@@ -634,7 +653,7 @@ func TestStaticSiteTurnOffRestoresThePreviousRoot(t *testing.T) {
 			if tc.wantDeleted {
 				assert.Equal(t, models.StaticDeployRemoved, kept.State, "deleted versions are recorded as removed")
 			} else {
-				assert.Equal(t, models.StaticDeployActive, kept.State)
+				assert.Equal(t, models.StaticDeployKept, kept.State, "the live version is kept for a later turn on")
 			}
 
 			// The parked domain stops naming the site before the site
@@ -788,4 +807,226 @@ func TestStaticSiteUnlinkedParkedAreSorted(t *testing.T) {
 	}
 	decodeData(t, rec.Body.Bytes(), &st)
 	assert.Equal(t, names, st.UnlinkedParked)
+}
+
+func seedNoDBApp(t *testing.T, f *staticSiteFixture, prefix string) string {
+	t.Helper()
+	slug := prefix + "-" + uuid.NewString()[:8]
+	m := makeNoDBManifest(slug)
+	m.Slug = slug
+	seedInstallCatalogEntry(t, f.db, slug, m, true)
+	return slug
+}
+
+func countRows(t *testing.T, db *sql.DB, query string, args ...any) int {
+	t.Helper()
+	var n int
+	require.NoError(t, db.QueryRowContext(t.Context(), query, args...).Scan(&n))
+	return n
+}
+
+// The install row is stored, under the account lock, before the node is
+// asked; the node is asked with the lock released, and the job id is
+// stored after. A subdomain install takes no account lock at all.
+func TestStaticSiteInstallCallsTheNodeOutsideTheAccountLock(t *testing.T) {
+	f := setupStaticSite(t)
+	slug := seedNoDBApp(t, f, "static-lock")
+	sub := &models.Subdomain{DomainID: f.site.ID, AccountID: f.accountID, Prefix: "lock",
+		DocumentRoot: "public_html/lock", Status: models.DomainStatusActive}
+	require.NoError(t, repo.NewSubdomainRepo(f.db).Create(t.Context(), sub))
+
+	var (
+		lockErr error
+		seen    *models.InstalledApp
+	)
+	f.agent.set(func(a *staticSiteAgent) {
+		a.onInstall = func() {
+			tx, err := f.db.BeginTx(t.Context(), nil)
+			if err != nil {
+				lockErr = err
+				return
+			}
+			defer func() { _ = tx.Rollback() }()
+			_, lockErr = tx.ExecContext(t.Context(), `SELECT 1 FROM accounts WHERE id=$1 FOR UPDATE NOWAIT`, f.accountID)
+			seen, _ = repo.NewInstalledAppRepo(f.db).FindByDomainPath(t.Context(), f.site.ID, "/app")
+		}
+	})
+	rec := doInstall(t, f.router, f.token, f.site.ID.String(), slug, installBody(map[string]string{"site_title": "Lock"}, "/app", "small"))
+	requireStatus(t, rec, http.StatusAccepted)
+	require.NoError(t, lockErr, "the node is asked with the account lock released")
+	require.NotNil(t, seen, "the row is stored before the node is asked")
+	assert.Equal(t, "installing", seen.Status)
+	assert.Empty(t, seen.AgentJobID)
+	stored, err := repo.NewInstalledAppRepo(f.db).FindByDomainPath(t.Context(), f.site.ID, "/app")
+	require.NoError(t, err)
+	assert.Equal(t, "job-1", stored.AgentJobID)
+
+	f.agent.set(func(a *staticSiteAgent) { a.onInstall = nil })
+	lock, err := f.db.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	defer func() { _ = lock.Rollback() }()
+	// FOR NO KEY UPDATE waits for and blocks the account lock (FOR UPDATE)
+	// but not the foreign key checks of an insert, so only a request that
+	// takes the account lock waits here.
+	_, err = lock.ExecContext(t.Context(), `SELECT 1 FROM accounts WHERE id=$1 FOR NO KEY UPDATE`, f.accountID)
+	require.NoError(t, err)
+	done := make(chan int, 1)
+	go func() {
+		done <- doJSON(t, f.router, f.token, http.MethodPost, "/subdomains/"+sub.ID.String()+"/apps/"+slug+"/install",
+			mustJSON(t, map[string]any{"inputs": map[string]string{"site_title": "Sub"}, "sizing_level": "small"})).Code
+	}()
+	select {
+	case code := <-done:
+		assert.Equal(t, http.StatusAccepted, code)
+	case <-time.After(15 * time.Second):
+		_ = lock.Rollback()
+		<-done
+		t.Fatal("a subdomain install waited for the account lock")
+	}
+}
+
+// A node that refuses the install answers as before, leaves no row and no
+// database behind, and neither the next try nor turning static hosting
+// on is blocked.
+func TestStaticSiteInstallRefusedByTheNodeLeavesNothing(t *testing.T) {
+	f := setupStaticSite(t)
+	noDB := seedNoDBApp(t, f, "static-refused")
+	withDB := "static-refused-db-" + uuid.NewString()[:8]
+	m := makeDBManifest(withDB)
+	m.Slug = withDB
+	seedInstallCatalogEntry(t, f.db, withDB, m, true)
+	folder := "refused-" + uuid.NewString()[:8]
+	d := f.addDomain(t, models.DomainTypeAddon, folder, nil)
+	f.agent.addFile(folder + "/index.html")
+	inputs := map[string]string{"site_title": "Refused"}
+
+	f.agent.set(func(a *staticSiteAgent) { a.installErr = status.Error(codes.Unavailable, "busy") })
+	for _, slug := range []string{noDB, withDB} {
+		rec := doInstall(t, f.router, f.token, d.ID.String(), slug, installBody(inputs, "/app", "small"))
+		requireStatus(t, rec, http.StatusBadGateway)
+		requireErrorCode(t, rec.Body.Bytes(), "install_failed")
+	}
+	assert.Zero(t, countRows(t, f.db, `SELECT COUNT(*) FROM installed_apps WHERE domain_id=$1`, d.ID))
+	assert.Zero(t, countRows(t, f.db, `SELECT COUNT(*) FROM databases WHERE domain_id=$1`, d.ID),
+		"the database made for the refused install goes too")
+
+	requireStatus(t, f.do(t, http.MethodPut, staticSitePath(d.ID), `{}`), http.StatusOK)
+	requireStatus(t, f.do(t, http.MethodDelete, staticSitePath(d.ID), ""), http.StatusOK)
+
+	f.agent.set(func(a *staticSiteAgent) { a.installErr = nil })
+	rec := doInstall(t, f.router, f.token, d.ID.String(), noDB, installBody(inputs, "/app", "small"))
+	requireStatus(t, rec, http.StatusAccepted)
+}
+
+// A row the panel stored but never gave a job id, because it stopped
+// before asking the node or could not store the answer, ends after the
+// time it takes to start an install: in the status poll and when static
+// hosting is turned on. Until then it counts as an install in progress.
+func TestStaticSiteAbandonedInstallEnds(t *testing.T) {
+	f := setupStaticSite(t)
+	insert := func(d models.Domain, installPath string, age time.Duration) uuid.UUID {
+		t.Helper()
+		var id uuid.UUID
+		require.NoError(t, f.db.QueryRowContext(t.Context(), `INSERT INTO installed_apps
+			(account_id, domain_id, app_slug, app_version, install_path, status, created_at)
+			VALUES ($1, $2, 'blog', '1.0', $3, 'installing', NOW() - make_interval(secs => $4)) RETURNING id`,
+			f.accountID, d.ID, installPath, age.Seconds()).Scan(&id))
+		return id
+	}
+	poll := func(d models.Domain, id uuid.UUID) string {
+		t.Helper()
+		rec := f.do(t, http.MethodGet, "/domains/"+d.ID.String()+"/apps/installs/"+id.String(), "")
+		requireStatus(t, rec, http.StatusOK)
+		var row models.InstalledApp
+		decodeData(t, rec.Body.Bytes(), &row)
+		return row.Status
+	}
+	late := models.InstallStartTimeout + time.Minute
+
+	// The stub node does not answer status polls: a poll that asked it
+	// would fail.
+	assert.Equal(t, "installing", poll(f.site, insert(f.site, "/young", 10*time.Second)))
+	assert.Equal(t, "failed", poll(f.site, insert(f.site, "/old", late)))
+
+	folder := "abandoned-" + uuid.NewString()[:8]
+	d := f.addDomain(t, models.DomainTypeAddon, folder, nil)
+	f.agent.addFile(folder + "/index.html")
+	id := insert(d, "", 10*time.Second)
+	rec := f.do(t, http.MethodPut, staticSitePath(d.ID), `{}`)
+	requireStatus(t, rec, http.StatusConflict)
+	requireErrorCode(t, rec.Body.Bytes(), "domain_has_app")
+
+	_, err := f.db.ExecContext(t.Context(), `UPDATE installed_apps SET created_at = NOW() - make_interval(secs => $2) WHERE id=$1`,
+		id, late.Seconds())
+	require.NoError(t, err)
+	requireStatus(t, f.do(t, http.MethodPut, staticSitePath(d.ID), `{}`), http.StatusOK)
+	row, err := repo.NewInstalledAppRepo(f.db).FindByID(t.Context(), id)
+	require.NoError(t, err)
+	assert.Equal(t, "failed", row.Status)
+}
+
+// Deleting the versions after turning off deletes only what existed when
+// the site was turned off, and nothing once it is on again.
+func TestStaticSiteDeleteReleasesOnlyOfTheTurnedOffSite(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		turnOnToo bool
+	}{
+		{"a new deploy meanwhile", false},
+		{"turned on again meanwhile", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setupStaticSite(t)
+			requireStatus(t, f.do(t, http.MethodPut, staticSitePath(f.site.ID), `{}`), http.StatusOK)
+			f.makeLive(t, f.site)
+			finish := func(id uuid.UUID, state string) {
+				_, err := f.db.ExecContext(context.WithoutCancel(t.Context()), `UPDATE static_deploys SET state=$2,
+					finish_seq=nextval('static_deploys_finish_seq'), finished_at=NOW() WHERE id=$1`, id, state)
+				require.NoError(t, err)
+			}
+			live := openStaticDeploy(t, f, models.StaticDeploySourceSession)
+			finish(live.ID, models.StaticDeployActive)
+			var later uuid.UUID
+			// The site's push comes after the commit and before RemoveSite.
+			f.agent.set(func(a *staticSiteAgent) {
+				a.onPush = func(call string) {
+					if !strings.HasPrefix(call, "UPDATE "+f.site.Name+" ") {
+						return
+					}
+					if tc.turnOnToo {
+						require.NoError(t, repo.NewStaticSiteRepo(f.db).Upsert(context.WithoutCancel(t.Context()),
+							&models.StaticSite{DomainID: f.site.ID, SPAMode: models.StaticSPAModeAuto}))
+					}
+					d := openStaticDeploy(t, f, models.StaticDeploySourceSession)
+					finish(d.ID, models.StaticDeployKept)
+					later = d.ID
+				}
+			})
+			f.agent.takeCalls()
+
+			rec := f.do(t, http.MethodDelete, staticSitePath(f.site.ID)+"?delete_releases=true", "")
+			requireStatus(t, rec, http.StatusOK)
+			var got struct {
+				ReleasesDeleted bool `json:"releases_deleted"`
+			}
+			decodeData(t, rec.Body.Bytes(), &got)
+			require.NotEqual(t, uuid.Nil, later)
+			deploys := repo.NewStaticDeployRepo(f.db)
+			old, err := deploys.FindByID(t.Context(), live.ID)
+			require.NoError(t, err)
+			fresh, err := deploys.FindByID(t.Context(), later)
+			require.NoError(t, err)
+			assert.Equal(t, models.StaticDeployKept, fresh.State, "a version made after turning off is not marked removed")
+			calls := f.agent.takeCalls()
+			if tc.turnOnToo {
+				assert.False(t, got.ReleasesDeleted)
+				assert.NotContains(t, calls, "RemoveSite "+f.site.Name, "a site on again keeps its versions")
+				assert.Equal(t, models.StaticDeployKept, old.State)
+			} else {
+				assert.True(t, got.ReleasesDeleted)
+				assert.Contains(t, calls, "RemoveSite "+f.site.Name)
+				assert.Equal(t, models.StaticDeployRemoved, old.State)
+			}
+		})
+	}
 }
