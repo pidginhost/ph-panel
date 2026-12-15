@@ -1,6 +1,7 @@
 package account
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -10,6 +11,8 @@ import (
 
 	"github.com/lib/pq"
 	"github.com/stretchr/testify/assert"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/pidginhost/ph-panel/core/internal/service"
 )
@@ -143,4 +146,31 @@ func TestInstallRowError(t *testing.T) {
 		assert.Equal(t, tc.status, status, tc.err.Error())
 		assert.Equal(t, tc.code, code, tc.err.Error())
 	}
+}
+
+// Only an answer in which the node itself said no proves that it did not
+// start the install; every other error may come after the node took it.
+func TestInstallMayHaveStarted(t *testing.T) {
+	for code, want := range map[codes.Code]bool{
+		codes.InvalidArgument:    false,
+		codes.FailedPrecondition: false,
+		codes.NotFound:           false,
+		codes.AlreadyExists:      false,
+		codes.PermissionDenied:   false,
+		codes.Unauthenticated:    false,
+		codes.Unimplemented:      false,
+		codes.OutOfRange:         false,
+		codes.Aborted:            false,
+		codes.Canceled:           true,
+		codes.DeadlineExceeded:   true,
+		codes.Unknown:            true,
+		codes.Unavailable:        true,
+		codes.Internal:           true,
+		codes.DataLoss:           true,
+		codes.ResourceExhausted:  true,
+	} {
+		assert.Equal(t, want, installMayHaveStarted(status.Error(code, "x")), code.String())
+	}
+	assert.True(t, installMayHaveStarted(errors.New("not a status")))
+	assert.True(t, installMayHaveStarted(context.DeadlineExceeded))
 }

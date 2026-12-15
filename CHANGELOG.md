@@ -15,8 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- An app install that the server refuses no longer leaves behind the database created for it.
+- An app install that the server refuses no longer leaves behind the database created for it. When the server's answer is lost, the install is kept as in progress, and it can be uninstalled once it shows as failed.
 - The panel now records which domain a parked domain shows, also for existing parked domains, and for parked domains created by a cPanel import or an orphan adoption, where only one site uses their folder. The account API can point a parked domain at another site after it was added, and moving a site to another folder stops its parked domains from following it.
+
+### Fixed
+
+- Uninstalling an app installed on a subdomain now clears the subdomain's folder instead of its parent domain's.
 
 ## [1.5.0] - 2026-12-09
 

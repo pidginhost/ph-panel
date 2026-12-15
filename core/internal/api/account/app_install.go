@@ -13,6 +13,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	agentv1 "github.com/pidginhost/ph-panel-agent/gen/proto/agent/v1"
 
@@ -967,24 +969,34 @@ func (h *Handler) startInstall(w http.ResponseWriter, r *http.Request, client *a
 		return false
 	}
 
-	installCtx, cancelInstall := context.WithTimeout(ctx, 30*time.Second)
+	// The node may start the install as soon as it has the request, so
+	// neither the call nor storing its job id may stop with the client.
+	nodeCtx := context.WithoutCancel(ctx)
+	installCtx, cancelInstall := context.WithTimeout(nodeCtx, installCallTimeout)
 	defer cancelInstall()
 	resp, err := client.InstallApp(installCtx, req)
 	if err != nil {
 		slog.Error("app install: agent rpc failed", "account_id", row.AccountID, "site_domain", t.SiteDomain, "slug", row.AppSlug, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
-		// Nothing started: free the path for a new try, and drop what was
-		// made for this install so it blocks nothing either. A row whose
-		// delete fails ends as abandoned after InstallStartTimeout.
-		cleanup := context.WithoutCancel(ctx)
-		if err := h.installedApps.Delete(cleanup, row.ID); err != nil {
+		if installMayHaveStarted(err) {
+			// The row stays installing without a job id, with its
+			// database, like an install in progress: it ends as failed
+			// after InstallStartTimeout and is cleaned up by uninstall.
+			return true
+		}
+		// The node refused: free the path for a new try, and drop what
+		// was made for this install so it blocks nothing either. A row
+		// whose delete fails ends as abandoned after InstallStartTimeout.
+		if err := h.installedApps.Delete(nodeCtx, row.ID); err != nil {
 			slog.Warn("app install: remove refused install row", "install_id", row.ID, "error", err)
 		}
-		h.dropInstallDatabase(cleanup, row, dbOwned)
+		h.dropInstallDatabase(nodeCtx, row, dbOwned)
 		httputil.RespondError(w, http.StatusBadGateway, "install_failed")
 		return false
 	}
 	row.AgentJobID = resp.GetJobId()
-	if err := h.installedApps.SetJobID(ctx, row.ID, row.AgentJobID); err != nil {
+	storeCtx, cancelStore := context.WithTimeout(nodeCtx, 10*time.Second)
+	defer cancelStore()
+	if err := h.installedApps.SetJobID(storeCtx, row.ID, row.AgentJobID); err != nil {
 		// The install runs on the node, but the panel cannot follow it;
 		// the row ends as abandoned after InstallStartTimeout.
 		slog.Error("app install: store job id failed", "install_id", row.ID, "job_id", row.AgentJobID, "error", err)
@@ -1047,5 +1059,28 @@ func installRowError(err error) (int, string) {
 		return http.StatusConflict, "install_already_exists_at_path"
 	default:
 		return http.StatusInternalServerError, "install_record_failed"
+	}
+}
+
+// installCallTimeout limits the node's InstallApp call, which only starts
+// the install and returns its job id.
+var installCallTimeout = 30 * time.Second
+
+// installMayHaveStarted reports whether the node may have started the
+// install despite err from InstallApp. Only an answer in which the node
+// itself said no proves that it did not: those codes come from its
+// handler before it starts anything. Any other error can come after the
+// node took the request: a limit or a client that went away (Canceled,
+// DeadlineExceeded), a connection lost after sending (Unavailable, also
+// used when nothing was sent, which the client cannot tell apart),
+// Internal or Unknown from the transport or an unexplained failure, or an
+// answer too large to read (ResourceExhausted).
+func installMayHaveStarted(err error) bool {
+	switch status.Code(err) {
+	case codes.InvalidArgument, codes.FailedPrecondition, codes.NotFound, codes.AlreadyExists,
+		codes.PermissionDenied, codes.Unauthenticated, codes.Unimplemented, codes.OutOfRange, codes.Aborted:
+		return false
+	default:
+		return true
 	}
 }

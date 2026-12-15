@@ -78,12 +78,19 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Derive docroot exactly as install-finalize does in InstallStatus (~line 651).
-	// For subdomain installs row.InstallPath is always ""; but uninstall targets
-	// only domain-level installs (subdomain installs are provisioned differently).
-	// We use wordpressDocumentRoot here because it is the shared helper that
-	// derives docroot = domain.DocumentRoot + optional install_path suffix for ALL apps.
+	// The folder the install went into, as the install sent it: the
+	// domain's root plus the install path, or for a subdomain install the
+	// subdomain's root. The parent domain's root is never the target of a
+	// subdomain install.
 	docroot := wordpressDocumentRoot(domain, row.InstallPath)
+	if row.SubdomainID != nil {
+		sub, serr := h.subdomains.FindByID(r.Context(), *row.SubdomainID)
+		if serr != nil || sub == nil {
+			httputil.RespondError(w, http.StatusInternalServerError, "subdomain_lookup_failed")
+			return
+		}
+		docroot = sub.DocumentRoot
+	}
 
 	// removeRoot=true when the install owns its own directory (sub-path install).
 	// A root install shares the domain's docroot so we must not remove it.

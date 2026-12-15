@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -13,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,6 +34,7 @@ import (
 	"github.com/pidginhost/ph-panel/core/internal/models"
 	"github.com/pidginhost/ph-panel/core/internal/repo"
 	"github.com/pidginhost/ph-panel/core/internal/service"
+	"github.com/pidginhost/ph-panel/pkg/agentclient"
 )
 
 // staticSiteAgent is a node for the static site routes: it records the
@@ -63,6 +66,8 @@ type staticSiteAgent struct {
 	// push, so a test can look at the panel while the node is working.
 	onInstall func()
 	onPush    func(call string)
+	// uninstalled lists the document roots UninstallApp was asked to clear.
+	uninstalled []string
 }
 
 func newStaticSiteAgent() *staticSiteAgent {
@@ -84,6 +89,13 @@ func (a *staticSiteAgent) ApplyChange(_ context.Context, req *agentv1.ChangeRequ
 		}
 	}
 	return &agentv1.ChangeResult{Success: true, Message: "ok"}, nil
+}
+
+func (a *staticSiteAgent) UninstallApp(_ context.Context, req *agentv1.UninstallAppRequest) (*agentv1.UninstallAppResponse, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.uninstalled = append(a.uninstalled, req.GetDocumentRoot())
+	return &agentv1.UninstallAppResponse{Success: true}, nil
 }
 
 func (a *staticSiteAgent) GetResource(_ context.Context, req *agentv1.GetResourceRequest) (*agentv1.GetResourceResponse, error) {
@@ -208,6 +220,11 @@ type staticSiteFixture struct {
 	// site is the account's first domain, stored as the panel creates
 	// accounts: type addon with an absolute document root.
 	site models.Domain
+	// server is the stub node; stopping it drops its connections.
+	server *grpc.Server
+	// failDial makes every dial to the node fail, as a node that cannot
+	// be reached.
+	failDial atomic.Bool
 }
 
 // setupStaticSite places a fresh account on a node that reports the
@@ -222,14 +239,22 @@ func setupStaticSite(t *testing.T) *staticSiteFixture {
 	t.Cleanup(func() { _ = db.Close() })
 
 	agent := newStaticSiteAgent()
-	dialer := startAgentStub(t, func(srv *grpc.Server) {
+	var server *grpc.Server
+	dial := startAgentStub(t, func(srv *grpc.Server) {
+		server = srv
 		agentv1.RegisterProvisioningServiceServer(srv, agent)
 		agentv1.RegisterAppInstallerServiceServer(srv, agent)
 		agentv1.RegisterFileServiceServer(srv, agent)
 		agentv1.RegisterSiteServiceServer(srv, agent)
 	})
 	placeAccountOnAgentNode(t, db, acctID)
-	f := &staticSiteFixture{db: db, token: accountToken(t, userID), accountID: acctID, agent: agent}
+	f := &staticSiteFixture{db: db, token: accountToken(t, userID), accountID: acctID, agent: agent, server: server}
+	dialer := func(node uuid.UUID, url string) (*agentclient.Client, error) {
+		if f.failDial.Load() {
+			return nil, errors.New("dial refused")
+		}
+		return dial(node, url)
+	}
 	f.nodeID = accountNodeID(t, db, acctID)
 	f.beat(t, []string{models.StaticSitesCapability}, time.Now())
 
@@ -900,7 +925,7 @@ func TestStaticSiteInstallRefusedByTheNodeLeavesNothing(t *testing.T) {
 	f.agent.addFile(folder + "/index.html")
 	inputs := map[string]string{"site_title": "Refused"}
 
-	f.agent.set(func(a *staticSiteAgent) { a.installErr = status.Error(codes.Unavailable, "busy") })
+	f.agent.set(func(a *staticSiteAgent) { a.installErr = status.Error(codes.FailedPrecondition, "disk full") })
 	for _, slug := range []string{noDB, withDB} {
 		rec := doInstall(t, f.router, f.token, d.ID.String(), slug, installBody(inputs, "/app", "small"))
 		requireStatus(t, rec, http.StatusBadGateway)
@@ -1029,4 +1054,162 @@ func TestStaticSiteDeleteReleasesOnlyOfTheTurnedOffSite(t *testing.T) {
 			}
 		})
 	}
+}
+
+func seedDBApp(t *testing.T, f *staticSiteFixture, prefix string) string {
+	t.Helper()
+	slug := prefix + "-" + uuid.NewString()[:8]
+	m := makeDBManifest(slug)
+	m.Slug = slug
+	seedInstallCatalogEntry(t, f.db, slug, m, true)
+	return slug
+}
+
+// What happens to an install depends on whether the node may have started
+// it. A clear refusal leaves nothing; an answer that does not say keeps
+// the row, without a job id, and its database, as an install in progress,
+// until it ends after InstallStartTimeout and is uninstalled.
+func TestStaticSiteInstallKeepsWhatTheNodeMayHaveStarted(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		prepare func(f *staticSiteFixture)
+		kept    bool
+	}{
+		{"clear refusal", func(f *staticSiteFixture) {
+			f.agent.set(func(a *staticSiteAgent) { a.installErr = status.Error(codes.InvalidArgument, "bad input") })
+		}, false},
+		{"accepted, then no answer in time", func(f *staticSiteFixture) {
+			t.Cleanup(account.SetInstallCallTimeout(200 * time.Millisecond))
+			f.agent.set(func(a *staticSiteAgent) { a.onInstall = func() { time.Sleep(time.Second) } })
+		}, true},
+		{"connection dropped after accepting", func(f *staticSiteFixture) {
+			f.agent.set(func(a *staticSiteAgent) {
+				a.onInstall = func() {
+					go f.server.Stop()
+					time.Sleep(500 * time.Millisecond)
+				}
+			})
+		}, true},
+		{"error the node does not explain", func(f *staticSiteFixture) {
+			f.agent.set(func(a *staticSiteAgent) { a.installErr = errors.New("something broke") })
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setupStaticSite(t)
+			slug := seedDBApp(t, f, "static-unclear")
+			tc.prepare(f)
+
+			rec := doInstall(t, f.router, f.token, f.site.ID.String(), slug, installBody(map[string]string{"site_title": "Unclear"}, "/app", "small"))
+			rows := countRows(t, f.db, `SELECT COUNT(*) FROM installed_apps WHERE domain_id=$1`, f.site.ID)
+			dbs := countRows(t, f.db, `SELECT COUNT(*) FROM databases WHERE domain_id=$1`, f.site.ID)
+			if !tc.kept {
+				requireStatus(t, rec, http.StatusBadGateway)
+				requireErrorCode(t, rec.Body.Bytes(), "install_failed")
+				assert.Zero(t, rows)
+				assert.Zero(t, dbs)
+				return
+			}
+			requireStatus(t, rec, http.StatusAccepted)
+			var row models.InstalledApp
+			decodeData(t, rec.Body.Bytes(), &row)
+			assert.Equal(t, "installing", row.Status)
+			assert.Empty(t, row.AgentJobID)
+			assert.Equal(t, 1, rows)
+			assert.Equal(t, 1, dbs, "the database stays with the row")
+			stored, err := repo.NewInstalledAppRepo(f.db).FindByID(t.Context(), row.ID)
+			require.NoError(t, err)
+			assert.Empty(t, stored.AgentJobID)
+		})
+	}
+}
+
+// A node that cannot be reached was never asked: nothing is kept.
+func TestStaticSiteInstallOnANodeThatCannotBeReached(t *testing.T) {
+	f := setupStaticSite(t)
+	slug := seedNoDBApp(t, f, "static-dial")
+	f.failDial.Store(true)
+	rec := doInstall(t, f.router, f.token, f.site.ID.String(), slug, installBody(map[string]string{"site_title": "Dial"}, "/app", "small"))
+	requireStatus(t, rec, http.StatusBadGateway)
+	assert.Zero(t, countRows(t, f.db, `SELECT COUNT(*) FROM installed_apps WHERE domain_id=$1`, f.site.ID))
+	assert.Zero(t, f.agent.installCount())
+}
+
+// A client that goes away while the node works does not stop the install:
+// it ends normally, with its job id stored.
+func TestStaticSiteInstallOutlivesItsClient(t *testing.T) {
+	f := setupStaticSite(t)
+	slug := seedNoDBApp(t, f, "static-gone")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	f.agent.set(func(a *staticSiteAgent) {
+		a.onInstall = func() {
+			cancel()
+			time.Sleep(200 * time.Millisecond)
+		}
+	})
+	req := httptest.NewRequest(http.MethodPost, "/domains/"+f.site.ID.String()+"/apps/"+slug+"/install",
+		installBody(map[string]string{"site_title": "Gone"}, "/app", "small")).WithContext(ctx)
+	req.Header.Set("Authorization", "Bearer "+f.token)
+	req.Header.Set("Content-Type", "application/json")
+	f.router.ServeHTTP(httptest.NewRecorder(), req)
+
+	stored, err := repo.NewInstalledAppRepo(f.db).FindByDomainPath(t.Context(), f.site.ID, "/app")
+	require.NoError(t, err)
+	require.NotNil(t, stored)
+	assert.Equal(t, "installing", stored.Status)
+	assert.Equal(t, "job-1", stored.AgentJobID)
+}
+
+// A row that never got a job id is uninstalled like any other, whether or
+// not the node finished the install: the files and its database go, and
+// the path is free again.
+func TestStaticSiteUninstallARowWithoutJobID(t *testing.T) {
+	f := setupStaticSite(t)
+	slug := seedDBApp(t, f, "static-orphan")
+	t.Cleanup(account.SetInstallCallTimeout(200 * time.Millisecond))
+	f.agent.set(func(a *staticSiteAgent) { a.onInstall = func() { time.Sleep(time.Second) } })
+	rec := doInstall(t, f.router, f.token, f.site.ID.String(), slug, installBody(map[string]string{"site_title": "Orphan"}, "/app", "small"))
+	requireStatus(t, rec, http.StatusAccepted)
+	var row models.InstalledApp
+	decodeData(t, rec.Body.Bytes(), &row)
+	require.Empty(t, row.AgentJobID)
+	_, err := f.db.ExecContext(t.Context(), `UPDATE installed_apps SET created_at = NOW() - make_interval(secs => $2) WHERE id=$1`,
+		row.ID, (models.InstallStartTimeout + time.Minute).Seconds())
+	require.NoError(t, err)
+	poll := f.do(t, http.MethodGet, "/domains/"+f.site.ID.String()+"/apps/installs/"+row.ID.String(), "")
+	requireStatus(t, poll, http.StatusOK)
+	var polled models.InstalledApp
+	decodeData(t, poll.Body.Bytes(), &polled)
+	assert.Equal(t, "failed", polled.Status)
+	assert.Equal(t, 1, countRows(t, f.db, `SELECT COUNT(*) FROM databases WHERE domain_id=$1`, f.site.ID),
+		"an ended row keeps its database until it is uninstalled")
+
+	rec = f.do(t, http.MethodDelete, "/domains/"+f.site.ID.String()+"/apps/installs/"+row.ID.String(), "")
+	requireStatus(t, rec, http.StatusOK)
+	assert.Zero(t, countRows(t, f.db, `SELECT COUNT(*) FROM installed_apps WHERE domain_id=$1`, f.site.ID))
+	assert.Zero(t, countRows(t, f.db, `SELECT COUNT(*) FROM databases WHERE domain_id=$1`, f.site.ID))
+	f.agent.set(func(a *staticSiteAgent) { a.onInstall = nil })
+	requireStatus(t, doInstall(t, f.router, f.token, f.site.ID.String(), slug,
+		installBody(map[string]string{"site_title": "Again"}, "/app", "small")), http.StatusAccepted)
+}
+
+// Uninstalling an app of a subdomain clears the subdomain's folder, never
+// its parent domain's.
+func TestStaticSiteUninstallOnASubdomainClearsItsFolder(t *testing.T) {
+	f := setupStaticSite(t)
+	slug := seedNoDBApp(t, f, "static-sub")
+	sub := &models.Subdomain{DomainID: f.site.ID, AccountID: f.accountID, Prefix: "shop",
+		DocumentRoot: "public_html/shop", Status: models.DomainStatusActive}
+	require.NoError(t, repo.NewSubdomainRepo(f.db).Create(t.Context(), sub))
+	rec := doJSON(t, f.router, f.token, http.MethodPost, "/subdomains/"+sub.ID.String()+"/apps/"+slug+"/install",
+		mustJSON(t, map[string]any{"inputs": map[string]string{"site_title": "Sub"}, "sizing_level": "small"}))
+	requireStatus(t, rec, http.StatusAccepted)
+	var row models.InstalledApp
+	decodeData(t, rec.Body.Bytes(), &row)
+
+	rec = f.do(t, http.MethodDelete, "/domains/"+f.site.ID.String()+"/apps/installs/"+row.ID.String(), "")
+	requireStatus(t, rec, http.StatusOK)
+	f.agent.mu.Lock()
+	defer f.agent.mu.Unlock()
+	assert.Equal(t, []string{"public_html/shop"}, f.agent.uninstalled)
 }
