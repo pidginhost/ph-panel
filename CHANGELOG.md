@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- The panel now records which domain a parked domain shows, also for existing parked domains where only one site uses their folder, and the account API can point a parked domain at another site after it was added.
+- The panel now records which domain a parked domain shows, also for existing parked domains, and for parked domains created by a cPanel import or an orphan adoption, where only one site uses their folder. The account API can point a parked domain at another site after it was added, and moving a site to another folder stops its parked domains from following it.
 
 ## [1.5.0] - 2026-12-09
 

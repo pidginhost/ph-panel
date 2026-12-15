@@ -17,8 +17,6 @@ import (
 	"github.com/pidginhost/ph-panel/core/internal/repo"
 )
 
-const staticLease = time.Minute
-
 // claimStatic takes deploys until none is left and returns those of
 // domains. ClaimNext serves the whole panel, so a deploy left by another
 // test is released rather than asserted on.
@@ -29,8 +27,15 @@ func claimStatic(t *testing.T, r *repo.StaticDeployRepo, claimant string, domain
 		mine[id] = true
 	}
 	var got, foreign []models.StaticDeploy
+	// Give back what is not ours even when the test stops early, so no
+	// deploy of another test stays held.
+	defer func() {
+		for _, d := range foreign {
+			_ = r.ReleaseLease(context.WithoutCancel(t.Context()), d.ID, claimant)
+		}
+	}()
 	for range 100 {
-		d, err := r.ClaimNext(t.Context(), claimant, staticLease)
+		d, err := r.ClaimNext(t.Context(), claimant)
 		require.NoError(t, err)
 		if d == nil {
 			break
@@ -40,9 +45,6 @@ func claimStatic(t *testing.T, r *repo.StaticDeployRepo, claimant string, domain
 		} else {
 			foreign = append(foreign, *d)
 		}
-	}
-	for _, d := range foreign {
-		require.NoError(t, r.ReleaseLease(t.Context(), d.ID, claimant))
 	}
 	return got
 }
@@ -215,8 +217,8 @@ func TestStaticDeployClaimNextPicksTheDueHeadOfEachSite(t *testing.T) {
 	require.Equal(t, []uuid.UUID{notDue.ID}, claimedIDs(claimStatic(t, deploys, "runner-a", waiting.ID)))
 }
 
-// A runner that died leaves its lease; once it has passed the deploy is
-// handed out again, and not before.
+// A runner that died leaves its lease; once repo.StaticDeployLease has
+// passed the deploy is handed out again, and not before.
 func TestStaticDeployClaimNextTakesOverAPassedLease(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test")
@@ -229,8 +231,15 @@ func TestStaticDeployClaimNextTakesOverAPassedLease(t *testing.T) {
 	require.Len(t, claimStatic(t, deploys, "runner-a", site.ID), 1)
 	require.Empty(t, claimStatic(t, deploys, "runner-b", site.ID), "a live lease is not taken over")
 
-	_, err := f.db.ExecContext(t.Context(), `UPDATE static_deploys SET claimed_at = NOW() - interval '2 minutes' WHERE id=$1`, d.ID)
-	require.NoError(t, err)
+	age := func(by time.Duration) {
+		t.Helper()
+		_, err := f.db.ExecContext(t.Context(), `UPDATE static_deploys SET claimed_at = NOW() - make_interval(secs => $2) WHERE id=$1`,
+			d.ID, (repo.StaticDeployLease + by).Seconds())
+		require.NoError(t, err)
+	}
+	age(-10 * time.Second)
+	require.Empty(t, claimStatic(t, deploys, "runner-b", site.ID), "a lease about to pass is not taken over")
+	age(time.Second)
 	got := claimStatic(t, deploys, "runner-b", site.ID)
 	require.Equal(t, []uuid.UUID{d.ID}, claimedIDs(got))
 	require.Equal(t, "runner-b", got[0].ClaimedBy)
@@ -286,12 +295,18 @@ func TestStaticDeployClaimNextFromTwoConnections(t *testing.T) {
 	defer tx.Rollback() //nolint:errcheck
 	inTx := repo.NewStaticDeployRepo(tx)
 	var claimed *models.StaticDeploy
+	var foreign []uuid.UUID
 	for range 100 {
-		claimed, err = inTx.ClaimNext(ctx, "runner-a", staticLease)
+		claimed, err = inTx.ClaimNext(ctx, "runner-a")
 		require.NoError(t, err)
 		if claimed == nil || claimed.DomainID == site.ID {
 			break
 		}
+		foreign = append(foreign, claimed.ID)
+	}
+	// Deploys of other tests go back before the claim commits.
+	for _, id := range foreign {
+		require.NoError(t, inTx.ReleaseLease(ctx, id, "runner-a"))
 	}
 	require.NotNil(t, claimed)
 	require.Equal(t, head.ID, claimed.ID)
@@ -349,7 +364,7 @@ func TestStaticDeployConcurrentRunnersNeverShareASite(t *testing.T) {
 		name := "runner-" + string(rune('a'+i))
 		wg.Go(func() {
 			for done.Load() < sites*perSite && ctx.Err() == nil {
-				d, err := deploys.ClaimNext(ctx, name, staticLease)
+				d, err := deploys.ClaimNext(ctx, name)
 				if err != nil {
 					fail("claim: " + err.Error())
 					return

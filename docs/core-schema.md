@@ -178,7 +178,11 @@ CREATE INDEX idx_domains_alias_target ON domains(alias_target_domain_id)
 Migration 000196 filled in the target of existing parked domains when exactly
 one live main or addon domain of the same account used the same folder,
 compared after removing the account's home prefix and trailing slashes. Other
-parked domains were left without a target.
+parked domains were left without a target. A cPanel import and an orphan
+adoption link the parked domains they create by the same rule
+(`models.ParkedTargets`), once the domains exist. Moving a main or addon
+domain to another folder by hand unlinks the parked domains left on the old
+one.
 
 ### static_sites
 
@@ -251,8 +255,11 @@ has both `claimed_by` and `claimed_at`.
 
 A runner leases an applying deploy only when its retry is due, its account is
 active, it is the first by `finish_seq` of its domain still applying, and no
-other deploy of the domain is under a live lease. So one runner at a time
-holds a site, and its deploys apply in the order of finish.
+other deploy of the domain is under a live lease. A lease lasts five minutes
+from `claimed_at` for every runner. So one runner at a time holds a site, and
+its deploys apply in the order of finish. Finishing an upload locks the
+domain's `static_sites` row before taking `finish_seq`, so the numbers commit
+in order.
 
 ### subdomains
 

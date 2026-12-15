@@ -253,7 +253,7 @@ func (h *Handler) SetDomainDocumentRoot(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	domain, err := h.domains.FindByID(r.Context(), domainID)
-	if err != nil || domain == nil {
+	if err != nil || domain == nil || domain.Status == models.DomainStatusDeleted {
 		httputil.RespondError(w, http.StatusNotFound, "domain_not_found")
 		return
 	}
@@ -271,6 +271,12 @@ func (h *Handler) SetDomainDocumentRoot(w http.ResponseWriter, r *http.Request) 
 		httputil.RespondError(w, http.StatusBadRequest, "invalid_request_body")
 		return
 	}
+	// A parked domain that shows a site takes that site's folder; a folder
+	// sent along would be dropped without a word.
+	if strings.TrimSpace(req.DocumentRoot) != "" && strings.TrimSpace(req.AliasTargetDomainID) != "" {
+		httputil.RespondError(w, http.StatusUnprocessableEntity, "alias_target_or_document_root")
+		return
+	}
 	docroot, target, errCode := h.resolveDomainDocumentRoot(r.Context(), accountID, domain.Type, req.DocumentRoot, req.AliasTargetDomainID)
 	if errCode != "" {
 		httputil.RespondError(w, http.StatusUnprocessableEntity, errCode)
@@ -281,6 +287,7 @@ func (h *Handler) SetDomainDocumentRoot(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	previousTarget := domain.AliasTargetDomainID
 	domain.DocumentRoot = docroot
 	domain.AliasTargetDomainID = target
 	// A parked domain given a plain folder stops following its target.
@@ -310,6 +317,9 @@ func (h *Handler) SetDomainDocumentRoot(w http.ResponseWriter, r *http.Request) 
 	}
 	if target != nil {
 		details["alias_target_domain_id"] = target.String()
+	}
+	if previousTarget != nil && !sameDomainID(previousTarget, target) {
+		details["previous_alias_target_domain_id"] = previousTarget.String()
 	}
 	h.audit.Log(r, models.AuditUpdate, "domain", domainID.String(), details)
 	httputil.RespondJSON(w, http.StatusOK, domain)

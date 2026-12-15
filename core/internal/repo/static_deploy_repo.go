@@ -29,8 +29,19 @@ const staticDeployColumns = `id, domain_id, account_id, state, ticket_hash, tick
 	error_line, finish_seq, finished_at, next_attempt_at, claimed_by, claimed_at, created_at,
 	updated_at`
 
+// StaticDeployLease is how long a runner holds a deploy without refreshing
+// it. Every caller uses this one value, so all agree on when a lease has
+// passed.
+const StaticDeployLease = 5 * time.Minute
+
 // StaticDeployRepo stores the uploads of static site versions and leases
 // the applying ones to runners.
+//
+// Whoever finishes an upload locks the domain's static_sites row
+// (StaticSiteRepo.FindForUpdate) before it takes
+// nextval('static_deploys_finish_seq'), and commits while holding it. Two
+// finishes of one site then commit in the order of their finish_seq, so a
+// runner never sees a later deploy applying before an earlier one commits.
 type StaticDeployRepo struct {
 	db DBTX
 }
@@ -113,6 +124,8 @@ func (r *StaticDeployRepo) list(ctx context.Context, what, query string, args ..
 // at once rather than waiting, so two uploads never write the archive
 // together. fn may change State, StagingID, TotalBytes, ReceivedBytes,
 // ErrorCode and ErrorMessage; they are stored only when fn returns nil.
+// WithUpload checks no state of its own: fn gets the deploy in whatever
+// state it is and must refuse one that no longer takes uploads.
 func (r *StaticDeployRepo) WithUpload(ctx context.Context, id uuid.UUID, fn func(*models.StaticDeploy) error) error {
 	return inTx(ctx, r.db, func(db DBTX) error {
 		d, err := scanStaticDeploy(db.QueryRowContext(ctx,
@@ -136,11 +149,11 @@ func (r *StaticDeployRepo) WithUpload(ctx context.Context, id uuid.UUID, fn func
 	})
 }
 
-// ClaimNext leases one applying deploy to claimant, or returns nil when
-// none is ready. A deploy is ready when its retry is due, its account is
-// active, it is the first finished of its domain still applying, its own
-// lease is free or has passed, and no other deploy of its domain is under a
-// live lease. So at most one runner holds a site, and a site's deploys run
+// ClaimNext leases one applying deploy to claimant for StaticDeployLease,
+// or returns nil when none is ready. A deploy is ready when its retry is
+// due, its account is active, it is the first finished of its domain still
+// applying, its own lease is free or has passed, and no other deploy of its
+// domain is under a live lease. So at most one runner holds a site, and a site's deploys run
 // in the order of finish.
 //
 // FOR UPDATE SKIP LOCKED is what makes runners on several connections safe:
@@ -148,12 +161,9 @@ func (r *StaticDeployRepo) WithUpload(ctx context.Context, id uuid.UUID, fn func
 // Only the head of a domain can be ready, so passing it over never hands out
 // the deploy behind it. A runner that let its lease pass while still working
 // learns it from RefreshLease.
-func (r *StaticDeployRepo) ClaimNext(ctx context.Context, claimant string, lease time.Duration) (*models.StaticDeploy, error) {
+func (r *StaticDeployRepo) ClaimNext(ctx context.Context, claimant string) (*models.StaticDeploy, error) {
 	if claimant == "" {
 		return nil, errors.New("repo: claimant is required")
-	}
-	if lease <= 0 {
-		return nil, errors.New("repo: lease must be positive")
 	}
 	d, err := scanStaticDeploy(r.db.QueryRowContext(ctx, `
 		UPDATE static_deploys SET claimed_by = $1, claimed_at = NOW(), updated_at = NOW()
@@ -174,7 +184,7 @@ func (r *StaticDeployRepo) ClaimNext(ctx context.Context, claimant string, lease
 		     LIMIT 1
 		)
 		RETURNING `+staticDeployColumns,
-		claimant, intervalArg(lease)))
+		claimant, intervalArg(StaticDeployLease)))
 	if errors.Is(err, ErrStaticDeployNotFound) {
 		return nil, nil
 	}

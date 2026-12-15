@@ -385,9 +385,16 @@ func (r *DomainRepo) SetSSLEnabled(ctx context.Context, id uuid.UUID, enabled bo
 
 // SetDocumentRoot cannot restore a deleted name or overwrite unrelated settings
 // from the handler's stale domain snapshot.
+//
+// A site moved to another folder leaves behind the parked domains that
+// followed it and still serve the old folder: they stop following it in the
+// same transaction. To move a site together with its parked domains, set
+// theirs first with SetAliasTarget, then this one, in one transaction; they
+// then serve the new folder already and keep their target.
 func (r *DomainRepo) SetDocumentRoot(ctx context.Context, id uuid.UUID, root string) error {
 	return inTx(ctx, r.db, func(db DBTX) error {
-		domain, err := NewDomainRepo(db).FindByID(ctx, id)
+		domains := NewDomainRepo(db)
+		domain, err := domains.FindByID(ctx, id)
 		if err != nil {
 			return err
 		}
@@ -396,8 +403,12 @@ func (r *DomainRepo) SetDocumentRoot(ctx context.Context, id uuid.UUID, root str
 		}
 		// Match creates and file cleanup: account before domain. The update
 		// rechecks status after waiting, so a removed domain stays removed.
-		if _, err := NewAccountRepo(db).FindByIDForUpdate(ctx, domain.AccountID); err != nil {
+		account, err := NewAccountRepo(db).FindByIDForUpdate(ctx, domain.AccountID)
+		if err != nil {
 			return fmt.Errorf("lock document root account: %w", err)
+		}
+		if account == nil {
+			return sql.ErrNoRows
 		}
 		res, err := db.ExecContext(ctx,
 			`UPDATE domains SET document_root=$2, updated_at=NOW() WHERE id=$1 AND status!='deleted'`, id, root)
@@ -411,8 +422,79 @@ func (r *DomainRepo) SetDocumentRoot(ctx context.Context, id uuid.UUID, root str
 		if count == 0 {
 			return sql.ErrNoRows
 		}
+		folder := models.SiteFolder(account.HomeDir, root)
+		if models.SiteFolder(account.HomeDir, domain.DocumentRoot) == folder {
+			return nil
+		}
+		// The account lock keeps SetAliasTarget from linking another
+		// parked domain between this read and the write.
+		parked, err := domains.ListParkedOn(ctx, id)
+		if err != nil {
+			return err
+		}
+		var left []uuid.UUID
+		for _, p := range parked {
+			if models.SiteFolder(account.HomeDir, p.DocumentRoot) != folder {
+				left = append(left, p.ID)
+			}
+		}
+		if len(left) == 0 {
+			return nil
+		}
+		if _, err := db.ExecContext(ctx, `UPDATE domains SET alias_target_domain_id=NULL, updated_at=NOW()
+			WHERE id = ANY($1) AND alias_target_domain_id=$2`, pq.Array(left), id); err != nil {
+			return fmt.Errorf("unlink parked domains left behind: %w", err)
+		}
 		return nil
 	})
+}
+
+// LinkParkedByFolder gives each live parked domain of the account that has
+// no target the site models.ParkedTargets finds for its folder, and returns
+// the parked domains it linked. Imports and adoptions call it after they
+// create domains, so the order in which they did does not matter. A target
+// already recorded is never changed.
+func (r *DomainRepo) LinkParkedByFolder(ctx context.Context, accountID uuid.UUID) ([]uuid.UUID, error) {
+	var linked []uuid.UUID
+	err := inTx(ctx, r.db, func(db DBTX) error {
+		// Account first, as SetAliasTarget and SetDocumentRoot take it.
+		account, err := NewAccountRepo(db).FindByIDForUpdate(ctx, accountID)
+		if err != nil {
+			return fmt.Errorf("lock parked domains account: %w", err)
+		}
+		if account == nil {
+			return sql.ErrNoRows
+		}
+		domains, err := NewDomainRepo(db).ListByAccount(ctx, accountID)
+		if err != nil {
+			return err
+		}
+		targets := models.ParkedTargets(account.HomeDir, domains)
+		for _, d := range domains {
+			target, ok := targets[d.ID]
+			if !ok || d.AliasTargetDomainID != nil {
+				continue
+			}
+			res, err := db.ExecContext(ctx, `UPDATE domains SET alias_target_domain_id=$2, updated_at=NOW()
+				WHERE id=$1 AND alias_target_domain_id IS NULL AND status!='deleted'
+				  AND `+liveAliasTarget(`$2`, `domains.account_id`), d.ID, target)
+			if err != nil {
+				return fmt.Errorf("link parked domain %s: %w", d.Name, err)
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if n > 0 {
+				linked = append(linked, d.ID)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return linked, nil
 }
 
 // SetAliasTarget points a parked domain at target and sets its folder in

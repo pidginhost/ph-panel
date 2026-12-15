@@ -2801,6 +2801,7 @@
   "errors.domain_lookup_failed": "Could not load the domain. Try again in a moment.",
   "errors.invalid_domain_type": "Choose either an addon domain or an alias.",
   "errors.alias_target_requires_parked_domain": "Only an alias can show the website of another domain. Choose the alias type or clear the website to show.",
+  "errors.alias_target_or_document_root": "Choose either a folder or a website to show, not both.",
   "errors.invalid_alias_target_domain": "Choose one of your own domains as the website to show. It cannot be an alias itself.",
   "errors.document_root_update_failed": "Could not save the folder. Try again in a moment.",
   "errors.domain_delete_failed": "Could not delete the domain. Try again in a moment.",

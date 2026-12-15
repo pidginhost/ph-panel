@@ -2601,6 +2601,7 @@
   "errors.domain_lookup_failed": "Domeniul nu a putut fi încărcat. Încercați din nou peste câteva momente.",
   "errors.invalid_domain_type": "Alegeți fie un domeniu suplimentar, fie un alias.",
   "errors.alias_target_requires_parked_domain": "Doar un alias poate afișa site-ul altui domeniu. Alegeți tipul alias sau ștergeți site-ul de afișat.",
+  "errors.alias_target_or_document_root": "Alegeți fie un folder, fie un site de afișat, nu pe amândouă.",
   "errors.invalid_alias_target_domain": "Alegeți unul dintre domeniile dumneavoastră ca site de afișat. Acesta nu poate fi la rândul lui un alias.",
   "errors.document_root_update_failed": "Folderul nu a putut fi salvat. Încercați din nou peste câteva momente.",
   "errors.domain_delete_failed": "Domeniul nu a putut fi șters. Încercați din nou peste câteva momente.",

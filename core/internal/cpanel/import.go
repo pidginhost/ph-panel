@@ -434,6 +434,11 @@ func (im *Importer) importDomains(ctx context.Context, plan *MigrationPlan, acco
 		im.events.Emit(ctx, service.Event{Type: service.EventDomainCreated, AccountID: accountID, Domain: dom})
 		res.record("domain", d.Name, "create", string(d.Type))
 	}
+	// Linked once all domains exist, so a parked domain listed before its
+	// site still finds it.
+	if _, err := im.domains.LinkParkedByFolder(ctx, accountID); err != nil {
+		res.record("domain", "*", "error", "link parked domains: "+err.Error())
+	}
 }
 
 func (im *Importer) importSubdomains(ctx context.Context, plan *MigrationPlan, accountID uuid.UUID, res *ImportResult, domainIDs map[string]uuid.UUID) {

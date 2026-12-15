@@ -5,7 +5,10 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/lib/pq"
+
+	"github.com/pidginhost/ph-panel/core/internal/models"
 )
 
 const (
@@ -136,6 +139,13 @@ func TestStaticSitesMigrationLinksParkedDomains(t *testing.T) {
 	if len(got) != len(want) {
 		t.Errorf("read %d parked domains, want %d", len(got), len(want))
 	}
+	// Domains created later are linked by models.ParkedTargets; it must
+	// agree with the migration on every case.
+	for name, target := range goParkedTargets(t, tx) {
+		if want[name] != target {
+			t.Errorf("models.ParkedTargets points %s at %q, want %q", name, target, want[name])
+		}
+	}
 	// Only the new column changes: folders, other rows and their times stay.
 	assertMigrationCount(t, tx, `SELECT count(*) FROM domains WHERE alias_target_domain_id IS NOT NULL AND type <> 'parked'`, 0)
 	assertMigrationCount(t, tx, `SELECT count(*) FROM domains WHERE updated_at <> '2026-01-01T00:00:00Z'`, 0)
@@ -256,4 +266,49 @@ func TestStaticSitesMigrationDownRemovesEverything(t *testing.T) {
 		t.Errorf("schema after down:\n%s\nwant:\n%s", after, before)
 	}
 	assertMigrationCount(t, tx, `SELECT count(*) FROM domains WHERE document_root = 'public_html'`, 2)
+}
+
+// goParkedTargets applies models.ParkedTargets to the rows of tx and returns
+// the name of each live parked domain with the name of its target, or "".
+func goParkedTargets(t *testing.T, tx *sql.Tx) map[string]string {
+	t.Helper()
+	homes := map[uuid.UUID]string{}
+	accounts, err := tx.QueryContext(t.Context(), `SELECT id, home_dir FROM accounts`)
+	if err != nil {
+		t.Fatalf("read accounts: %v", err)
+	}
+	defer accounts.Close() //nolint:errcheck
+	for accounts.Next() {
+		var id uuid.UUID
+		var home string
+		if err := accounts.Scan(&id, &home); err != nil {
+			t.Fatalf("scan account: %v", err)
+		}
+		homes[id] = home
+	}
+	byAccount := map[uuid.UUID][]models.Domain{}
+	names := map[uuid.UUID]string{}
+	rows, err := tx.QueryContext(t.Context(), `SELECT id, account_id, name, type::text, coalesce(document_root, ''), status FROM domains`)
+	if err != nil {
+		t.Fatalf("read domains: %v", err)
+	}
+	defer rows.Close() //nolint:errcheck
+	for rows.Next() {
+		var d models.Domain
+		if err := rows.Scan(&d.ID, &d.AccountID, &d.Name, &d.Type, &d.DocumentRoot, &d.Status); err != nil {
+			t.Fatalf("scan domain: %v", err)
+		}
+		byAccount[d.AccountID] = append(byAccount[d.AccountID], d)
+		names[d.ID] = d.Name
+	}
+	got := map[string]string{}
+	for account, domains := range byAccount {
+		targets := models.ParkedTargets(homes[account], domains)
+		for _, d := range domains {
+			if d.Type == models.DomainTypeParked && d.Status != models.DomainStatusDeleted {
+				got[d.Name] = names[targets[d.ID]]
+			}
+		}
+	}
+	return got
 }

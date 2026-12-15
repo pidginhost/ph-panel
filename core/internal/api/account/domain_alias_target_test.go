@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -138,4 +139,63 @@ func TestRemoveDomainUnlinksItsParkedDomains(t *testing.T) {
 	stored := storedDomain(t, a, parked)
 	require.Nil(t, stored.AliasTargetDomainID)
 	require.Equal(t, "sites/target", stored.DocumentRoot)
+}
+
+// A request names either a folder or a site to show, never both.
+func TestSetParkedDomainTargetRefusesAFolderToo(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	a := setupMailTestAccount(t)
+	target := addTestDomain(t, a, map[string]any{"type": "addon", "document_root": "sites/target"})
+	parked := addTestDomain(t, a, map[string]any{"type": "parked", "document_root": "sites/own"})
+
+	rec := setDocumentRoot(t, a, parked, map[string]any{"document_root": "sites/target", "alias_target_domain_id": target})
+	require.Equal(t, 422, rec.Code, rec.Body.String())
+	require.Equal(t, "alias_target_or_document_root", errorCode(t, rec))
+	stored := storedDomain(t, a, parked)
+	require.Nil(t, stored.AliasTargetDomainID)
+	require.Equal(t, "sites/own", stored.DocumentRoot)
+}
+
+// A removed domain has no folder to change, also when the request repeats
+// the folder it had.
+func TestSetDocumentRootOfARemovedDomain(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	a := setupMailTestAccount(t)
+	rejectDomainFileDelete(t, a)
+	for _, body := range []map[string]any{
+		{"document_root": "sites/removed"},
+		{"document_root": "sites/elsewhere"},
+	} {
+		removed := addTestDomain(t, a, map[string]any{"type": "addon", "document_root": "sites/removed"})
+		require.Equal(t, 200, doJSON(t, a.router, a.token, "DELETE", "/domains/"+removed+"?keep_files=true", "").Code)
+		rec := setDocumentRoot(t, a, removed, body)
+		require.Equal(t, 404, rec.Code, rec.Body.String())
+		require.Equal(t, "domain_not_found", errorCode(t, rec))
+		require.Equal(t, "sites/removed", storedDomain(t, a, removed).DocumentRoot)
+	}
+}
+
+// The audit log says which site a parked domain stopped following.
+func TestClearingAParkedTargetIsAudited(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	a := setupMailTestAccount(t)
+	target := addTestDomain(t, a, map[string]any{"type": "addon", "document_root": "sites/target"})
+	parked := addTestDomain(t, a, map[string]any{"type": "parked", "alias_target_domain_id": target})
+
+	rec := setDocumentRoot(t, a, parked, map[string]any{"document_root": "sites/own"})
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	// Audit entries are written asynchronously.
+	var previous string
+	require.Eventually(t, func() bool {
+		return a.db.QueryRowContext(t.Context(), `SELECT coalesce(details->>'previous_alias_target_domain_id', '')
+			FROM audit_logs WHERE resource_id=$1 AND action='update' AND resource_type='domain'
+			  AND details->>'document_root' = 'sites/own'`, parked).Scan(&previous) == nil
+	}, 5*time.Second, 20*time.Millisecond, "the change must be audited")
+	require.Equal(t, target, previous)
 }

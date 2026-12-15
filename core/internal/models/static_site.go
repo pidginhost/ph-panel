@@ -80,8 +80,8 @@ type StaticDeploy struct {
 	AccountID       uuid.UUID  `json:"account_id"`
 	State           string     `json:"state"`
 	TicketHash      TicketHash `json:"-"`
-	TicketExpiresAt time.Time  `json:"ticket_expires_at"`
-	StatusExpiresAt time.Time  `json:"status_expires_at"`
+	TicketExpiresAt time.Time  `json:"-"`
+	StatusExpiresAt time.Time  `json:"-"`
 	StagingID       string     `json:"staging_id,omitempty"`
 	ArchiveSHA256   []byte     `json:"archive_sha256,omitempty"`
 	TotalBytes      int64      `json:"total_bytes"`

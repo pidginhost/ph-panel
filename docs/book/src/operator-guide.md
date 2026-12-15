@@ -825,6 +825,15 @@ tenant-relative paths only, rejects absolute paths and `..` traversal, stores
 the normalized path, and emits a domain update so nginx/runtime state on the
 agent is re-rendered.
 
+The panel remembers which domain a parked domain shows. A parked domain added
+on another domain, or pointed at one later with `alias_target_domain_id` on
+`PATCH /domains/{id}/document-root`, follows that domain; a request that also
+sends a `document_root` is refused with `alias_target_or_document_root`. Giving
+the parked domain a folder of its own, removing the domain it shows, or moving
+that domain to another folder ends the link and leaves the parked domain on
+its folder. A cPanel import and an orphan adoption link a parked domain when
+exactly one main or addon domain of the account serves its folder.
+
 Subdomain document roots follow the same rules and are required. A subdomain
 may also be given the absolute path of a directory inside the account's own
 home (for example `/home/<user>/public_html/blog`); the panel stores it in the

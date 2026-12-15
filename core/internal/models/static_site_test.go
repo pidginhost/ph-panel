@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -63,6 +64,19 @@ func TestStaticDeployNeverShowsItsTicketHash(t *testing.T) {
 		check("JSON/"+name, string(encoded))
 	}
 	require.Contains(t, fmt.Sprintf("%+v", d), "skipped .git", "the rest of the row still prints")
+}
+
+// Answers about a deploy are built field by field; the row itself keeps
+// its internal times out of JSON.
+func TestStaticDeployJSONLeavesOutItsExpiry(t *testing.T) {
+	encoded, err := json.Marshal(models.StaticDeploy{
+		TicketExpiresAt: time.Now(),
+		StatusExpiresAt: time.Now(),
+	})
+	require.NoError(t, err)
+	require.NotContains(t, string(encoded), "ticket_expires_at")
+	require.NotContains(t, string(encoded), "status_expires_at")
+	require.Contains(t, string(encoded), `"state"`)
 }
 
 // decimal spells b the way fmt prints a byte slice with %v, without brackets.
