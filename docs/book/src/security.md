@@ -278,6 +278,14 @@ or faster, after a 30-second allowance; a slower one is cut off with
 clients on a slow line should send smaller slices, such as 1 to 4 MiB.
 Writing the slice to the node has its own one-minute limit.
 
+That pace applies to whoever connects to the panel. The nginx that
+`deploy/panel-https/install.sh` sets up reads a whole request body before it
+passes the request on, so behind it a slow client never reaches the panel's
+pace: nginx's own timeouts bound the upload (`client_body_timeout`, by default
+60 seconds without any data), a slow client holds a connection and a temporary
+file of nginx instead of a place in the panel, and the client gets nginx's
+`408` page rather than `slice_too_slow`.
+
 A browser page on another origin, such as a billing portal, may call these
 routes when its origin is listed in `PHPANEL_UPLOAD_ORIGINS`
 (comma-separated, exact origins such as `https://billing.example.com`,

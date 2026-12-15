@@ -183,6 +183,29 @@ func (r *StaticDeployRepo) Fail(ctx context.Context, id uuid.UUID, code, message
 	return n == 1, nil
 }
 
+// StaticDeployFailure is why a deploy failed; Line is the line of the
+// site's settings file, or 0.
+type StaticDeployFailure struct {
+	Code    string
+	Message string
+	Line    int
+}
+
+// FailApplying ends an applying deploy that claimant holds as failed. When
+// claimant no longer holds it, or it left applying, nothing changes and
+// the answer is ErrStaticDeployLeaseLost. The lease stays until it is
+// released.
+func (r *StaticDeployRepo) FailApplying(ctx context.Context, id uuid.UUID, claimant string, why StaticDeployFailure) error {
+	res, err := r.db.ExecContext(ctx, `UPDATE static_deploys
+		SET state='failed', error_code=$3, error_message=$4, error_line=$5, updated_at=NOW()
+		WHERE id=$1 AND claimed_by=$2 AND claimed_by<>'' AND state='applying'`,
+		id, claimant, why.Code, why.Message, why.Line)
+	if err != nil {
+		return fmt.Errorf("fail applying static deploy %s: %w", id, err)
+	}
+	return requireOneRow(res, ErrStaticDeployLeaseLost)
+}
+
 // WithUpload holds the deploy across one upload request and hands fn the
 // row as it is now. A second request for the same deploy gets ErrUploadBusy
 // at once rather than waiting, so two uploads never write the archive

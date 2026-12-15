@@ -769,3 +769,40 @@ func TestStaticDeployFail(t *testing.T) {
 	require.Equal(t, models.StaticDeployApplying, got.State)
 	require.Empty(t, got.ErrorCode)
 }
+
+// FailApplying is the runner's: it ends a deploy the runner holds, once,
+// and nothing else.
+func TestStaticDeployFailApplyingOnlyForTheHolder(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newStaticFixture(t, models.StatusActive)
+	site := f.domain(t, models.DomainTypeAddon, "public_html")
+	deploys := repo.NewStaticDeployRepo(f.db)
+	ctx := t.Context()
+	failure := repo.StaticDeployFailure{Code: "config_invalid", Message: "Unknown key.", Line: 7}
+
+	uploading := f.deploy(t, site.ID)
+	require.ErrorIs(t, deploys.FailApplying(ctx, uploading.ID, "runner-a", failure), repo.ErrStaticDeployLeaseLost,
+		"a deploy before its finish is not the runner's")
+	d := f.applying(t, site.ID)
+	require.ErrorIs(t, deploys.FailApplying(ctx, d.ID, "", failure), repo.ErrStaticDeployLeaseLost,
+		"a deploy nobody holds is not ended")
+	require.Len(t, claimStatic(t, deploys, "runner-a", site.ID), 1)
+	require.ErrorIs(t, deploys.FailApplying(ctx, d.ID, "runner-b", failure), repo.ErrStaticDeployLeaseLost)
+	got, err := deploys.FindByID(ctx, d.ID)
+	require.NoError(t, err)
+	require.Equal(t, models.StaticDeployApplying, got.State)
+
+	require.NoError(t, deploys.FailApplying(ctx, d.ID, "runner-a", failure))
+	got, err = deploys.FindByID(ctx, d.ID)
+	require.NoError(t, err)
+	require.Equal(t, models.StaticDeployFailed, got.State)
+	require.Equal(t, "config_invalid", got.ErrorCode)
+	require.Equal(t, "Unknown key.", got.ErrorMessage)
+	require.Equal(t, 7, got.ErrorLine)
+	require.Equal(t, "runner-a", got.ClaimedBy, "the site stays held until the runner lets go")
+
+	require.ErrorIs(t, deploys.FailApplying(ctx, d.ID, "runner-a", repo.StaticDeployFailure{Code: "again"}),
+		repo.ErrStaticDeployLeaseLost, "an ended deploy keeps its first error")
+}

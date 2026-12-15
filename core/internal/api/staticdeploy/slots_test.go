@@ -356,3 +356,42 @@ func mustHex(t *testing.T, s string) []byte {
 	require.NoError(t, err)
 	return out
 }
+
+// The time a slice body may take ends with the body: the node may then
+// write for longer than that. It needs a real connection, where the
+// deadline is one of the connection and the server reads on.
+func TestReadTimeOfTheBodyDoesNotCutTheNodeWrite(t *testing.T) {
+	f := setup(t)
+	const readTime = 300 * time.Millisecond
+	t.Cleanup(staticdeploy.SetSliceReadTime(func(int64) time.Duration { return readTime }))
+	server := httptest.NewServer(f.router)
+	t.Cleanup(server.Close)
+	client := server.Client()
+
+	for name, length := range map[string]int64{"declared length": 4, "chunked": -1} {
+		t.Run(name, func(t *testing.T) {
+			d, ticket := f.open(t)
+			gate := make(chan struct{})
+			entered := make(chan struct{}, 1)
+			f.node.set(func(n *siteNode) { n.gate, n.entered = gate, entered })
+			go func() {
+				<-entered
+				time.Sleep(3 * readTime)
+				close(gate)
+			}()
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, server.URL+deployPath(d.ID)+"/archive",
+				io.MultiReader(strings.NewReader("abcd")))
+			require.NoError(t, err)
+			req.ContentLength = length
+			req.Header.Set("Authorization", "Bearer "+ticket)
+			req.Header.Set("Content-Range", "bytes 0-3/4")
+			resp, err := client.Do(req)
+			require.NoError(t, err)
+			body, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			_ = resp.Body.Close()
+			require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+			assert.Equal(t, int64(4), f.stored(t, d.ID).ReceivedBytes)
+		})
+	}
+}

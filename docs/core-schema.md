@@ -300,13 +300,13 @@ upload holds the deploy row (`FOR UPDATE NOWAIT`, so a second upload is
 refused at once rather than queued) only while the node writes the slice,
 which the panel has already read into memory. Under that lock it reads,
 without locking them, the domain and its `static_sites` row; when either is
-gone the deploy ends `failed` with `site_removed` after the lock is let go,
-taking the `static_sites` row first like every end. `received_bytes` is what the
-node held after the last slice; the state answer asks the node instead
-while the deploy uploads. A pending or uploading deploy whose API token is
+gone the deploy ends `failed` with `site_removed`, and with `upload_lost` when
+the node lost its archive, in the same transaction. So no finish can start a
+deploy between that answer and its end. `received_bytes` is what the node held
+after the last slice; the state answer asks the node instead while the deploy
+uploads. A pending or uploading deploy whose API token is
 gone ends `failed` with `cancelled` when its ticket is next used; a
-finished one is left to be applied. One whose archive the node lost ends
-`failed` with `upload_lost`.
+finished one is left to be applied.
 
 ### subdomains
 

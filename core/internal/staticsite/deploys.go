@@ -439,8 +439,11 @@ func uploadable(dep *models.StaticDeploy, now time.Time) error {
 }
 
 // end fails a deploy that has not been finished, holding its site first,
-// as whoever ends a deploy does.
+// as a finish does, and whether or not its client still waits.
 func (d *Deploys) end(ctx context.Context, dep *models.StaticDeploy, code, message string) error {
+	// An upload may hold the deploy for as long as write allows it.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), d.nodeWriteTime+recordTime)
+	defer cancel()
 	return inTx(ctx, d.db, func(tx *sql.Tx) error {
 		if _, err := repo.NewStaticSiteRepo(tx).FindForUpdate(ctx, dep.DomainID); err != nil {
 			return err
@@ -592,12 +595,16 @@ func readError(err error) error {
 	return fmt.Errorf("%w: %w", ErrSliceLength, err)
 }
 
-// errDeployEnded leaves WithUpload without a change when the deploy must
-// end; it is ended after the lock is let go, in the order of locks.
-var errDeployEnded = errors.New("the deploy must end")
+// recordTime is what a slice upload may take beyond the node's part, to
+// record the node's answer.
+const recordTime = 10 * time.Second
 
 // write sends data, the slice span of dep's archive, to the node under the
-// deploy's lock.
+// deploy's lock. The lock and what is recorded under it outlive the
+// client: a node's answer counts whether or not the client waited for it.
+// A deploy that must end is ended under that same lock, so no finish can
+// start it in between. It is the only lock taken, so the order of locks
+// holds.
 func (d *Deploys) write(ctx context.Context, dep *models.StaticDeploy, span cpanel.ArchiveRange, data []byte) (int64, error) {
 	nodeCtx, cancel := context.WithTimeout(ctx, d.nodeWriteTime)
 	defer cancel()
@@ -607,11 +614,19 @@ func (d *Deploys) write(ctx context.Context, dep *models.StaticDeploy, span cpan
 	}
 	defer closeQuietly(ctx, closeClient)
 
+	lockCtx, unlock := context.WithTimeout(context.WithoutCancel(ctx), d.nodeWriteTime+recordTime)
+	defer unlock()
 	var (
 		received int64
 		ended    string
 	)
-	err = repo.NewStaticDeployRepo(d.db).WithUpload(nodeCtx, dep.ID, func(cur *models.StaticDeploy) error {
+	end := func(cur *models.StaticDeploy, code string) {
+		ended = code
+		cur.State = models.StaticDeployFailed
+		cur.ErrorCode = code
+		cur.ErrorMessage = endMessages[code]
+	}
+	err = repo.NewStaticDeployRepo(d.db).WithUpload(lockCtx, dep.ID, func(cur *models.StaticDeploy) error {
 		if err := uploadable(cur, d.now()); err != nil {
 			return err
 		}
@@ -627,16 +642,16 @@ func (d *Deploys) write(ctx context.Context, dep *models.StaticDeploy, span cpan
 			return err
 		}
 		if removed {
-			ended = SiteRemovedCode
-			return errDeployEnded
+			end(cur, SiteRemovedCode)
+			return nil
 		}
 		staged, found, err := d.staged(nodeCtx, client, cur)
 		if err != nil {
 			return nodeError(err)
 		}
 		if !found {
-			ended = UploadLostCode
-			return errDeployEnded
+			end(cur, UploadLostCode)
+			return nil
 		}
 		switch {
 		case staged > span.Total:
@@ -652,8 +667,8 @@ func (d *Deploys) write(ctx context.Context, dep *models.StaticDeploy, span cpan
 		slot, err := d.send(nodeCtx, client, cur, span, data)
 		if err != nil {
 			if cur.StagingID != "" && status.Code(err) == codes.NotFound {
-				ended = UploadLostCode
-				return errDeployEnded
+				end(cur, UploadLostCode)
+				return nil
 			}
 			return nodeError(err)
 		}
@@ -664,14 +679,11 @@ func (d *Deploys) write(ctx context.Context, dep *models.StaticDeploy, span cpan
 		received = span.End
 		return nil
 	})
-	if errors.Is(err, errDeployEnded) {
-		if err := d.end(ctx, dep, ended, endMessages[ended]); err != nil {
-			return 0, err
-		}
-		return 0, &EndedError{Code: ended}
-	}
 	if err != nil {
 		return 0, err
+	}
+	if ended != "" {
+		return 0, &EndedError{Code: ended}
 	}
 	return received, nil
 }

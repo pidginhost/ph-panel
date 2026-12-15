@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -138,17 +139,37 @@ func (h *Handler) UploadArchive(w http.ResponseWriter, r *http.Request) {
 	// Header timeouts do not bound a body that stops mid-slice. Only the
 	// read is bounded here: the node's write has its own limit, so a slow
 	// client is not taken for a slow node.
-	deadline := time.Now().Add(sliceReadTime(length))
-	if err := http.NewResponseController(w).SetReadDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
+	conn := http.NewResponseController(w)
+	if err := conn.SetReadDeadline(time.Now().Add(sliceReadTime(length))); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		httputil.RespondError(w, http.StatusInternalServerError, "archive_upload_failed")
 		return
 	}
-	received, err := h.deploys.Upload(r.Context(), dep.ID, span, r.Body)
+	received, err := h.deploys.Upload(r.Context(), dep.ID, span, &timedBody{Reader: r.Body, conn: conn})
 	if err != nil {
 		respondError(w, r, err)
 		return
 	}
 	httputil.RespondJSON(w, http.StatusOK, map[string]int64{"received_bytes": received, "total_bytes": span.Total})
+}
+
+// timedBody is a body whose read deadline ends with it, so that the write
+// to the node never runs under it. net/http clears the deadline at that
+// point too, for its own read of the connection, but does not promise to.
+// A body given up before its end keeps the deadline, which then bounds
+// what the server still reads of it.
+type timedBody struct {
+	io.Reader
+	conn *http.ResponseController
+}
+
+func (b *timedBody) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	if errors.Is(err, io.EOF) {
+		if cerr := b.conn.SetReadDeadline(time.Time{}); cerr != nil && !errors.Is(cerr, http.ErrNotSupported) {
+			slog.Warn("static deploy: clear the read deadline", "error", cerr)
+		}
+	}
+	return n, err
 }
 
 // Finish starts the deploy once its archive is uploaded whole. sha256 is
