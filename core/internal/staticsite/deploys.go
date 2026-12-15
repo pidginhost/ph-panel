@@ -460,18 +460,28 @@ func uploadable(dep *models.StaticDeploy, now time.Time) error {
 }
 
 // end fails a deploy that has not been finished, holding its site first,
-// as a finish does, and whether or not its client still waits.
+// as a finish does. One that an upload holds is left as it is, without an
+// error: the next use of its ticket ends it.
 func (d *Deploys) end(ctx context.Context, dep *models.StaticDeploy, code, message string) error {
-	// An upload may hold the deploy for as long as write allows it.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), d.nodeWriteTime+recordTime)
+	ctx, cancel := context.WithTimeout(ctx, recordTime)
 	defer cancel()
-	return inTx(ctx, d.db, func(tx *sql.Tx) error {
+	err := inTx(ctx, d.db, func(tx *sql.Tx) error {
 		if _, err := repo.NewStaticSiteRepo(tx).FindForUpdate(ctx, dep.DomainID); err != nil {
 			return err
 		}
-		_, err := repo.NewStaticDeployRepo(tx).Fail(ctx, dep.ID, code, message)
+		deploys := repo.NewStaticDeployRepo(tx)
+		// An upload holds the deploy until the node has the slice. Waiting
+		// for it would hold the site as long.
+		if _, err := deploys.FindForUpdate(ctx, dep.ID); err != nil {
+			return err
+		}
+		_, err := deploys.Fail(ctx, dep.ID, code, message)
 		return err
 	})
+	if errors.Is(err, repo.ErrUploadBusy) {
+		return nil
+	}
+	return err
 }
 
 // State reads the state of dep. While it uploads, the received bytes are

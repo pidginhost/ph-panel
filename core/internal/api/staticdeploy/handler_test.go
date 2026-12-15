@@ -120,6 +120,42 @@ func TestTicketOfARevokedToken(t *testing.T) {
 	requireError(t, f.finish(t, d.ID, ticket, hexSum([]byte("data"))), http.StatusUnauthorized, "invalid_ticket")
 }
 
+// A ticket whose token was revoked is refused at once, also while an
+// upload holds the deploy; the first use after the upload ends the deploy.
+func TestTicketOfARevokedTokenDuringAnUpload(t *testing.T) {
+	f := setup(t)
+	_, hash, err := auth.GenerateAPIToken()
+	require.NoError(t, err)
+	token := &models.APIToken{UserID: f.userID, Name: "ci", TokenHash: hash, Scopes: []string{"sites:deploy"}}
+	tokens := repo.NewAPITokenRepo(f.db)
+	require.NoError(t, tokens.Create(t.Context(), token))
+	d, ticket := f.openWith(t, staticsite.OpenInput{
+		Domain: &f.domain, Source: models.StaticDeploySourceAPIToken, CreatedBy: f.userID, APITokenID: &token.ID,
+	})
+	gate, entered := make(chan struct{}), make(chan struct{}, 1)
+	f.node.set(func(n *siteNode) { n.gate, n.entered = gate, entered })
+	uploaded := make(chan int, 1)
+	go func() { uploaded <- f.put(t, d.ID, ticket, 0, 8, []byte("data")).Code }()
+	<-entered
+
+	require.NoError(t, tokens.Delete(t.Context(), token.ID))
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- f.get(t, d.ID, ticket) }()
+	select {
+	case answer := <-answered:
+		requireError(t, answer, http.StatusUnauthorized, "invalid_ticket")
+	case <-time.After(3 * time.Second):
+		t.Error("the refusal waits for the upload")
+	}
+	close(gate)
+	<-uploaded
+
+	requireError(t, f.get(t, d.ID, ticket), http.StatusUnauthorized, "invalid_ticket")
+	stored := f.stored(t, d.ID)
+	assert.Equal(t, models.StaticDeployFailed, stored.State)
+	assert.Equal(t, "cancelled", stored.ErrorCode)
+}
+
 // Three slices arrive whole and in order on the node.
 func TestSlicesArriveWhole(t *testing.T) {
 	f := setup(t)
