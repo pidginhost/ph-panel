@@ -1005,7 +1005,8 @@ func configReadFailure(err error, file string) (wordPressConfig, bool) {
 		return configUnclear, false
 	}
 	detail, ok = strings.CutSuffix(detail, ": exit status 1")
-	if !ok || !(strings.HasPrefix(detail, "openat2 "+file+" beneath ") || strings.HasPrefix(detail, "read "+file+": ")) {
+	aboutFile := strings.HasPrefix(detail, "openat2 "+file+" beneath ") || strings.HasPrefix(detail, "read "+file+": ")
+	if !ok || !aboutFile {
 		return configUnclear, false
 	}
 	switch detail[strings.LastIndex(detail, ": ")+2:] {
