@@ -1147,3 +1147,23 @@ func TestInstallStatusUnknownDoesNotReplaceAStoredOutcome(t *testing.T) {
 	assert.Contains(t, rec.Body.String(), `"status":"ready"`)
 	assert.Equal(t, "ready", f.stored(t, row.ID).Status)
 }
+
+// When another request stores the outcome while the uninstall asks the node,
+// the stored one stands and the uninstall decides from it.
+func TestUninstallAppDecidesFromAnOutcomeStoredMeanwhile(t *testing.T) {
+	for _, a := range []nodeAnswer{nodeForgot, {state: agentv1.InstallJobState_FAILED, found: true}} {
+		t.Run(fmt.Sprintf("found=%v", a.found), func(t *testing.T) {
+			f := setupFolderFixture(t)
+			row, _ := f.install(t, f.seedApp(t, makeNoDBManifest(folderSlug("meanwhile"))), "")
+			f.subdomain(t, "shop", "public_html/shop")
+			f.answer(a)
+			f.stub.installStatusHook = func() {
+				_, _ = f.db.Exec(`UPDATE installed_apps SET status = 'ready' WHERE id = $1`, row.ID)
+			}
+			rec := f.uninstall(t, row.ID, "")
+			require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+			requireErrorCode(t, rec.Body.Bytes(), "app_folder_shared")
+			assert.Equal(t, "ready", f.stored(t, row.ID).Status)
+		})
+	}
+}

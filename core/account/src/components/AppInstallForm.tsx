@@ -149,7 +149,7 @@ export function AppInstallForm({ app, domainId, onInstalled, onFailed }: AppInst
           // Timer has already fired — no clearTimeout needed here.
           setInstalling(null);
           setSubmitting(false);
-          toast.success(t("appInstallForm.installed", { name: app.name }));
+          toast.success(t(record.wrote_nothing ? "appInstallForm.alreadyPresent" : "appInstallForm.installed", { name: app.name }));
           onInstalled?.(record);
         } else if (record.status === "failed") {
           // Timer has already fired — no clearTimeout needed here.

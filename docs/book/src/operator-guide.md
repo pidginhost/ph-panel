@@ -888,7 +888,9 @@ the panel, keep the files" after either answer.
 Files that were kept must be deleted before the app is installed there again:
 the node installs nothing where it finds an earlier install, and the record is
 marked `wrote_nothing`. An install that got its own new database then ends as
-failed, and that database is removed.
+failed, and that database is removed. Releases before this one stored an
+install over existing files as a normal one, without the mark, so uninstalling
+such an entry still deletes those files.
 
 `GET` on the same address answers with the status of an install: `installing`,
 or one of the final `ready`, `failed` and `unconfirmed`. Only a failure that the

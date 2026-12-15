@@ -328,6 +328,23 @@ describe("AppInstallForm submission", () => {
     expect(apiMocks.installStatus).toHaveBeenCalledTimes(1);
   });
 
+  it("does not say that an app already in the folder was installed", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    apiMocks.installApp.mockResolvedValue({ data: { id: "inst-8", status: "installing" } });
+    apiMocks.installStatus.mockResolvedValue({ data: { id: "inst-8", status: "ready", wrote_nothing: true } });
+    const onInstalled = vi.fn();
+    renderForm(onInstalled);
+    fireEvent.change(screen.getByLabelText(/site title/i), { target: { value: "My Blog" } });
+    fireEvent.change(screen.getByLabelText(/admin password/i), { target: { value: "s3cr3t!" } });
+    fireEvent.click(screen.getByRole("button", { name: /install/i }));
+    await waitFor(() => expect(screen.getByRole("status")).toBeInTheDocument());
+    await act(async () => {
+      vi.advanceTimersByTime(3_100);
+    });
+    await waitFor(() => expect(onInstalled).toHaveBeenCalledTimes(1));
+    expect(toastMocks.success).toHaveBeenCalledWith(expect.stringMatching(/was already in this folder.+now lists it/i));
+  });
+
   it("stops polling and reports the error when the install is gone", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     apiMocks.installApp.mockResolvedValue({ data: { id: "inst-4", status: "installing" } });

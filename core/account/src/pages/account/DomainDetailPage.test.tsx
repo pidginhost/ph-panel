@@ -1329,6 +1329,11 @@ describe("DomainDetailPage app uninstall the panel refuses", () => {
     expect(within(dialog).queryByText(/its database/i)).not.toBeInTheDocument();
   });
 
+  it("says that only a confirmed install loses its files", () => {
+    expect(en["domainDetail.uninstallAppInstalling"]).toMatch(/if the server confirms that the app was installed/i);
+    expect(ro["domainDetail.uninstallAppInstalling"]).toMatch(/dacă serverul confirmă că aplicația a fost instalată/i);
+  });
+
   it("tells in the list that an unconfirmed install may work", async () => {
     const { dialog } = await openUninstall(installedApp({ status: "unconfirmed", database_owned: false }));
     expect(screen.getByText(en["domainDetail.appStatus.unconfirmed"])).toBeInTheDocument();

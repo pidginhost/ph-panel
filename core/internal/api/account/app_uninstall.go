@@ -372,12 +372,13 @@ func (h *Handler) settleInstall(ctx context.Context, account *models.Account, ro
 		}
 		return http.StatusInternalServerError, code
 	}
-	row.Status = "unconfirmed"
+	outcome, wroteNothing := "unconfirmed", false
 	if installFailed(row, st) {
-		row.Status = "failed"
-		row.WroteNothing = st.GetAlreadyInstalled()
+		outcome, wroteNothing = "failed", st.GetAlreadyInstalled()
 	}
-	if err := h.installedApps.Update(ctx, row); err != nil {
+	// When another request stored an outcome first, that one stands: the
+	// caller reads the row again and decides from it.
+	if _, err := h.installedApps.MarkEnded(ctx, row.ID, outcome, wroteNothing); err != nil {
 		slog.Error("app uninstall: install state not stored; nothing removed", // #nosec G706 -- slog JSON handler escapes structured values
 			"install_id", row.ID, "slug", row.AppSlug, "error", err)
 		return http.StatusInternalServerError, "app_install_state_unknown"
