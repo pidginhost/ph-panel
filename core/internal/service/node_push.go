@@ -266,6 +266,8 @@ func (s *NodePushService) loadAccountState(ctx context.Context, acct models.Acco
 	if r.user == nil || r.user.Username == "" {
 		return r, fmt.Errorf("user %s has no tenant username", acct.UserID)
 	}
+	// Ordered by type, so main and addon domains reach the node before the
+	// parked domains that name them as their static site.
 	domains, err := s.domains.ListByAccount(ctx, acct.ID)
 	if err != nil {
 		return r, fmt.Errorf("list domains: %w", err)

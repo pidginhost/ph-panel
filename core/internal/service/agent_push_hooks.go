@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,6 +44,7 @@ type AgentPushHooks struct {
 	hotlink       *repo.DomainHotlinkRepo
 	ipRules       *repo.DomainIPRuleRepo
 	dirIndexRules *repo.DomainDirectoryIndexRuleRepo
+	staticSites   *repo.StaticSiteRepo
 	plans         *repo.PlanRepo
 	dnsZones      *repo.DnsZoneRepo
 	dnsRecords    *repo.DnsRecordRepo
@@ -119,6 +121,7 @@ func NewAgentPushHooks(pusher *ApplyChangePusher, db *sql.DB, keyring *crypto.Ke
 		hotlink:       repo.NewDomainHotlinkRepo(db),
 		ipRules:       repo.NewDomainIPRuleRepo(db),
 		dirIndexRules: repo.NewDomainDirectoryIndexRuleRepo(db),
+		staticSites:   repo.NewStaticSiteRepo(db),
 		plans:         repo.NewPlanRepo(db),
 		dnsZones:      repo.NewDnsZoneRepo(db),
 		dnsRecords:    repo.NewDnsRecordRepo(db),
@@ -635,6 +638,12 @@ func (h *AgentPushHooks) TenantCreateRequest(ctx context.Context, accountID uuid
 		if err != nil {
 			return nil, err
 		}
+		// The node accepts a parked domain's static site only beside the
+		// site it names, and this message may create the tenant with this
+		// domain alone.
+		if domain.Type == models.DomainTypeParked {
+			dom.StaticSite = nil
+		}
 		tenant.Domains = []*agentv1.Domain{dom}
 	}
 	return &agentv1.ChangeRequest{
@@ -726,6 +735,10 @@ func (h *AgentPushHooks) loadDomainProto(ctx context.Context, d *models.Domain) 
 	if err != nil {
 		return nil, err
 	}
+	staticSite, err := h.loadStaticSite(ctx, d)
+	if err != nil {
+		return nil, err
+	}
 	return &agentv1.Domain{
 		Name:                 d.Name,
 		DocumentRoot:         d.DocumentRoot,
@@ -744,7 +757,62 @@ func (h *AgentPushHooks) loadDomainProto(ctx context.Context, d *models.Domain) 
 		WafMode:              d.WAFMode,
 		Ssl:                  ssl,
 		SoaMname:             soaMname,
+		StaticSite:           staticSite,
 	}, nil
+}
+
+// loadStaticSite gives the static site d serves: its own once a version is
+// live, or for a parked domain that of its target. Without it the node would
+// turn a live static site back into an ordinary domain, so a failed read
+// fails the push like any other.
+func (h *AgentPushHooks) loadStaticSite(ctx context.Context, d *models.Domain) (*agentv1.StaticSite, error) {
+	siteID := d.ID
+	if d.Type == models.DomainTypeParked {
+		if d.AliasTargetDomainID == nil {
+			return nil, nil
+		}
+		siteID = *d.AliasTargetDomainID
+	}
+	// A static domain's root is always a site's current link, so other
+	// domains, nearly all of a resync, cost no query.
+	if !mayServeStaticSite(d.DocumentRoot) {
+		return nil, nil
+	}
+	site, err := h.staticSites.FindLive(ctx, d.AccountID, siteID)
+	if err != nil {
+		return nil, err
+	}
+	return staticSiteProto(d, site), nil
+}
+
+// mayServeStaticSite reports whether root ends in sites/<name>/current.
+func mayServeStaticSite(root string) bool {
+	folder := models.SiteFolder("", root)
+	return path.Base(folder) == "current" && path.Base(path.Dir(path.Dir(folder))) == "sites"
+}
+
+// staticSiteProto names site to the node for d, or gives nil when the node
+// would refuse it. The node refuses the account's whole message when a
+// static domain's root is not its site's current link, or when the site it
+// names is not itself served from that link, so both roots must be the
+// site's link; they are compared as the panel stores them, relative or
+// absolute in the home. A parked domain shows only a main or addon domain.
+func staticSiteProto(d *models.Domain, site *models.LiveStaticSite) *agentv1.StaticSite {
+	if site == nil {
+		return nil
+	}
+	if d.Type == models.DomainTypeParked && site.Type != models.DomainTypeMain && site.Type != models.DomainTypeAddon {
+		return nil
+	}
+	root := models.StaticDocumentRoot(site.Name)
+	if models.SiteFolder(site.HomeDir, d.DocumentRoot) != root || models.SiteFolder(site.HomeDir, site.DocumentRoot) != root {
+		return nil
+	}
+	return &agentv1.StaticSite{
+		SpaMode:   site.SPAMode,
+		ReleaseId: site.ActiveRelease.String(),
+		Site:      site.Name,
+	}
 }
 
 // loadRecordsForDomain resolves a domain's current DNS records and SOA

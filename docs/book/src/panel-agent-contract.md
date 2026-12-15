@@ -62,6 +62,8 @@ Today the hook covers:
 
 Every `Domain` push also carries the current DNS records and SSL config, including the custom certificate when one is set. The agent replaces a stored `Domain` on UPDATE, so if any of these reads fails, or custom SSL material cannot be decrypted, the panel drops the push and logs the error rather than send a partial `Domain` that would clear live records or rules. A missing encryption key or custom certificate also blocks the push; it never substitutes ACME. After correcting the failure, Push config on the node re-sends it.
 
+A domain whose static site has a live version also carries `static_site`: the client-side routing choice, the live release and the site, which for a parked domain is the domain it shows. The node refuses the account's whole message when a static domain's root, or its site's, is not `sites/<site>/current`, so the panel sends `static_site` only when both are, compared as stored (relative, or absolute in the home), and only for a live site of the same account. A failed read of the static site drops the push like the reads above. A Tenant CREATE leaves it out for a parked domain, since that message does not carry the site, and Push config sends main and addon domains before parked ones.
+
 Full tenant CREATE / UPDATE pushes that cover plan-change propagation are tracked in `ROADMAP.md` #1 PR 3b. DNS records still flow via `Domain` UPDATE rather than a dedicated oneof branch — see `ROADMAP.md` #1a.
 
 ## CSM HTTP surface

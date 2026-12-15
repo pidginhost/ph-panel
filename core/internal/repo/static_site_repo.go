@@ -75,3 +75,24 @@ func (r *StaticSiteRepo) Delete(ctx context.Context, domainID uuid.UUID) error {
 	}
 	return nil
 }
+
+// FindLive returns domainID with its static site when it is a live domain of
+// accountID whose static site has a live version, otherwise nil.
+func (r *StaticSiteRepo) FindLive(ctx context.Context, accountID, domainID uuid.UUID) (*models.LiveStaticSite, error) {
+	var s models.LiveStaticSite
+	err := r.db.QueryRowContext(ctx, `
+		SELECT d.name, d.type, COALESCE(d.document_root, ''), COALESCE(a.home_dir, ''), s.spa_mode, s.active_release
+		FROM static_sites s
+		JOIN domains d ON d.id = s.domain_id
+		JOIN accounts a ON a.id = d.account_id
+		WHERE s.domain_id = $1 AND d.account_id = $2 AND d.status <> 'deleted' AND s.active_release IS NOT NULL`,
+		domainID, accountID,
+	).Scan(&s.Name, &s.Type, &s.DocumentRoot, &s.HomeDir, &s.SPAMode, &s.ActiveRelease)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load live static site of %s: %w", domainID, err)
+	}
+	return &s, nil
+}

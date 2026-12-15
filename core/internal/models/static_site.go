@@ -107,3 +107,19 @@ type StaticDeploy struct {
 	CreatedAt     time.Time  `json:"created_at"`
 	UpdatedAt     time.Time  `json:"updated_at"`
 }
+
+// StaticDocumentRoot is the document root of a static site's domain once a
+// version is live: the link to that version, relative to the home. A parked
+// domain that shows the site has the same root.
+func StaticDocumentRoot(site string) string { return "sites/" + site + "/current" }
+
+// LiveStaticSite is a domain whose static site has a live version, with
+// what a push needs to name it to the node.
+type LiveStaticSite struct {
+	Name          string
+	Type          string
+	DocumentRoot  string
+	HomeDir       string
+	SPAMode       string
+	ActiveRelease uuid.UUID
+}

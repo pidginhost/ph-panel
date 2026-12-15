@@ -81,6 +81,7 @@ type Client struct {
 	webmailImport agentv1.AgentWebmailImportServiceClient
 	migration     agentv1.MigrationServiceClient
 	csm           agentv1.CSMServiceClient
+	sites         agentv1.SiteServiceClient
 }
 
 // Dial opens a connection to the agent at endpoint. endpoint may be
@@ -130,6 +131,7 @@ func Dial(endpoint string, opts DialOptions) (*Client, error) {
 		webmailImport: agentv1.NewAgentWebmailImportServiceClient(conn),
 		migration:     agentv1.NewMigrationServiceClient(conn),
 		csm:           agentv1.NewCSMServiceClient(conn),
+		sites:         agentv1.NewSiteServiceClient(conn),
 	}, nil
 }
 
@@ -167,6 +169,10 @@ func (c *Client) Migration() agentv1.MigrationServiceClient { return c.migration
 // loopback, so the panel never talks to CSM directly.
 func (c *Client) CSM() agentv1.CSMServiceClient { return c.csm }
 
+// Sites returns the agent's SiteService client, used to upload, deploy,
+// activate and remove the versions of static sites.
+func (c *Client) Sites() agentv1.SiteServiceClient { return c.sites }
+
 // Conn exposes the underlying gRPC connection so callers that
 // embed a *Client (e.g. service.FilesClient) can construct other
 // service clients without re-dialing. The connection lifetime is
@@ -191,6 +197,7 @@ func NewClientFromConn(conn *grpc.ClientConn) *Client {
 		webmailImport: agentv1.NewAgentWebmailImportServiceClient(conn),
 		migration:     agentv1.NewMigrationServiceClient(conn),
 		csm:           agentv1.NewCSMServiceClient(conn),
+		sites:         agentv1.NewSiteServiceClient(conn),
 	}
 }
 
