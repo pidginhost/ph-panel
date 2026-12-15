@@ -583,7 +583,17 @@ func (h *Handler) InstallStatus(w http.ResponseWriter, r *http.Request) {
 		httputil.RespondJSON(w, http.StatusOK, row)
 		return
 
-	case st.GetState() == agentv1.InstallJobState_SUCCEEDED && st.GetFound():
+	case st.GetState() == agentv1.InstallJobState_SUCCEEDED && st.GetFound() && (!st.GetAlreadyInstalled() || !row.DatabaseOwned):
+		// Everything the cron jobs need is read before the install is marked
+		// ready: they are added only once, so a failed read must leave the
+		// install for the next poll.
+		jobs, errCode := h.manifestCronJobs(r.Context(), account, row)
+		if errCode != "" {
+			slog.Warn("install status: cron jobs could not be prepared; leaving the install for the next poll", "install_id", installID, "slug", row.AppSlug, "error_code", errCode) // #nosec G706 -- slog JSON handler escapes structured values
+			httputil.RespondError(w, http.StatusInternalServerError, errCode)
+			return
+		}
+
 		// Finalize: attempt a conditional transition installing→ready.
 		// MarkReady returns false if another concurrent poll already finalized the row,
 		// making cron provisioning exactly-once under concurrent status polls (M2).
@@ -596,67 +606,12 @@ func (h *Handler) InstallStatus(w http.ResponseWriter, r *http.Request) {
 
 		if ok {
 			// This poll won the race — provision manifest cron jobs exactly once.
-			// Re-resolve the manifest so we do not depend on in-memory state from
-			// the install request (this path runs on a different request entirely).
-			if rec, cerr := h.appCatalog.FindBySlug(r.Context(), row.AppSlug); cerr == nil && rec != nil {
-				// The commands run in the folder the install went to, not in the
-				// domain's current root, which may have changed since. The site
-				// URL comes from the stored domain + install_path; for subdomain
-				// installs row.InstallPath is always "".
-				domain, derr := h.domains.FindByID(r.Context(), row.DomainID)
-				if derr == nil && domain != nil {
-					var docroot, siteURL string
-					folderKnown := false
-					if row.SubdomainID != nil {
-						sub, serr := h.subdomains.FindByID(r.Context(), *row.SubdomainID)
-						if serr == nil && sub != nil {
-							docroot, folderKnown = installFolder(row, sub)
-							// Cron's working directory is not the tenant home.
-							if docroot != "" && !path.IsAbs(docroot) {
-								docroot = path.Join(account.HomeDir, docroot)
-							}
-							scheme := "http"
-							if domain.SSLEnabled {
-								scheme = "https"
-							}
-							siteURL = scheme + "://" + sub.Prefix + "." + domain.Name
-						}
-					} else {
-						docroot, folderKnown = installFolder(row, nil)
-						scheme := "http"
-						if domain.SSLEnabled {
-							scheme = "https"
-						}
-						siteURL = scheme + "://" + domain.Name + row.InstallPath
-					}
-					if !folderKnown && len(rec.Manifest.Cron) > 0 {
-						slog.Warn("install status: folder of the install unknown; skipping manifest cron entries", "install_id", installID, "slug", row.AppSlug) // #nosec G706 -- slog JSON handler escapes structured values
-					}
-					if docroot != "" {
-						for i := range rec.Manifest.Cron {
-							c := rec.Manifest.Cron[i]
-							cmd := renderCronCommand(c.Command, docroot, siteURL)
-							if validateCronSchedule(c.Schedule) != "" || strings.TrimSpace(cmd) == "" ||
-								len(cmd) > maxCronCommandLen || containsCronLineBreak(cmd) || containsCronLineBreak(c.Comment) {
-								slog.Warn("install status: skipping invalid manifest cron entry", "install_id", installID, "slug", row.AppSlug, "index", i) // #nosec G706 -- slog JSON handler escapes structured values
-								continue
-							}
-							job := &models.CronJob{
-								AccountID:      accountID,
-								Schedule:       strings.TrimSpace(c.Schedule),
-								Command:        strings.TrimSpace(cmd),
-								Comment:        strings.TrimSpace(c.Comment),
-								Enabled:        true,
-								InstalledAppID: &row.ID,
-							}
-							if err := h.cronJobs.Create(r.Context(), job); err != nil {
-								slog.Warn("install status: cron job create failed", "install_id", installID, "slug", row.AppSlug, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
-								continue
-							}
-							h.events.Emit(r.Context(), service.Event{Type: service.EventCronJobCreated, AccountID: accountID, CronJob: job})
-						}
-					}
+			for _, job := range jobs {
+				if err := h.cronJobs.Create(r.Context(), job); err != nil {
+					slog.Warn("install status: cron job create failed", "install_id", installID, "slug", row.AppSlug, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
+					continue
 				}
+				h.events.Emit(r.Context(), service.Event{Type: service.EventCronJobCreated, AccountID: accountID, CronJob: job})
 			}
 		}
 
@@ -670,6 +625,12 @@ func (h *Handler) InstallStatus(w http.ResponseWriter, r *http.Request) {
 	default:
 		// FAILED, not found on the agent (found=false lands here via SUCCEEDED guard — M1
 		// defensive fix), or any other non-running terminal state — finalize as failed.
+		// So is an install with its own new database for which the node found an earlier
+		// install of the app in the folder: it wrote nothing, and the files there do not
+		// use that database.
+		if st.GetAlreadyInstalled() {
+			slog.Warn("install status: the folder already holds an install of the app; nothing was installed", "install_id", installID, "slug", row.AppSlug) // #nosec G706 -- slog JSON handler escapes structured values
+		}
 		row.Status = "failed"
 		// Roll back the database ONLY if this install created it (create-new branch,
 		// DatabaseOwned=true). Use-existing and shared-db rows are pre-existing tenant
@@ -709,6 +670,72 @@ func (h *Handler) InstallStatus(w http.ResponseWriter, r *http.Request) {
 		}
 		httputil.RespondJSON(w, http.StatusOK, row)
 	}
+}
+
+// manifestCronJobs prepares the cron jobs the app's manifest asks for, or
+// returns the error code of the read that failed. The manifest is read again
+// because the install ran on another request. An app that left the catalog,
+// or an install whose folder is unknown, gets none.
+func (h *Handler) manifestCronJobs(ctx context.Context, account *models.Account, row *models.InstalledApp) ([]*models.CronJob, string) {
+	rec, err := h.appCatalog.FindBySlug(ctx, row.AppSlug)
+	if err != nil {
+		return nil, "app_lookup_failed"
+	}
+	if rec == nil || len(rec.Manifest.Cron) == 0 {
+		return nil, ""
+	}
+	domain, err := h.domains.FindByID(ctx, row.DomainID)
+	if err != nil {
+		return nil, "domain_lookup_failed"
+	}
+	if domain == nil {
+		return nil, ""
+	}
+	scheme := "http"
+	if domain.SSLEnabled {
+		scheme = "https"
+	}
+	// The commands run in the folder the install went to, not in the domain's
+	// current root, which may have changed since. The site URL comes from the
+	// stored domain + install_path; for subdomain installs row.InstallPath is
+	// always "".
+	siteURL := scheme + "://" + domain.Name + row.InstallPath
+	var sub *models.Subdomain
+	if row.SubdomainID != nil {
+		sub, err = h.subdomains.FindByID(ctx, *row.SubdomainID)
+		if err != nil || sub == nil {
+			return nil, "subdomain_lookup_failed"
+		}
+		siteURL = scheme + "://" + sub.Prefix + "." + domain.Name
+	}
+	docroot, known := installFolder(row, sub)
+	if !known || docroot == "" {
+		slog.Warn("install status: folder of the install unknown; skipping manifest cron entries", "install_id", row.ID, "slug", row.AppSlug) // #nosec G706 -- slog JSON handler escapes structured values
+		return nil, ""
+	}
+	// Cron's working directory is not the tenant home.
+	if sub != nil && !path.IsAbs(docroot) {
+		docroot = path.Join(account.HomeDir, docroot)
+	}
+	var jobs []*models.CronJob
+	for i := range rec.Manifest.Cron {
+		c := rec.Manifest.Cron[i]
+		cmd := renderCronCommand(c.Command, docroot, siteURL)
+		if validateCronSchedule(c.Schedule) != "" || strings.TrimSpace(cmd) == "" ||
+			len(cmd) > maxCronCommandLen || containsCronLineBreak(cmd) || containsCronLineBreak(c.Comment) {
+			slog.Warn("install status: skipping invalid manifest cron entry", "install_id", row.ID, "slug", row.AppSlug, "index", i) // #nosec G706 -- slog JSON handler escapes structured values
+			continue
+		}
+		jobs = append(jobs, &models.CronJob{
+			AccountID:      row.AccountID,
+			Schedule:       strings.TrimSpace(c.Schedule),
+			Command:        strings.TrimSpace(cmd),
+			Comment:        strings.TrimSpace(c.Comment),
+			Enabled:        true,
+			InstalledAppID: &row.ID,
+		})
+	}
+	return jobs, ""
 }
 
 // shellSingleQuote wraps s in single quotes (escaping embedded single quotes as

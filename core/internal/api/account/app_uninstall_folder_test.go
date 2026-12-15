@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -62,8 +63,13 @@ func (f *folderFixture) seedApp(t *testing.T, m appmanifest.Manifest) string {
 // and the request the node received.
 func (f *folderFixture) install(t *testing.T, slug, path string) (models.InstalledApp, *agentv1.InstallAppRequest) {
 	t.Helper()
+	return f.installOn(t, f.domainID, slug, path)
+}
+
+func (f *folderFixture) installOn(t *testing.T, domainID, slug, path string) (models.InstalledApp, *agentv1.InstallAppRequest) {
+	t.Helper()
 	before := len(f.stub.snapInstallReqs())
-	rec := doInstall(t, f.router, f.token, f.domainID, slug,
+	rec := doInstall(t, f.router, f.token, domainID, slug,
 		installBody(map[string]string{"site_title": "Folder"}, path, "small"))
 	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
 	var row models.InstalledApp
@@ -83,7 +89,12 @@ func (f *folderFixture) setRoot(t *testing.T, root string) {
 
 func (f *folderFixture) uninstall(t *testing.T, installID uuid.UUID, query string) *httptest.ResponseRecorder {
 	t.Helper()
-	target := "/domains/" + f.domainID + "/apps/installs/" + installID.String()
+	return f.uninstallOn(t, f.domainID, installID, query)
+}
+
+func (f *folderFixture) uninstallOn(t *testing.T, domainID string, installID uuid.UUID, query string) *httptest.ResponseRecorder {
+	t.Helper()
+	target := "/domains/" + domainID + "/apps/installs/" + installID.String()
 	if query != "" {
 		target += "?" + query
 	}
@@ -99,6 +110,42 @@ func (f *folderFixture) rowExists(t *testing.T, id uuid.UUID) bool {
 	row, err := repo.NewInstalledAppRepo(f.db).FindByID(t.Context(), id)
 	require.NoError(t, err)
 	return row != nil
+}
+
+// domain adds a site of the account with its folder, beside the main domain.
+func (f *folderFixture) domain(t *testing.T, domainType, root string) *models.Domain {
+	t.Helper()
+	d := &models.Domain{AccountID: f.accountID, Name: uuid.NewString()[:8] + ".example.test", Type: domainType,
+		DocumentRoot: root, Status: models.DomainStatusActive}
+	require.NoError(t, repo.NewDomainRepo(f.db).Create(t.Context(), d))
+	return d
+}
+
+func (f *folderFixture) subdomain(t *testing.T, prefix, root string) *models.Subdomain {
+	t.Helper()
+	s := &models.Subdomain{DomainID: uuid.MustParse(f.domainID), AccountID: f.accountID, Prefix: prefix,
+		DocumentRoot: root, Status: models.DomainStatusActive}
+	require.NoError(t, repo.NewSubdomainRepo(f.db).Create(t.Context(), s))
+	return s
+}
+
+func (f *folderFixture) installOnSubdomain(t *testing.T, sub *models.Subdomain, slug string) models.InstalledApp {
+	t.Helper()
+	rec := doSubdomainInstall(t, f.router, f.token, sub.ID.String(), slug,
+		subdomainInstallBody(map[string]string{"site_title": "Sub"}, "small"))
+	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+	var row models.InstalledApp
+	decodeData(t, rec.Body.Bytes(), &row)
+	return row
+}
+
+// wordpress records a WordPress install the way its installer does: a
+// database row linked to the domain and the install path.
+func (f *folderFixture) wordpress(t *testing.T, domainID uuid.UUID, path string) {
+	t.Helper()
+	name := "wp_" + uuid.NewString()[:8]
+	require.NoError(t, repo.NewDatabaseRepo(f.db).Create(t.Context(), &models.Database{AccountID: f.accountID,
+		DomainID: &domainID, InstallPath: path, Name: name, Engine: "mariadb", Username: name}))
 }
 
 func folderSlug(prefix string) string { return prefix + "-" + uuid.NewString()[:8] }
@@ -348,4 +395,285 @@ func TestInstalledAppAnswersDoNotShowTheFolder(t *testing.T) {
 	rec = doJSON(t, f.router, f.token, http.MethodGet, "/domains/"+f.domainID+"/apps", "")
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.NotContains(t, rec.Body.String(), "document_root")
+}
+
+// An uninstall empties or removes a whole folder, so it is refused when
+// another site or app of the account is in that folder, or may be. Nothing
+// reaches the node and nothing changes; the app can still leave the panel
+// with its files kept.
+func TestUninstallAppInAFolderOthersUse(t *testing.T) {
+	type target struct {
+		domainID string
+		row      models.InstalledApp
+	}
+	onMain := func(f *folderFixture, row models.InstalledApp) target { return target{f.domainID, row} }
+	for _, tc := range []struct {
+		name    string
+		arrange func(t *testing.T, f *folderFixture, slug string) target
+		shared  bool
+	}{
+		{"main site, another domain inside it", func(t *testing.T, f *folderFixture, slug string) target {
+			row, _ := f.install(t, slug, "")
+			f.domain(t, models.DomainTypeAddon, "public_html/addon.example.test")
+			return onMain(f, row)
+		}, true},
+		{"main site, a subdomain inside it", func(t *testing.T, f *folderFixture, slug string) target {
+			row, _ := f.install(t, slug, "")
+			f.subdomain(t, "blog", "public_html/blog")
+			return onMain(f, row)
+		}, true},
+		{"main site, another app on a path", func(t *testing.T, f *folderFixture, slug string) target {
+			row, _ := f.install(t, slug, "")
+			f.install(t, slug, "/blog")
+			return onMain(f, row)
+		}, true},
+		{"main site, WordPress on a path", func(t *testing.T, f *folderFixture, slug string) target {
+			row, _ := f.install(t, slug, "")
+			f.wordpress(t, uuid.MustParse(f.domainID), "/wp")
+			return onMain(f, row)
+		}, true},
+		{"main site, the app uses the database of a WordPress there", func(t *testing.T, f *folderFixture, slug string) target {
+			row, _ := f.install(t, slug, "")
+			f.wordpress(t, uuid.MustParse(f.domainID), "/wp")
+			_, err := f.db.ExecContext(t.Context(), `UPDATE installed_apps SET database_id =
+				(SELECT id FROM databases WHERE domain_id = $2 AND install_path = '/wp') WHERE id = $1`, row.ID, f.domainID)
+			require.NoError(t, err)
+			return onMain(f, row)
+		}, true},
+		{"main site, another domain in the same folder", func(t *testing.T, f *folderFixture, slug string) target {
+			row, _ := f.install(t, slug, "")
+			f.domain(t, models.DomainTypeAddon, "")
+			return onMain(f, row)
+		}, true},
+		{"path, another domain in that folder", func(t *testing.T, f *folderFixture, slug string) target {
+			row, _ := f.install(t, slug, "/shop")
+			f.domain(t, models.DomainTypeAddon, "public_html/shop/")
+			return onMain(f, row)
+		}, true},
+		{"path, the domain itself moved there", func(t *testing.T, f *folderFixture, slug string) target {
+			row, _ := f.install(t, slug, "/shop")
+			f.setRoot(t, "public_html/shop")
+			return onMain(f, row)
+		}, true},
+		{"old folder of the domain, its new folder inside", func(t *testing.T, f *folderFixture, slug string) target {
+			row, _ := f.install(t, slug, "")
+			f.setRoot(t, "public_html/new")
+			return onMain(f, row)
+		}, true},
+		{"old folder of the domain, a parked domain still shows it", func(t *testing.T, f *folderFixture, slug string) target {
+			row, _ := f.install(t, slug, "")
+			f.domain(t, models.DomainTypeParked, "public_html")
+			f.setRoot(t, "sites/new")
+			return onMain(f, row)
+		}, true},
+		{"an app whose folder is unknown", func(t *testing.T, f *folderFixture, slug string) target {
+			other := f.domain(t, models.DomainTypeAddon, "sites/other")
+			unknown, _ := f.installOn(t, other.ID.String(), slug, "")
+			_, err := f.db.ExecContext(t.Context(), `UPDATE installed_apps SET document_root = NULL WHERE id = $1`, unknown.ID)
+			require.NoError(t, err)
+			row, _ := f.install(t, slug, "/shop")
+			return onMain(f, row)
+		}, true},
+		{"deleted subdomain, created again", func(t *testing.T, f *folderFixture, slug string) target {
+			sub := f.subdomain(t, "shop", "public_html/shop")
+			row := f.installOnSubdomain(t, sub, slug)
+			require.NoError(t, repo.NewSubdomainRepo(f.db).Delete(t.Context(), sub.ID))
+			f.subdomain(t, "shop", "public_html/shop")
+			return onMain(f, row)
+		}, true},
+		{"deleted domain, its folder in use again", func(t *testing.T, f *folderFixture, slug string) target {
+			old := f.domain(t, models.DomainTypeAddon, "sites/old")
+			row, _ := f.installOn(t, old.ID.String(), slug, "")
+			require.NoError(t, repo.NewDomainRepo(f.db).Delete(t.Context(), old.ID))
+			f.domain(t, models.DomainTypeAddon, "sites/old")
+			return target{old.ID.String(), row}
+		}, true},
+
+		{"path, other sites beside it", func(t *testing.T, f *folderFixture, slug string) target {
+			row, _ := f.install(t, slug, "/blog")
+			f.domain(t, models.DomainTypeAddon, "public_html/blog2")
+			f.subdomain(t, "shop", "public_html/shop")
+			f.install(t, slug, "/blog-old")
+			f.wordpress(t, uuid.MustParse(f.domainID), "/wp")
+			return onMain(f, row)
+		}, false},
+		{"another domain inside the main site", func(t *testing.T, f *folderFixture, slug string) target {
+			d := f.domain(t, models.DomainTypeAddon, "public_html/addon.example.test")
+			row, _ := f.installOn(t, d.ID.String(), slug, "")
+			f.install(t, slug, "")
+			return target{d.ID.String(), row}
+		}, false},
+		{"main site, a folder with a longer name", func(t *testing.T, f *folderFixture, slug string) target {
+			row, _ := f.install(t, slug, "")
+			f.domain(t, models.DomainTypeAddon, "public_html2")
+			return onMain(f, row)
+		}, false},
+		{"main site, a parked domain and a redirect of the same site", func(t *testing.T, f *folderFixture, slug string) target {
+			row, _ := f.install(t, slug, "")
+			f.domain(t, models.DomainTypeParked, "public_html")
+			require.NoError(t, repo.NewDomainRedirectRepo(f.db).Create(t.Context(), &models.DomainRedirect{
+				DomainID: uuid.MustParse(f.domainID), AccountID: f.accountID, SourcePath: "/old",
+				TargetURL: "https://example.test/new", StatusCode: 301}))
+			return onMain(f, row)
+		}, false},
+		{"main site, the sites inside it are deleted", func(t *testing.T, f *folderFixture, slug string) target {
+			row, _ := f.install(t, slug, "")
+			d := f.domain(t, models.DomainTypeAddon, "public_html/gone")
+			require.NoError(t, repo.NewDomainRepo(f.db).Delete(t.Context(), d.ID))
+			s := f.subdomain(t, "gone", "public_html/gone2")
+			require.NoError(t, repo.NewSubdomainRepo(f.db).Delete(t.Context(), s.ID))
+			return onMain(f, row)
+		}, false},
+		{"deleted subdomain, its folder free", func(t *testing.T, f *folderFixture, slug string) target {
+			sub := f.subdomain(t, "shop", "public_html/shop")
+			row := f.installOnSubdomain(t, sub, slug)
+			require.NoError(t, repo.NewSubdomainRepo(f.db).Delete(t.Context(), sub.ID))
+			return onMain(f, row)
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setupFolderFixture(t)
+			got := tc.arrange(t, f, f.seedApp(t, makeNoDBManifest(folderSlug("others"))))
+			rec := f.uninstallOn(t, got.domainID, got.row.ID, "")
+			if !tc.shared {
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				assert.Len(t, f.stub.snapUninstallReqs(), 1)
+				assert.False(t, f.rowExists(t, got.row.ID))
+				return
+			}
+			require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+			requireErrorCode(t, rec.Body.Bytes(), "app_folder_shared")
+			assert.Empty(t, f.stub.snapUninstallReqs(), "nothing may reach the node")
+			assert.True(t, f.rowExists(t, got.row.ID))
+
+			rec = f.uninstallOn(t, got.domainID, got.row.ID, "keep_files=true")
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			assert.Empty(t, f.stub.snapUninstallReqs())
+			assert.False(t, f.rowExists(t, got.row.ID))
+		})
+	}
+}
+
+// Keeping the files drops the app's database, so it is accepted only when
+// the panel cannot remove the files itself.
+func TestUninstallAppKeepFilesIsRefusedWhenTheFolderIsFree(t *testing.T) {
+	f := setupFolderFixture(t)
+	slug := f.seedApp(t, makeDBManifest(folderSlug("keep-free")))
+	row, _ := f.install(t, slug, "/app")
+	require.NotNil(t, row.DatabaseID)
+	applied := len(f.stub.snapApplyReqs())
+
+	rec := f.uninstall(t, row.ID, "keep_files=true")
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	requireErrorCode(t, rec.Body.Bytes(), "app_keep_files_not_needed")
+	assert.Empty(t, f.stub.snapUninstallReqs())
+	assert.Len(t, f.stub.snapApplyReqs(), applied, "the database stays")
+	assert.True(t, f.rowExists(t, row.ID))
+	dbRow, err := repo.NewDatabaseRepo(f.db).FindByID(t.Context(), *row.DatabaseID)
+	require.NoError(t, err)
+	assert.NotNil(t, dbRow)
+}
+
+// No site may take the folder between the check and the node's answer: the
+// account lock that creates and folder changes take is held over both.
+func TestUninstallAppHoldsTheAccountLockWhileTheNodeWorks(t *testing.T) {
+	f := setupFolderFixture(t)
+	row, _ := f.install(t, f.seedApp(t, makeNoDBManifest(folderSlug("locked"))), "/app")
+	var lockErr error
+	f.stub.uninstallHook = func() {
+		_, lockErr = f.db.ExecContext(t.Context(), `SELECT 1 FROM accounts WHERE id = $1 FOR NO KEY UPDATE NOWAIT`, f.accountID)
+	}
+	rec := f.uninstall(t, row.ID, "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.ErrorContains(t, lockErr, "could not obtain lock")
+}
+
+// The audit entry says which folder was sent to the node, or that the files
+// were kept.
+func TestUninstallAppAuditRecordsTheFolder(t *testing.T) {
+	f := setupFolderFixture(t)
+	slug := f.seedApp(t, makeNoDBManifest(folderSlug("audit")))
+	removed, installReq := f.install(t, slug, "/gone")
+	kept, _ := f.install(t, slug, "/kept")
+	require.Equal(t, http.StatusOK, f.uninstall(t, removed.ID, "").Code)
+	_, err := f.db.ExecContext(t.Context(), `UPDATE installed_apps SET document_root = NULL WHERE id = $1`, kept.ID)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, f.uninstall(t, kept.ID, "keep_files=true").Code)
+
+	details := func(id uuid.UUID) map[string]string {
+		var raw []byte
+		require.Eventually(t, func() bool {
+			return f.db.QueryRowContext(t.Context(), `SELECT details FROM audit_logs
+				WHERE resource_type = 'app_install' AND action = 'delete' AND details->>'install_id' = $1`,
+				id.String()).Scan(&raw) == nil
+		}, 5*time.Second, 20*time.Millisecond)
+		out := map[string]string{}
+		require.NoError(t, json.Unmarshal(raw, &out))
+		return out
+	}
+	got := details(removed.ID)
+	assert.Equal(t, installReq.GetDocumentRoot(), got["document_root"])
+	assert.Equal(t, "false", got["keep_files"])
+	got = details(kept.ID)
+	assert.NotContains(t, got, "document_root", "no folder was sent")
+	assert.Equal(t, "true", got["keep_files"])
+}
+
+// The folder is read before the install is marked ready: a failed read
+// leaves the install for the next poll, which then adds its cron jobs.
+func TestInstallStatusKeepsTheInstallWhenTheFolderCannotBeRead(t *testing.T) {
+	f := setupFolderFixture(t)
+	sub := f.subdomain(t, "cron", "public_html/cron")
+	row := f.installOnSubdomain(t, sub, f.seedApp(t, makeCronManifest(folderSlug("cron-read"))))
+	working := f.router
+	closed, err := sql.Open("postgres", "postgres://invalid")
+	require.NoError(t, err)
+	require.NoError(t, closed.Close())
+	f.router = accountRouterWithInstallDialerOpts(t, f.db, f.dialer, func(h *account.Handler) { h.UseSubdomainReader(closed) })
+
+	rec := doInstallStatus(t, f.router, f.token, f.domainID, row.ID.String())
+	require.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
+	requireErrorCode(t, rec.Body.Bytes(), "subdomain_lookup_failed")
+	stored, err := repo.NewInstalledAppRepo(f.db).FindByID(t.Context(), row.ID)
+	require.NoError(t, err)
+	require.Equal(t, "installing", stored.Status)
+
+	rec = doInstallStatus(t, working, f.token, f.domainID, row.ID.String())
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	stored, err = repo.NewInstalledAppRepo(f.db).FindByID(t.Context(), row.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "ready", stored.Status)
+	jobs, err := repo.NewCronJobRepo(f.db).ListByInstalledApp(t.Context(), row.ID)
+	require.NoError(t, err)
+	assert.Len(t, jobs, 1)
+}
+
+// The node writes nothing where it finds an earlier install of the app, as
+// after an uninstall that kept the files. Those files do not use the
+// database created for the new install, so that install has failed.
+func TestInstallStatusOverKeptFiles(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		manifest appmanifest.Manifest
+		want     string
+	}{
+		{"own database", makeDBManifest(folderSlug("again-db")), "failed"},
+		{"no database", makeNoDBManifest(folderSlug("again")), "ready"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setupFolderFixture(t)
+			row, _ := f.install(t, f.seedApp(t, tc.manifest), "/app")
+			f.stub.mu.Lock()
+			f.stub.installStatusAlready = true
+			f.stub.mu.Unlock()
+
+			rec := doInstallStatus(t, f.router, f.token, f.domainID, row.ID.String())
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			stored, err := repo.NewInstalledAppRepo(f.db).FindByID(t.Context(), row.ID)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, stored.Status)
+			assert.Nil(t, stored.DatabaseID, "the unused database is gone")
+			assert.Empty(t, f.stub.snapUninstallReqs(), "the earlier files stay")
+		})
+	}
 }

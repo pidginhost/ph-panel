@@ -17,18 +17,19 @@ WHERE i.subdomain_id = s.id
   AND COALESCE(s.document_root, '') <> '';
 
 -- A domain install was sent the domain's root at that time plus the
--- install path. Only the account API changes a domain's root, and it
--- writes an audit entry (action update, resource domain, field
--- document_root) for each change; audit_logs is never pruned. The entry is
--- written after the change commits, and the install reads the root seconds
--- before its row is stored, so a change within an hour of created_at
--- cannot be placed before or after the install and leaves the folder
--- unknown. When the last recorded root is not the domain's root, an entry
--- is missing (a failed audit write, or an edit outside the panel) and the
--- folder is unknown as well. Otherwise:
---   no change after the install: the current root;
---   changed after it: the root of the last change before it, unknown when
---   there is none (the root the domain was created with is not recorded).
+-- install path. Only the current root is ever filled in, and only when
+-- nothing suggests that it was another one at the install. Root changes
+-- leave an audit entry (action update, resource domain, field
+-- document_root), but entries can be missing, so the absence of one is not
+-- enough. Both must hold:
+--   no change is recorded since one hour before the install was stored (the
+--   install reads the root before its row is stored, and the entry is
+--   written after the change commits);
+--   the last change before that set exactly the current root, or there is
+--   none and the current root is one the panel gives a new domain: empty
+--   (the node reads it as public_html), <home>/public_html (main domain),
+--   public_html (blank folder) or public_html/<domain> (suggested folder).
+-- Every other folder stays unknown.
 WITH changes AS NOT MATERIALIZED (
     SELECT a.resource_id, a.created_at, a.details->>'document_root' AS root
     FROM audit_logs a
@@ -36,34 +37,24 @@ WITH changes AS NOT MATERIALIZED (
       AND a.resource_type = 'domain'
       AND a.details->>'field' = 'document_root'
 ), roots AS (
-    SELECT i.id,
-           CASE
-               WHEN latest.created_at IS NULL THEN COALESCE(d.document_root, '')
-               WHEN latest.root IS DISTINCT FROM COALESCE(d.document_root, '') THEN NULL
-               WHEN EXISTS (
-                   SELECT 1 FROM changes c
-                   WHERE c.resource_id = d.id::text
-                     AND c.created_at BETWEEN i.created_at - interval '1 hour'
-                                          AND i.created_at + interval '1 hour'
-               ) THEN NULL
-               WHEN latest.created_at < i.created_at THEN COALESCE(d.document_root, '')
-               ELSE earlier.root
-           END AS root
+    SELECT i.id, COALESCE(d.document_root, '') AS root
     FROM installed_apps i
     JOIN domains d ON d.id = i.domain_id
+    JOIN accounts a ON a.id = d.account_id
     LEFT JOIN LATERAL (
         SELECT c.created_at, c.root FROM changes c
         WHERE c.resource_id = d.id::text
         ORDER BY c.created_at DESC
         LIMIT 1
     ) latest ON true
-    LEFT JOIN LATERAL (
-        SELECT c.root FROM changes c
-        WHERE c.resource_id = d.id::text AND c.created_at < i.created_at
-        ORDER BY c.created_at DESC
-        LIMIT 1
-    ) earlier ON true
     WHERE i.subdomain_id IS NULL
+      AND CASE
+              WHEN latest.created_at IS NULL THEN COALESCE(d.document_root, '') IN (
+                  '', 'public_html', 'public_html/' || lower(d.name),
+                  rtrim(a.home_dir, '/') || '/public_html')
+              ELSE latest.created_at < i.created_at - interval '1 hour'
+                   AND latest.root = COALESCE(d.document_root, '')
+          END
 )
 UPDATE installed_apps i
 SET document_root = CASE
@@ -71,5 +62,4 @@ SET document_root = CASE
         ELSE rtrim(COALESCE(NULLIF(r.root, ''), 'public_html'), '/') || i.install_path
     END
 FROM roots r
-WHERE i.id = r.id
-  AND r.root IS NOT NULL;
+WHERE i.id = r.id;

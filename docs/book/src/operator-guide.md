@@ -835,24 +835,48 @@ App installs on subdomains expand the stored root against the account home
 when rendering scheduled commands, so cron does not depend on its working
 directory. Existing absolute roots from imports are preserved.
 
-Each app install records the folder it was sent to (`installed_apps.document_root`):
-the domain's root at that moment plus the install path, or the subdomain's
-root. Uninstall and the cron jobs added when the install finishes use that
-folder, so changing a domain's root later, which stays allowed, does not move
-them. API answers do not show it. Installs from before the column existed
-were filled in by migration 000196 only where certain: subdomain installs from
-the subdomain's root, domain installs from the current root when the audit
-log shows no root change after the install, or from the last recorded change
-before it. A change within an hour of the install, an audit log whose last
-root differs from the domain's, or a change after the install with none
-before it leaves the folder unknown (NULL); so do installs stored by a panel
-of the previous version while an upgrade rolls out. For such an install,
-`DELETE /api/account/domains/{id}/apps/installs/{installID}` answers 409
-`app_folder_unknown` and changes nothing; with `?keep_files=true` it removes
-the record, the app's own database and its cron jobs and leaves every file in
-place, for the tenant to delete with the File Manager. The domain page offers
-this "Remove from the panel, keep the files" choice only after that 409. A subdomain install
-without a recorded folder uses the subdomain's root, which cannot change.
+Each app install records the folder it was sent to
+(`installed_apps.document_root`): the domain's root at that moment plus the
+install path, or the subdomain's root. Uninstall and the cron jobs added when
+the install finishes use that folder, so changing a domain's root later, which
+stays allowed, does not move them. API answers do not show it. A subdomain
+install without a recorded folder uses the subdomain's root, which cannot
+change.
+
+Installs from before the column existed were filled in by migration 000196:
+subdomain installs from the subdomain's root, domain installs only from the
+domain's current root, and only when the audit log shows no root change since
+one hour before the install and either the last change before that set exactly
+the current root, or there is none and the current root is one the panel gives
+a new domain (`<home>/public_html`, `public_html`, `public_html/<domain>`, or
+empty). All others stay unknown (NULL), as do installs stored by a panel of the
+previous version while an upgrade rolls out. One risk remains: audit entries
+can be missing, so when a root was changed after the install, the entry of that
+change was lost, and the current root is a default or the root of the last
+recorded change, the recorded folder is the new one. If you know of such a
+domain, set `document_root` of its installs to NULL before anyone uninstalls
+them.
+
+`DELETE /api/account/domains/{id}/apps/installs/{installID}` empties the folder
+of the install, or removes it for an install on a path. It answers 409 and
+changes nothing when it must not do that:
+
+- `app_folder_unknown`: the panel does not know the folder.
+- `app_folder_shared`: the folder is also the folder of another live domain or
+  subdomain of the account or of another installed app, WordPress included, or
+  contains one, or another app of the account is in an unknown folder. An
+  install inside another site's folder is normal and is not refused, and a
+  parked domain that shows the same site does not count.
+
+For these two answers only, `?keep_files=true` removes the record, the app's
+own database and its cron jobs and leaves every file in place, for the tenant
+to delete with the File Manager; for any other install it answers 409
+`app_keep_files_not_needed`. The domain page offers "Remove from the panel,
+keep the files" after either answer. The files must be deleted before the app
+is installed there again: the node installs nothing where it finds an earlier
+install. An install that got its own new database then ends as failed, and that
+database is removed. The audit entry of an uninstall has the folder sent to the
+node (`document_root`) and `keep_files`.
 
 Deleting a subdomain or a mailbox keeps its row, marked deleted, for history
 and frees the name: a new subdomain with the same prefix, or a new mailbox with

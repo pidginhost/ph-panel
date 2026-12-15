@@ -806,8 +806,8 @@ export const apps_installer = {
   listInstalledApps: (domainID: string) =>
     apiGet<{ apps: InstalledAppEntry[] }>(`/api/account/domains/${domainID}/apps`),
   // keepFiles removes the app from the panel, its own database and cron jobs
-  // included, without deleting any file. The server asks for it with
-  // app_folder_unknown when it does not know the app's folder.
+  // included, without deleting any file. The server accepts it only for an app
+  // whose uninstall it refuses with app_folder_unknown or app_folder_shared.
   uninstallApp: (domainID: string, installID: string, opts?: { keepFiles?: boolean }) =>
     apiDelete<{ status: string }>(
       `/api/account/domains/${domainID}/apps/installs/${installID}${opts?.keepFiles ? "?keep_files=true" : ""}`,

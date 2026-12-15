@@ -112,6 +112,10 @@ function sortDirectoryIndexRules(rules: DomainDirectoryIndexRule[]): DomainDirec
   return [...rules].sort((a, b) => a.path.localeCompare(b.path));
 }
 
+// The answers to an app uninstall that offer to keep the app's files.
+type KeepFilesReason = "app_folder_unknown" | "app_folder_shared";
+const KEEP_FILES_DELAY_MS = 1000;
+
 type DomainWAFState =
   | { domainID: string; status: "loading" | "error" }
   // available is what the node reported on its last heartbeat. A node whose
@@ -181,16 +185,31 @@ export function DomainDetailPage() {
   const [errorLogLoading, setErrorLogLoading] = useState(false);
   // The add form whose request is in flight; one add runs at a time.
   const [submittingForm, setSubmittingForm] = useState<string | null>(null);
-  // keepFiles is set only after the server answered app_folder_unknown: the
-  // dialog then offers to remove the app from the panel and keep its files.
+  // keepFiles is the code the server refused an app uninstall with: the dialog
+  // then offers to remove the app from the panel and keep its files.
   const [deleteTarget, setDeleteTarget] = useState<{
     type: string;
     id: string;
     label: string;
     databaseOwned?: boolean;
-    keepFiles?: boolean;
+    keepFiles?: KeepFilesReason;
   } | null>(null);
   const [deleting, setDeleting] = useState(false);
+  // The refusal comes back within milliseconds and the choice takes the place
+  // of the button just clicked, so it opens for clicks only after a moment.
+  const [keepFilesReady, setKeepFilesReady] = useState(false);
+  const deleteCancelRef = useRef<HTMLButtonElement>(null);
+  const keepFilesReason = deleteTarget?.keepFiles;
+  useEffect(() => {
+    if (!keepFilesReason) return;
+    deleteCancelRef.current?.focus();
+    const timer = setTimeout(() => setKeepFilesReady(true), KEEP_FILES_DELAY_MS);
+    return () => {
+      clearTimeout(timer);
+      setKeepFilesReady(false);
+    };
+  }, [keepFilesReason]);
+  useEffect(() => setDeleteTarget(null), [id]);
   const [docRootOpen, setDocRootOpen] = useState(false);
   const [docRootValue, setDocRootValue] = useState("");
   const [savingDocRoot, setSavingDocRoot] = useState(false);
@@ -516,12 +535,16 @@ export function DomainDetailPage() {
       fetchData();
       refreshQuota();
     } catch (err) {
-      if (deleteTarget.type === "app_install" && !deleteTarget.keepFiles && apiErrorCode(err) === "app_folder_unknown") {
+      const code = apiErrorCode(err);
+      if (deleteTarget.type === "app_install" && !deleteTarget.keepFiles && (code === "app_folder_unknown" || code === "app_folder_shared")) {
         // Nothing was deleted. The choice to keep the files is offered only
         // now, so it cannot be picked by mistake for an app the panel can remove.
-        setDeleteTarget({ ...deleteTarget, keepFiles: true });
+        // The page may have moved to another domain meanwhile.
+        setDeleteTarget((current) => (current === deleteTarget ? { ...deleteTarget, keepFiles: code } : current));
         return;
       }
+      // The folder is free by now: start again from the normal uninstall.
+      if (code === "app_keep_files_not_needed") setDeleteTarget(null);
       toast.error(err instanceof Error ? err.message : t("domainDetail.deleteFailed"));
     } finally {
       setDeleting(false);
@@ -1752,7 +1775,9 @@ export function DomainDetailPage() {
               <>
                 <AlertDialogTitle className="break-words">{t("domainDetail.appKeepFilesTitle", { label: deleteTarget.label })}</AlertDialogTitle>
                 <AlertDialogDescription>
-                  {t(deleteTarget.databaseOwned ? "domainDetail.appKeepFilesDescription" : "domainDetail.appKeepFilesDescriptionNoDatabase")}
+                  <span className="block">{t(deleteTarget.keepFiles === "app_folder_shared" ? "domainDetail.appKeepFilesReasonShared" : "domainDetail.appKeepFilesReasonUnknown")}</span>
+                  <span className="mt-2 block">{t(deleteTarget.databaseOwned ? "domainDetail.appKeepFilesRemoves" : "domainDetail.appKeepFilesRemovesNoDatabase")}</span>
+                  <span className="mt-2 block">{t("domainDetail.appKeepFilesAfter")}</span>
                 </AlertDialogDescription>
               </>
             ) : (
@@ -1763,9 +1788,9 @@ export function DomainDetailPage() {
             )}
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={deleting}>{t("common.cancel")}</AlertDialogCancel>
+            <AlertDialogCancel ref={deleteCancelRef} disabled={deleting}>{t("common.cancel")}</AlertDialogCancel>
             {/* preventDefault keeps the dialog open until the delete has finished. */}
-            <AlertDialogAction variant="destructive" disabled={deleting} onClick={(e) => { e.preventDefault(); void confirmDelete(); }}>
+            <AlertDialogAction variant="destructive" disabled={deleting || (!!keepFilesReason && !keepFilesReady)} onClick={(e) => { e.preventDefault(); void confirmDelete(); }}>
               {deleting ? t("domainDetail.deleting") : t(deleteTarget?.keepFiles ? "domainDetail.appKeepFilesAction" : "common.delete")}
             </AlertDialogAction>
           </AlertDialogFooter>

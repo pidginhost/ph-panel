@@ -125,11 +125,16 @@ type installAgentStub struct {
 	installStatusURL string
 	// installStatusFound indicates whether the job was found on the agent.
 	installStatusFound bool
+	// installStatusAlready is the already_installed flag of the status answer:
+	// the node found an earlier install of the app and wrote nothing.
+	installStatusAlready bool
 	// jobIDCounter increments per InstallApp call so each call gets a unique id.
 	jobIDCounter int
 	// uninstallErr, when non-nil, is returned by UninstallApp so tests can
 	// exercise the fail-closed uninstall path (agent file removal failed).
-	uninstallErr         error
+	uninstallErr error
+	// uninstallHook, when non-nil, runs while the node handles UninstallApp.
+	uninstallHook        func()
 	uninstallResponse    *agentv1.UninstallAppResponse
 	uninstallResponseSet bool
 	// deleteDatabaseResult overrides the response to Database DELETE requests.
@@ -234,15 +239,19 @@ func (s *installAgentStub) InstallAppStatus(_ context.Context, req *agentv1.Inst
 		url = "https://example.com/admin"
 	}
 	return &agentv1.InstallAppStatusResponse{
-		State: state,
-		Url:   url,
-		Found: found,
+		State:            state,
+		Url:              url,
+		Found:            found,
+		AlreadyInstalled: s.installStatusAlready,
 	}, nil
 }
 
 func (s *installAgentStub) UninstallApp(_ context.Context, req *agentv1.UninstallAppRequest) (*agentv1.UninstallAppResponse, error) {
 	s.mu.Lock()
 	s.uninstallAppReqs = append(s.uninstallAppReqs, req)
+	if s.uninstallHook != nil {
+		s.uninstallHook()
+	}
 	err := s.uninstallErr
 	response := s.uninstallResponse
 	responseSet := s.uninstallResponseSet

@@ -14,7 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Uninstalling an app installed on a subdomain now clears the subdomain's folder. Before, it emptied the folder of the parent domain, so the main site lost its files and the app stayed.
-- Uninstalling an app from a domain whose folder was changed after the install now removes the app from the folder it was installed into. Before, it emptied the domain's new folder, or removed a folder of the same name under it for an app installed on a path, and the app stayed. The cron jobs added when an install finishes also use the app's folder. For apps installed before this release the panel knows the folder only where the domain's change history proves it; for the others, uninstall deletes nothing and then offers to remove the app from the panel while keeping its files.
+- Uninstalling an app from a domain whose folder was changed after the install now removes the app from the folder it was installed into, and its cron jobs use that folder. Before, files in the domain's new folder were deleted and the app stayed.
+- Uninstalling an app no longer deletes the files of other websites or apps in the same folder or in folders inside it, such as added domains and subdomains under the main site's folder. The panel now refuses, and offers to remove the app from the panel while keeping its files.
+- For some apps installed before this release the panel does not know the folder. Uninstalling them deletes nothing and offers the same choice.
+- An app's cron jobs are no longer lost when the panel cannot read the database at the moment the install finishes.
+- Installing an app over files kept from an earlier install of it is now reported as failed when the app got a new database, which those files do not use. Before, it was reported as ready.
 
 ## [1.5.0] - 2026-12-09
 

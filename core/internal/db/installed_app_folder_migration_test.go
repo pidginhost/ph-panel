@@ -39,11 +39,14 @@ func readMigration(t *testing.T, name string) string {
 	return string(b)
 }
 
-// The migration fills the folder of an existing install only where the
-// domain's audit trail makes it certain, and leaves it NULL otherwise.
+// The migration fills an existing domain install only with the domain's
+// current root, and only when nothing suggests that the root was another one
+// at the install: no recorded change since shortly before it, and a last
+// recorded change, or else a creation default, equal to the current root.
+// Everything else stays NULL.
 // Temporary tables with the names the migration uses shadow the real ones,
 // so both directions run on rows of every kind without touching other tests.
-func TestInstalledAppsFolderMigrationFillsOnlyCertainFolders(t *testing.T) {
+func TestInstalledAppsFolderMigrationFillsOnlyTheCurrentRoot(t *testing.T) {
 	db := openFolderMigrationDB(t)
 	conn, err := db.Conn(t.Context())
 	require.NoError(t, err)
@@ -54,7 +57,9 @@ func TestInstalledAppsFolderMigrationFillsOnlyCertainFolders(t *testing.T) {
 		require.NoError(t, err)
 	}
 	exec(`
-		CREATE TEMP TABLE domains (id uuid PRIMARY KEY, document_root varchar(500));
+		CREATE TEMP TABLE accounts (id uuid PRIMARY KEY, home_dir varchar(500));
+		CREATE TEMP TABLE domains (id uuid PRIMARY KEY, account_id uuid NOT NULL, name varchar(255) NOT NULL,
+			document_root varchar(500));
 		CREATE TEMP TABLE subdomains (id uuid PRIMARY KEY, document_root varchar(500));
 		CREATE TEMP TABLE audit_logs (id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
 			action varchar(50) NOT NULL, resource_type varchar(50) NOT NULL,
@@ -63,15 +68,17 @@ func TestInstalledAppsFolderMigrationFillsOnlyCertainFolders(t *testing.T) {
 			subdomain_id uuid, install_path text NOT NULL DEFAULT '', created_at timestamptz NOT NULL);`)
 	t.Cleanup(func() {
 		_, err := conn.ExecContext(context.Background(),
-			`DROP TABLE pg_temp.domains, pg_temp.subdomains, pg_temp.audit_logs, pg_temp.installed_apps`)
+			`DROP TABLE pg_temp.accounts, pg_temp.domains, pg_temp.subdomains, pg_temp.audit_logs, pg_temp.installed_apps`)
 		require.NoError(t, err)
 	})
 
 	installed := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	day := 24 * time.Hour
+	account := uuid.New()
+	exec(`INSERT INTO accounts (id, home_dir) VALUES ($1, '/home/u')`, account)
 	domain := func(root any) uuid.UUID {
 		id := uuid.New()
-		exec(`INSERT INTO domains (id, document_root) VALUES ($1, $2)`, id, root)
+		exec(`INSERT INTO domains (id, account_id, name, document_root) VALUES ($1, $2, 'Site.example', $3)`, id, account, root)
 		return id
 	}
 	change := func(domainID uuid.UUID, at time.Time, root string) {
@@ -101,48 +108,60 @@ func TestInstalledAppsFolderMigrationFillsOnlyCertainFolders(t *testing.T) {
 		}{id, want{folder, known}}
 	}
 
-	// No change of the root was ever recorded: the current root is right.
+	// No recorded change and a root the panel gives at creation: the main
+	// domain's, the API's for a blank folder, the one the form suggests.
 	d := domain("/home/u/public_html")
-	add("never changed, root install", install(d, ""), "/home/u/public_html", true)
-	add("never changed, path install", install(d, "/blog"), "/home/u/public_html/blog", true)
-	add("never changed, empty root, root install", install(domain(""), ""), "", true)
-	add("never changed, empty root, path install", install(domain(nil), "/shop"), "public_html/shop", true)
+	add("main domain, root install", install(d, ""), "/home/u/public_html", true)
+	add("main domain, path install", install(d, "/blog"), "/home/u/public_html/blog", true)
+	add("blank folder", install(domain("public_html"), "/blog"), "public_html/blog", true)
+	add("suggested folder", install(domain("public_html/site.example"), ""), "public_html/site.example", true)
+	add("empty root, root install", install(domain(""), ""), "", true)
+	add("empty root, path install", install(domain(nil), "/shop"), "public_html/shop", true)
 
-	// Changed only long before the install: the current root is right.
+	// No recorded change and any other root: an entry may have been lost, so
+	// the root may be younger than the install.
+	add("chosen folder, no entry", install(domain("sites/chosen"), ""), "", false)
+	add("another site's suggested folder", install(domain("public_html/other.example"), ""), "", false)
+	add("another home", install(domain("/home/v/public_html"), ""), "", false)
+
+	// The last change long before the install set the current root.
 	d = domain("sites/now")
+	change(d, installed.Add(-40*day), "sites/older")
 	change(d, installed.Add(-30*day), "sites/now")
-	add("changed before only", install(d, "/app"), "sites/now/app", true)
+	add("changed before, root install", install(d, ""), "sites/now", true)
+	add("changed before, path install", install(d, "/app"), "sites/now/app", true)
 
-	// Changed after the install: the root of the last change before it.
+	// The last change before the install set another root: an entry is
+	// missing, also when the current root is a default.
+	d = domain("sites/unrecorded")
+	change(d, installed.Add(-10*day), "sites/recorded")
+	add("last entry is another root", install(d, ""), "", false)
+	d = domain("public_html")
+	change(d, installed.Add(-10*day), "sites/recorded")
+	add("last entry is another root, default now", install(d, ""), "", false)
+
+	// Any change since shortly before the install: an older root is never
+	// taken from the history, and the current one is not certain even when
+	// the change went back to it.
 	d = domain("sites/c")
 	change(d, installed.Add(-10*day), "sites/a")
+	change(d, installed.Add(2*day), "sites/c")
+	add("changed after, entry before", install(d, ""), "", false)
+	add("changed after, entry before, path", install(d, "/wp"), "", false)
+	d = domain("sites/a")
+	change(d, installed.Add(-10*day), "sites/a")
 	change(d, installed.Add(2*day), "sites/b")
-	change(d, installed.Add(3*day), "sites/c")
-	add("changed after, entry before", install(d, ""), "sites/a", true)
-	add("changed after, entry before, path", install(d, "/wp"), "sites/a/wp", true)
-
-	// Changed after the install with no entry before it: the root at the
-	// install was the one the domain was created with, which the audit does
-	// not show.
-	d = domain("sites/later")
-	change(d, installed.Add(day), "sites/later")
-	add("changed after, no entry before", install(d, ""), "", false)
-
-	// A change close to the install may have come before or after the
-	// install read the root.
+	change(d, installed.Add(3*day), "sites/a")
+	add("changed after and back", install(d, ""), "", false)
+	d = domain("public_html")
+	change(d, installed.Add(day), "public_html")
+	add("changed after, default now", install(d, ""), "", false)
 	d = domain("sites/close")
-	change(d, installed.Add(-10*day), "sites/old")
 	change(d, installed.Add(-10*time.Minute), "sites/close")
 	add("changed just before", install(d, ""), "", false)
 	d = domain("sites/close")
-	change(d, installed.Add(-10*day), "sites/old")
 	change(d, installed.Add(10*time.Minute), "sites/close")
 	add("changed just after", install(d, ""), "", false)
-
-	// The last recorded root is not the domain's root: an entry is missing.
-	d = domain("sites/unrecorded")
-	change(d, installed.Add(-10*day), "sites/recorded")
-	add("audit disagrees with the domain", install(d, ""), "", false)
 
 	// Entries of other fields, actions or domains do not count.
 	d = domain("public_html")
