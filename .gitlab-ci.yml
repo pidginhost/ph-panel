@@ -15,12 +15,11 @@ stages:
   - pages
   - github
 
-# CI_IMAGES_TAG was bumped to v14 (ci/images/.gitlab-ci.yml) so the
-# refreshed ci-node (pnpm 12.26.0) and ci-go (golang 1.27.4 digest) images
-# are pulled fresh rather than served from a runner's cached v13. Editing
-# this file makes the build-ci-image-* jobs fire so all four images publish
-# at v14 in the ci-images stage, before the trigger stage spawns child
-# pipelines.
+# CI_IMAGES_TAG was bumped to v15 (ci/images/.gitlab-ci.yml) so the
+# refreshed ci-go image (golang 1.27.5 digest) is pulled fresh rather than
+# served from a runner's cached v14. Editing this file makes the
+# build-ci-image-* jobs fire so all four images publish at v15 in the
+# ci-images stage, before the trigger stage spawns child pipelines.
 include:
   - local: ci/images/.gitlab-ci.yml
 
@@ -286,7 +285,7 @@ deploy-bundle:
   image: ${CI_IMAGES_REGISTRY}/ci-node:${CI_IMAGES_TAG}
   interruptible: true
   variables:
-    GOTOOLCHAIN: "go1.27.4"
+    GOTOOLCHAIN: "go1.27.5"
     PACKAGE_REGISTRY_URL: "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/phpanel"
     AGENT_PROJECT_ID: "845"
   before_script:

@@ -25,7 +25,7 @@ variables:
   GOWORK: "off"
   # Pre-baked CI images; see ci/images/README.md.
   CI_IMAGES_REGISTRY: "registry.pidginhost.cloud/phpanel"
-  CI_IMAGES_TAG: "v14"
+  CI_IMAGES_TAG: "v15"
   GOMODCACHE: "${CI_PROJECT_DIR}/.cache/go-mod"
   GOFLAGS: "-modcacherw"
   npm_config_store_dir: "${CI_PROJECT_DIR}/.cache/pnpm-store"
