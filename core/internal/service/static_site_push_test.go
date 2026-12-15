@@ -10,7 +10,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/proto"
 
@@ -190,11 +191,18 @@ func TestDomainProtoStaticSite(t *testing.T) {
 		req, err := hooks.TenantCreateRequest(t.Context(), f.accountID, account, "alice", site)
 		require.NoError(t, err)
 		require.Equal(t, "site.example", req.GetTenant().GetDomains()[0].GetStaticSite().GetSite())
-		// The message carries only the parked domain, never its target, and
-		// may create the tenant on a node that has neither.
+		// A parked domain comes after its site, with both carrying it.
 		req, err = hooks.TenantCreateRequest(t.Context(), f.accountID, account, "alice", parked)
 		require.NoError(t, err)
-		require.Nil(t, req.GetTenant().GetDomains()[0].GetStaticSite())
+		got := req.GetTenant().GetDomains()
+		require.Len(t, got, 2)
+		require.Equal(t, []string{"site.example", "parked.example"}, []string{got[0].GetName(), got[1].GetName()})
+		require.Equal(t, "site.example", got[0].GetStaticSite().GetSite())
+		require.Equal(t, "site.example", got[1].GetStaticSite().GetSite())
+		// An ordinary parked domain comes alone.
+		req, err = hooks.TenantCreateRequest(t.Context(), f.accountID, account, "alice", parkedLeft)
+		require.NoError(t, err)
+		require.Len(t, req.GetTenant().GetDomains(), 1)
 	})
 }
 
@@ -328,13 +336,12 @@ func TestApplyChangePusherSitesClient(t *testing.T) {
 	pusher := service.NewApplyChangePusher(db, quietLogger(), nil)
 	pusher.WithDialer(func(id uuid.UUID, _ string) (*agentclient.Client, error) {
 		dialed = append(dialed, id)
-		conn, err := grpc.NewClient("passthrough:///bufnet",
-			grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) }),
-			grpc.WithTransportCredentials(insecure.NewCredentials()))
-		if err != nil {
-			return nil, err
-		}
-		return agentclient.NewClientFromConn(conn), nil
+		return agentclient.Dial("passthrough:///bufnet", agentclient.DialOptions{
+			Insecure: true,
+			Extra: []grpc.DialOption{grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+				return lis.DialContext(ctx)
+			})},
+		})
 	})
 	var dial staticsite.SiteDialer = pusher.SitesClient
 
@@ -343,8 +350,11 @@ func TestApplyChangePusherSitesClient(t *testing.T) {
 	resp, err := sites.GetSite(t.Context(), &agentv1.GetSiteRequest{TenantId: "t1", Domain: "example.com"})
 	require.NoError(t, err)
 	require.Equal(t, "t1/example.com", resp.GetWarning())
-	require.NoError(t, closeConn())
 	require.Equal(t, []uuid.UUID{nodeID}, dialed, "the dial is pinned to the node asked for")
+
+	require.NoError(t, closeConn())
+	_, err = sites.GetSite(t.Context(), &agentv1.GetSiteRequest{TenantId: "t1", Domain: "example.com"})
+	require.Equal(t, codes.Canceled, status.Code(err), "the close function must close the connection: %v", err)
 
 	_, _, err = dial(t.Context(), uuid.New())
 	require.Error(t, err, "an unknown node has no agent to dial")

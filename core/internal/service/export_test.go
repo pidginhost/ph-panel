@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"net/netip"
+	"time"
 
 	"github.com/pidginhost/ph-panel/core/internal/repo"
 )
@@ -60,6 +61,9 @@ func (s *NodePushService) UseReaderDB(name string, db *sql.DB) {
 		s.emails = repo.NewEmailAccountRepo(db)
 	case "cron jobs":
 		s.cronJobs = repo.NewCronJobRepo(db)
+	case "static sites":
+		s.statics = repo.NewStaticSiteRepo(db)
+		s.builders.UseReaderDB(name, db)
 	default:
 		s.builders.UseReaderDB(name, db)
 	}
@@ -72,4 +76,10 @@ func (s *NodePushService) LimitAccounts(n int) { s.accountLimit = n }
 func (s *NSApplyService) WithProbe(probe func(context.Context, netip.AddrPort, string) (string, []string, error)) *NSApplyService {
 	s.probe = probe
 	return s
+}
+
+// RunAtOnce makes r attempt every repair as soon as it is due, without the
+// production delays.
+func (r *AccountRepairer) RunAtOnce() {
+	r.afterFunc = func(_ time.Duration, f func()) { go f() }
 }

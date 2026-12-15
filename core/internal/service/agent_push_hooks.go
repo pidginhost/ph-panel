@@ -638,19 +638,40 @@ func (h *AgentPushHooks) TenantCreateRequest(ctx context.Context, accountID uuid
 		if err != nil {
 			return nil, err
 		}
-		// The node accepts a parked domain's static site only beside the
-		// site it names, and this message may create the tenant with this
-		// domain alone.
-		if domain.Type == models.DomainTypeParked {
-			dom.StaticSite = nil
-		}
 		tenant.Domains = []*agentv1.Domain{dom}
+		if domain.Type == models.DomainTypeParked && dom.GetStaticSite() != nil {
+			// The node accepts a parked domain that names a site only when
+			// the account holds that site, and this message may create the
+			// account, so the site comes first in it. A node that holds the
+			// account keeps its own copy of the site.
+			site, err := h.siteOfParked(ctx, domain)
+			if err != nil {
+				return nil, err
+			}
+			if site.GetStaticSite() == nil {
+				// The site stopped being static between the two reads.
+				dom.StaticSite = nil
+			}
+			tenant.Domains = []*agentv1.Domain{site, dom}
+		}
 	}
 	return &agentv1.ChangeRequest{
 		TenantId: accountID.String(),
 		Type:     agentv1.ChangeType_CREATE,
 		Change:   &agentv1.ChangeRequest_Tenant{Tenant: tenant},
 	}, nil
+}
+
+// siteOfParked loads the message of the site a parked domain names.
+func (h *AgentPushHooks) siteOfParked(ctx context.Context, parked *models.Domain) (*agentv1.Domain, error) {
+	site, err := h.domains.FindByID(ctx, *parked.AliasTargetDomainID)
+	if err != nil {
+		return nil, fmt.Errorf("look up the site of %s: %w", parked.Name, err)
+	}
+	if site == nil {
+		return nil, fmt.Errorf("the site of %s was not found", parked.Name)
+	}
+	return h.loadDomainProto(ctx, site)
 }
 
 // onDomainCreated fires an ApplyChange(CREATE Domain) at the node

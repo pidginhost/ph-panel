@@ -96,3 +96,16 @@ func (r *StaticSiteRepo) FindLive(ctx context.Context, accountID, domainID uuid.
 	}
 	return &s, nil
 }
+
+// AccountHasAny reports whether any domain of accountID has static hosting
+// turned on, or ever had a deploy.
+func (r *StaticSiteRepo) AccountHasAny(ctx context.Context, accountID uuid.UUID) (bool, error) {
+	var found bool
+	err := r.db.QueryRowContext(ctx, `
+		SELECT EXISTS (SELECT 1 FROM static_sites s JOIN domains d ON d.id = s.domain_id WHERE d.account_id = $1)
+		    OR EXISTS (SELECT 1 FROM static_deploys WHERE account_id = $1)`, accountID).Scan(&found)
+	if err != nil {
+		return false, fmt.Errorf("look up static sites of account %s: %w", accountID, err)
+	}
+	return found, nil
+}

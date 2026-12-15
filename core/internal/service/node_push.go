@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -40,6 +41,7 @@ type NodePushService struct {
 	emails     *repo.EmailAccountRepo
 	forwarders *repo.EmailForwarderRepo
 	cronJobs   *repo.CronJobRepo
+	statics    *repo.StaticSiteRepo
 	events     *EventDispatcher
 	pusher     *ApplyChangePusher
 	builders   *AgentPushHooks
@@ -65,6 +67,8 @@ type domainResync struct {
 	domain     models.Domain
 	subdomains []models.Subdomain
 	forwarders []models.EmailForwarder
+	// static is set when the domain's message names a static site.
+	static bool
 }
 
 // NewNodePushService preflights tenant and domain payloads using the same
@@ -82,6 +86,7 @@ func NewNodePushService(db *sql.DB, keyring *crypto.Keyring, events *EventDispat
 		emails:       repo.NewEmailAccountRepo(db),
 		forwarders:   repo.NewEmailForwarderRepo(db),
 		cronJobs:     repo.NewCronJobRepo(db),
+		statics:      repo.NewStaticSiteRepo(db),
 		events:       events,
 		builders:     builders,
 		accountLimit: nodePushAccountLimit,
@@ -266,8 +271,6 @@ func (s *NodePushService) loadAccountState(ctx context.Context, acct models.Acco
 	if r.user == nil || r.user.Username == "" {
 		return r, fmt.Errorf("user %s has no tenant username", acct.UserID)
 	}
-	// Ordered by type, so main and addon domains reach the node before the
-	// parked domains that name them as their static site.
 	domains, err := s.domains.ListByAccount(ctx, acct.ID)
 	if err != nil {
 		return r, fmt.Errorf("list domains: %w", err)
@@ -297,11 +300,55 @@ func (s *NodePushService) loadAccountState(ctx context.Context, acct models.Acco
 	// DNS seeding. Sending them in the initial tenant could start ACME before
 	// the domain's records exist and stop recovery before seeding can run.
 	for i := range r.domains {
-		if _, err := s.builders.loadDomainProto(ctx, &r.domains[i].domain); err != nil {
+		dom, err := s.builders.loadDomainProto(ctx, &r.domains[i].domain)
+		if err != nil {
 			return r, fmt.Errorf("load domain %s: %w", r.domains[i].domain.Name, err)
 		}
+		r.domains[i].static = dom.GetStaticSite() != nil
+	}
+	if err := s.orderForStaticSites(ctx, &r); err != nil {
+		return r, err
 	}
 	return r, nil
+}
+
+// orderForStaticSites orders the domains of an account that has or had a
+// static site so that each message is valid on the node, which refuses a
+// domain naming a site that is not a static domain of the account in the
+// state the message leaves, and the replay stops at the first refusal. The
+// node may still hold an earlier state, so parked domains that no longer
+// name a site go first, then the sites, then the parked domains that name
+// them, then the other domains, whose parked domains no longer name them.
+//
+// Other accounts keep the type order (main, addon, parked): on a node that
+// lacks the account, the PHP pool takes its directory from the first
+// ordinary domain the node gets.
+func (s *NodePushService) orderForStaticSites(ctx context.Context, r *accountResync) error {
+	static := slices.ContainsFunc(r.domains, func(d domainResync) bool { return d.static })
+	if !static {
+		var err error
+		if static, err = s.statics.AccountHasAny(ctx, r.account.ID); err != nil {
+			return err
+		}
+	}
+	if !static {
+		return nil
+	}
+	rank := func(d domainResync) int {
+		parked := d.domain.Type == models.DomainTypeParked
+		switch {
+		case parked && !d.static:
+			return 0
+		case d.static && !parked:
+			return 1
+		case parked:
+			return 2
+		default:
+			return 3
+		}
+	}
+	slices.SortStableFunc(r.domains, func(a, b domainResync) int { return rank(a) - rank(b) })
+	return nil
 }
 
 // tenantSyncPayload shares plan/runtime construction with account creation.
