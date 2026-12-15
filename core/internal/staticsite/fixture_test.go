@@ -55,8 +55,15 @@ type deployNode struct {
 	// refusePush applies a push and reports a failure, as an unrelated
 	// stage of the same push that failed.
 	refusePush bool
-	// listErr fails ListReleases.
-	listErr error
+	// dropPush fails a push that changes nothing on the node, when it
+	// returns an answer or an error.
+	dropPush func(*agentv1.Domain) (*agentv1.ChangeResult, error)
+	// staysLoaded is a domain whose vhost the node reports as static and
+	// loaded whatever was pushed.
+	staysLoaded string
+	// listErr fails ListReleases; listTime is how long it takes.
+	listErr  error
+	listTime time.Duration
 	// locks are the sites' locks: a Deploy holds its site's, DeleteRelease
 	// waits for it and RemoveSite gives up.
 	locks map[string]*sync.RWMutex
@@ -134,6 +141,12 @@ func (n *deployNode) ApplyChange(_ context.Context, req *agentv1.ChangeRequest) 
 		call += " static=" + s.GetSite()
 	}
 	n.calls = append(n.calls, call)
+	if n.dropPush != nil {
+		if result, err := n.dropPush(d); result != nil || err != nil {
+			n.mu.Unlock()
+			return result, err
+		}
+	}
 	n.pushed[d.GetName()] = d
 	hook, refuse := n.onPush, n.refusePush
 	n.mu.Unlock()
@@ -273,6 +286,10 @@ func (n *deployNode) Activate(_ context.Context, req *agentv1.ActivateSiteReques
 
 func (n *deployNode) ListReleases(_ context.Context, req *agentv1.ListSiteReleasesRequest) (*agentv1.ListSiteReleasesResponse, error) {
 	n.mu.Lock()
+	wait := n.listTime
+	n.mu.Unlock()
+	time.Sleep(wait)
+	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.listErr != nil {
 		return nil, n.listErr
@@ -288,7 +305,7 @@ func (n *deployNode) GetSite(_ context.Context, req *agentv1.GetSiteRequest) (*a
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	site := req.GetDomain()
-	resp := &agentv1.GetSiteResponse{VhostLoaded: n.pushed[site].GetStaticSite() != nil && !n.neverLoads}
+	resp := &agentv1.GetSiteResponse{VhostLoaded: n.staysLoaded == site || n.pushed[site].GetStaticSite() != nil && !n.neverLoads}
 	if id := n.live[site]; id != "" {
 		resp.Live = n.release(site, id)
 	}

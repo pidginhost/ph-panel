@@ -204,7 +204,7 @@ func (r *Runner) run(ctx context.Context, dep *models.StaticDeploy, work func(co
 	if err != nil && !lost && ctx.Err() == nil {
 		log.WarnContext(ctx, "static deploy not applied, trying again", "attempt", dep.Attempts+1, "error", err)
 		delay := retryDelays[min(dep.Attempts, len(retryDelays)-1)]
-		if err := deploys.Retry(doneCtx, dep.ID, r.cfg.Claimant, delay); err == nil {
+		if err := deploys.Retry(doneCtx, dep.ID, r.cfg.Claimant, delay, cleanText(err.Error(), maxErrorMessageBytes)); err == nil {
 			return
 		} else if !errors.Is(err, repo.ErrStaticDeployLeaseLost) {
 			// Giving it back without the wait would start it again at
@@ -286,8 +286,17 @@ func (r *Runner) apply(ctx context.Context, dep *models.StaticDeploy) error {
 	if err != nil {
 		return err
 	}
-	if dep.TotalBytes > limits.ArchiveBytes {
-		return r.fail(ctx, dep, LimitExceededCode)
+	if dep.TotalBytes > limits.ArchiveBytes && dep.Attempts == 0 {
+		// The node may have the version, perhaps live, from a call whose
+		// answer was lost. After a failed attempt that is assumed; a panel
+		// that stopped during the first one counted none, so ask.
+		made, err := r.svc.listReleases(ctx, nodeOf(account), account.ID.String(), domain.Name)
+		if err != nil {
+			return fmt.Errorf("ask whether the node has the version: %w", err)
+		}
+		if _, present := releaseIDs(made); !slices.Contains(present, dep.ID) {
+			return r.fail(ctx, dep, LimitExceededCode)
+		}
 	}
 	if err = r.makeLive(ctx, dep, domain, account, limits); err != nil {
 		if cerr := r.clearTurnedOff(ctx, dep); cerr != nil {
@@ -321,6 +330,7 @@ func (r *Runner) makeLive(ctx context.Context, dep *models.StaticDeploy, domain 
 		return r.failWith(ctx, dep, refusal(refused))
 	}
 
+	var ended *models.StaticDeploy
 	err = r.svc.publish(ctx, dep.DomainID, dep.ID, publishSteps{
 		switching: func(ctx context.Context, tx *sql.Tx) error {
 			return repo.NewStaticDeployRepo(tx).RefreshLease(ctx, dep.ID, r.cfg.Claimant)
@@ -330,15 +340,19 @@ func (r *Runner) makeLive(ctx context.Context, dep *models.StaticDeploy, domain 
 			if err := deploys.MarkActive(ctx, dep.ID, r.cfg.Claimant, result(resp)); err != nil {
 				return err
 			}
-			if present == nil {
-				return nil // not known; the next Sync sets the others right
+			if present != nil { // else the next Sync sets the others right
+				if err := deploys.SyncReleases(ctx, dep.DomainID, &dep.ID, present); err != nil {
+					return err
+				}
 			}
-			return deploys.SyncReleases(ctx, dep.DomainID, &dep.ID, present)
+			var err error
+			ended, err = deploys.FindByID(ctx, dep.ID)
+			return err
 		},
 	})
 	switch {
 	case err == nil:
-		r.emitEnd(ctx, dep.ID)
+		r.svc.emitDeployEnd(ctx, ended)
 		return nil
 	case errors.Is(err, ErrStaticSiteOff), errors.Is(err, ErrDomainGone):
 		return r.fail(ctx, dep, SiteRemovedCode)
@@ -524,9 +538,11 @@ func (r *Runner) notConfirmed(ctx context.Context, dep *models.StaticDeploy) err
 }
 
 // endOverdue ends a deploy that could not be applied within
-// repo.StaticDeployRetryTime, with what stood in its way.
+// repo.StaticDeployRetryTime, with what stood in its way. The node may have
+// made the version live all the same, when only its answers were lost: it is
+// asked once more, so that the deploy ends as what the visitors see.
 func (r *Runner) endOverdue(ctx context.Context, dep *models.StaticDeploy) error {
-	_, account, err := r.load(ctx, dep)
+	domain, account, err := r.load(ctx, dep)
 	switch {
 	case errors.Is(err, ErrStaticSiteOff), errors.Is(err, ErrDomainGone), errors.Is(err, sql.ErrNoRows):
 		return r.fail(ctx, dep, SiteRemovedCode)
@@ -535,19 +551,56 @@ func (r *Runner) endOverdue(ctx context.Context, dep *models.StaticDeploy) error
 	case account.Status == models.StatusDeleted:
 		return r.fail(ctx, dep, SiteRemovedCode)
 	case account.Status != models.StatusActive:
-		return r.fail(ctx, dep, AccountSuspendedCode)
+		return r.endLate(ctx, dep, domain, AccountSuspendedCode)
 	}
-	return r.fail(ctx, dep, NodeUnreachableCode)
+	return r.endLate(ctx, dep, domain, NodeUnreachableCode)
+}
+
+func (r *Runner) endLate(ctx context.Context, dep *models.StaticDeploy, domain *models.Domain, code string) error {
+	ended, err := r.end(ctx, dep, repo.StaticDeployFailure{Code: code, Message: endMessages[code]})
+	if err != nil {
+		return err
+	}
+	log := r.log.With("deploy_id", dep.ID, "domain", domain.Name)
+	// Detached: the lease of a deploy that ended cannot be renewed, which
+	// cancels ctx.
+	syncCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTime)
+	defer cancel()
+	releases, err := r.svc.Sync(syncCtx, domain)
+	if err != nil {
+		log.WarnContext(ctx, "static deploy: read the versions after an overdue end", "error", err)
+	}
+	for _, release := range releases {
+		if release.Live && release.ID == dep.ID.String() {
+			ended.State, ended.ErrorCode, ended.ErrorMessage, ended.ErrorLine = models.StaticDeployActive, "", "", 0
+		}
+	}
+	if ended.State != models.StaticDeployActive {
+		log.ErrorContext(ctx, "static deploy: not live within its time", "code", code,
+			"attempts", dep.Attempts, "last_error", dep.LastError)
+	}
+	r.svc.emitDeployEnd(ctx, ended)
+	return nil
 }
 
 func (r *Runner) fail(ctx context.Context, dep *models.StaticDeploy, code string) error {
 	return r.failWith(ctx, dep, repo.StaticDeployFailure{Code: code, Message: endMessages[code]})
 }
 
-// failWith ends dep as failed and, in the same transaction, takes back a
-// switch of its site that the node has not confirmed.
 func (r *Runner) failWith(ctx context.Context, dep *models.StaticDeploy, why repo.StaticDeployFailure) error {
+	ended, err := r.end(ctx, dep, why)
+	if err == nil {
+		r.svc.emitDeployEnd(ctx, ended)
+	}
+	return err
+}
+
+// end ends dep as failed and, in the same transaction, takes back a switch
+// of its site that the node has not confirmed. It returns the deploy as
+// stored then: the customer's next change does not alter what is reported.
+func (r *Runner) end(ctx context.Context, dep *models.StaticDeploy, why repo.StaticDeployFailure) (*models.StaticDeploy, error) {
 	var back *takenBack
+	var ended *models.StaticDeploy
 	if err := r.svc.inTx(ctx, func(tx *sql.Tx) error {
 		site, err := repo.NewStaticSiteRepo(tx).FindForUpdate(ctx, dep.DomainID)
 		if err != nil {
@@ -556,25 +609,17 @@ func (r *Runner) failWith(ctx context.Context, dep *models.StaticDeploy, why rep
 		if back, err = takeBack(ctx, tx, site, dep.ID); err != nil {
 			return err
 		}
-		return repo.NewStaticDeployRepo(tx).FailApplying(ctx, dep.ID, r.cfg.Claimant, why)
-	}); err != nil {
+		deploys := repo.NewStaticDeployRepo(tx)
+		if err := deploys.FailApplying(ctx, dep.ID, r.cfg.Claimant, why); err != nil {
+			return err
+		}
+		ended, err = deploys.FindByID(ctx, dep.ID)
 		return err
+	}); err != nil {
+		return nil, err
 	}
 	r.svc.pushTakenBack(ctx, back)
-	r.emitEnd(ctx, dep.ID)
-	return nil
-}
-
-// emitEnd reports the end of a deploy as it is stored.
-func (r *Runner) emitEnd(ctx context.Context, id uuid.UUID) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTime)
-	defer cancel()
-	dep, err := repo.NewStaticDeployRepo(r.svc.db).FindByID(ctx, id)
-	if err != nil || dep == nil {
-		r.log.WarnContext(ctx, "static deploy: load an ended deploy for its event", "deploy_id", id, "error", err)
-		return
-	}
-	r.svc.emitDeployEnd(ctx, dep)
+	return ended, nil
 }
 
 func refusal(e *agentv1.SiteError) repo.StaticDeployFailure {

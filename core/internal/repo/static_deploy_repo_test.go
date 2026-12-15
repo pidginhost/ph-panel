@@ -819,9 +819,9 @@ func TestStaticDeployRetry(t *testing.T) {
 	ctx := t.Context()
 	d := f.applying(t, site.ID)
 	require.Len(t, claimStatic(t, deploys, "runner-a", site.ID), 1)
-	require.ErrorIs(t, deploys.Retry(ctx, d.ID, "runner-b", time.Minute), repo.ErrStaticDeployLeaseLost)
+	require.ErrorIs(t, deploys.Retry(ctx, d.ID, "runner-b", time.Minute, "node down"), repo.ErrStaticDeployLeaseLost)
 
-	require.NoError(t, deploys.Retry(ctx, d.ID, "runner-a", time.Minute))
+	require.NoError(t, deploys.Retry(ctx, d.ID, "runner-a", time.Minute, "node down"))
 	got, err := deploys.FindByID(ctx, d.ID)
 	require.NoError(t, err)
 	require.Equal(t, models.StaticDeployApplying, got.State)
@@ -834,10 +834,11 @@ func TestStaticDeployRetry(t *testing.T) {
 		finished_at=NOW() - INTERVAL '58 minutes' WHERE id=$1`, d.ID)
 	require.NoError(t, err)
 	require.Len(t, claimStatic(t, deploys, "runner-a", site.ID), 1)
-	require.NoError(t, deploys.Retry(ctx, d.ID, "runner-a", 5*time.Minute))
+	require.NoError(t, deploys.Retry(ctx, d.ID, "runner-a", 5*time.Minute, "node full"))
 	got, err = deploys.FindByID(ctx, d.ID)
 	require.NoError(t, err)
 	require.Equal(t, 2, got.Attempts)
+	require.Equal(t, "node full", got.LastError, "the reason of the last attempt")
 	require.Equal(t, repo.StaticDeployRetryTime, got.NextAttemptAt.Sub(*got.FinishedAt), "the hour bounds the last wait")
 }
 
@@ -873,7 +874,7 @@ func TestStaticDeployClaimOverdue(t *testing.T) {
 			require.NotNil(t, got)
 			require.Equal(t, first.ID, got.ID)
 			require.Nil(t, overdue("runner-b"), "the site is held")
-			require.NoError(t, deploys.Retry(ctx, first.ID, "runner-a", time.Minute))
+			require.NoError(t, deploys.Retry(ctx, first.ID, "runner-a", time.Minute, "node down"))
 			require.Nil(t, overdue("runner-a"), "an end that could not be stored waits too")
 			_, err = f.db.ExecContext(ctx, `UPDATE static_deploys SET next_attempt_at=NOW() WHERE id=$1`, first.ID)
 			require.NoError(t, err)

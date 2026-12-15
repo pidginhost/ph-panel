@@ -578,7 +578,7 @@ func (s *Service) Disable(ctx context.Context, d *models.Domain, deleteReleases 
 		return err
 	}
 	if switched {
-		s.pushParkedFirst(ctx, d.ID, restored)
+		_ = s.pushParkedFirst(ctx, d.ID, restored) // logged there
 	}
 	for _, dep := range ended {
 		// One never finished is not reported when it ends anywhere else.
@@ -638,38 +638,44 @@ func (s *Service) pushSiteFirst(ctx context.Context, siteID uuid.UUID) {
 		ids = append(ids, p.ID)
 	}
 	pushCtx, run := service.OrderedAgentPushes(context.WithoutCancel(ctx))
-	s.emitUpdates(pushCtx, ids)
+	_ = s.emitUpdates(pushCtx, ids) // logged there
 	run()
 }
 
 // pushParkedFirst sends the parked domains that stopped naming the site,
 // then the site that stopped being static, and waits for the node, so the
-// versions can be deleted, or the next one deployed, after it. A failed
-// push schedules the account repair; the stored change stands.
-func (s *Service) pushParkedFirst(ctx context.Context, siteID uuid.UUID, parked []uuid.UUID) {
+// versions can be deleted, or the next one deployed, after it. The stored
+// change stands whatever the error. A push that did not arrive schedules
+// the account repair; one the node refused does not.
+func (s *Service) pushParkedFirst(ctx context.Context, siteID uuid.UUID, parked []uuid.UUID) error {
 	pushCtx, result := service.AwaitedAgentPushes(context.WithoutCancel(ctx))
-	s.emitUpdates(pushCtx, append(append([]uuid.UUID{}, parked...), siteID))
-	if err := result(); err != nil {
+	err := s.emitUpdates(pushCtx, append(append([]uuid.UUID{}, parked...), siteID))
+	if err = errors.Join(err, result()); err != nil {
 		slog.WarnContext(ctx, "static site: push of the restored roots failed", "domain_id", siteID, "error", err)
 	}
+	return err
 }
 
-// emitUpdates pushes each domain as it is stored now, in order.
-func (s *Service) emitUpdates(ctx context.Context, ids []uuid.UUID) {
+// emitUpdates pushes each domain as it is stored now, in order. The error
+// names those that could not be read and were not pushed.
+func (s *Service) emitUpdates(ctx context.Context, ids []uuid.UUID) error {
 	if s.events == nil {
-		return
+		return nil
 	}
+	var failures []error
 	domains := repo.NewDomainRepo(s.db)
 	for _, id := range ids {
 		d, err := domains.FindByID(ctx, id)
 		if err != nil || d == nil || d.Status == models.DomainStatusDeleted {
 			if err != nil {
 				slog.ErrorContext(ctx, "static site: load domain to push", "domain_id", id, "error", err)
+				failures = append(failures, fmt.Errorf("load domain %s to push: %w", id, err))
 			}
 			continue
 		}
 		s.events.Emit(ctx, service.Event{Type: service.EventDomainUpdated, AccountID: d.AccountID, Domain: d})
 	}
+	return errors.Join(failures...)
 }
 
 // emitDeployEnd tells customer webhooks how a finished deploy ended.

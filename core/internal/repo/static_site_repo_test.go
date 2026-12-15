@@ -182,6 +182,33 @@ func TestStaticSiteListAbandoned(t *testing.T) {
 	}
 	require.Equal(t, []uuid.UUID{undoing, switched}, abandoned(), "the oldest first")
 
+	// A listed site is abandoned only until something happens to it.
+	listed := func(id uuid.UUID) models.StaticSite {
+		t.Helper()
+		s, err := sites.Find(t.Context(), id)
+		require.NoError(t, err)
+		return *s
+	}
+	still := func(s models.StaticSite) bool {
+		t.Helper()
+		ok, err := sites.StillAbandoned(t.Context(), s)
+		require.NoError(t, err)
+		return ok
+	}
+	was := listed(undoing)
+	require.True(t, still(was))
+	require.NoError(t, sites.Upsert(t.Context(), &was))
+	was.UpdatedAt = was.UpdatedAt.Add(-time.Second)
+	require.False(t, still(was), "stored again")
+
+	was = listed(switched)
+	require.True(t, still(was))
+	other := was
+	other.ActiveRelease = nil
+	require.False(t, still(other), "taken back")
+	f.applying(t, switched)
+	require.False(t, still(was), "a deploy came")
+
 	_, err = f.db.ExecContext(t.Context(), `UPDATE accounts SET status='deleted' WHERE id=$1`, f.accountID)
 	require.NoError(t, err)
 	require.Empty(t, abandoned())

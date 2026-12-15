@@ -48,7 +48,7 @@ type StaticSite struct {
 	// PreviousDocumentRoot is the domain's root before the first deploy
 	// switched it, byte for byte. Nil while the root is not switched. Set on
 	// a site that is not Confirmed, it marks a switch, or the undoing of
-	// one, that is not finished.
+	// one, that is not finished: an undoing is once the node follows it.
 	PreviousDocumentRoot *string `json:"previous_document_root,omitempty"`
 	// ActiveRelease is the live version as last read from the node.
 	ActiveRelease *uuid.UUID `json:"active_release,omitempty"`
@@ -104,9 +104,11 @@ type StaticDeploy struct {
 	FinishSeq  *int64     `json:"finish_seq,omitempty"`
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
 	// Attempts counts the attempts to apply the deploy that the node did
-	// not answer; NextAttemptAt is when the next one is due.
+	// not answer; NextAttemptAt is when the next one is due. LastError is
+	// why the last one failed, for the operator only.
 	Attempts      int        `json:"-"`
 	NextAttemptAt *time.Time `json:"-"`
+	LastError     string     `json:"-"`
 	ClaimedBy     string     `json:"-"`
 	ClaimedAt     *time.Time `json:"-"`
 	CreatedAt     time.Time  `json:"created_at"`

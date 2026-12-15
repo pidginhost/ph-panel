@@ -94,9 +94,11 @@ CREATE TABLE static_deploys (
     -- finish_seq order.
     finish_seq        BIGINT UNIQUE,
     finished_at       TIMESTAMPTZ,
-    -- Attempts the node did not answer, and when the next one is due.
+    -- Attempts the node did not answer, when the next one is due and why
+    -- the last one failed.
     attempts          INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
     next_attempt_at   TIMESTAMPTZ,
+    last_error        TEXT NOT NULL DEFAULT '',
     claimed_by        TEXT NOT NULL DEFAULT '',
     claimed_at        TIMESTAMPTZ,
     created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),

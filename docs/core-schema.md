@@ -237,11 +237,15 @@ in `previous_document_root` and the version in `active_release`, and moves
 the domain and the parked domains that follow it to `sites/<domain>/current`.
 `confirmed` is set only once the node serves the version. Without that within
 a minute of the push, the roots go back and `active_release` is cleared in
-one transaction; `previous_document_root` is cleared after the restored roots
-were sent. So a row that is not confirmed and has a previous root is a switch
-or an undoing in progress. One that stays unchanged for ten minutes, with no
-applying deploy on the domain, lost its panel process, and a runner finishes
-it. On a confirmed site a new version only changes `active_release`.
+one transaction. `previous_document_root` is cleared only when the node
+accepted the restored roots and has no static vhost loaded for the domain and
+those parked domains. So a row that is not confirmed and has a previous root is a
+switch or an undoing that is not finished. One that stays unchanged for ten
+minutes, with no applying deploy on the domain, lost its panel process or did
+not reach the node, and a runner finishes it. The runner takes it up in a
+transaction that locks the row, requires it to be as it was listed and stores it
+again; the new `updated_at` keeps other panels away and puts off the next try
+by ten minutes. On a confirmed site a new version only changes `active_release`.
 
 ### static_deploys
 
@@ -277,6 +281,7 @@ CREATE TABLE static_deploys (
     finished_at       TIMESTAMPTZ,
     attempts          INTEGER NOT NULL DEFAULT 0,                 -- attempts to apply it that got no usable answer
     next_attempt_at   TIMESTAMPTZ,
+    last_error        TEXT NOT NULL DEFAULT '',                   -- why the last attempt failed; never shown to the customer
     claimed_by        TEXT NOT NULL DEFAULT '',                   -- runner lease
     claimed_at        TIMESTAMPTZ,
     created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -310,10 +315,15 @@ one, serves it; the version before becomes `kept`, and kept ones the node no
 longer has become `removed`. A refusal of the node ends it `failed` with the
 node's code, message and line. An attempt without a usable answer adds one to
 `attempts` and is repeated after 15, 30, 60, 120 and then every 300 seconds.
-One hour after `finished_at` the deploy ends `failed`, whatever the state of
-its account: `node_unreachable`, `account_suspended` or `site_removed`. The
-other codes a runner sets are `node_unsupported`, `vhost_not_confirmed`,
-`limit_exceeded` (the archive is above a limit lowered since its upload) and
+The reason of the last such attempt is kept in `last_error`, for the operator
+only. One hour after `finished_at` the deploy ends `failed`, whatever the state
+of its account: `node_unreachable` (whatever kept the version from going live,
+also a full node), `account_suspended` or `site_removed`. After the first two
+the runner reads the versions from the node once more; when this one is live on
+a confirmed site, the deploy becomes `active` after all. The other codes a
+runner sets are `node_unsupported`, `vhost_not_confirmed`, `limit_exceeded`
+(the archive is above a limit lowered since its upload; checked before the
+first attempt only, as the node may have the version after it) and
 `deploy_refused` (a refusal without a code). The runner also marks unfinished
 deploys past `ticket_expires_at` as `expired`.
 

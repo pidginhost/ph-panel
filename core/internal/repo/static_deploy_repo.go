@@ -29,8 +29,8 @@ var (
 const staticDeployColumns = `id, domain_id, account_id, state, ticket_hash, ticket_expires_at,
 	status_expires_at, staging_id, archive_sha256, total_bytes, received_bytes, files, bytes,
 	skipped, notices, note, source, created_by, api_token_id, error_code, error_message,
-	error_line, finish_seq, finished_at, attempts, next_attempt_at, claimed_by, claimed_at, created_at,
-	updated_at`
+	error_line, finish_seq, finished_at, attempts, next_attempt_at, last_error, claimed_by, claimed_at,
+	created_at, updated_at`
 
 // StaticDeployLease is how long a runner holds a deploy without refreshing
 // it. Every caller uses this one value, so all agree on when a lease has
@@ -253,15 +253,16 @@ func (r *StaticDeployRepo) MarkActive(ctx context.Context, id uuid.UUID, claiman
 // Retry gives back an applying deploy that claimant holds, to be tried
 // again after delay. A wait that would pass the end of
 // StaticDeployRetryTime stops there, where the deploy is to be ended; an
-// end that could not be stored waits the whole delay. It counts the attempt and releases the lease in the same write.
-func (r *StaticDeployRepo) Retry(ctx context.Context, id uuid.UUID, claimant string, delay time.Duration) error {
+// end that could not be stored waits the whole delay. It counts the attempt,
+// keeps why it failed and releases the lease in the same write.
+func (r *StaticDeployRepo) Retry(ctx context.Context, id uuid.UUID, claimant string, delay time.Duration, why string) error {
 	res, err := r.db.ExecContext(ctx, `UPDATE static_deploys
 		SET attempts=attempts+1, next_attempt_at=CASE
 		        WHEN finished_at + $4::interval > NOW() THEN LEAST(NOW() + $3::interval, finished_at + $4::interval)
 		        ELSE NOW() + $3::interval END,
-		    claimed_by='', claimed_at=NULL, updated_at=NOW()
+		    last_error=$5, claimed_by='', claimed_at=NULL, updated_at=NOW()
 		WHERE id=$1 AND claimed_by=$2 AND claimed_by<>'' AND state='applying'`,
-		id, claimant, intervalArg(delay), intervalArg(StaticDeployRetryTime))
+		id, claimant, intervalArg(delay), intervalArg(StaticDeployRetryTime), why)
 	if err != nil {
 		return fmt.Errorf("retry static deploy %s: %w", id, err)
 	}
@@ -491,8 +492,8 @@ func scanStaticDeploy(row rowScanner) (*models.StaticDeploy, error) {
 	err := row.Scan(&d.ID, &d.DomainID, &d.AccountID, &d.State, &hash, &d.TicketExpiresAt,
 		&d.StatusExpiresAt, &d.StagingID, &d.ArchiveSHA256, &d.TotalBytes, &d.ReceivedBytes, &d.Files, &d.Bytes,
 		&d.Skipped, &notices, &d.Note, &d.Source, &d.CreatedBy, &d.APITokenID, &d.ErrorCode, &d.ErrorMessage,
-		&d.ErrorLine, &d.FinishSeq, &d.FinishedAt, &d.Attempts, &d.NextAttemptAt, &d.ClaimedBy, &d.ClaimedAt, &d.CreatedAt,
-		&d.UpdatedAt)
+		&d.ErrorLine, &d.FinishSeq, &d.FinishedAt, &d.Attempts, &d.NextAttemptAt, &d.LastError, &d.ClaimedBy,
+		&d.ClaimedAt, &d.CreatedAt, &d.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrStaticDeployNotFound
 	}

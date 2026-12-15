@@ -713,7 +713,7 @@ var endMessages = map[string]string{
 	UploadLostCode:  "The server no longer holds the uploaded archive. Open a new deploy.",
 	SiteRemovedCode: "The domain was removed or its static hosting was turned off.",
 
-	NodeUnreachableCode:   "The server did not answer within an hour. Deploy again.",
+	NodeUnreachableCode:   "The version could not be made live within an hour. Deploy again.",
 	NodeUnsupportedCode:   "The server does not support static sites.",
 	VhostNotConfirmedCode: "The web server did not start serving the new version, so the site was put back as it was.",
 	AccountSuspendedCode:  "The account was suspended.",
