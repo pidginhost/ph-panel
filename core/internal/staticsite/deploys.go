@@ -76,6 +76,18 @@ const (
 	UploadLostCode = "upload_lost"
 )
 
+// Error codes a finished deploy ends with, besides SiteRemovedCode and the
+// codes of the node's own refusals.
+const (
+	NodeUnreachableCode   = "node_unreachable"
+	NodeUnsupportedCode   = "node_unsupported"
+	VhostNotConfirmedCode = "vhost_not_confirmed"
+	AccountSuspendedCode  = "account_suspended"
+	LimitExceededCode     = "limit_exceeded"
+	// DeployRefusedCode stands in for a refusal the node gave no code.
+	DeployRefusedCode = "deploy_refused"
+)
+
 // slicePlaces holds a place for each slice read into memory. It is shared
 // by every Deploys of the process, as the panel serves the ticket routes
 // on more than one listener; each panel process has its own.
@@ -181,7 +193,9 @@ type Deploys struct {
 	// nodeWriteTime bounds the node's part of one slice, apart from the
 	// client's: reading the body has its own limit.
 	nodeWriteTime time.Duration
-	now           func() time.Time
+	// wake starts the runner's next look for work.
+	wake func()
+	now  func() time.Time
 }
 
 // NewDeploys builds the deploy service. A nil dialer reads as a node that
@@ -197,6 +211,13 @@ func NewDeploys(db *sql.DB, sites SiteDialer, staleAfter time.Duration) *Deploys
 // WithNodeWriteTime sets how long the node may take to write one slice.
 func (d *Deploys) WithNodeWriteTime(limit time.Duration) *Deploys {
 	d.nodeWriteTime = limit
+	return d
+}
+
+// WithWake sets what a finish calls once its deploy waits to be applied.
+// Without it the runner finds the deploy at its next tick.
+func (d *Deploys) WithWake(wake func()) *Deploys {
+	d.wake = wake
 	return d
 }
 
@@ -691,6 +712,13 @@ func (d *Deploys) write(ctx context.Context, dep *models.StaticDeploy, span cpan
 var endMessages = map[string]string{
 	UploadLostCode:  "The server no longer holds the uploaded archive. Open a new deploy.",
 	SiteRemovedCode: "The domain was removed or its static hosting was turned off.",
+
+	NodeUnreachableCode:   "The server did not answer within an hour. Deploy again.",
+	NodeUnsupportedCode:   "The server does not support static sites.",
+	VhostNotConfirmedCode: "The web server did not start serving the new version, so the site was put back as it was.",
+	AccountSuspendedCode:  "The account was suspended.",
+	LimitExceededCode:     "The archive is larger than the limit.",
+	DeployRefusedCode:     "The server refused the version.",
 }
 
 // siteRemoved reports whether the domain is gone or no longer has static
@@ -723,7 +751,8 @@ func (d *Deploys) send(ctx context.Context, client agentv1.SiteServiceClient, de
 }
 
 // nodeError sorts a node's answer to a slice: no answer, no SiteService,
-// or a refusal of its own.
+// an archive past the limit, which no repeat changes, or another refusal,
+// such as a node without space.
 func nodeError(err error) error {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return fmt.Errorf("%w: %w", ErrNodeUnavailable, err)
@@ -733,6 +762,8 @@ func nodeError(err error) error {
 		return fmt.Errorf("%w: %w", ErrNodeUnavailable, err)
 	case codes.Unimplemented:
 		return fmt.Errorf("%w: %w", ErrNodeUnsupported, err)
+	case codes.OutOfRange:
+		return fmt.Errorf("%w: %w", ErrArchiveTooLarge, err)
 	}
 	return fmt.Errorf("%w: %w", ErrNodeRefused, err)
 }
@@ -817,6 +848,9 @@ func (d *Deploys) Finish(ctx context.Context, id uuid.UUID, sum []byte) (bool, e
 	}
 	if removed {
 		return false, &EndedError{Code: SiteRemovedCode}
+	}
+	if finished && d.wake != nil {
+		d.wake()
 	}
 	return finished, nil
 }

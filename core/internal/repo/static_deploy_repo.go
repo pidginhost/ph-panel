@@ -29,13 +29,17 @@ var (
 const staticDeployColumns = `id, domain_id, account_id, state, ticket_hash, ticket_expires_at,
 	status_expires_at, staging_id, archive_sha256, total_bytes, received_bytes, files, bytes,
 	skipped, notices, note, source, created_by, api_token_id, error_code, error_message,
-	error_line, finish_seq, finished_at, next_attempt_at, claimed_by, claimed_at, created_at,
+	error_line, finish_seq, finished_at, attempts, next_attempt_at, claimed_by, claimed_at, created_at,
 	updated_at`
 
 // StaticDeployLease is how long a runner holds a deploy without refreshing
 // it. Every caller uses this one value, so all agree on when a lease has
 // passed.
 const StaticDeployLease = 5 * time.Minute
+
+// StaticDeployRetryTime is how long after finish a deploy is still tried.
+// Past it the deploy is only handed out to be ended (ClaimOverdue).
+const StaticDeployRetryTime = time.Hour
 
 // StaticDeployRepo stores the uploads of static site versions and leases
 // the applying ones to runners.
@@ -206,6 +210,91 @@ func (r *StaticDeployRepo) FailApplying(ctx context.Context, id uuid.UUID, claim
 	return requireOneRow(res, ErrStaticDeployLeaseLost)
 }
 
+// StaticDeployResult is what the node said of a version it made live.
+type StaticDeployResult struct {
+	Files   int
+	Bytes   int64
+	Skipped int
+	Notices []string
+}
+
+// MarkActive ends an applying deploy that claimant holds as the live
+// version of its domain; the earlier live one becomes kept. Like
+// FailApplying it changes nothing, with ErrStaticDeployLeaseLost, once
+// claimant no longer holds the deploy. Run it in the transaction that
+// holds the domain's static_sites row and records the live version there.
+func (r *StaticDeployRepo) MarkActive(ctx context.Context, id uuid.UUID, claimant string, result StaticDeployResult) error {
+	if result.Notices == nil {
+		result.Notices = []string{}
+	}
+	notices, err := json.Marshal(result.Notices)
+	if err != nil {
+		return fmt.Errorf("encode static deploy notices: %w", err)
+	}
+	return inTx(ctx, r.db, func(db DBTX) error {
+		res, err := db.ExecContext(ctx, `UPDATE static_deploys
+			SET state='active', files=$3, bytes=$4, skipped=$5, notices=$6, updated_at=NOW()
+			WHERE id=$1 AND claimed_by=$2 AND claimed_by<>'' AND state='applying'`,
+			id, claimant, result.Files, result.Bytes, result.Skipped, notices)
+		if err != nil {
+			return fmt.Errorf("activate static deploy %s: %w", id, err)
+		}
+		if err := requireOneRow(res, ErrStaticDeployLeaseLost); err != nil {
+			return err
+		}
+		if _, err := db.ExecContext(ctx, `UPDATE static_deploys SET state='kept', updated_at=NOW()
+			WHERE domain_id=(SELECT domain_id FROM static_deploys WHERE id=$1) AND id<>$1 AND state='active'`, id); err != nil {
+			return fmt.Errorf("keep the version before static deploy %s: %w", id, err)
+		}
+		return nil
+	})
+}
+
+// Retry gives back an applying deploy that claimant holds, to be tried
+// again after delay. A wait that would pass the end of
+// StaticDeployRetryTime stops there, where the deploy is to be ended; an
+// end that could not be stored waits the whole delay. It counts the attempt and releases the lease in the same write.
+func (r *StaticDeployRepo) Retry(ctx context.Context, id uuid.UUID, claimant string, delay time.Duration) error {
+	res, err := r.db.ExecContext(ctx, `UPDATE static_deploys
+		SET attempts=attempts+1, next_attempt_at=CASE
+		        WHEN finished_at + $4::interval > NOW() THEN LEAST(NOW() + $3::interval, finished_at + $4::interval)
+		        ELSE NOW() + $3::interval END,
+		    claimed_by='', claimed_at=NULL, updated_at=NOW()
+		WHERE id=$1 AND claimed_by=$2 AND claimed_by<>'' AND state='applying'`,
+		id, claimant, intervalArg(delay), intervalArg(StaticDeployRetryTime))
+	if err != nil {
+		return fmt.Errorf("retry static deploy %s: %w", id, err)
+	}
+	return requireOneRow(res, ErrStaticDeployLeaseLost)
+}
+
+// SyncReleases makes the domain's finished deploys follow what the node
+// holds: present are its versions, live the one it serves. The live one
+// becomes active, whatever it was; the others present become kept, and
+// active or kept ones that are gone become removed. A nil live says the
+// node named none, and then no active version that is present changes. A
+// failed deploy whose version is present but not live stays failed, and an
+// applying one belongs to its runner. Run it in the transaction that holds
+// the domain's static_sites row.
+func (r *StaticDeployRepo) SyncReleases(ctx context.Context, domainID uuid.UUID, live *uuid.UUID, present []uuid.UUID) error {
+	names := make([]string, len(present))
+	for i, id := range present {
+		names[i] = id.String()
+	}
+	if _, err := r.db.ExecContext(ctx, `
+		UPDATE static_deploys SET
+		    state = CASE WHEN id = $2 THEN 'active' WHEN id = ANY($3::uuid[]) THEN 'kept' ELSE 'removed' END,
+		    error_code = '', error_message = '', error_line = 0, updated_at = NOW()
+		WHERE domain_id = $1 AND finish_seq IS NOT NULL AND CASE
+		    WHEN id = $2 THEN state IN ('kept', 'removed', 'failed')
+		    WHEN id = ANY($3::uuid[]) THEN state = 'removed' OR (state = 'active' AND $2::uuid IS NOT NULL)
+		    ELSE state IN ('active', 'kept')
+		END`, domainID, uuidOrNil(live), pq.Array(names)); err != nil {
+		return fmt.Errorf("sync static deploys of %s: %w", domainID, err)
+	}
+	return nil
+}
+
 // WithUpload holds the deploy across one upload request and hands fn the
 // row as it is now. A second request for the same deploy gets ErrUploadBusy
 // at once rather than waiting, so two uploads never write the archive
@@ -238,9 +327,10 @@ func (r *StaticDeployRepo) WithUpload(ctx context.Context, id uuid.UUID, fn func
 
 // ClaimNext leases one applying deploy to claimant for StaticDeployLease,
 // or returns nil when none is ready. A deploy is ready when its retry is
-// due, its account is active, it is the first finished of its domain still
-// applying, its own lease is free or has passed, and no other deploy of its
-// domain is under a live lease. So at most one runner holds a site, and a site's deploys run
+// due, StaticDeployRetryTime has not passed since its finish, its account
+// is active, it is the first finished of its domain still applying, its own
+// lease is free or has passed, and no other deploy of its domain is under a
+// live lease. So at most one runner holds a site, and a site's deploys run
 // in the order of finish.
 //
 // FOR UPDATE SKIP LOCKED is what makes runners on several connections safe:
@@ -249,17 +339,32 @@ func (r *StaticDeployRepo) WithUpload(ctx context.Context, id uuid.UUID, fn func
 // the deploy behind it. A runner that let its lease pass while still working
 // learns it from RefreshLease.
 func (r *StaticDeployRepo) ClaimNext(ctx context.Context, claimant string) (*models.StaticDeploy, error) {
+	return r.claim(ctx, claimant, `s.finished_at > NOW() - $3::interval
+		       AND EXISTS (SELECT 1 FROM accounts a WHERE a.id = s.account_id AND a.status = 'active')`)
+}
+
+// ClaimOverdue leases one applying deploy whose StaticDeployRetryTime has
+// passed, so that it can be ended, or returns nil when there is none. The
+// account does not matter: the deploys of a suspended or deleted one end
+// too. Otherwise it claims like ClaimNext.
+func (r *StaticDeployRepo) ClaimOverdue(ctx context.Context, claimant string) (*models.StaticDeploy, error) {
+	return r.claim(ctx, claimant, `s.finished_at <= NOW() - $3::interval`)
+}
+
+// claim leases the first deploy that is due, one of two fixed conditions.
+func (r *StaticDeployRepo) claim(ctx context.Context, claimant, due string) (*models.StaticDeploy, error) {
 	if claimant == "" {
 		return nil, errors.New("repo: claimant is required")
 	}
+	// #nosec G202 -- due is one of two fixed conditions; every value is a bind parameter
 	d, err := scanStaticDeploy(r.db.QueryRowContext(ctx, `
 		UPDATE static_deploys SET claimed_by = $1, claimed_at = NOW(), updated_at = NOW()
 		WHERE id = (
 		    SELECT s.id FROM static_deploys s
 		     WHERE s.state = 'applying'
+		       AND `+due+`
 		       AND (s.next_attempt_at IS NULL OR s.next_attempt_at <= NOW())
 		       AND (s.claimed_at IS NULL OR s.claimed_at < NOW() - $2::interval)
-		       AND EXISTS (SELECT 1 FROM accounts a WHERE a.id = s.account_id AND a.status = 'active')
 		       AND NOT EXISTS (SELECT 1 FROM static_deploys e
 		                        WHERE e.domain_id = s.domain_id AND e.state = 'applying'
 		                          AND e.finish_seq < s.finish_seq)
@@ -271,7 +376,7 @@ func (r *StaticDeployRepo) ClaimNext(ctx context.Context, claimant string) (*mod
 		     LIMIT 1
 		)
 		RETURNING `+staticDeployColumns,
-		claimant, intervalArg(StaticDeployLease)))
+		claimant, intervalArg(StaticDeployLease), intervalArg(StaticDeployRetryTime)))
 	if errors.Is(err, ErrStaticDeployNotFound) {
 		return nil, nil
 	}
@@ -386,7 +491,7 @@ func scanStaticDeploy(row rowScanner) (*models.StaticDeploy, error) {
 	err := row.Scan(&d.ID, &d.DomainID, &d.AccountID, &d.State, &hash, &d.TicketExpiresAt,
 		&d.StatusExpiresAt, &d.StagingID, &d.ArchiveSHA256, &d.TotalBytes, &d.ReceivedBytes, &d.Files, &d.Bytes,
 		&d.Skipped, &notices, &d.Note, &d.Source, &d.CreatedBy, &d.APITokenID, &d.ErrorCode, &d.ErrorMessage,
-		&d.ErrorLine, &d.FinishSeq, &d.FinishedAt, &d.NextAttemptAt, &d.ClaimedBy, &d.ClaimedAt, &d.CreatedAt,
+		&d.ErrorLine, &d.FinishSeq, &d.FinishedAt, &d.Attempts, &d.NextAttemptAt, &d.ClaimedBy, &d.ClaimedAt, &d.CreatedAt,
 		&d.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrStaticDeployNotFound

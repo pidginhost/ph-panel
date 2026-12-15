@@ -806,3 +806,172 @@ func TestStaticDeployFailApplyingOnlyForTheHolder(t *testing.T) {
 	require.ErrorIs(t, deploys.FailApplying(ctx, d.ID, "runner-a", repo.StaticDeployFailure{Code: "again"}),
 		repo.ErrStaticDeployLeaseLost, "an ended deploy keeps its first error")
 }
+
+// A retry waits its delay, never past the hour after finish, and lets the
+// site go at once.
+func TestStaticDeployRetry(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newStaticFixture(t, models.StatusActive)
+	site := f.domain(t, models.DomainTypeAddon, "public_html")
+	deploys := repo.NewStaticDeployRepo(f.db)
+	ctx := t.Context()
+	d := f.applying(t, site.ID)
+	require.Len(t, claimStatic(t, deploys, "runner-a", site.ID), 1)
+	require.ErrorIs(t, deploys.Retry(ctx, d.ID, "runner-b", time.Minute), repo.ErrStaticDeployLeaseLost)
+
+	require.NoError(t, deploys.Retry(ctx, d.ID, "runner-a", time.Minute))
+	got, err := deploys.FindByID(ctx, d.ID)
+	require.NoError(t, err)
+	require.Equal(t, models.StaticDeployApplying, got.State)
+	require.Equal(t, 1, got.Attempts)
+	require.Empty(t, got.ClaimedBy)
+	require.NotNil(t, got.NextAttemptAt)
+	require.Equal(t, time.Minute, got.NextAttemptAt.Sub(got.UpdatedAt))
+
+	_, err = f.db.ExecContext(ctx, `UPDATE static_deploys SET next_attempt_at=NULL,
+		finished_at=NOW() - INTERVAL '58 minutes' WHERE id=$1`, d.ID)
+	require.NoError(t, err)
+	require.Len(t, claimStatic(t, deploys, "runner-a", site.ID), 1)
+	require.NoError(t, deploys.Retry(ctx, d.ID, "runner-a", 5*time.Minute))
+	got, err = deploys.FindByID(ctx, d.ID)
+	require.NoError(t, err)
+	require.Equal(t, 2, got.Attempts)
+	require.Equal(t, repo.StaticDeployRetryTime, got.NextAttemptAt.Sub(*got.FinishedAt), "the hour bounds the last wait")
+}
+
+// Past its hour a deploy is handed out only to be ended, whatever became
+// of its account, and under the same rules of one runner per site.
+func TestStaticDeployClaimOverdue(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	for _, accountStatus := range []string{models.StatusActive, models.StatusSuspended, models.StatusDeleted} {
+		t.Run(accountStatus, func(t *testing.T) {
+			f := newStaticFixture(t, accountStatus)
+			site := f.domain(t, models.DomainTypeAddon, "public_html")
+			deploys := repo.NewStaticDeployRepo(f.db)
+			ctx := t.Context()
+			overdue := func(claimant string) *models.StaticDeploy {
+				for {
+					d, err := deploys.ClaimOverdue(ctx, claimant)
+					require.NoError(t, err)
+					if d == nil || d.DomainID == site.ID {
+						return d
+					}
+				}
+			}
+			first, second := f.applying(t, site.ID), f.applying(t, site.ID)
+			require.Nil(t, overdue("runner-a"), "within the hour")
+
+			_, err := f.db.ExecContext(ctx, `UPDATE static_deploys SET finished_at=NOW() - INTERVAL '61 minutes',
+				next_attempt_at=NOW() - INTERVAL '1 minute' WHERE domain_id=$1`, site.ID)
+			require.NoError(t, err)
+			require.Empty(t, claimStatic(t, deploys, "runner-a", site.ID), "an overdue deploy is not applied")
+			got := overdue("runner-a")
+			require.NotNil(t, got)
+			require.Equal(t, first.ID, got.ID)
+			require.Nil(t, overdue("runner-b"), "the site is held")
+			require.NoError(t, deploys.Retry(ctx, first.ID, "runner-a", time.Minute))
+			require.Nil(t, overdue("runner-a"), "an end that could not be stored waits too")
+			_, err = f.db.ExecContext(ctx, `UPDATE static_deploys SET next_attempt_at=NOW() WHERE id=$1`, first.ID)
+			require.NoError(t, err)
+			require.Equal(t, first.ID, overdue("runner-a").ID)
+			require.NoError(t, deploys.FailApplying(ctx, first.ID, "runner-a", repo.StaticDeployFailure{Code: "node_unreachable"}))
+			require.Nil(t, overdue("runner-b"), "and stays held until the lease is released")
+			require.NoError(t, deploys.ReleaseLease(ctx, first.ID, "runner-a"))
+			got = overdue("runner-b")
+			require.NotNil(t, got)
+			require.Equal(t, second.ID, got.ID)
+		})
+	}
+}
+
+// A deploy becomes the one active version of its site, and only its holder
+// can say so.
+func TestStaticDeployMarkActive(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newStaticFixture(t, models.StatusActive)
+	site := f.domain(t, models.DomainTypeAddon, "public_html")
+	deploys := repo.NewStaticDeployRepo(f.db)
+	ctx := t.Context()
+	earlier := f.applying(t, site.ID)
+	_, err := f.db.ExecContext(ctx, `UPDATE static_deploys SET state='active' WHERE id=$1`, earlier.ID)
+	require.NoError(t, err)
+	d := f.applying(t, site.ID)
+	require.Len(t, claimStatic(t, deploys, "runner-a", site.ID), 1)
+	result := repo.StaticDeployResult{Files: 3, Bytes: 5 << 30, Skipped: 1, Notices: []string{"one", "two"}}
+	require.ErrorIs(t, deploys.MarkActive(ctx, d.ID, "runner-b", result), repo.ErrStaticDeployLeaseLost)
+	got, err := deploys.FindByID(ctx, earlier.ID)
+	require.NoError(t, err)
+	require.Equal(t, models.StaticDeployActive, got.State, "a runner without the lease changes nothing")
+
+	require.NoError(t, deploys.MarkActive(ctx, d.ID, "runner-a", result))
+	got, err = deploys.FindByID(ctx, d.ID)
+	require.NoError(t, err)
+	require.Equal(t, models.StaticDeployActive, got.State)
+	require.Equal(t, 3, got.Files)
+	require.Equal(t, int64(5<<30), got.Bytes)
+	require.Equal(t, 1, got.Skipped)
+	require.Equal(t, []string{"one", "two"}, got.Notices)
+	got, err = deploys.FindByID(ctx, earlier.ID)
+	require.NoError(t, err)
+	require.Equal(t, models.StaticDeployKept, got.State)
+	require.ErrorIs(t, deploys.MarkActive(ctx, d.ID, "runner-a", result), repo.ErrStaticDeployLeaseLost, "only once")
+}
+
+// SyncReleases follows the node: which version is live, which are kept and
+// which are gone. Deploys that never became a version, or are being
+// applied, stay as they are.
+func TestStaticDeploySyncReleases(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newStaticFixture(t, models.StatusActive)
+	site := f.domain(t, models.DomainTypeAddon, "public_html")
+	deploys := repo.NewStaticDeployRepo(f.db)
+	ctx := t.Context()
+	row := func(state string) uuid.UUID {
+		d := f.applying(t, site.ID)
+		code := ""
+		if state == models.StaticDeployFailed {
+			code = "node_unreachable"
+		}
+		_, err := f.db.ExecContext(ctx, `UPDATE static_deploys SET state=$2, error_code=$3 WHERE id=$1`, d.ID, state, code)
+		require.NoError(t, err)
+		return d.ID
+	}
+	active, kept, gone, removed := row("active"), row("kept"), row("kept"), row("removed")
+	failedLive, failedKept, applying := row("failed"), row("failed"), row("applying")
+	pending := f.deploy(t, site.ID).ID
+	state := func(id uuid.UUID) string {
+		d, err := deploys.FindByID(ctx, id)
+		require.NoError(t, err)
+		return d.State
+	}
+
+	// No live version named: nothing is called live or no longer live.
+	require.NoError(t, deploys.SyncReleases(ctx, site.ID, nil, []uuid.UUID{active, kept, gone}))
+	require.Equal(t, "active", state(active))
+
+	// A failed deploy the node made live after all is the live one.
+	require.NoError(t, deploys.SyncReleases(ctx, site.ID, &failedLive,
+		[]uuid.UUID{active, kept, removed, failedLive, failedKept, applying}))
+	require.Equal(t, "kept", state(active))
+	require.Equal(t, "kept", state(kept))
+	require.Equal(t, "removed", state(gone))
+	require.Equal(t, "kept", state(removed))
+	require.Equal(t, "active", state(failedLive))
+	require.Equal(t, "failed", state(failedKept))
+	require.Equal(t, "applying", state(applying))
+	require.Equal(t, "pending", state(pending))
+	d, err := deploys.FindByID(ctx, failedLive)
+	require.NoError(t, err)
+	require.Empty(t, d.ErrorCode)
+
+	require.NoError(t, deploys.SyncReleases(ctx, site.ID, nil, nil))
+	require.Equal(t, "removed", state(failedLive))
+}

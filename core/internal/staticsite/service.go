@@ -76,8 +76,10 @@ const (
 	// defaultNodeTimeout bounds each question to the node, so the status
 	// call and the application check answer in a short time.
 	defaultNodeTimeout = 5 * time.Second
-	// removeTimeout bounds RemoveSite, which deletes every version.
-	removeTimeout = time.Minute
+	// removeTimeout bounds RemoveSite, which deletes every version. It
+	// outlasts the node's own limit of two minutes, after which the node
+	// says that it was cut off.
+	removeTimeout = 130 * time.Second
 	// wordPressInstallWindow outlasts the longest WordPress install request
 	// (tenant push 30 s, database push 30 s, the HTTPS probe, install 90 s).
 	// A WordPress row younger than this counts as an application even
@@ -102,7 +104,14 @@ type Service struct {
 	dialFiles   FileDialer
 	staleAfter  time.Duration
 	nodeTimeout time.Duration
-	now         func() time.Time
+	// confirmTime and confirmPoll are how long and how often Publish asks
+	// the node for a site's first version.
+	confirmTime time.Duration
+	confirmPoll time.Duration
+	// clearTime is how long a Runner tries to remove a version whose site
+	// was turned off.
+	clearTime time.Duration
+	now       func() time.Time
 }
 
 // NewService builds the service. A nil dialer reads as a node that does not
@@ -117,6 +126,9 @@ func NewService(db *sql.DB, events *service.EventDispatcher, limits *service.Lim
 		dialFiles:   files,
 		staleAfter:  staleAfter,
 		nodeTimeout: defaultNodeTimeout,
+		confirmTime: defaultConfirmTime,
+		confirmPoll: defaultConfirmPoll,
+		clearTime:   defaultClearTime,
 		now:         time.Now,
 	}
 }
@@ -522,6 +534,7 @@ func (s *Service) Disable(ctx context.Context, d *models.Domain, deleteReleases 
 	}
 	switched := false
 	var restored, kept []uuid.UUID
+	var ended []models.StaticDeploy
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
 		sites := repo.NewStaticSiteRepo(tx)
 		site, err := sites.FindForUpdate(ctx, d.ID)
@@ -545,13 +558,13 @@ func (s *Service) Disable(ctx context.Context, d *models.Domain, deleteReleases 
 		}
 		if site.PreviousDocumentRoot != nil {
 			previous := *site.PreviousDocumentRoot
-			if restored, err = restoreRoots(ctx, domains, locked.HomeDir, current, previous); err != nil {
+			if restored, err = moveRoots(ctx, domains, locked.HomeDir, current, previous); err != nil {
 				return err
 			}
 			switched = true
 		}
 		deploys := repo.NewStaticDeployRepo(tx)
-		if _, err := deploys.FailRunning(ctx, d.ID, SiteRemovedCode, "Static hosting was turned off."); err != nil {
+		if ended, err = deploys.FailRunning(ctx, d.ID, SiteRemovedCode, "Static hosting was turned off."); err != nil {
 			return err
 		}
 		// The live version stays on the node and can be made live again
@@ -567,6 +580,12 @@ func (s *Service) Disable(ctx context.Context, d *models.Domain, deleteReleases 
 	if switched {
 		s.pushParkedFirst(ctx, d.ID, restored)
 	}
+	for _, dep := range ended {
+		// One never finished is not reported when it ends anywhere else.
+		if dep.FinishSeq != nil {
+			s.emitDeployEnd(ctx, &dep)
+		}
+	}
 	if !deleteReleases {
 		return nil
 	}
@@ -579,29 +598,30 @@ func (s *Service) Disable(ctx context.Context, d *models.Domain, deleteReleases 
 	return repo.NewStaticDeployRepo(s.db).MarkRemoved(ctx, d.ID, kept)
 }
 
-// restoreRoots puts previous back on site and on the parked domains that
-// follow it from the site's folder, in the order that keeps them linked:
-// the parked domains first, then the site. It returns the parked domains.
-func restoreRoots(ctx context.Context, domains *repo.DomainRepo, home string, site *models.Domain, previous string) ([]uuid.UUID, error) {
+// moveRoots gives site and the parked domains that follow it from the
+// site's folder the document root root, in the order that keeps them
+// linked: the parked domains first, then the site. It returns the parked
+// domains.
+func moveRoots(ctx context.Context, domains *repo.DomainRepo, home string, site *models.Domain, root string) ([]uuid.UUID, error) {
 	parked, err := domains.ListParkedOn(ctx, site.ID)
 	if err != nil {
 		return nil, err
 	}
 	folder := models.SiteFolder(home, site.DocumentRoot)
-	var restored []uuid.UUID
+	var moved []uuid.UUID
 	for _, p := range parked {
 		if models.SiteFolder(home, p.DocumentRoot) != folder {
 			continue
 		}
-		if err := domains.SetAliasTarget(ctx, p.ID, &site.ID, previous); err != nil {
-			return nil, fmt.Errorf("restore the root of %s: %w", p.Name, err)
+		if err := domains.SetAliasTarget(ctx, p.ID, &site.ID, root); err != nil {
+			return nil, fmt.Errorf("move the root of %s: %w", p.Name, err)
 		}
-		restored = append(restored, p.ID)
+		moved = append(moved, p.ID)
 	}
-	if err := domains.SetDocumentRoot(ctx, site.ID, previous); err != nil {
-		return nil, fmt.Errorf("restore the root of %s: %w", site.Name, err)
+	if err := domains.SetDocumentRoot(ctx, site.ID, root); err != nil {
+		return nil, fmt.Errorf("move the root of %s: %w", site.Name, err)
 	}
-	return restored, nil
+	return moved, nil
 }
 
 // pushSiteFirst sends a site that stays static, then the parked domains
@@ -624,13 +644,13 @@ func (s *Service) pushSiteFirst(ctx context.Context, siteID uuid.UUID) {
 
 // pushParkedFirst sends the parked domains that stopped naming the site,
 // then the site that stopped being static, and waits for the node, so the
-// versions can be deleted after it. A failed push schedules the account
-// repair; the stored change stands.
+// versions can be deleted, or the next one deployed, after it. A failed
+// push schedules the account repair; the stored change stands.
 func (s *Service) pushParkedFirst(ctx context.Context, siteID uuid.UUID, parked []uuid.UUID) {
 	pushCtx, result := service.AwaitedAgentPushes(context.WithoutCancel(ctx))
 	s.emitUpdates(pushCtx, append(append([]uuid.UUID{}, parked...), siteID))
 	if err := result(); err != nil {
-		slog.WarnContext(ctx, "static site: push after turning off failed", "domain_id", siteID, "error", err)
+		slog.WarnContext(ctx, "static site: push of the restored roots failed", "domain_id", siteID, "error", err)
 	}
 }
 
@@ -652,52 +672,57 @@ func (s *Service) emitUpdates(ctx context.Context, ids []uuid.UUID) {
 	}
 }
 
+// emitDeployEnd tells customer webhooks how a finished deploy ended.
+func (s *Service) emitDeployEnd(ctx context.Context, dep *models.StaticDeploy) {
+	if s.events == nil {
+		return
+	}
+	eventType := service.EventStaticSiteDeployFailed
+	if dep.State == models.StaticDeployActive {
+		eventType = service.EventStaticSiteDeployed
+	}
+	s.events.Emit(context.WithoutCancel(ctx), service.Event{Type: eventType, AccountID: dep.AccountID, StaticDeploy: dep})
+}
+
 func (s *Service) removeSite(ctx context.Context, account *models.Account, d *models.Domain) error {
-	node := nodeOf(account)
-	if node == uuid.Nil || s.dialSites == nil {
-		return ErrNodeUnavailable
-	}
-	ctx, cancel := context.WithTimeout(ctx, removeTimeout)
-	defer cancel()
-	client, closeClient, err := s.dialSites(ctx, node)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err := closeClient(); err != nil {
-			slog.WarnContext(ctx, "static site: close site client", "error", err)
+	return s.onNode(ctx, nodeOf(account), removeTimeout, func(ctx context.Context, client agentv1.SiteServiceClient) error {
+		// The site may have been turned on again since it was turned off;
+		// its versions are its own again then. Asked as late as possible.
+		on, err := s.IsOn(ctx, d.ID)
+		if err != nil {
+			return err
 		}
-	}()
-	// The site may have been turned on again since it was turned off;
-	// its versions are its own again then. Asked as late as possible.
-	on, err := s.IsOn(ctx, d.ID)
-	if err != nil {
+		if on {
+			return errSiteOnAgain
+		}
+		_, err = client.RemoveSite(ctx, &agentv1.RemoveSiteRequest{TenantId: account.ID.String(), Domain: d.Name})
 		return err
-	}
-	if on {
-		return errSiteOnAgain
-	}
-	_, err = client.RemoveSite(ctx, &agentv1.RemoveSiteRequest{TenantId: account.ID.String(), Domain: d.Name})
-	return err
+	})
 }
 
 // readSite asks the node what it serves for domain, within nodeTimeout.
 func (s *Service) readSite(ctx context.Context, node uuid.UUID, tenant, domain string) (*agentv1.GetSiteResponse, error) {
+	var resp *agentv1.GetSiteResponse
+	err := s.onNode(ctx, node, s.nodeTimeout, func(ctx context.Context, client agentv1.SiteServiceClient) (err error) {
+		resp, err = client.GetSite(ctx, &agentv1.GetSiteRequest{TenantId: tenant, Domain: domain})
+		return err
+	})
+	return resp, err
+}
+
+// onNode runs fn with the SiteService of node and at most limit of time.
+func (s *Service) onNode(ctx context.Context, node uuid.UUID, limit time.Duration, fn func(context.Context, agentv1.SiteServiceClient) error) error {
 	if node == uuid.Nil || s.dialSites == nil {
-		return nil, ErrNodeUnavailable
+		return ErrNodeUnavailable
 	}
-	ctx, cancel := context.WithTimeout(ctx, s.nodeTimeout)
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	client, closeClient, err := s.dialSites(ctx, node)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	defer func() {
-		if err := closeClient(); err != nil {
-			slog.WarnContext(ctx, "static site: close site client", "error", err)
-		}
-	}()
-	return client.GetSite(ctx, &agentv1.GetSiteRequest{TenantId: tenant, Domain: domain})
+	defer closeQuietly(ctx, closeClient)
+	return fn(ctx, client)
 }
 
 // available reports whether the account's node reported the capability on

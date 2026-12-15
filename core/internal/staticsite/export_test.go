@@ -1,0 +1,22 @@
+package staticsite
+
+import "time"
+
+// WithConfirmTime sets how long and how often Publish asks the node.
+func (s *Service) WithConfirmTime(limit, poll time.Duration) *Service {
+	s.confirmTime, s.confirmPoll = limit, poll
+	return s
+}
+
+// WithSiteDialer puts wrap around the node dialer.
+func (s *Service) WithSiteDialer(wrap func(SiteDialer) SiteDialer) *Service {
+	s.dialSites = wrap(s.dialSites)
+	return s
+}
+
+// WithClearTime shortens how long a Runner tries to remove a version whose
+// site was turned off.
+func (s *Service) WithClearTime(d time.Duration) *Service {
+	s.clearTime = d
+	return s
+}

@@ -46,7 +46,9 @@ type StaticSite struct {
 	DomainID uuid.UUID `json:"domain_id"`
 	SPAMode  string    `json:"spa_mode"`
 	// PreviousDocumentRoot is the domain's root before the first deploy
-	// switched it, byte for byte. Nil while the root was never switched.
+	// switched it, byte for byte. Nil while the root is not switched. Set on
+	// a site that is not Confirmed, it marks a switch, or the undoing of
+	// one, that is not finished.
 	PreviousDocumentRoot *string `json:"previous_document_root,omitempty"`
 	// ActiveRelease is the live version as last read from the node.
 	ActiveRelease *uuid.UUID `json:"active_release,omitempty"`
@@ -82,7 +84,7 @@ type StaticDeploy struct {
 	TicketHash      TicketHash `json:"-"`
 	TicketExpiresAt time.Time  `json:"-"`
 	StatusExpiresAt time.Time  `json:"-"`
-	StagingID       string     `json:"staging_id,omitempty"`
+	StagingID       string     `json:"-"`
 	ArchiveSHA256   []byte     `json:"archive_sha256,omitempty"`
 	TotalBytes      int64      `json:"total_bytes"`
 	ReceivedBytes   int64      `json:"received_bytes"`
@@ -99,11 +101,14 @@ type StaticDeploy struct {
 	ErrorLine       int        `json:"error_line,omitempty"`
 	// FinishSeq and FinishedAt are set when finish is accepted. Deploys of
 	// a domain apply in FinishSeq order.
-	FinishSeq     *int64     `json:"finish_seq,omitempty"`
-	FinishedAt    *time.Time `json:"finished_at,omitempty"`
-	NextAttemptAt *time.Time `json:"next_attempt_at,omitempty"`
-	ClaimedBy     string     `json:"claimed_by,omitempty"`
-	ClaimedAt     *time.Time `json:"claimed_at,omitempty"`
+	FinishSeq  *int64     `json:"finish_seq,omitempty"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+	// Attempts counts the attempts to apply the deploy that the node did
+	// not answer; NextAttemptAt is when the next one is due.
+	Attempts      int        `json:"-"`
+	NextAttemptAt *time.Time `json:"-"`
+	ClaimedBy     string     `json:"-"`
+	ClaimedAt     *time.Time `json:"-"`
 	CreatedAt     time.Time  `json:"created_at"`
 	UpdatedAt     time.Time  `json:"updated_at"`
 }

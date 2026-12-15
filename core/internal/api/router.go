@@ -100,6 +100,10 @@ type Deps struct {
 	// one worker pool serves both muxes and shutdown closes it. Nil
 	// disables those endpoints (503).
 	Delegation *service.DelegationService
+
+	// WakeStaticDeploys starts the static deploy runner on a deploy that
+	// was just finished. Nil leaves it to the runner's next tick.
+	WakeStaticDeploys func()
 }
 
 // ShutdownHooks is a tiny registry of cleanup callbacks. Goroutine-
@@ -372,7 +376,8 @@ func NewRouter(deps Deps) *chi.Mux {
 		// per-address limit and no mutation limit, as an archive is many
 		// slices.
 		staticDeploys := staticsite.NewDeploys(deps.DB,
-			service.NewApplyChangePusher(deps.DB, nil, agentDialTLS).SitesClient, deps.Config.HeartbeatStaleAfter)
+			service.NewApplyChangePusher(deps.DB, nil, agentDialTLS).SitesClient, deps.Config.HeartbeatStaleAfter).
+			WithWake(deps.WakeStaticDeploys)
 		r.Route("/static-deploys", staticdeploy.NewHandler(staticDeploys, audit).Routes)
 
 		var csmStore csmAPI.Store

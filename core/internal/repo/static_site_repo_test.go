@@ -137,3 +137,52 @@ func TestStaticSiteUpsertRoundTrips(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, locked)
 }
+
+// Only an old switch that is not confirmed and has no deploy at work on it
+// is abandoned.
+func TestStaticSiteListAbandoned(t *testing.T) {
+	f := newStaticFixture(t, models.StatusActive)
+	sites := repo.NewStaticSiteRepo(f.db)
+	root, release := "public_html", uuid.New()
+	add := func(confirmed bool, previous *string, active *uuid.UUID, age string) uuid.UUID {
+		t.Helper()
+		d := f.domain(t, models.DomainTypeAddon, root)
+		require.NoError(t, sites.Upsert(t.Context(), &models.StaticSite{
+			DomainID: d.ID, SPAMode: "auto", PreviousDocumentRoot: previous, ActiveRelease: active, Confirmed: confirmed,
+		}))
+		_, err := f.db.ExecContext(t.Context(),
+			`UPDATE static_sites SET updated_at=NOW() - $2::interval WHERE domain_id=$1`, d.ID, age)
+		require.NoError(t, err)
+		return d.ID
+	}
+	undoing := add(false, &root, nil, "12 minutes")
+	switched := add(false, &root, &release, "11 minutes")
+	add(true, &root, &release, "11 minutes") // confirmed
+	add(false, nil, nil, "11 minutes")       // never switched
+	add(false, &root, &release, "9 minutes") // may still be at work
+	f.applying(t, add(false, &root, &release, "11 minutes"))
+	gone := add(false, &root, &release, "11 minutes")
+	_, err := f.db.ExecContext(t.Context(), `UPDATE domains SET status='deleted' WHERE id=$1`, gone)
+	require.NoError(t, err)
+
+	// The database is shared: look only at the sites of this account.
+	abandoned := func() []uuid.UUID {
+		t.Helper()
+		all, err := sites.ListAbandoned(t.Context(), 10*time.Minute)
+		require.NoError(t, err)
+		var own []uuid.UUID
+		for _, s := range all {
+			d, err := repo.NewDomainRepo(f.db).FindByID(t.Context(), s.DomainID)
+			require.NoError(t, err)
+			if d != nil && d.AccountID == f.accountID {
+				own = append(own, s.DomainID)
+			}
+		}
+		return own
+	}
+	require.Equal(t, []uuid.UUID{undoing, switched}, abandoned(), "the oldest first")
+
+	_, err = f.db.ExecContext(t.Context(), `UPDATE accounts SET status='deleted' WHERE id=$1`, f.accountID)
+	require.NoError(t, err)
+	require.Empty(t, abandoned())
+}

@@ -67,15 +67,19 @@ func TestStaticDeployNeverShowsItsTicketHash(t *testing.T) {
 }
 
 // Answers about a deploy are built field by field; the row itself keeps
-// its internal times out of JSON.
-func TestStaticDeployJSONLeavesOutItsExpiry(t *testing.T) {
+// its internal times, its slot on the node and its runner out of JSON.
+func TestStaticDeployJSONLeavesOutItsInternals(t *testing.T) {
+	now := time.Now()
 	encoded, err := json.Marshal(models.StaticDeploy{
-		TicketExpiresAt: time.Now(),
-		StatusExpiresAt: time.Now(),
+		TicketExpiresAt: now, StatusExpiresAt: now, StagingID: "slot", Attempts: 1,
+		NextAttemptAt: &now, ClaimedBy: "host/1/x", ClaimedAt: &now,
 	})
 	require.NoError(t, err)
-	require.NotContains(t, string(encoded), "ticket_expires_at")
-	require.NotContains(t, string(encoded), "status_expires_at")
+	for _, field := range []string{
+		"ticket_expires_at", "status_expires_at", "staging_id", "attempts", "next_attempt_at", "claimed_by", "claimed_at",
+	} {
+		require.NotContains(t, string(encoded), field)
+	}
 	require.Contains(t, string(encoded), `"state"`)
 }
 

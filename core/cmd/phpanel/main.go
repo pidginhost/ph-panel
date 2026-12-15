@@ -38,6 +38,7 @@ import (
 	"github.com/pidginhost/ph-panel/core/internal/repo"
 	"github.com/pidginhost/ph-panel/core/internal/retention"
 	"github.com/pidginhost/ph-panel/core/internal/service"
+	"github.com/pidginhost/ph-panel/core/internal/staticsite"
 	"github.com/pidginhost/ph-panel/core/internal/tracing"
 	"github.com/pidginhost/ph-panel/pkg/agentclient"
 	pkgmetrics "github.com/pidginhost/ph-panel/pkg/metrics"
@@ -275,6 +276,47 @@ func main() {
 		go nsApply.Run(nsApplyCtx)
 	}
 
+	// Finished static site deploys, each applied under a database lease so
+	// replicas share the work. Gated on the CA: the node unpacks and serves
+	// the version, over mTLS. Without it a finished deploy waits, visibly.
+	var (
+		wakeStaticDeploys func()
+		stopStaticDeploys func(context.Context) error
+	)
+	if caMgr != nil {
+		staticTLS, err := caMgr.AgentNodeTLS(context.Background(), ca.SplitSANs(cfg.GRPCServerAddrs))
+		if err != nil {
+			log.Fatalf("static deploy runner build TLS: %v", err)
+		}
+		staticLogger := slog.Default().With("component", "static.deploy")
+		staticPusher := service.NewApplyChangePusher(database, nil, staticTLS)
+		staticEvents := service.WireEvents(database, staticPusher, encKeyring, cfg.PublicURL, staticLogger).Events
+		// Only turning a site on looks at its files; the runner never does.
+		staticSites := staticsite.NewService(database, staticEvents, service.NewLimitChecker(database),
+			staticPusher.SitesClient, nil, cfg.HeartbeatStaleAfter)
+		staticRunner := staticsite.NewRunner(staticSites, staticsite.RunnerConfig{
+			Claimant: migrationClaimant(),
+			Logger:   staticLogger,
+		})
+		staticCtx, staticCancel := context.WithCancel(context.Background())
+		defer staticCancel()
+		staticDone := make(chan struct{})
+		go func() {
+			defer close(staticDone)
+			staticRunner.Start(staticCtx)
+		}()
+		wakeStaticDeploys = staticRunner.Wake
+		stopStaticDeploys = func(ctx context.Context) error {
+			staticCancel()
+			select {
+			case <-staticDone:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	}
+
 	// DNS cluster reconciliation: per-node snapshots and zone publication,
 	// each node under a database lease so replicas never apply twice. Gated
 	// on the CA (it dials agents over mTLS) and an encryption key (stored
@@ -316,10 +358,10 @@ func main() {
 	// as background jobs so a proxy timeout or a closed tab cannot stop them
 	// halfway.
 	jobs := service.NewBackgroundJobs(slog.Default().With("component", "jobs"))
-	// On shutdown, cancel the jobs and the backup pass and wait, under one
-	// deadline, for the work they interrupted to record its outcome.
-	// Without that a row stays running until the stale sweep finds it, and
-	// the next process skips that tenant's nightly backup.
+	// On shutdown, cancel the jobs, the backup pass and the static deploys
+	// and wait, under one deadline, for the work they interrupted to record
+	// its outcome. Without that a row stays running until the stale sweep
+	// finds it, and the next process skips that tenant's nightly backup.
 	shutdownHooks.Add(func() {
 		waitCtx, waitCancel := context.WithTimeout(context.Background(), shutdownDrainTimeout)
 		defer waitCancel()
@@ -333,6 +375,15 @@ func main() {
 			drain.Go(func() {
 				if err := stopBackups(waitCtx); err != nil {
 					slog.Warn("shutdown: backup scheduler did not stop in time", "error", err)
+				}
+			})
+		}
+		if stopStaticDeploys != nil {
+			// The deploys it was applying are given back, so another replica
+			// or the next process goes on without waiting for their leases.
+			drain.Go(func() {
+				if err := stopStaticDeploys(waitCtx); err != nil {
+					slog.Warn("shutdown: static deploy runner did not stop in time", "error", err)
 				}
 			})
 		}
@@ -366,6 +417,7 @@ func main() {
 		BackupScheduler:       backupSched,
 		Jobs:                  jobs,
 		Delegation:            delegation,
+		WakeStaticDeploys:     wakeStaticDeploys,
 	}
 
 	// Sweep nodes that were mid-bootstrapping when the panel

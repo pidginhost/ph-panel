@@ -48,7 +48,8 @@ CREATE TABLE static_sites (
     domain_id              UUID PRIMARY KEY REFERENCES domains(id) ON DELETE CASCADE,
     spa_mode               TEXT NOT NULL DEFAULT 'auto' CHECK (spa_mode IN ('auto', 'on', 'off')),
     -- The document root before the first deploy switched it, byte for byte;
-    -- NULL while the root was never switched.
+    -- NULL while the root is not switched. Set without confirmed, it marks a
+    -- switch, or the undoing of one, that is not finished.
     previous_document_root VARCHAR(500),
     -- The live version as last read from the node. No foreign key: a version
     -- made over SFTP has no deploy row.
@@ -93,6 +94,8 @@ CREATE TABLE static_deploys (
     -- finish_seq order.
     finish_seq        BIGINT UNIQUE,
     finished_at       TIMESTAMPTZ,
+    -- Attempts the node did not answer, and when the next one is due.
+    attempts          INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
     next_attempt_at   TIMESTAMPTZ,
     claimed_by        TEXT NOT NULL DEFAULT '',
     claimed_at        TIMESTAMPTZ,

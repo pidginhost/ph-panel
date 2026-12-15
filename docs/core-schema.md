@@ -232,6 +232,17 @@ uploading and applying deploys as `failed` with `error_code`
 this order: the `static_sites` row, the account row, domain rows, deploy
 rows.
 
+The first version of a site switches it: one transaction stores the old root
+in `previous_document_root` and the version in `active_release`, and moves
+the domain and the parked domains that follow it to `sites/<domain>/current`.
+`confirmed` is set only once the node serves the version. Without that within
+a minute of the push, the roots go back and `active_release` is cleared in
+one transaction; `previous_document_root` is cleared after the restored roots
+were sent. So a row that is not confirmed and has a previous root is a switch
+or an undoing in progress. One that stays unchanged for ten minutes, with no
+applying deploy on the domain, lost its panel process, and a runner finishes
+it. On a confirmed site a new version only changes `active_release`.
+
 ### static_deploys
 
 One upload of a static site version; `id` is also the release id on the node
@@ -264,6 +275,7 @@ CREATE TABLE static_deploys (
     error_line        INTEGER NOT NULL DEFAULT 0,
     finish_seq        BIGINT UNIQUE,                              -- from static_deploys_finish_seq when finish is accepted
     finished_at       TIMESTAMPTZ,
+    attempts          INTEGER NOT NULL DEFAULT 0,                 -- attempts to apply it that got no usable answer
     next_attempt_at   TIMESTAMPTZ,
     claimed_by        TEXT NOT NULL DEFAULT '',                   -- runner lease
     claimed_at        TIMESTAMPTZ,
@@ -288,7 +300,24 @@ A runner leases an applying deploy only when its retry is due, its account is
 active, it is the first by `finish_seq` of its domain still applying, and no
 other deploy of the domain is under a live lease. A lease lasts five minutes
 from `claimed_at` for every runner. So one runner at a time holds a site, and
-its deploys apply in the order of finish. Finishing an upload locks the
+its deploys apply in the order of finish. Every write of a runner to a deploy,
+and to the site on its behalf, is in a transaction that checks the lease; a
+runner renews it each minute and gives it back when the deploy ends or the
+panel stops.
+
+A deploy ends `active` when the node made the version live and, for a first
+one, serves it; the version before becomes `kept`, and kept ones the node no
+longer has become `removed`. A refusal of the node ends it `failed` with the
+node's code, message and line. An attempt without a usable answer adds one to
+`attempts` and is repeated after 15, 30, 60, 120 and then every 300 seconds.
+One hour after `finished_at` the deploy ends `failed`, whatever the state of
+its account: `node_unreachable`, `account_suspended` or `site_removed`. The
+other codes a runner sets are `node_unsupported`, `vhost_not_confirmed`,
+`limit_exceeded` (the archive is above a limit lowered since its upload) and
+`deploy_refused` (a refusal without a code). The runner also marks unfinished
+deploys past `ticket_expires_at` as `expired`.
+
+Finishing an upload locks the
 domain's `static_sites` row before taking `finish_seq`, so the numbers commit
 in order.
 

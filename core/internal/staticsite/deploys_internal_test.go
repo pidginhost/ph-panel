@@ -10,6 +10,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/pidginhost/ph-panel/core/internal/repo"
 )
@@ -94,4 +96,19 @@ func TestSliceReadTime(t *testing.T) {
 	assert.Equal(t, sliceReadAllowance, SliceReadTime(0))
 	assert.Equal(t, sliceReadAllowance+time.Second, SliceReadTime(MinSlicePace))
 	assert.Equal(t, sliceReadAllowance+512*time.Second, SliceReadTime(SliceBytes))
+}
+
+// An archive the node finds too large stays too large; a node without
+// space may have some later.
+func TestNodeErrorTellsFinalAnswersApart(t *testing.T) {
+	for code, want := range map[codes.Code]error{
+		codes.OutOfRange:        ErrArchiveTooLarge,
+		codes.ResourceExhausted: ErrNodeRefused,
+		codes.Internal:          ErrNodeRefused,
+		codes.Unavailable:       ErrNodeUnavailable,
+		codes.DeadlineExceeded:  ErrNodeUnavailable,
+		codes.Unimplemented:     ErrNodeUnsupported,
+	} {
+		require.ErrorIs(t, nodeError(status.Error(code, "x")), want, code)
+	}
 }

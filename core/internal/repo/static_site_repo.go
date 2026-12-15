@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -95,6 +96,38 @@ func (r *StaticSiteRepo) FindLive(ctx context.Context, accountID, domainID uuid.
 		return nil, fmt.Errorf("load live static site of %s: %w", domainID, err)
 	}
 	return &s, nil
+}
+
+// ListAbandoned returns the sites whose switch, or its undoing, was left
+// unfinished: not confirmed, with a previous document root, unchanged for
+// age, and with no applying deploy whose runner would finish it.
+func (r *StaticSiteRepo) ListAbandoned(ctx context.Context, age time.Duration) ([]models.StaticSite, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT s.domain_id, s.spa_mode, s.previous_document_root, s.active_release, s.confirmed, s.created_at, s.updated_at
+		FROM static_sites s
+		JOIN domains d ON d.id = s.domain_id
+		JOIN accounts a ON a.id = d.account_id
+		WHERE NOT s.confirmed AND s.previous_document_root IS NOT NULL AND s.updated_at < NOW() - $1::interval
+		  AND d.status <> 'deleted' AND a.status <> 'deleted'
+		  AND NOT EXISTS (SELECT 1 FROM static_deploys p WHERE p.domain_id = s.domain_id AND p.state = 'applying')
+		ORDER BY s.updated_at`, intervalArg(age))
+	if err != nil {
+		return nil, fmt.Errorf("list abandoned static site switches: %w", err)
+	}
+	defer rows.Close() //nolint:errcheck
+	var out []models.StaticSite
+	for rows.Next() {
+		var s models.StaticSite
+		if err := rows.Scan(&s.DomainID, &s.SPAMode, &s.PreviousDocumentRoot, &s.ActiveRelease, &s.Confirmed,
+			&s.CreatedAt, &s.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("scan abandoned static site switch: %w", err)
+		}
+		out = append(out, s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list abandoned static site switches: %w", err)
+	}
+	return out, nil
 }
 
 // AccountHasAny reports whether any domain of accountID has static hosting
