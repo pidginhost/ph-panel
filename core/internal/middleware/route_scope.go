@@ -25,6 +25,7 @@ const (
 	scopePolicySessionOnly
 	scopePolicyDNSDomain
 	scopePolicyAnyDNS
+	scopePolicyStaticSite
 )
 
 // ScopePolicy states which API tokens may call one route. It never
@@ -58,6 +59,14 @@ func DNSDomainScope(param string, write bool) ScopePolicy {
 	return ScopePolicy{kind: scopePolicyDNSDomain, param: param, write: write}
 }
 
+// StaticSiteScope admits a token that may read (or, with deploy, deploy
+// to) the static site of the domain whose id is in the chi URL parameter
+// param: "*", sites:deploy, or sites:domain:<id> for that one domain;
+// reads also take sites:read and account:read.
+func StaticSiteScope(param string, deploy bool) ScopePolicy {
+	return ScopePolicy{kind: scopePolicyStaticSite, param: param, write: deploy}
+}
+
 // AnyDNSScope admits a token that holds any DNS scope, including a
 // single dns:domain:<id>. The handler must filter what it returns per
 // domain with HasDomainScope.
@@ -77,7 +86,7 @@ func (p ScopePolicy) validate(pattern string) error {
 			}
 		}
 	case scopePolicySessionOnly, scopePolicyAnyDNS:
-	case scopePolicyDNSDomain:
+	case scopePolicyDNSDomain, scopePolicyStaticSite:
 		if p.param == "" {
 			return fmt.Errorf("no domain parameter")
 		}
@@ -109,6 +118,18 @@ func (p ScopePolicy) allows(ctx context.Context, params *chi.Context) bool {
 			return hasScope(scopes, []string{"dns:read", "dns:write"})
 		}
 		return HasDomainScope(ctx, domainID, p.write)
+	case scopePolicyStaticSite:
+		// Account-wide site scopes first, so a malformed id still
+		// reaches the handler for its own answer.
+		areaWide := []string{"sites:deploy"}
+		if !p.write {
+			areaWide = append(areaWide, "sites:read", "account:read")
+		}
+		if hasScope(scopes, areaWide) {
+			return true
+		}
+		domainID, err := uuid.Parse(params.URLParam(p.param))
+		return err == nil && hasDomainIDScope(scopes, "sites:domain:", domainID)
 	case scopePolicyAnyDNS:
 		for _, s := range scopes {
 			if s == "*" || s == "dns:read" || s == "dns:write" || strings.HasPrefix(s, "dns:domain:") {

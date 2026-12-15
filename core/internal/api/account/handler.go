@@ -184,9 +184,12 @@ func (h *Handler) WithCronJobs(r CronJobStore) *Handler {
 
 // API-token policies for the account routes. Each area with its own
 // scope pair (DNS, files, databases) takes its read or write scope; a
-// write scope also covers the area's reads. Any other read takes
-// account:read, and any other change takes the "*" scope. Browser
-// (JWT) sessions are never restricted by these.
+// write scope also covers the area's reads. Static sites take
+// sites:read or sites:deploy, or sites:domain:<id> for one domain, and
+// account:read covers their reads; turning the feature on or off and
+// deleting a version take "*". Any other read takes account:read, and
+// any other change takes the "*" scope. Browser (JWT) sessions are
+// never restricted by these.
 var (
 	tokenAccountRead = mw.AnyScope("account:read")
 	tokenFullAccess  = mw.AnyScope("*")
@@ -197,6 +200,8 @@ var (
 	tokenDNSZones    = mw.AnyDNSScope()
 	tokenDNSRead     = mw.DNSDomainScope("domainID", false)
 	tokenDNSWrite    = mw.DNSDomainScope("domainID", true)
+	tokenSiteRead    = mw.StaticSiteScope("domainID", false)
+	tokenSiteDeploy  = mw.StaticSiteScope("domainID", true)
 
 	// tokenSessionOnly keeps credential and identity management out of
 	// reach of every token, "*" included: minting or rotating API

@@ -161,17 +161,24 @@ func HasDomainScope(ctx context.Context, domainID uuid.UUID, write bool) bool {
 		if s == "*" || s == requiredAccess {
 			return true
 		}
-		// Token creation accepts every UUID form understood by Parse;
-		// compare identities rather than their spelling on the wire.
-		if rawID, ok := strings.CutPrefix(s, "dns:domain:"); ok {
+		// dns:write implies dns:read
+		if !write && s == "dns:write" {
+			return true
+		}
+	}
+	return hasDomainIDScope(scopes, "dns:domain:", domainID)
+}
+
+// hasDomainIDScope reports whether scopes hold prefix followed by
+// domainID. Token creation accepts every UUID form understood by Parse,
+// so identities are compared rather than their spelling on the wire.
+func hasDomainIDScope(scopes []string, prefix string, domainID uuid.UUID) bool {
+	for _, s := range scopes {
+		if rawID, ok := strings.CutPrefix(s, prefix); ok {
 			id, err := uuid.Parse(rawID)
 			if err == nil && id == domainID {
 				return true
 			}
-		}
-		// dns:write implies dns:read
-		if !write && s == "dns:write" {
-			return true
 		}
 	}
 	return false

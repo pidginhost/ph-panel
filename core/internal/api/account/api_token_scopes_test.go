@@ -192,3 +192,79 @@ func TestAPITokenDomainScopesCreatedThroughAPI(t *testing.T) {
 		})
 	}
 }
+
+// A one-site token names a live domain of the caller's account. The
+// answer is the same for another account's domain and for an id that
+// names no domain, so it does not tell whether the domain exists.
+func TestAPITokenSiteDomainScopeMustNameOwnDomain(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	_, db, userID, accountID := setupAccountRouter(t)
+	defer db.Close() //nolint:errcheck
+	_, otherDB, _, otherAccountID := setupAccountRouter(t)
+	defer otherDB.Close() //nolint:errcheck
+	router := tokenAccountRouter(t, db)
+	jwt := accountToken(t, userID)
+	domains := repo.NewDomainRepo(db)
+
+	own, err := domains.ListByAccount(t.Context(), accountID)
+	require.NoError(t, err)
+	require.NotEmpty(t, own)
+	foreign, err := domains.ListByAccount(t.Context(), otherAccountID)
+	require.NoError(t, err)
+	require.NotEmpty(t, foreign)
+	removed := &models.Domain{
+		AccountID: accountID,
+		Name:      uuid.NewString() + ".test.local",
+		Type:      models.DomainTypeAddon,
+		Status:    models.DomainStatusActive,
+	}
+	require.NoError(t, domains.Create(t.Context(), removed))
+	require.NoError(t, domains.Delete(t.Context(), removed.ID))
+
+	create := func(scopes ...string) *httptest.ResponseRecorder {
+		payload, err := json.Marshal(map[string]any{"name": "site deploy", "scopes": scopes})
+		require.NoError(t, err)
+		return bearerRequest(router, jwt, http.MethodPost, "/api-tokens", string(payload))
+	}
+
+	for name, id := range map[string]string{
+		"other account":  foreign[0].ID.String(),
+		"no domain":      uuid.NewString(),
+		"deleted domain": removed.ID.String(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			scope := "sites:domain:" + id
+			rec := create("sites:read", scope)
+			assert.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+			assert.JSONEq(t, `{"error":"invalid_scope: `+scope+`"}`, rec.Body.String())
+		})
+	}
+
+	t.Run("malformed scopes keep their 400", func(t *testing.T) {
+		rec := create("sites:domain:not-a-uuid")
+		assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	})
+
+	t.Run("own domain, stored in canonical form", func(t *testing.T) {
+		domainID := own[0].ID.String()
+		rec := create("sites:domain:" + strings.ToUpper(domainID))
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var created struct {
+			Data struct {
+				Token  string   `json:"token"`
+				Scopes []string `json:"scopes"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &created))
+		assert.Equal(t, []string{"sites:domain:" + domainID}, created.Data.Scopes)
+
+		// Outside the static site routes the token reaches nothing, its
+		// own domain's other routes included.
+		for _, path := range []string{"/domains", "/domains/" + domainID, "/domains/" + domainID + "/dns/records", "/dns/zones", "/usage"} {
+			rec = bearerRequest(router, created.Data.Token, http.MethodGet, path, "")
+			assert.Equal(t, http.StatusForbidden, rec.Code, "%s: %s", path, rec.Body.String())
+		}
+	})
+}

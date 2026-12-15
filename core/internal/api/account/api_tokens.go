@@ -28,18 +28,33 @@ var validScopes = map[string]bool{
 	"db:read":      true,
 	"db:write":     true,
 	"account:read": true,
+	"sites:read":   true,
+	"sites:deploy": true,
 }
+
+const (
+	dnsDomainScope  = "dns:domain:"
+	siteDomainScope = "sites:domain:"
+)
 
 func isValidScope(scope string) bool {
 	if validScopes[scope] {
 		return true
 	}
-	// Allow dns:domain:<uuid> pattern
-	if len(scope) > 11 && scope[:11] == "dns:domain:" {
-		_, err := uuid.Parse(scope[11:])
-		return err == nil
+	_, dnsDomain := domainScopeID(scope, dnsDomainScope)
+	_, siteDomain := domainScopeID(scope, siteDomainScope)
+	return dnsDomain || siteDomain
+}
+
+// domainScopeID returns the domain id of a scope made of prefix and a
+// UUID in any form uuid.Parse accepts.
+func domainScopeID(scope, prefix string) (uuid.UUID, bool) {
+	rawID, ok := strings.CutPrefix(scope, prefix)
+	if !ok {
+		return uuid.Nil, false
 	}
-	return false
+	id, err := uuid.Parse(rawID)
+	return id, err == nil
 }
 
 // ListAPITokens returns all API tokens for the authenticated user.
@@ -91,6 +106,28 @@ func (h *Handler) CreateAPIToken(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		httputil.RespondError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	// A token for one site can deploy to it, so it must name a live
+	// domain of this account. Another account's domain gets the same
+	// answer as an unknown id, which tells nothing about either.
+	accountID := mw.AccountIDFromCtx(r.Context())
+	for i, s := range req.Scopes {
+		domainID, ok := domainScopeID(s, siteDomainScope)
+		if !ok {
+			continue
+		}
+		domain, err := h.domains.FindByID(r.Context(), domainID)
+		if err != nil {
+			httputil.RespondError(w, http.StatusInternalServerError, "domain_lookup_failed")
+			return
+		}
+		if domain == nil || domain.AccountID != accountID || domain.Status == models.DomainStatusDeleted {
+			httputil.RespondError(w, http.StatusUnprocessableEntity, "invalid_scope: "+s)
+			return
+		}
+		// The canonical spelling lets a client match the scope to the
+		// domain by its id.
+		req.Scopes[i] = siteDomainScope + domainID.String()
 	}
 
 	rawToken, tokenHash, err := auth.GenerateAPIToken()

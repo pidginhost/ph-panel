@@ -210,8 +210,11 @@ call answers `{"error":"endpoint not available to api tokens"}`.
 | `files:write` | `files:read`, plus write, mkdir, delete, move, copy, chmod, archive, and extract. |
 | `db:read` | List databases and database users, browse tables and rows, read slow queries, export dumps. |
 | `db:write` | `db:read`, plus run SQL, import dumps, create and delete databases and database users, change grants, and rotate their passwords. |
-| `account:read` | Read-only access to everything outside DNS, files, and databases: profile, usage, domains and their settings, mail accounts and forwarders, cron jobs, git repositories, backup list, logs, analytics, webhooks, installed apps. |
-| `*` | Every route except the session-only ones. Changes outside DNS, files, and databases, and the backup and mailbox downloads, need it. |
+| `sites:read` | Read static sites: the live version and its settings, deploys, and kept versions. |
+| `sites:deploy` | `sites:read`, plus open a deploy and make a kept version live, on every domain. |
+| `sites:domain:<id>` | Read and deploy the static site of that one domain, and nothing else. It must name a domain of the account when the token is created. |
+| `account:read` | Read-only access to everything outside DNS, files, and databases: profile, usage, domains and their settings, static sites, mail accounts and forwarders, cron jobs, git repositories, backup list, logs, analytics, webhooks, installed apps. |
+| `*` | Every route except the session-only ones. Changes outside DNS, files, databases, and static site deploys, and the backup and mailbox downloads, need it. Turning static hosting on or off and deleting a kept version are such changes. |
 
 Session-only routes refuse every token, `*` included:
 
@@ -232,6 +235,10 @@ runs, so treat it as close to full control of the hosted sites.
 
 Domain scopes compare UUID identities: uppercase, compact, braced, and
 URN UUID forms accepted at token creation grant the same domain access.
+A `sites:domain:<id>` scope naming another account's domain, a deleted
+domain, or no domain is refused with `422`, and it is stored with the id
+in its canonical form. A domain removed and added again gets a new id, so
+an older token does not reach it.
 
 For developers: register every account route through the scoped router in
 `core/internal/api/account/handler.go`, with its policy. A route added to
