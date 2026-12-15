@@ -1167,3 +1167,150 @@ func TestUninstallAppDecidesFromAnOutcomeStoredMeanwhile(t *testing.T) {
 		})
 	}
 }
+
+// failedInstall installs an app with its own database and has the node say
+// that the install failed.
+func (f *folderFixture) failedInstall(t *testing.T) (models.InstalledApp, *models.Database) {
+	t.Helper()
+	row, _ := f.install(t, f.seedApp(t, makeDBManifest(folderSlug("rollback"))), "/app")
+	require.NotNil(t, row.DatabaseID)
+	own, err := repo.NewDatabaseRepo(f.db).FindByID(t.Context(), *row.DatabaseID)
+	require.NoError(t, err)
+	f.answer(nodeAnswer{state: agentv1.InstallJobState_FAILED, found: true})
+	return row, own
+}
+
+func (f *folderFixture) databaseExists(t *testing.T, id uuid.UUID) bool {
+	t.Helper()
+	row, err := repo.NewDatabaseRepo(f.db).FindByID(t.Context(), id)
+	require.NoError(t, err)
+	return row != nil
+}
+
+// While failed is not stored, the rollback has not begun: an entry that
+// later becomes unconfirmed still has its database.
+func TestInstallStatusRollbackWaitsForTheStoredFailure(t *testing.T) {
+	f := setupFolderFixture(t)
+	row, own := f.failedInstall(t)
+	_, err := f.db.ExecContext(t.Context(), fmt.Sprintf(`ALTER TABLE installed_apps ADD CONSTRAINT test_rollback
+		CHECK (id <> '%s' OR status = 'installing')`, row.ID))
+	require.NoError(t, err)
+	drop := func() { _, _ = f.db.Exec(`ALTER TABLE installed_apps DROP CONSTRAINT IF EXISTS test_rollback`) }
+	defer drop()
+	rec := doInstallStatus(t, f.router, f.token, f.domainID, row.ID.String())
+	require.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
+	requireErrorCode(t, rec.Body.Bytes(), "app_install_state_unknown")
+	assert.False(t, f.droppedDatabase(own.Name))
+	assert.True(t, f.databaseExists(t, own.ID))
+	assert.Equal(t, "installing", f.stored(t, row.ID).Status)
+
+	drop()
+	rec = doInstallStatus(t, f.router, f.token, f.domainID, row.ID.String())
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, "failed", f.stored(t, row.ID).Status)
+	assert.True(t, f.droppedDatabase(own.Name))
+	assert.False(t, f.databaseExists(t, own.ID))
+}
+
+// A customer who leaves the page does not interrupt the rollback, and failed
+// is stored before the node is asked to drop the database.
+func TestInstallStatusRollbackOutlivesTheRequest(t *testing.T) {
+	f := setupFolderFixture(t)
+	row, own := f.failedInstall(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var status string
+	f.stub.deleteDatabaseHook = func() {
+		cancel()
+		_ = f.db.QueryRow(`SELECT status FROM installed_apps WHERE id = $1`, row.ID).Scan(&status)
+		time.Sleep(200 * time.Millisecond)
+	}
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/domains/"+f.domainID+"/apps/installs/"+row.ID.String(), nil)
+	req.Header.Set("Authorization", "Bearer "+f.token)
+	f.router.ServeHTTP(httptest.NewRecorder(), req)
+
+	assert.Equal(t, "failed", status, "stored before the drop")
+	assert.Equal(t, "failed", f.stored(t, row.ID).Status)
+	assert.False(t, f.databaseExists(t, own.ID))
+	f.stub.mu.Lock()
+	assert.NotContains(t, f.stub.agentDatabases, own.Name)
+	f.stub.mu.Unlock()
+}
+
+// A rollback that stops after failed is stored leaves the database linked to
+// the failed entry, and its uninstall removes it.
+func TestInstallStatusInterruptedRollbackIsFinishedByTheUninstall(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		interrupt func(t *testing.T, f *folderFixture, own *models.Database) (resume func())
+		dropped   bool // by the node, before the interruption
+	}{
+		{"the node does not drop the database", func(_ *testing.T, f *folderFixture, _ *models.Database) func() {
+			f.stub.setDeleteDatabaseResult(&agentv1.ChangeResult{Success: false, Message: "database delete rejected"})
+			return func() { f.stub.setDeleteDatabaseResult(nil) }
+		}, false},
+		{"the panel does not delete its record", func(t *testing.T, f *folderFixture, own *models.Database) func() {
+			_, err := f.db.ExecContext(t.Context(), `CREATE TABLE test_rollback_blocker (database_id uuid REFERENCES databases(id))`)
+			require.NoError(t, err)
+			resume := func() { _, _ = f.db.Exec(`DROP TABLE IF EXISTS test_rollback_blocker`) }
+			t.Cleanup(resume)
+			_, err = f.db.ExecContext(t.Context(), `INSERT INTO test_rollback_blocker VALUES ($1)`, own.ID)
+			require.NoError(t, err)
+			return resume
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setupFolderFixture(t)
+			row, own := f.failedInstall(t)
+			resume := tc.interrupt(t, f, own)
+			rec := doInstallStatus(t, f.router, f.token, f.domainID, row.ID.String())
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			stored := f.stored(t, row.ID)
+			assert.Equal(t, "failed", stored.Status)
+			require.NotNil(t, stored.DatabaseID, "the entry still has its database")
+			assert.True(t, f.databaseExists(t, own.ID))
+			f.stub.mu.Lock()
+			_, onNode := f.stub.agentDatabases[own.Name]
+			f.stub.mu.Unlock()
+			assert.Equal(t, !tc.dropped, onNode)
+
+			resume()
+			rec = f.uninstall(t, row.ID, "")
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			assert.Nil(t, f.stored(t, row.ID))
+			assert.False(t, f.databaseExists(t, own.ID))
+			f.stub.mu.Lock()
+			assert.NotContains(t, f.stub.agentDatabases, own.Name)
+			f.stub.mu.Unlock()
+			assert.Empty(t, f.stub.snapUninstallReqs(), "the files stay")
+		})
+	}
+}
+
+// A confirmed failure that comes after another request stored an outcome
+// replaces only unconfirmed, and drops the database only then.
+func TestInstallStatusFailureAgainstAnOutcomeStoredMeanwhile(t *testing.T) {
+	for _, tc := range []struct {
+		stored, want string
+		dropped      bool
+	}{
+		{"installing", "failed", true},
+		{"unconfirmed", "failed", true},
+		{"failed", "failed", false},
+		{"ready", "ready", false},
+	} {
+		t.Run(tc.stored, func(t *testing.T) {
+			f := setupFolderFixture(t)
+			row, own := f.failedInstall(t)
+			f.stub.installStatusHook = func() {
+				_, _ = f.db.Exec(`UPDATE installed_apps SET status = $2 WHERE id = $1`, row.ID, tc.stored)
+			}
+			rec := doInstallStatus(t, f.router, f.token, f.domainID, row.ID.String())
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			assert.Contains(t, rec.Body.String(), `"status":"`+tc.want+`"`)
+			assert.Equal(t, tc.want, f.stored(t, row.ID).Status)
+			assert.Equal(t, tc.dropped, f.droppedDatabase(own.Name))
+			assert.Equal(t, !tc.dropped, f.databaseExists(t, own.ID))
+		})
+	}
+}

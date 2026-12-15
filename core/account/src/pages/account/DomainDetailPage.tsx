@@ -122,6 +122,15 @@ function uninstallRemovesKey(status?: string, databaseOwned?: boolean): string {
   return status === "installing" || status === "unconfirmed" ? "domainDetail.uninstallAppRemovesDatabase" : "domainDetail.appKeepFilesRemoves";
 }
 
+// The address of an install: the server's, or, as an unconfirmed install has
+// none, the site's. Empty when its subdomain is gone.
+function installURL(install: InstalledAppEntry, domain: Domain, subs: Subdomain[]): string {
+  if (install.url || install.status !== "unconfirmed") return install.url;
+  const prefix = subs.find((sub) => sub.id === install.subdomain_id)?.prefix;
+  if (install.subdomain_id && !prefix) return "";
+  return `${domain.ssl_enabled ? "https" : "http"}://${prefix ? `${prefix}.` : ""}${domain.name}${install.install_path ?? ""}`;
+}
+
 function sortDirectoryIndexRules(rules: DomainDirectoryIndexRule[]): DomainDirectoryIndexRule[] {
   return [...rules].sort((a, b) => a.path.localeCompare(b.path));
 }
@@ -1684,7 +1693,7 @@ export function DomainDetailPage() {
                 <CardTitle>{t("domainDetail.appsInstalledTitle")}</CardTitle>
               </CardHeader>
               <CardContent className="space-y-3">
-                {installedApps.map((install) => (
+                {installedApps.map((install) => ({ install, url: installURL(install, domain, subs) })).map(({ install, url }) => (
                   <div key={install.id} className="rounded-md border p-3 text-sm space-y-1">
                     <div className="flex items-center justify-between gap-2">
                       <div>
@@ -1712,10 +1721,10 @@ export function DomainDetailPage() {
                         <Trash2 className={`h-3.5 w-3.5 ${uninstallingAppID === install.id ? "animate-spin" : ""}`} />
                       </IconButton>
                     </div>
-                    {install.url && (
+                    {url && (
                       <div>
-                        <a className="text-primary underline break-all text-xs" href={install.url} target="_blank" rel="noopener noreferrer">
-                          {install.url}
+                        <a className="text-primary underline break-all text-xs" href={url} target="_blank" rel="noopener noreferrer">
+                          {url}
                         </a>
                       </div>
                     )}

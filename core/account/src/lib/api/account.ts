@@ -851,6 +851,8 @@ export interface InstalledAppEntry {
   app_slug: string;
   app_version: string;
   install_path: string;
+  // Set for an install on a subdomain of the domain.
+  subdomain_id?: string;
   database_id?: string;
   // True when the install created its database; uninstall removes only such a database.
   database_owned?: boolean;

@@ -898,7 +898,10 @@ node confirms removes the app's own new database. When the node no longer knows
 the install, after a restart of its agent or about an hour after the end, or the
 account has no node, the status is `unconfirmed`: the site may work, so the
 panel deletes nothing. Uninstalling such an entry keeps its files and removes
-its database.
+its database. This protection holds only when every panel instance runs this
+version: an instance of the previous one still drops the database of an
+`installing` entry whose job the node does not know, and treats an
+`unconfirmed` entry like any other at uninstall, so it may delete its files.
 
 The account stays locked while the node removes the files, for at most 30
 seconds. A removal that takes longer goes on at the node, but the panel no

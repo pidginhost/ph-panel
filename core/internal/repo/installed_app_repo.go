@@ -197,28 +197,6 @@ func (r *InstalledAppRepo) FindByID(ctx context.Context, id uuid.UUID) (*models.
 	return a, nil
 }
 
-// Update persists changes to status, url, agent_job_id, wrote_nothing, and updated_at
-// for an existing installed_apps row (identified by id). document_root is
-// never changed: it records where the install went. Task 4 calls
-// this to transition installing→ready/failed and record the final URL.
-func (r *InstalledAppRepo) Update(ctx context.Context, a *models.InstalledApp) error {
-	if a == nil {
-		return errors.New("repo: nil InstalledApp")
-	}
-	_, err := r.db.ExecContext(ctx,
-		`UPDATE installed_apps
-		    SET status = $1, url = $2, agent_job_id = $3, wrote_nothing = $4, updated_at = NOW()
-		  WHERE id = $5`,
-		a.Status, a.URL,
-		sql.NullString{String: a.AgentJobID, Valid: a.AgentJobID != ""},
-		a.WroteNothing, a.ID,
-	)
-	if err != nil {
-		return fmt.Errorf("update installed_app: %w", err)
-	}
-	return nil
-}
-
 // MarkReady transitions an installed_apps row from installing→ready and sets
 // the final URL. The WHERE clause guards on status='installing' so the update
 // is a no-op when a concurrent poll has already finalized the row. Returns
@@ -244,12 +222,14 @@ func (r *InstalledAppRepo) MarkReady(ctx context.Context, id uuid.UUID, url stri
 
 // MarkEnded stores how an install ended that did not become ready: failed, or
 // unconfirmed when nobody can tell. Like MarkReady it changes only a row that
-// is still installing, and returns false when another request was first.
+// is still installing, and returns false when another request was first. A
+// failure, which is certain, also replaces unconfirmed. Nothing here changes
+// document_root: it records where the install went.
 func (r *InstalledAppRepo) MarkEnded(ctx context.Context, id uuid.UUID, status string, wroteNothing bool) (bool, error) {
 	res, err := r.db.ExecContext(ctx,
 		`UPDATE installed_apps
-		    SET status = $2, wrote_nothing = $3, updated_at = NOW()
-		  WHERE id = $1 AND status = 'installing'`,
+		    SET status = $2::text, wrote_nothing = $3, updated_at = NOW()
+		  WHERE id = $1 AND (status = 'installing' OR (status = 'unconfirmed' AND $2::text = 'failed'))`,
 		id, status, wroteNothing,
 	)
 	if err != nil {

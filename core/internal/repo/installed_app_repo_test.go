@@ -202,7 +202,7 @@ func TestDeleteInstalledApp(t *testing.T) {
 }
 
 // The folder of an install is stored as given, read back by every finder,
-// and kept by Update. A row without one reads back as nil.
+// and kept when the outcome is stored. A row without one reads back as nil.
 func TestInstalledAppDocumentRoot(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test")
@@ -222,10 +222,8 @@ func TestInstalledAppDocumentRoot(t *testing.T) {
 	if err := r.Create(t.Context(), app); err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	app.Status = "failed"
-	app.WroteNothing = true
-	if err := r.Update(t.Context(), app); err != nil {
-		t.Fatalf("update: %v", err)
+	if ok, err := r.MarkEnded(t.Context(), app.ID, "failed", true); err != nil || !ok {
+		t.Fatalf("mark ended: %v %v", ok, err)
 	}
 	byID, err := r.FindByID(t.Context(), app.ID)
 	if err != nil || byID == nil {
@@ -265,7 +263,7 @@ func TestInstalledAppDocumentRoot(t *testing.T) {
 }
 
 // MarkEnded stores an outcome once: a row that is no longer installing keeps
-// the one it has.
+// the one it has. Only a failure replaces unconfirmed, as it is certain.
 func TestInstalledAppRepoMarkEnded(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test")
@@ -284,17 +282,28 @@ func TestInstalledAppRepoMarkEnded(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 	for _, step := range []struct {
-		status       string
-		wroteNothing bool
-		first        bool
-	}{{"failed", true, true}, {"unconfirmed", false, false}} {
-		ok, err := r.MarkEnded(t.Context(), app.ID, step.status, step.wroteNothing)
-		if err != nil || ok != step.first {
-			t.Fatalf("mark %s: %v %v, want %v", step.status, ok, err, step.first)
+		from, status, want string
+	}{
+		{"installing", "failed", "failed"},
+		{"installing", "unconfirmed", "unconfirmed"},
+		{"unconfirmed", "failed", "failed"},
+		{"unconfirmed", "unconfirmed", "unconfirmed"},
+		{"failed", "failed", "failed"},
+		{"failed", "unconfirmed", "failed"},
+		{"ready", "failed", "ready"},
+		{"ready", "unconfirmed", "ready"},
+	} {
+		if _, err := db.ExecContext(t.Context(), `UPDATE installed_apps SET status = $2, wrote_nothing = false WHERE id = $1`, app.ID, step.from); err != nil {
+			t.Fatalf("set %s: %v", step.from, err)
+		}
+		stored := step.from == "installing" || (step.from == "unconfirmed" && step.status == "failed")
+		ok, err := r.MarkEnded(t.Context(), app.ID, step.status, true)
+		if err != nil || ok != stored {
+			t.Fatalf("%s to %s: %v %v, want %v", step.from, step.status, ok, err, stored)
 		}
 		got, err := r.FindByID(t.Context(), app.ID)
-		if err != nil || got == nil || got.Status != "failed" || !got.WroteNothing {
-			t.Fatalf("after %s: %+v %v", step.status, got, err)
+		if err != nil || got == nil || got.Status != step.want || got.WroteNothing != stored {
+			t.Fatalf("%s to %s: %+v %v", step.from, step.status, got, err)
 		}
 	}
 }

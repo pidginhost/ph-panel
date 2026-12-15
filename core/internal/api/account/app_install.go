@@ -587,50 +587,18 @@ func (h *Handler) InstallStatus(w http.ResponseWriter, r *http.Request) {
 
 	case installFailed(row, st):
 		// An install with its own new database for which the node found an earlier
-		// install of the app in the folder has failed too: it wrote nothing, and the files there do not
-		// use that database. Any other failure may have left files.
-		row.WroteNothing = st.GetAlreadyInstalled()
-		if row.WroteNothing {
+		// install of the app in the folder has failed too: it wrote nothing, and
+		// the files there do not use that database. Any other failure may have
+		// left files.
+		if st.GetAlreadyInstalled() {
 			slog.Warn("install status: the folder already holds an install of the app; nothing was installed", "install_id", installID, "slug", row.AppSlug) // #nosec G706 -- slog JSON handler escapes structured values
 		}
-		row.Status = "failed"
-		// Roll back the database ONLY if this install created it (create-new branch,
-		// DatabaseOwned=true). Use-existing and shared-db rows are pre-existing tenant
-		// data — never delete them on rollback.
-		if row.DatabaseOwned && row.DatabaseID != nil {
-			dbRow, lerr := h.databases.FindByID(r.Context(), *row.DatabaseID)
-			if lerr == nil && dbRow != nil {
-				// Push a Database DELETE to the agent to drop the physical database that
-				// was provisioned during install. Best-effort: log on error, do not fail
-				// the status response.
-				dbDelCtx, dbDelCancel := context.WithTimeout(r.Context(), 30*time.Second)
-				dbDelReq := &agentv1.ChangeRequest{
-					TenantId: accountID.String(),
-					Type:     agentv1.ChangeType_DELETE,
-					Change: &agentv1.ChangeRequest_Database{Database: &agentv1.Database{
-						Name:     dbRow.Name,
-						Engine:   dbRow.Engine,
-						Username: dbRow.Username,
-					}},
-				}
-				if _, pushErr := h.applyPusher.PushWithRetry(dbDelCtx, *account.NodeID, dbDelReq, service.DefaultRetryPolicy()); pushErr != nil {
-					slog.Warn("install status: rollback db push failed (physical DB may be orphaned)",
-						"install_id", installID, "db_id", *row.DatabaseID, "db_name", dbRow.Name, "error", pushErr) // #nosec G706 -- slog JSON handler escapes structured values
-				}
-				dbDelCancel()
-				if delErr := h.databases.Delete(r.Context(), *row.DatabaseID); delErr != nil {
-					slog.Warn("install status: rollback db row failed", "install_id", installID, "db_id", *row.DatabaseID, "error", delErr) // #nosec G706 -- slog JSON handler escapes structured values
-				}
-			}
+		if err := h.rollBackInstall(r.Context(), *account.NodeID, row, st.GetAlreadyInstalled()); err != nil {
+			slog.Error("install status: failed state not stored", "install_id", installID, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
+			httputil.RespondError(w, http.StatusInternalServerError, "app_install_state_unknown")
+			return
 		}
-		if err := h.installedApps.Update(r.Context(), row); err != nil {
-			slog.Error("install status: update to failed failed", "install_id", installID, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
-		}
-		// Re-fetch for fresh updated_at.
-		if fresh, ferr := h.installedApps.FindByID(r.Context(), installID); ferr == nil && fresh != nil {
-			row = fresh
-		}
-		httputil.RespondJSON(w, http.StatusOK, row)
+		h.respondStoredInstall(w, r, installID)
 
 	default:
 		// The node does not know the job: it restarted, or the job ended long ago.
@@ -648,17 +616,73 @@ func (h *Handler) respondUnconfirmedInstall(w http.ResponseWriter, r *http.Reque
 		httputil.RespondError(w, http.StatusInternalServerError, "app_install_state_unknown")
 		return
 	}
-	// Another request may have stored the outcome first.
-	fresh, err := h.installedApps.FindByID(r.Context(), row.ID)
+	h.respondStoredInstall(w, r, row.ID)
+}
+
+// respondStoredInstall answers with the stored row: another request may have
+// stored the outcome first.
+func (h *Handler) respondStoredInstall(w http.ResponseWriter, r *http.Request, id uuid.UUID) {
+	row, err := h.installedApps.FindByID(r.Context(), id)
 	if err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "install_lookup_failed")
 		return
 	}
-	if fresh == nil {
+	if row == nil {
 		httputil.RespondError(w, http.StatusNotFound, "install_not_found")
 		return
 	}
-	httputil.RespondJSON(w, http.StatusOK, fresh)
+	httputil.RespondJSON(w, http.StatusOK, row)
+}
+
+// The rollback has a bound of its own, as it does not end with the request.
+// The node's is shorter, so that the panel can still delete its record.
+const (
+	installRollbackLimit = 45 * time.Second
+	databaseDropLimit    = 30 * time.Second
+)
+
+// rollBackInstall stores that the install of row failed, as the node has
+// confirmed, and drops the database created for it. Databases that were there
+// before (DatabaseOwned=false) are never dropped. The failure is stored first
+// and the panel's record of the database goes last, only when the node has
+// dropped it: wherever this stops, the entry is failed and still has the
+// database for its uninstall to remove. Nothing is dropped when another
+// request stored the outcome first.
+func (h *Handler) rollBackInstall(ctx context.Context, nodeID uuid.UUID, row *models.InstalledApp, wroteNothing bool) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), installRollbackLimit)
+	defer cancel()
+	stored, err := h.installedApps.MarkEnded(ctx, row.ID, "failed", wroteNothing)
+	if err != nil {
+		return err
+	}
+	if !stored || !row.DatabaseOwned || row.DatabaseID == nil {
+		return nil
+	}
+	dbRow, err := h.databases.FindByID(ctx, *row.DatabaseID)
+	if err != nil || dbRow == nil {
+		slog.Warn("install status: rollback db lookup failed; the uninstall removes it", "install_id", row.ID, "db_id", *row.DatabaseID, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
+		return nil
+	}
+	dropCtx, cancelDrop := context.WithTimeout(ctx, databaseDropLimit)
+	defer cancelDrop()
+	res, err := h.applyPusher.PushWithRetry(dropCtx, nodeID, &agentv1.ChangeRequest{
+		TenantId: row.AccountID.String(),
+		Type:     agentv1.ChangeType_DELETE,
+		Change: &agentv1.ChangeRequest_Database{Database: &agentv1.Database{
+			Name:     dbRow.Name,
+			Engine:   dbRow.Engine,
+			Username: dbRow.Username,
+		}},
+	}, service.DefaultRetryPolicy())
+	if err != nil || !res.GetSuccess() {
+		slog.Warn("install status: rollback db drop not confirmed; the uninstall removes it", // #nosec G706 -- slog JSON handler escapes structured values
+			"install_id", row.ID, "db_id", dbRow.ID, "db_name", dbRow.Name, "message", res.GetMessage(), "error", err)
+		return nil
+	}
+	if err := h.databases.Delete(ctx, dbRow.ID); err != nil {
+		slog.Warn("install status: rollback db row failed; the uninstall removes it", "install_id", row.ID, "db_id", dbRow.ID, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
+	}
+	return nil
 }
 
 // installSucceeded reports whether the node has finished the install of row.
