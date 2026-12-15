@@ -766,7 +766,8 @@ export interface UninstallWordPressInput {
   path?: string;
 }
 export interface UninstallWordPressResult {
-  files?: "wiped" | "kept";
+  // partial: an earlier try may have deleted some.
+  files?: "wiped" | "kept" | "partial";
   success: boolean;
   already_uninstalled: boolean;
   path: string;

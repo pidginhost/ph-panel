@@ -438,7 +438,7 @@ func (p *ApplyChangePusher) InstallAppStatus(ctx context.Context, nodeID uuid.UU
 // UninstallApp removes a generic app's file tree from a tenant docroot.
 // Panel-side caller is responsible for cleaning up the associated database
 // (ApplyChange{Database DELETE}) and cron jobs; the agent only owns the
-// file tree. Mirrors UninstallWordPress's node-resolution pattern exactly.
+// file tree.
 func (p *ApplyChangePusher) UninstallApp(ctx context.Context, nodeID uuid.UUID, req *agentv1.UninstallAppRequest) (*agentv1.UninstallAppResponse, error) {
 	node, err := p.nodes.FindByID(ctx, nodeID)
 	if err != nil {

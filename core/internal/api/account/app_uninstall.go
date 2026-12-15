@@ -1,6 +1,7 @@
 package account
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -155,7 +156,7 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 				defer func() { _ = client.Close() }()
 			}
 		}
-		folder, refusal, nodeErr, err := h.clearInstallFolder(r.Context(), row, sub, keepFiles, documentRootInUse, func(ctx context.Context, folder string) error {
+		folder, refusal, nodeErr, err := h.clearInstallFolder(r.Context(), row, sub, keepFiles, func(ctx context.Context, folder string) error {
 			if clientErr != nil {
 				return clientErr
 			}
@@ -407,13 +408,14 @@ const (
 
 // folderRefusal says why an uninstall may not empty the install's folder.
 type folderRefusal struct {
+	status    int // 409 when zero
 	code      string
 	blockedBy *folderUser // for app_folder_shared, when it is certain
 }
 
 func (f *folderRefusal) respond(w http.ResponseWriter) {
 	if f.blockedBy == nil {
-		httputil.RespondError(w, http.StatusConflict, f.code)
+		httputil.RespondError(w, cmp.Or(f.status, http.StatusConflict), f.code)
 		return
 	}
 	httputil.RespondErrorData(w, http.StatusConflict, f.code, map[string]any{"blocked_by": f.blockedBy})
@@ -429,9 +431,7 @@ type folderUser struct {
 
 // clearInstallFolder checks the folder of row and, when nothing refuses it
 // and the files are not to be kept, has remove empty it on the node.
-// inUse reports whether the removal would take files of one of the other
-// folders: an app's takes everything in the folder, so nobody else may be
-// there, while a WordPress's takes less.
+// Emptying the folder takes everything in it, so nobody else may be there.
 // The account lock, which creates and document-root changes take too, is
 // held until the node has answered: no site can claim the folder in
 // between. The node goes on deleting when the customer leaves the page, so
@@ -440,7 +440,6 @@ type folderUser struct {
 // this lock.
 func (h *Handler) clearInstallFolder(
 	ctx context.Context, row *models.InstalledApp, sub *models.Subdomain, keepFiles bool,
-	inUse func(home, root string, others []string) bool,
 	remove func(ctx context.Context, folder string) error,
 ) (folder string, refusal *folderRefusal, nodeErr, err error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), appFolderLockLimit)
@@ -450,7 +449,7 @@ func (h *Handler) clearInstallFolder(
 		return "", nil, nil, fmt.Errorf("begin folder check: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck
-	folder, refusal, err = uninstallFolder(ctx, tx, row, sub, inUse)
+	folder, refusal, err = uninstallFolder(ctx, tx, row, sub, documentRootInUse)
 	if err != nil || refusal != nil || keepFiles {
 		return "", refusal, nil, err
 	}
@@ -462,7 +461,9 @@ func (h *Handler) clearInstallFolder(
 // uninstallFolder locks the account and returns the folder the uninstall of
 // row empties on the node, or the refusal: the folder is not known, or
 // another site or app is, or may be, in it. sub is the install's subdomain,
-// nil for an install on a domain; it may be deleted.
+// nil for an install on a domain; it may be deleted. inUse reports whether
+// the removal would take files of one of the other folders: an app's takes
+// everything in the folder, a WordPress's takes less.
 func uninstallFolder(
 	ctx context.Context, tx *sql.Tx, row *models.InstalledApp, sub *models.Subdomain,
 	inUse func(home, root string, others []string) bool,

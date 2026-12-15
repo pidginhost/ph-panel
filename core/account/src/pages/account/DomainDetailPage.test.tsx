@@ -2246,6 +2246,8 @@ describe("DomainDetailPage delete confirmations", () => {
     ["app_folder_unknown", /does not know which folder/i, true],
     ["app_folder_shared", /other websites or apps/i, true],
     ["wordpress_files_not_found", /did not find this WordPress.*moved the site/i, false],
+    ["wordpress_files_unreadable", /could not tell which database/i, true],
+    ["wordpress_uninstall_failed_on_agent: uninstall failed: open docroot: not a directory", /some of its files may already be deleted/i, true],
   ])("offers to keep the files of a WordPress after %s", async (code, reason, filesRemain) => {
     const { user, dialog } = await refusedUninstall(code);
 
@@ -2267,6 +2269,30 @@ describe("DomainDetailPage delete confirmations", () => {
   it("names the website that keeps a WordPress from being deleted", async () => {
     const { dialog } = await refusedUninstall("app_folder_shared", { blocked_by: { kind: "site", name: "cdn.example.com" } });
     expect(await within(dialog).findByText(/the website cdn\.example\.com is in this app's folder/i)).toBeInTheDocument();
+  });
+
+  it("names the app that uses the database of a WordPress", async () => {
+    const { dialog } = await refusedUninstall("wordpress_database_in_use", { blocked_by: { kind: "app", name: "shop.example.com", app: "joomla" } });
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/joomla on shop\.example\.com uses the database/i)));
+    expect(within(dialog).queryByRole("button", { name: /keep the files/i })).not.toBeInTheDocument();
+  });
+
+  it("drops a WordPress that is already uninstalled from the list", async () => {
+    await refusedUninstall("wordpress_install_not_found");
+
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    expect(toast.error).toHaveBeenCalledWith(en["errors.wordpress_install_not_found"]);
+    await waitFor(() => expect(apiMocks.wordPressStatus.mock.calls.length).toBeGreaterThan(1));
+  });
+
+  it("offers no update for an entry that found another WordPress", async () => {
+    apiMocks.wordPressStatus.mockResolvedValue({ data: { installs: [{ ...blog, wrote_nothing: true }] } });
+    const user = userEvent.setup();
+    renderDomainDetailPage();
+    await user.click(await screen.findByRole("tab", { name: /^apps/i }));
+    await screen.findByRole("button", { name: "Uninstall WordPress" });
+    expect(screen.queryByRole("button", { name: "Update WordPress" })).not.toBeInTheDocument();
   });
 
   it("only reports other failures of a WordPress uninstall", async () => {

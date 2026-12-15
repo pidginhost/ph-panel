@@ -50,6 +50,7 @@ type wpNode struct {
 	rejection    string
 	onUninstall  func()
 	onInstall    func(req *agentv1.InstallWordPressRequest) (*agentv1.InstallWordPressResponse, error)
+	configs      map[string]string // content of wp-config.php, when not the usual
 	readErr      error
 }
 
@@ -91,6 +92,21 @@ func (n *wpNode) answerUninstall(err error, rejection string) {
 	n.wpMu.Lock()
 	defer n.wpMu.Unlock()
 	n.uninstallErr, n.rejection = err, rejection
+}
+
+func (n *wpNode) setConfig(folder, content string) {
+	n.wpMu.Lock()
+	defer n.wpMu.Unlock()
+	if n.configs == nil {
+		n.configs = map[string]string{}
+	}
+	n.configs[folder] = content
+}
+
+func (n *wpNode) failReads(err error) {
+	n.wpMu.Lock()
+	defer n.wpMu.Unlock()
+	n.readErr = err
 }
 
 func (n *wpNode) hasDatabase(name string) bool {
@@ -154,8 +170,17 @@ func (n *wpNode) BackupTenant(context.Context, *agentv1.BackupTenantRequest) (*a
 	return &agentv1.BackupTenantResult{Success: true, SnapshotId: "snap-" + uuid.NewString()[:8]}, nil
 }
 
-// wpFiles is the node's file service. Like the real one it reports a
-// missing file without a typed code.
+// workerError is what the node answers when its file worker fails: no typed
+// code, only the text of the worker.
+func workerError(op, detail string) error {
+	return errors.New("file worker " + op + " failed: " + detail + ": exit status 1")
+}
+
+func (n *wpNode) readError(folder, cause string) error {
+	return workerError("read", "openat2 "+folder+"/wp-config.php beneath "+n.home+": "+cause)
+}
+
+// wpFiles is the node's file service.
 type wpFiles struct {
 	agentv1.UnimplementedFileServiceServer
 	node *wpNode
@@ -164,7 +189,7 @@ type wpFiles struct {
 func (f *wpFiles) Stat(_ context.Context, req *agentv1.StatRequest) (*agentv1.StatResponse, error) {
 	folder, ok := strings.CutSuffix(req.GetPath(), "/wp-config.php")
 	if !ok || !f.node.has(folder) {
-		return nil, errors.New("file worker stat failed: exit status 1")
+		return nil, workerError("stat", "stat: openat "+req.GetPath()+": no such file or directory")
 	}
 	return &agentv1.StatResponse{Entry: &agentv1.FileEntry{Name: "wp-config.php"}}, nil
 }
@@ -177,11 +202,14 @@ func (f *wpFiles) Read(req *agentv1.FileReadRequest, stream agentv1.FileService_
 	}
 	folder, ok := strings.CutSuffix(req.GetPath(), "/wp-config.php")
 	if !ok || f.node.sites[folder] == "" {
-		return errors.New("file worker read failed: exit status 1")
+		return f.node.readError(folder, "no such file or directory")
 	}
 	// Split, as a large file would be.
 	config := []byte(`<?php define( 'DB_NAME', "` + f.node.sites[folder] + `" );`)
-	for _, part := range [][]byte{config[:30], config[30:]} {
+	if raw, ok := f.node.configs[folder]; ok {
+		config = []byte(raw)
+	}
+	for _, part := range [][]byte{config[:20], config[20:]} {
 		if err := stream.Send(&agentv1.FileChunk{Data: part}); err != nil {
 			return err
 		}
@@ -586,26 +614,32 @@ func TestUninstallWordPressTheNodeDidNotConfirm(t *testing.T) {
 		rejection string
 		code      string
 	}{
-		"failed call":        {err: errors.New("connection lost"), code: "wordpress_uninstall_failed"},
-		"reported a failure": {rejection: "remove docroot: directory not empty", code: "wordpress_uninstall_failed_on_agent: remove docroot: directory not empty"},
+		"failed call": {err: errors.New("connection lost"), code: "wordpress_uninstall_failed"},
+		"reported a failure": {rejection: "remove docroot: directory not empty (operator content remains)",
+			code: "wordpress_uninstall_failed_on_agent: remove docroot: directory not empty (operator content remains)"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := setupWPFixture(t)
 			db := f.installWP(t, "/blog")
 			f.node.answerUninstall(tc.err, tc.rejection)
+			if tc.rejection != "" {
+				// The folder stays because of other files; WordPress is gone.
+				f.node.onUninstall = func() { delete(f.node.sites, "public_html/blog") }
+			}
 			rec := f.uninstallWP(t, "/blog", "")
 			require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
 			requireErrorCode(t, rec.Body.Bytes(), tc.code)
 			f.requireKept(t, db)
 
-			// The removal may have happened all the same. The panel cannot
-			// tell, so the repeat asks instead of dropping the database.
+			// The node had the request and the WordPress is gone now, so the
+			// repeat finishes without asking.
 			f.node.answerUninstall(nil, "")
 			f.node.drop("public_html/blog")
 			rec = f.uninstallWP(t, "/blog", "")
-			require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
-			requireErrorCode(t, rec.Body.Bytes(), "wordpress_files_not_found")
-			f.requireKept(t, db)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			assert.Contains(t, rec.Body.String(), `"files":"wiped"`)
+			assert.Len(t, f.node.asked(), 1)
+			f.requireGone(t, db)
 		})
 	}
 }
@@ -829,7 +863,7 @@ func TestWordPressStatusAndUpdateAfterTheDomainFolderChanged(t *testing.T) {
 			want := f.node.installs[0].GetDocumentRoot()
 			f.setRoot(t, "sites/new")
 
-			rec := doJSON(t, f.router, f.token, http.MethodPost, f.wpPath()+"/update", `{"path":"`+installPath+`"}`)
+			rec := f.update(t, installPath)
 			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 			require.Len(t, f.node.updates, 1)
 			assert.Equal(t, want, f.node.updates[0].GetDocumentRoot())
@@ -844,57 +878,489 @@ func TestWordPressStatusAndUpdateAfterTheDomainFolderChanged(t *testing.T) {
 			f.exec(t, `UPDATE databases SET document_root = NULL WHERE name = $1`, db)
 			entries = f.status(t)
 			assert.False(t, entries[0].Installed, "nothing is in the current folder")
-			rec = doJSON(t, f.router, f.token, http.MethodPost, f.wpPath()+"/update", `{"path":"`+installPath+`"}`)
+
+			// Only this WordPress is updated, wherever the folder came from.
+			f.node.put("sites/new" + installPath)
+			rec = f.update(t, installPath)
+			require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+			requireErrorCode(t, rec.Body.Bytes(), "wordpress_update_not_found")
+			f.node.failReads(errors.New("load state: timeout"))
+			rec = f.update(t, installPath)
+			require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
+			f.node.failReads(nil)
+			require.Len(t, f.node.updates, 1)
+			f.node.putSite("sites/new"+installPath, db)
+			rec = f.update(t, installPath)
 			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 			assert.Equal(t, "sites/new"+installPath, f.node.updates[1].GetDocumentRoot())
+
+			// A config without a readable name: the recorded folder is proof enough.
+			f.node.setConfig("sites/new"+installPath, `<?php define('DB_NAME', getenv('DB'));`)
+			require.Equal(t, http.StatusConflict, f.update(t, installPath).Code)
+			f.exec(t, `UPDATE databases SET document_root = $2 WHERE name = $1`, db, "sites/new"+installPath)
+			require.Equal(t, http.StatusOK, f.update(t, installPath).Code)
 		})
 	}
 }
 
-// A WordPress without a record, uploaded by hand, is removed from the
-// domain's current folder, unless that folder may be another install's.
+func (f *wpFixture) update(t *testing.T, installPath string) *httptest.ResponseRecorder {
+	t.Helper()
+	return doJSON(t, f.router, f.token, http.MethodPost, f.wpPath()+"/update", `{"path":"`+installPath+`"}`)
+}
+
+// Without a record the panel cannot know whose WordPress is in the folder,
+// so it asks the node for nothing.
 func TestUninstallWordPressWithoutARecord(t *testing.T) {
-	t.Run("current folder", func(t *testing.T) {
+	f := setupWPFixture(t)
+	domainID := uuid.MustParse(f.domainID)
+	// Left from an app on a subdomain: its path is a folder, not a path.
+	name := "app_" + uuid.NewString()[:8]
+	require.NoError(t, repo.NewDatabaseRepo(f.db).Create(t.Context(), &models.Database{AccountID: f.accountID,
+		DomainID: &domainID, InstallPath: "public_html/shop", Name: name, Engine: "mariadb", Username: name}))
+	for _, folder := range []string{"", "/old", "/public_html/shop"} {
+		f.node.put("public_html" + folder)
+	}
+	for _, installPath := range []string{"", "/old", "public_html/shop", "/nothing-there"} {
+		for _, query := range []string{"", "?keep_files=true"} {
+			rec := f.uninstallWP(t, installPath, query)
+			require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+			requireErrorCode(t, rec.Body.Bytes(), "wordpress_install_not_found")
+		}
+	}
+	assert.Empty(t, f.node.asked())
+	assert.True(t, f.recorded(t, name))
+	assert.Empty(t, f.status(t), "a folder is not a path of this domain")
+}
+
+// A second tab or a lost answer sends the uninstall again. The record is
+// gone by then, and whatever WordPress is in the folder is not the panel's.
+func TestUninstallWordPressAgainDeletesNothing(t *testing.T) {
+	for name, tc := range map[string]struct {
+		arrange func(t *testing.T, f *wpFixture)
+		query   string
+		site    string
+	}{
+		"after an install that found a WordPress": {func(t *testing.T, f *wpFixture) {
+			f.node.put("public_html")
+			f.installWP(t, "")
+		}, "", "public_html"},
+		"after a failed install": {func(t *testing.T, f *wpFixture) {
+			f.node.onInstall = func(*agentv1.InstallWordPressRequest) (*agentv1.InstallWordPressResponse, error) {
+				return &agentv1.InstallWordPressResponse{Message: "download failed"}, nil
+			}
+			require.Equal(t, http.StatusBadGateway, f.requestInstall(t, "").Code)
+			f.node.put("public_html")
+		}, "", "public_html"},
+		"after keeping the files": {func(t *testing.T, f *wpFixture) {
+			f.installWP(t, "")
+			f.node.put("public_html")
+		}, "?keep_files=true", "public_html"},
+		"after the domain folder changed": {func(t *testing.T, f *wpFixture) {
+			f.installWP(t, "")
+			f.setRoot(t, "sites/new")
+			f.node.put("sites/new")
+		}, "", "sites/new"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setupWPFixture(t)
+			tc.arrange(t, f)
+			rec := f.uninstallWP(t, "", tc.query)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			asked := len(f.node.asked())
+			for _, query := range []string{"", "?keep_files=true"} {
+				rec = f.uninstallWP(t, "", query)
+				require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+				requireErrorCode(t, rec.Body.Bytes(), "wordpress_install_not_found")
+			}
+			assert.Len(t, f.node.asked(), asked)
+			assert.True(t, f.node.has(tc.site), "the other WordPress stays")
+		})
+	}
+}
+
+// lockAccount holds the account lock until release is called.
+func (f *wpFixture) lockAccount(t *testing.T) (tx *sql.Tx, release func()) {
+	t.Helper()
+	tx, err := f.db.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback() })
+	_, err = tx.ExecContext(t.Context(), `SELECT 1 FROM accounts WHERE id = $1 FOR NO KEY UPDATE`, f.accountID)
+	require.NoError(t, err)
+	return tx, func() { require.NoError(t, tx.Commit()) }
+}
+
+// whileLocked starts the uninstalls, waits until all of them wait for the
+// account lock, lets change run in the locking transaction and releases it.
+func (f *wpFixture) whileLocked(t *testing.T, n int, change func(tx *sql.Tx)) []*httptest.ResponseRecorder {
+	t.Helper()
+	tx, release := f.lockAccount(t)
+	recs := make([]*httptest.ResponseRecorder, n)
+	var wg sync.WaitGroup
+	for i := range recs {
+		wg.Go(func() { recs[i] = f.uninstallWP(t, "", "") })
+	}
+	require.Eventually(t, func() bool {
+		var waiting int
+		err := f.db.QueryRowContext(t.Context(), `SELECT count(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%FROM accounts%'`).Scan(&waiting)
+		return err == nil && waiting >= n
+	}, 10*time.Second, 10*time.Millisecond)
+	change(tx)
+	release()
+	wg.Wait()
+	return recs
+}
+
+func TestUninstallWordPressTwiceAtOnce(t *testing.T) {
+	for name, found := range map[string]bool{"installed": false, "found a WordPress": true} {
+		t.Run(name, func(t *testing.T) {
+			f := setupWPFixture(t)
+			if found {
+				f.node.put("public_html")
+			}
+			db := f.installWP(t, "")
+			f.setRoot(t, "sites/new")
+			f.node.put("sites/new")
+			recs := f.whileLocked(t, 2, func(*sql.Tx) {})
+			ok := 0
+			for _, rec := range recs {
+				if rec.Code == http.StatusOK {
+					ok++
+					continue
+				}
+				require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+			}
+			assert.Positive(t, ok)
+			assert.Len(t, f.node.asked(), map[bool]int{false: 1, true: 0}[found])
+			assert.Equal(t, found, f.node.has("public_html"))
+			assert.True(t, f.node.has("sites/new"))
+			f.requireGone(t, db)
+		})
+	}
+}
+
+// What changed before the uninstall got the account lock counts.
+func TestUninstallWordPressDecidesUnderTheLock(t *testing.T) {
+	t.Run("a site took the folder", func(t *testing.T) {
 		f := setupWPFixture(t)
-		f.node.put("public_html/old")
-		f.node.put("sites/new/old")
-		f.setRoot(t, "sites/new")
-		rec := f.uninstallWP(t, "/old", "")
-		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-		assert.True(t, f.node.has("public_html/old"), "the one in the earlier folder stays")
-		assert.False(t, f.node.has("sites/new/old"))
-	})
-	t.Run("nothing there", func(t *testing.T) {
-		f := setupWPFixture(t)
-		rec := f.uninstallWP(t, "", "")
-		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-		assert.Contains(t, rec.Body.String(), `"already_uninstalled":true`)
-	})
-	t.Run("folder of a recorded install", func(t *testing.T) {
-		f := setupWPFixture(t)
-		db := f.installWP(t, "/blog")
-		f.setRoot(t, "public_html/blog")
-		rec := f.uninstallWP(t, "", "")
-		require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
-		assert.Empty(t, f.node.asked())
-		assert.True(t, f.node.has("public_html/blog"))
-		f.requireKept(t, db)
-	})
-	t.Run("an install with an unknown folder", func(t *testing.T) {
-		f := setupWPFixture(t)
-		db := f.installWP(t, "/blog")
-		f.exec(t, `UPDATE databases SET document_root = NULL WHERE name = $1`, db)
-		rec := f.uninstallWP(t, "", "")
+		other := f.addDomain(t, "sites/other")
+		db := f.installWP(t, "")
+		rec := f.whileLocked(t, 1, func(tx *sql.Tx) {
+			_, err := tx.ExecContext(t.Context(), `UPDATE domains SET document_root = 'public_html' WHERE id = $1`, other)
+			require.NoError(t, err)
+		})[0]
 		require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
 		requireErrorCode(t, rec.Body.Bytes(), "app_folder_shared")
-		assert.Empty(t, f.node.asked())
+		f.requireKept(t, db)
 	})
-	t.Run("deleted domain", func(t *testing.T) {
+	t.Run("an app took the database", func(t *testing.T) {
 		f := setupWPFixture(t)
-		f.node.put("public_html")
-		f.exec(t, `UPDATE domains SET status = 'deleted' WHERE id = $1`, f.domainID)
-		rec := f.uninstallWP(t, "", "")
+		other := f.addDomain(t, "sites/other")
+		db := f.installWP(t, "")
+		rec := f.whileLocked(t, 1, func(tx *sql.Tx) { f.useDatabase(t, tx, other, db, false) })[0]
 		require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
-		assert.Empty(t, f.node.asked())
+		requireErrorCode(t, rec.Body.Bytes(), "wordpress_database_in_use")
+		f.requireKept(t, db)
 	})
+	t.Run("the record went away", func(t *testing.T) {
+		f := setupWPFixture(t)
+		db := f.installWP(t, "")
+		rec := f.whileLocked(t, 1, func(tx *sql.Tx) {
+			_, err := tx.ExecContext(t.Context(), `DELETE FROM databases WHERE name = $1`, db)
+			require.NoError(t, err)
+		})[0]
+		require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+		assert.Empty(t, f.node.asked())
+		assert.True(t, f.node.has("public_html"))
+	})
+}
+
+// A folder change waits for the node's answer.
+func TestUninstallWordPressBesideAFolderChange(t *testing.T) {
+	f := setupWPFixture(t)
+	db := f.installWP(t, "")
+	changed := make(chan int, 1)
+	f.node.onUninstall = func() {
+		go func() {
+			changed <- doJSON(t, f.router, f.token, http.MethodPatch, "/domains/"+f.domainID+"/document-root", `{"document_root":"sites/new"}`).Code
+		}()
+		select {
+		case <-changed:
+			t.Error("the folder changed while the node was deleting")
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+	rec := f.uninstallWP(t, "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, http.StatusOK, <-changed)
+	assert.Equal(t, f.node.installs[0].GetDocumentRoot(), f.node.asked()[0].GetDocumentRoot())
+	f.requireGone(t, db)
+}
+
+func TestUninstallWordPressBesideItsInstall(t *testing.T) {
+	f := setupWPFixture(t)
+	f.node.onInstall = func(req *agentv1.InstallWordPressRequest) (*agentv1.InstallWordPressResponse, error) {
+		rec := f.uninstallWP(t, "", "")
+		assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "app_install_in_progress")
+		f.node.putSite("public_html", req.GetDbName())
+		return &agentv1.InstallWordPressResponse{Success: true}, nil
+	}
+	db := f.installWP(t, "")
+	assert.Empty(t, f.node.asked())
+	f.requireKept(t, db)
+	require.Equal(t, http.StatusOK, f.uninstallWP(t, "", "").Code)
+	f.requireGone(t, db)
+}
+
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+// useDatabase records an app on a domain that uses the named database.
+func (f *wpFixture) useDatabase(t *testing.T, q execer, domainID, db string, owned bool) string {
+	t.Helper()
+	slug := folderSlug(map[bool]string{true: "owns-db", false: "uses-db"}[owned]) // the owner is listed first
+	_, err := q.ExecContext(t.Context(), `INSERT INTO installed_apps
+		(account_id, domain_id, app_slug, app_version, install_path, document_root, database_id, database_owned, status)
+		SELECT $1, $2, $3::text, '1.0.0', $4, 'sites/' || $3::text, id, $6, 'ready' FROM databases WHERE name = $5`,
+		f.accountID, domainID, slug, "/"+slug, db, owned)
+	require.NoError(t, err)
+	return slug
+}
+
+// An app can use any database of the account, also from another domain.
+func TestUninstallWordPressWhoseDatabaseAnAppUses(t *testing.T) {
+	f := setupWPFixture(t)
+	other := f.addDomain(t, "sites/other")
+	db := f.installWP(t, "")
+	slug := f.useDatabase(t, f.db, other, db, false)
+	for _, root := range []string{"known", "unknown"} {
+		for _, query := range []string{"", "?keep_files=true"} {
+			rec := f.uninstallWP(t, "", query)
+			require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+			requireErrorCode(t, rec.Body.Bytes(), "wordpress_database_in_use")
+			assert.Contains(t, rec.Body.String(), `"app":"`+slug+`"`, root)
+			assert.Empty(t, f.node.asked())
+			f.requireKept(t, db)
+		}
+		f.exec(t, `UPDATE databases SET document_root = NULL WHERE name = $1`, db)
+	}
+	entries := f.status(t)
+	require.Len(t, entries, 1)
+	assert.False(t, entries[0].ManagedAsApp, "the app does not manage this WordPress")
+
+	// The app's domain is deleted, and the app with it.
+	f.exec(t, `UPDATE domains SET status = 'deleted' WHERE id = $1`, other)
+	require.Equal(t, http.StatusOK, f.uninstallWP(t, "", "?keep_files=true").Code)
+	f.requireGone(t, db)
+}
+
+// The app that owns the database counts, whatever other apps use it.
+func TestWordPressOfAnAppWhoseDatabaseAnotherAppUses(t *testing.T) {
+	f := setupWPFixture(t)
+	db := f.installWP(t, "")
+	owner := f.useDatabase(t, f.db, f.domainID, db, true)
+	f.useDatabase(t, f.db, f.domainID, db, false)
+	f.node.putSite("sites/"+owner, db)
+	entries := f.status(t)
+	require.Len(t, entries, 1)
+	assert.True(t, entries[0].ManagedAsApp)
+	require.Len(t, f.node.inventories, 1)
+	assert.Equal(t, "sites/"+owner, f.node.inventories[0].GetDocumentRoot(), "the owner's folder is read")
+	rec := f.uninstallWP(t, "", "")
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	requireErrorCode(t, rec.Body.Bytes(), "wordpress_managed_as_app")
+}
+
+// Only the file system's own answer that the file is missing means that the
+// WordPress is gone. The node answers every failure without a typed code.
+func TestUninstallWordPressReadFailures(t *testing.T) {
+	f := setupWPFixture(t)
+	db := f.installWP(t, "")
+	for name, tc := range map[string]struct {
+		err  error
+		code string
+	}{
+		"worker did not start":    {errors.New("start file read worker: fork/exec /usr/local/bin/agent: no such file or directory"), ""},
+		"home is not mounted":     {workerError("read", "open base dir "+f.node.home+": no such file or directory"), ""},
+		"tenant not known":        {errors.New(`tenant "x" not found`), ""},
+		"worker killed":           {errors.New("file worker read failed: : signal: killed"), ""},
+		"input/output error":      {f.node.readError("public_html", "input/output error"), ""},
+		"another file is missing": {f.node.readError("no such file or directory", "input/output error"), ""},
+		"permission denied":       {f.node.readError("public_html", "permission denied"), "wordpress_files_unreadable"},
+		"link out of the home":    {f.node.readError("public_html", "invalid cross-device link"), "wordpress_files_unreadable"},
+	} {
+		for _, state := range []string{"written", "removed", "removing"} {
+			t.Run(name+" after "+state, func(t *testing.T) {
+				f.exec(t, `UPDATE databases SET files_state = $2 WHERE name = $1`, db, state)
+				f.node.failReads(tc.err)
+				rec := f.uninstallWP(t, "", "")
+				if tc.code != "" {
+					require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+					requireErrorCode(t, rec.Body.Bytes(), tc.code)
+				} else {
+					require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
+					requireErrorCode(t, rec.Body.Bytes(), "wordpress_uninstall_failed")
+					rec = f.uninstallWP(t, "", "?keep_files=true")
+					require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
+				}
+				assert.Empty(t, f.node.asked())
+				f.requireKept(t, db)
+			})
+		}
+	}
+	f.exec(t, `UPDATE databases SET files_state = 'written' WHERE name = $1`, db)
+	f.node.failReads(f.node.readError("public_html", "permission denied"))
+	rec := f.uninstallWP(t, "", "?keep_files=true")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Empty(t, f.node.asked())
+	f.requireGone(t, db)
+}
+
+// Only the DB_NAME that PHP would use counts.
+func TestUninstallWordPressReadsTheActiveDatabaseName(t *testing.T) {
+	const (
+		ours    = http.StatusOK
+		refused = http.StatusConflict
+	)
+	for name, tc := range map[string]struct {
+		config string
+		code   int
+		answer string
+	}{
+		"single quotes":          {`<?php define('DB_NAME', 'OURS');`, ours, ""},
+		"upper case, odd spaces": {"<?php DEFINE ( \"DB_NAME\" ,\n 'OURS' ) ;", ours, ""},
+		"url before it":          {`<?php define('WP_HOME', 'https://x.test'); define('DB_NAME', 'OURS');`, ours, ""},
+		"guarded":                {`<?php if (!defined('DB_NAME')) { define('DB_NAME', 'OURS'); }`, ours, ""},
+		"old line commented out": {"<?php\n// define('DB_NAME', 'OURS');\ndefine('DB_NAME', 'new_db');", refused, "wordpress_files_not_found"},
+		"old line after a hash":  {"<?php\n# define('DB_NAME', 'OURS');\ndefine('DB_NAME', 'new_db');", refused, "wordpress_files_not_found"},
+		"old block":              {"<?php /* define('DB_NAME', 'OURS');\n*/ define('DB_NAME', 'new_db');", refused, "wordpress_files_not_found"},
+		"only a user name":       {`<?php define('DB_NAME', 'new_db'); define('DB_USER', 'OURS');`, refused, "wordpress_files_not_found"},
+		"a longer name":          {`<?php define('DB_NAME', 'OURS2');`, refused, "wordpress_files_not_found"},
+		"two names":              {`<?php if ($local) { define('DB_NAME', 'OURS'); } else { define('DB_NAME', 'new_db'); }`, refused, "wordpress_files_unreadable"},
+		"from the environment":   {`<?php define('DB_NAME', getenv('DB_NAME'));`, refused, "wordpress_files_unreadable"},
+		"composed":               {`<?php define('DB_NAME', 'OURS' . $suffix);`, refused, "wordpress_files_unreadable"},
+		"in another file":        {`<?php require 'config/db.php'; // 'OURS'`, refused, "wordpress_files_unreadable"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setupWPFixture(t)
+			db := f.installWP(t, "")
+			f.node.setConfig("public_html", strings.ReplaceAll(tc.config, "OURS", db))
+			rec := f.uninstallWP(t, "", "")
+			require.Equal(t, tc.code, rec.Code, rec.Body.String())
+			if tc.code == ours {
+				f.requireGone(t, db)
+				return
+			}
+			requireErrorCode(t, rec.Body.Bytes(), tc.answer)
+			assert.Empty(t, f.node.asked())
+			f.requireKept(t, db)
+		})
+	}
+}
+
+func (f *wpFixture) filesState(t *testing.T, db string) string {
+	t.Helper()
+	var state sql.NullString
+	require.NoError(t, f.db.QueryRowContext(t.Context(), `SELECT files_state FROM databases WHERE name = $1`, db).Scan(&state))
+	return state.String
+}
+
+// The node answers that it cannot remove the WordPress, for example because
+// its folder is a link. Keeping the files is then a way out.
+func TestUninstallWordPressTheNodeRefuses(t *testing.T) {
+	f := setupWPFixture(t)
+	db := f.installWP(t, "")
+	require.Equal(t, http.StatusConflict, f.uninstallWP(t, "", "?keep_files=true").Code)
+	f.node.answerUninstall(nil, "uninstall failed: open docroot: public_html is a symbolic link")
+	for range 2 {
+		rec := f.uninstallWP(t, "", "")
+		require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
+		f.requireKept(t, db)
+		assert.Equal(t, "refused", f.filesState(t, db))
+	}
+
+	// The customer moved the site away: nobody removed it, so the panel asks.
+	f.node.drop("public_html")
+	rec := f.uninstallWP(t, "", "")
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	requireErrorCode(t, rec.Body.Bytes(), "wordpress_files_not_found")
+	f.node.putSite("public_html", db)
+
+	rec = f.uninstallWP(t, "", "?keep_files=true")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), `"files":"partial"`, "some files may be gone")
+	assert.True(t, f.node.has("public_html"))
+	f.requireGone(t, db)
+}
+
+// What the panel stores when the node gives no answer to the removal.
+func TestUninstallWordPressWithoutAnAnswerToTheRemoval(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err   error
+		state string
+		retry int
+	}{
+		"too late":            {status.Error(codes.DeadlineExceeded, "context deadline exceeded"), "removing", http.StatusOK},
+		"connection lost":     {status.Error(codes.Unavailable, "error reading from server: EOF"), "removing", http.StatusOK},
+		"never connected":     {status.Error(codes.Unavailable, `connection error: desc = "transport: Error while dialing: connection refused"`), "written", http.StatusConflict},
+		"refused by the node": {status.Error(codes.NotFound, "tenant not provisioned on this agent"), "written", http.StatusConflict},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setupWPFixture(t)
+			db := f.installWP(t, "")
+			f.node.answerUninstall(tc.err, "")
+			rec := f.uninstallWP(t, "", "")
+			require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
+			assert.Equal(t, tc.state, f.filesState(t, db))
+			f.requireKept(t, db)
+			// Still there: the normal uninstall goes on.
+			require.Equal(t, http.StatusConflict, f.uninstallWP(t, "", "?keep_files=true").Code)
+
+			f.node.drop("public_html")
+			rec = f.uninstallWP(t, "", "")
+			require.Equal(t, tc.retry, rec.Code, rec.Body.String())
+			if tc.retry == http.StatusOK {
+				f.requireGone(t, db)
+				return
+			}
+			requireErrorCode(t, rec.Body.Bytes(), "wordpress_files_not_found")
+			f.requireKept(t, db)
+		})
+	}
+}
+
+// Another WordPress in the folder is no proof that the node removed this one.
+func TestUninstallWordPressReplacedAfterALostAnswer(t *testing.T) {
+	f := setupWPFixture(t)
+	db := f.installWP(t, "")
+	f.node.answerUninstall(status.Error(codes.DeadlineExceeded, "context deadline exceeded"), "")
+	require.Equal(t, http.StatusBadGateway, f.uninstallWP(t, "", "").Code)
+	f.node.put("public_html")
+	rec := f.uninstallWP(t, "", "")
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	requireErrorCode(t, rec.Body.Bytes(), "wordpress_files_not_found")
+	rec = f.uninstallWP(t, "", "?keep_files=true")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), `"files":"kept"`, "files may have been deleted")
+	assert.True(t, f.node.has("public_html"))
+	f.requireGone(t, db)
+}
+
+// The node finishes the first removal while the retry asks for it again.
+func TestUninstallWordPressRemovedWhileTheRetryAsks(t *testing.T) {
+	f := setupWPFixture(t)
+	db := f.installWP(t, "")
+	f.node.onUninstall = func() { delete(f.node.sites, "public_html") }
+	rec := f.uninstallWP(t, "", "")
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	requireErrorCode(t, rec.Body.Bytes(), "wordpress_files_not_found")
+	f.requireKept(t, db)
+
+	f.node.putSite("public_html", db)
+	f.exec(t, `UPDATE databases SET files_state = 'removing' WHERE name = $1`, db)
+	rec = f.uninstallWP(t, "", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	f.requireGone(t, db)
 }

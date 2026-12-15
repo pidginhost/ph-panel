@@ -124,6 +124,8 @@ const keepFilesReasonKeys = {
   app_folder_unknown: "domainDetail.appKeepFilesReasonUnknown",
   app_folder_shared: "domainDetail.appKeepFilesReasonShared",
   wordpress_files_not_found: "wpInstall.keepFilesReasonNotFound",
+  wordpress_files_unreadable: "wpInstall.keepFilesReasonUnreadable",
+  wordpress_uninstall_failed_on_agent: "wpInstall.keepFilesReasonIncomplete",
 } as const;
 type KeepFilesReason = keyof typeof keepFilesReasonKeys;
 const KEEP_FILES_DELAY_MS = 1000;
@@ -567,17 +569,23 @@ export function DomainDetailPage() {
       fetchData();
       refreshQuota();
     } catch (err) {
-      const code = apiErrorCode(err);
+      const code = apiErrorCode(err)?.split(":")[0]; // a detail of the server can follow
       if (!deleteTarget.keepFiles && code && Object.hasOwn(keepFilesReasonKeys, code)) {
-        // Nothing was deleted. The choice to keep the files is offered only
-        // now, so it cannot be picked by mistake for an app the panel can remove.
+        // The choice to keep the files is offered only now, so it cannot be
+        // picked by mistake for an app the panel can remove.
         // The page may have moved to another domain meanwhile.
         setDeleteTarget((current) => (current === deleteTarget ? { ...deleteTarget, keepFiles: code as KeepFilesReason, blockedBy: folderBlocker(err) } : current));
         return;
       }
       // The folder is free by now: start again from the normal uninstall.
       if (code === "app_keep_files_not_needed") setDeleteTarget(null);
-      toast.error(err instanceof Error ? err.message : t("domainDetail.deleteFailed"));
+      // Another tab, or an earlier try whose answer was lost, was faster.
+      if (code === "wordpress_install_not_found") {
+        setDeleteTarget(null);
+        fetchData();
+      }
+      const user = code === "wordpress_database_in_use" ? folderBlocker(err) : undefined;
+      toast.error(user ? t("wpInstall.databaseInUse", { app: appName(user.app ?? ""), name: user.name }) : err instanceof Error ? err.message : t("domainDetail.deleteFailed"));
     } finally {
       setDeleting(false);
     }
@@ -1596,7 +1604,7 @@ export function DomainDetailPage() {
                             {t("wpInstall.fileMissing")}
                           </span>
                         )}
-                        {inst.installed && (
+                        {inst.installed && !inst.wrote_nothing && (
                           <IconButton
                             tooltip={t("wpInstall.update")}
                             disabled={wpUpdatingPath !== null}

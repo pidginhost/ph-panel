@@ -21,12 +21,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Installing an app over files kept from an earlier install of it is now reported as failed, with the reason, when the app got a new database, which those files do not use.
 - Uninstalling an app now deletes files only when the server has confirmed that the install finished and wrote them; removing a failed install, or one over files that were already there, keeps the files, and an install that is still running cannot be removed. Before, removing a failed entry emptied its folder, including a site uploaded there by hand.
 - Uninstalling WordPress from a domain whose folder was changed after the install now removes the WordPress that was installed, together with its database. Before, the database was deleted while the files stayed, or another WordPress in the domain's new folder was deleted.
-- Uninstalling WordPress now deletes files only when the WordPress in the folder uses the database of that installation. A WordPress that was there before, or was put there later, is no longer deleted.
-- Uninstalling WordPress no longer deletes its database when the server does not find that WordPress in its folder. The panel keeps the database, says so, and offers to remove both the entry and the database after a second confirmation.
+- Uninstalling WordPress now deletes files only of a WordPress that the panel installed, and only when the one in the folder uses the database of that installation. A WordPress that was there before, was put there later or was uploaded by hand is no longer deleted, also when the same uninstall is sent twice.
+- Uninstalling WordPress no longer deletes its database when the server does not find that WordPress in its folder. The panel keeps the database, says so, and offers to remove both the entry and the database after a second confirmation. When the server only failed to look, the panel deletes nothing and asks to try again.
+- Uninstalling WordPress no longer deletes a database that an app on this or another domain uses. The panel names the app that has to be uninstalled first.
+- When the server removed a WordPress but could not report it, the next uninstall now finishes the job, and the panel no longer says that no files were deleted.
 - Uninstalling a WordPress whose installation failed, or found another WordPress in the folder, removes only its entry and its new database, and one that is still being installed cannot be uninstalled.
-- Uninstalling WordPress now deletes nothing when the panel does not know its folder, or when another website or app uses that folder, and offers to remove it from the panel while keeping its files.
+- Uninstalling WordPress now deletes nothing when the panel does not know its folder, or when another website or app uses that folder, and offers to remove it from the panel while keeping its files. For some WordPress installations made before this release the panel does not know the folder; until such an entry is removed, the files of the account's other apps are not deleted either.
 - A WordPress installed from the app catalog can now be uninstalled only from the list of installed apps. Before, the WordPress list could delete its database and leave the app behind.
-- The WordPress list and WordPress updates keep working on the installed WordPress after the domain's folder is changed.
+- The WordPress list and WordPress updates keep working on the installed WordPress after the domain's folder is changed, and an update no longer changes another WordPress in that folder.
 
 ## [1.5.0] - 2026-12-09
 

@@ -46,7 +46,11 @@ const (
 	DatabaseFilesWritten = "written" // the node finished the install
 	DatabaseFilesFailed  = "failed"  // it did not finish, perhaps halfway
 	DatabaseFilesNone    = "none"    // it wrote nothing: a WordPress was already there
-	DatabaseFilesRemoved = "removed" // an uninstall removed them
+	// An uninstall sent the node the removal. It gave no final answer, or
+	// stopped after it had removed wp-config.php.
+	DatabaseFilesRemoving = "removing"
+	DatabaseFilesRefused  = "refused" // the node did not finish the removal; the install is still there
+	DatabaseFilesRemoved  = "removed" // an uninstall removed them
 )
 
 type DatabaseUser struct {

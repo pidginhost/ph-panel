@@ -5,15 +5,16 @@
 --
 -- files_state is what became of the files of the install: 'written' when the
 -- node finished it, 'failed' when it did not finish, 'none' when a WordPress
--- was already there and it wrote nothing, 'removed' when an uninstall removed
--- them. NULL means that the answer of the node is not known, as for every
+-- was already there and it wrote nothing, 'removing' when the node was asked
+-- to remove them and did not say that it finished, 'refused' when it could
+-- not and the install is still there, 'removed' when it removed them. NULL means that the answer of the node is not known, as for every
 -- install from before this column.
 --
 -- Nullable columns without a default do not rewrite the table. A panel of
 -- the previous version names its columns and leaves these NULL.
 ALTER TABLE databases
     ADD COLUMN document_root TEXT,
-    ADD COLUMN files_state TEXT CHECK (files_state IN ('written', 'failed', 'none', 'removed'));
+    ADD COLUMN files_state TEXT CHECK (files_state IN ('written', 'failed', 'none', 'removing', 'refused', 'removed'));
 
 -- Only the WordPress installer links a database named wp_... to a domain,
 -- with an install path that is empty or starts with a slash. Databases of
