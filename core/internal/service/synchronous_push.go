@@ -77,6 +77,15 @@ func SynchronousAgentPushes(ctx context.Context) (context.Context, func() error)
 	}
 }
 
+// AwaitedAgentPushes delivers the pushes started under the returned context
+// before Emit returns, in order, and collects their errors like
+// SynchronousAgentPushes. It is for a caller that must wait for the node,
+// but only reports a failure: a failed push still schedules the account
+// repair, as a background push does.
+func AwaitedAgentPushes(ctx context.Context) (context.Context, func() error) {
+	return backgroundAgentPushes(ctx)
+}
+
 // Internal ordering needs synchronous delivery, but has no waiting caller
 // to recover a lost push. Preserve that distinction through nested batches.
 func backgroundAgentPushes(ctx context.Context) (context.Context, func() error) {

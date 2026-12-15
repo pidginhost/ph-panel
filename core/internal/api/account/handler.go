@@ -16,6 +16,7 @@ import (
 	"github.com/pidginhost/ph-panel/core/internal/repo"
 	"github.com/pidginhost/ph-panel/core/internal/service"
 	"github.com/pidginhost/ph-panel/core/internal/service/deliverability"
+	"github.com/pidginhost/ph-panel/core/internal/staticsite"
 )
 
 // CronJobStore is the full interface over cron-job persistence that the
@@ -78,6 +79,7 @@ type Handler struct {
 	audit         *service.AuditLogger
 	events        *service.EventDispatcher
 	applyPusher   *service.ApplyChangePusher
+	staticSites   *staticsite.Service
 	// tenants builds the Tenant CREATE the installers send, the same one
 	// account creation sends. It only builds; the handler pushes.
 	tenants     *service.AgentPushHooks
@@ -100,6 +102,7 @@ func NewHandler(db *sql.DB, cfg *config.Config, audit *service.AuditLogger, even
 	}
 	tenants := service.NewAgentPushHooks(nil, db, encKeyring, nil)
 	tenants.WithWhitelabelResolver(service.NewWhitelabelResolver(db))
+	limits := service.NewLimitChecker(db)
 	return &Handler{
 		db:            db,
 		accounts:      repo.NewAccountRepo(db),
@@ -139,12 +142,13 @@ func NewHandler(db *sql.DB, cfg *config.Config, audit *service.AuditLogger, even
 		runtimes:      repo.NewRuntimeRepo(db),
 		appCatalog:    repo.NewAppCatalogRepo(db),
 		installedApps: repo.NewInstalledAppRepo(db),
-		limits:        service.NewLimitChecker(db),
+		limits:        limits,
 		domainNames:   service.NewDomainNamePolicy(db, cfg.PanelHostnames()),
 		accountSvc:    service.NewAccountService(db, service.NewNodeProvisionService(db), events),
 		audit:         audit,
 		events:        events,
 		applyPusher:   applyPusher,
+		staticSites:   newStaticSiteService(db, cfg, events, limits, applyPusher),
 		tenants:       tenants,
 		config:        cfg,
 		encKeyring:    encKeyring,
@@ -257,6 +261,9 @@ func (h *Handler) Routes(r chi.Router) *mw.ScopedRouter {
 	s.Get("/domains/{domainID}", tokenAccountRead, h.GetDomain)
 	s.Delete("/domains/{domainID}", tokenFullAccess, h.RemoveDomain)
 	s.Patch("/domains/{domainID}/document-root", tokenFullAccess, h.SetDomainDocumentRoot)
+	s.Get("/domains/{domainID}/static-site", tokenSiteRead, h.GetStaticSite)
+	s.Put("/domains/{domainID}/static-site", tokenFullAccess, h.PutStaticSite)
+	s.Delete("/domains/{domainID}/static-site", tokenFullAccess, h.DeleteStaticSite)
 	s.Patch("/domains/{domainID}/mail-routing", tokenFullAccess, h.SetDomainMailRouting)
 	s.Patch("/domains/{domainID}/mta-sts", tokenFullAccess, h.SetDomainMTASTSMode)
 	s.Get("/domains/{domainID}/mail-client-settings", tokenAccountRead, h.GetMailClientSettings)

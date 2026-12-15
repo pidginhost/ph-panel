@@ -201,6 +201,17 @@ CREATE TABLE static_sites (
 );
 ```
 
+Turning the feature on inserts the row under the account row lock, after
+checking that no application row (`installed_apps` without a subdomain) or
+WordPress database of the domain exists; an install checks for this row
+under the same lock in the transaction that inserts its own. Turning it off
+deletes the row in one transaction that also puts `previous_document_root`
+back, as stored, on the domain and on the parked domains that follow it from
+the static folder, and ends the domain's pending, uploading and applying
+deploys as `failed` with `error_code` `site_removed`. Locks are taken in
+this order: the `static_sites` row, the account row, domain rows, deploy
+rows.
+
 ### static_deploys
 
 One upload of a static site version; `id` is also the release id on the node

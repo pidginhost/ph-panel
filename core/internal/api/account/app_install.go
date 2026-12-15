@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"path"
@@ -197,6 +198,16 @@ func (h *Handler) runAppInstall(
 		}
 	}
 
+	// An application in a static site's root would be replaced by its next
+	// deploy. Asked here so a refused install provisions nothing; asked
+	// again under the account lock where the row is inserted.
+	if t.SubdomainID == nil {
+		if err := service.RefuseStaticSite(r.Context(), h.db, t.DomainID); err != nil {
+			respondInstallTargetError(w, err)
+			return
+		}
+	}
+
 	// Verify the account is placed on a node.
 	if account.NodeID == nil {
 		httputil.RespondError(w, http.StatusConflict, "account_not_placed_on_node")
@@ -366,8 +377,16 @@ func (h *Handler) runAppInstall(
 				Engine:      engine,
 				Username:    dbUser,
 			}
-			if err := h.limits.AddDatabase(r.Context(), dbRow); err != nil {
+			addDatabase := h.limits.AddSiteDatabase
+			if t.SubdomainID != nil {
+				addDatabase = h.limits.AddDatabase
+			}
+			if err := addDatabase(r.Context(), dbRow); err != nil {
 				if respondLimitError(w, err) {
+					return
+				}
+				if errors.Is(err, service.ErrStaticSiteEnabled) {
+					respondInstallTargetError(w, err)
 					return
 				}
 				httputil.RespondError(w, http.StatusInternalServerError, "db_record_create_failed")
@@ -456,7 +475,17 @@ func (h *Handler) runAppInstall(
 		Status:        "installing",
 	}
 	failureStatus, failureCode := http.StatusInternalServerError, "db_record_create_failed"
-	startInstall := func(installs *repo.InstalledAppRepo) error {
+	// startInstall runs under the account lock, in the transaction that
+	// inserts the row: turning static hosting on takes the same lock to
+	// look for installs, so one of the two always sees the other.
+	startInstall := func(tx *sql.Tx) error {
+		if t.SubdomainID == nil {
+			if err := service.RefuseStaticSite(r.Context(), tx, t.DomainID); err != nil {
+				failureStatus, failureCode = http.StatusConflict, "static_site_enabled"
+				return err
+			}
+		}
+		installs := repo.NewInstalledAppRepo(tx)
 		installCtx, cancelInstall := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancelInstall()
 		resp, err := client.InstallApp(installCtx, installReq)
@@ -476,10 +505,12 @@ func (h *Handler) runAppInstall(
 	if sharedRow != nil {
 		err = h.limits.WithSharedDatabase(r.Context(), sharedRow, func(tx *sql.Tx) error {
 			row.DatabaseID = &sharedRow.ID
-			return startInstall(repo.NewInstalledAppRepo(tx))
+			return startInstall(tx)
 		})
 	} else {
-		err = startInstall(h.installedApps)
+		err = h.limits.WithAccountLock(r.Context(), accountID, func(tx *sql.Tx, _ *models.Account) error {
+			return startInstall(tx)
+		})
 	}
 	if err != nil {
 		if respondLimitError(w, err) {
@@ -902,4 +933,14 @@ func (h *Handler) InstallAppOnSubdomain(w http.ResponseWriter, r *http.Request) 
 		choice = *req.Database
 	}
 	h.runAppInstall(w, r, accountID, account, t, slug, req.Inputs, req.SizingLevel, choice)
+}
+
+// respondInstallTargetError answers an install refused because of its
+// target; any other error is a failed lookup.
+func respondInstallTargetError(w http.ResponseWriter, err error) {
+	if errors.Is(err, service.ErrStaticSiteEnabled) {
+		httputil.RespondError(w, http.StatusConflict, "static_site_enabled")
+		return
+	}
+	httputil.RespondError(w, http.StatusInternalServerError, "install_target_lookup_failed")
 }

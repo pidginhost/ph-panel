@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"encoding/base32"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -270,8 +271,13 @@ func (h *Handler) InstallWordPress(w http.ResponseWriter, r *http.Request) {
 		Engine:      "mariadb",
 		Username:    dbUser,
 	}
-	if err := h.limits.AddDatabase(r.Context(), dbRow); err != nil {
+	// Refused, under the account lock, on a domain with static hosting on.
+	if err := h.limits.AddSiteDatabase(r.Context(), dbRow); err != nil {
 		if respondLimitError(w, err) {
+			return
+		}
+		if errors.Is(err, service.ErrStaticSiteEnabled) {
+			respondInstallTargetError(w, err)
 			return
 		}
 		httputil.RespondError(w, http.StatusInternalServerError, "db_record_create_failed")

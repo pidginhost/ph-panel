@@ -290,13 +290,23 @@ func (h *Handler) SetDomainDocumentRoot(w http.ResponseWriter, r *http.Request) 
 	previousTarget := domain.AliasTargetDomainID
 	domain.DocumentRoot = docroot
 	domain.AliasTargetDomainID = target
-	// A parked domain given a plain folder stops following its target.
-	if domain.Type == models.DomainTypeParked {
-		err = h.domains.SetAliasTarget(r.Context(), domain.ID, target, docroot)
-	} else {
-		err = h.domains.SetDocumentRoot(r.Context(), domain.ID, docroot)
-	}
+	// Under the account lock turning static hosting on takes: a static
+	// site's root belongs to its deploys.
+	err = h.limits.WithAccountLock(r.Context(), accountID, func(tx *sql.Tx, _ *models.Account) error {
+		if err := service.RefuseStaticSite(r.Context(), tx, domain.ID); err != nil {
+			return err
+		}
+		domains := repo.NewDomainRepo(tx)
+		// A parked domain given a plain folder stops following its target.
+		if domain.Type == models.DomainTypeParked {
+			return domains.SetAliasTarget(r.Context(), domain.ID, target, docroot)
+		}
+		return domains.SetDocumentRoot(r.Context(), domain.ID, docroot)
+	})
 	switch {
+	case errors.Is(err, service.ErrStaticSiteEnabled):
+		httputil.RespondError(w, http.StatusConflict, "static_site_enabled")
+		return
 	case errors.Is(err, repo.ErrAliasTargetInvalid):
 		httputil.RespondError(w, http.StatusUnprocessableEntity, "invalid_alias_target_domain")
 		return

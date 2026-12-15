@@ -1,0 +1,791 @@
+package account_test
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"path"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	agentv1 "github.com/pidginhost/ph-panel-agent/gen/proto/agent/v1"
+	"github.com/pidginhost/ph-panel/core/internal/api/account"
+	"github.com/pidginhost/ph-panel/core/internal/config"
+	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
+	"github.com/pidginhost/ph-panel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
+	"github.com/pidginhost/ph-panel/core/internal/service"
+)
+
+// staticSiteAgent is a node for the static site routes: it records the
+// domain pushes and RemoveSite calls in the order they arrive, serves a
+// file tree for the wp-config.php checks, and answers GetSite.
+type staticSiteAgent struct {
+	agentv1.UnimplementedProvisioningServiceServer
+	agentv1.UnimplementedAppInstallerServiceServer
+	agentv1.UnimplementedFileServiceServer
+	agentv1.UnimplementedSiteServiceServer
+
+	mu sync.Mutex
+	// files holds the paths, relative to the home, of the files on the node.
+	files map[string]bool
+	// browseErr fails every Browse, as a node that cannot answer.
+	browseErr error
+	// browseDelay slows every Browse, as a busy node.
+	browseDelay time.Duration
+	// calls lists domain pushes and RemoveSite calls in order.
+	calls          []string
+	installs       int
+	getSite        *agentv1.GetSiteResponse
+	getSiteErr     error
+	removeSiteErr  error
+	removeSiteSeen []string
+}
+
+func newStaticSiteAgent() *staticSiteAgent {
+	return &staticSiteAgent{files: map[string]bool{}}
+}
+
+func (a *staticSiteAgent) ApplyChange(_ context.Context, req *agentv1.ChangeRequest) (*agentv1.ChangeResult, error) {
+	if d := req.GetDomain(); d != nil {
+		a.mu.Lock()
+		call := fmt.Sprintf("%s %s root=%s", req.GetType(), d.GetName(), d.GetDocumentRoot())
+		if s := d.GetStaticSite(); s != nil {
+			call += fmt.Sprintf(" static=%s/%s", s.GetSite(), s.GetSpaMode())
+		}
+		a.calls = append(a.calls, call)
+		a.mu.Unlock()
+	}
+	return &agentv1.ChangeResult{Success: true, Message: "ok"}, nil
+}
+
+func (a *staticSiteAgent) GetResource(_ context.Context, req *agentv1.GetResourceRequest) (*agentv1.GetResourceResponse, error) {
+	if req.GetResourceType() == "tenant" {
+		return &agentv1.GetResourceResponse{
+			Resource: &agentv1.GetResourceResponse_Tenant{Tenant: &agentv1.Tenant{Id: req.GetTenantId()}},
+		}, nil
+	}
+	return nil, status.Error(codes.NotFound, "resource not found")
+}
+
+func (a *staticSiteAgent) InstallApp(context.Context, *agentv1.InstallAppRequest) (*agentv1.InstallAppResponse, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.installs++
+	return &agentv1.InstallAppResponse{JobId: fmt.Sprintf("job-%d", a.installs)}, nil
+}
+
+// Browse lists one directory of the file tree. Like the node, it fails for
+// a directory that does not exist.
+func (a *staticSiteAgent) Browse(_ context.Context, req *agentv1.BrowseRequest) (*agentv1.BrowseResponse, error) {
+	a.mu.Lock()
+	delay := a.browseDelay
+	a.mu.Unlock()
+	time.Sleep(delay)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.browseErr != nil {
+		return nil, a.browseErr
+	}
+	dir := strings.Trim(path.Clean("/"+req.GetPath()), "/")
+	prefix := ""
+	if dir != "" {
+		prefix = dir + "/"
+	}
+	children := map[string]bool{}
+	for file := range a.files {
+		if !strings.HasPrefix(file, prefix) {
+			continue
+		}
+		rest := strings.TrimPrefix(file, prefix)
+		name, _, isDir := strings.Cut(rest, "/")
+		children[name] = children[name] || isDir
+	}
+	if dir != "" && len(children) == 0 {
+		return nil, status.Error(codes.Unknown, "file worker browse failed: no such file or directory")
+	}
+	resp := &agentv1.BrowseResponse{}
+	for name, isDir := range children {
+		resp.Entries = append(resp.Entries, &agentv1.FileEntry{Name: name, IsDir: isDir, Path: prefix + name})
+	}
+	resp.TotalEntries = uint32(len(resp.Entries)) // #nosec G115 -- a handful of test entries
+	return resp, nil
+}
+
+func (a *staticSiteAgent) GetSite(context.Context, *agentv1.GetSiteRequest) (*agentv1.GetSiteResponse, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.getSiteErr != nil {
+		return nil, a.getSiteErr
+	}
+	if a.getSite == nil {
+		return &agentv1.GetSiteResponse{Settings: &agentv1.SiteSettings{SpaSource: "auto"}}, nil
+	}
+	return a.getSite, nil
+}
+
+func (a *staticSiteAgent) RemoveSite(_ context.Context, req *agentv1.RemoveSiteRequest) (*agentv1.RemoveSiteResponse, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.calls = append(a.calls, "RemoveSite "+req.GetDomain())
+	a.removeSiteSeen = append(a.removeSiteSeen, req.GetTenantId())
+	if a.removeSiteErr != nil {
+		return nil, a.removeSiteErr
+	}
+	return &agentv1.RemoveSiteResponse{}, nil
+}
+
+func (a *staticSiteAgent) addFile(p string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.files[p] = true
+}
+
+func (a *staticSiteAgent) set(fn func(a *staticSiteAgent)) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	fn(a)
+}
+
+func (a *staticSiteAgent) takeCalls() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := a.calls
+	a.calls = nil
+	return out
+}
+
+func (a *staticSiteAgent) installCount() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.installs
+}
+
+type staticSiteFixture struct {
+	router    *chi.Mux
+	db        *sql.DB
+	token     string
+	accountID uuid.UUID
+	nodeID    uuid.UUID
+	home      string
+	agent     *staticSiteAgent
+	// site is the account's first domain, stored as the panel creates
+	// accounts: type addon with an absolute document root.
+	site models.Domain
+}
+
+// setupStaticSite places a fresh account on a node that reports the
+// static site capability, behind a router whose domain changes reach the
+// node's push hooks at once.
+func setupStaticSite(t *testing.T) *staticSiteFixture {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	_, db, userID, acctID := setupAccountRouter(t)
+	t.Cleanup(func() { _ = db.Close() })
+
+	agent := newStaticSiteAgent()
+	dialer := startAgentStub(t, func(srv *grpc.Server) {
+		agentv1.RegisterProvisioningServiceServer(srv, agent)
+		agentv1.RegisterAppInstallerServiceServer(srv, agent)
+		agentv1.RegisterFileServiceServer(srv, agent)
+		agentv1.RegisterSiteServiceServer(srv, agent)
+	})
+	placeAccountOnAgentNode(t, db, acctID)
+	f := &staticSiteFixture{db: db, token: accountToken(t, userID), accountID: acctID, agent: agent}
+	f.nodeID = accountNodeID(t, db, acctID)
+	f.beat(t, []string{models.StaticSitesCapability}, time.Now())
+
+	pusher := service.NewApplyChangePusher(db, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
+	pusher.WithDialer(dialer)
+	events := service.NewEventDispatcher()
+	hooks := service.NewAgentPushHooks(pusher, db, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	hooks.WithSpawn(service.InlineSpawn(nil))
+	service.RegisterAgentPushHooks(events, hooks)
+
+	router := chi.NewRouter()
+	router.Use(mw.Authenticator([]string{testSecret}, repo.NewUserRepo(db), nil))
+	router.Use(mw.RequireRole(models.RoleOwner, models.RoleReseller, models.RoleAccount))
+	router.Use(mw.AccountScope(db))
+	account.NewHandler(db, config.Load(), service.NewAuditLogger(db), events, pusher).Routes(router)
+	f.router = router
+
+	acct, err := repo.NewAccountRepo(db).FindByID(t.Context(), acctID)
+	require.NoError(t, err)
+	f.home = acct.HomeDir
+	domains, err := repo.NewDomainRepo(db).ListByAccount(t.Context(), acctID)
+	require.NoError(t, err)
+	require.Len(t, domains, 1)
+	f.site = domains[0]
+	require.Equal(t, models.DomainTypeAddon, f.site.Type)
+	require.True(t, strings.HasPrefix(f.site.DocumentRoot, "/"), f.site.DocumentRoot)
+	return f
+}
+
+func (f *staticSiteFixture) beat(t *testing.T, caps []string, at time.Time) {
+	t.Helper()
+	// Also called from cleanups, after t.Context() ends.
+	require.NoError(t, repo.NewNodeHealthRepo(f.db).Upsert(context.WithoutCancel(t.Context()), &models.NodeHealth{
+		NodeID: f.nodeID, ReceivedAt: at.UTC(), Capabilities: caps,
+	}))
+}
+
+func (f *staticSiteFixture) do(t *testing.T, method, p, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	return doJSON(t, f.router, f.token, method, p, body)
+}
+
+func (f *staticSiteFixture) addDomain(t *testing.T, typ, root string, target *uuid.UUID) models.Domain {
+	t.Helper()
+	d := models.Domain{
+		AccountID: f.accountID, Name: typ + "-" + uuid.NewString()[:8] + ".static.test",
+		Type: typ, DocumentRoot: root, Status: models.DomainStatusActive, AliasTargetDomainID: target,
+	}
+	require.NoError(t, repo.NewDomainRepo(f.db).Create(t.Context(), &d))
+	return d
+}
+
+func (f *staticSiteFixture) domain(t *testing.T, id uuid.UUID) *models.Domain {
+	t.Helper()
+	d, err := repo.NewDomainRepo(f.db).FindByID(t.Context(), id)
+	require.NoError(t, err)
+	require.NotNil(t, d)
+	return d
+}
+
+func (f *staticSiteFixture) staticRow(t *testing.T, id uuid.UUID) *models.StaticSite {
+	t.Helper()
+	s, err := repo.NewStaticSiteRepo(f.db).Find(t.Context(), id)
+	require.NoError(t, err)
+	return s
+}
+
+// makeLive does what the first deploy does: it moves the site and the
+// parked domains that follow it to the site's current link, in the order
+// that keeps them linked, and records the previous root and the release.
+func (f *staticSiteFixture) makeLive(t *testing.T, site models.Domain, parked ...models.Domain) uuid.UUID {
+	t.Helper()
+	static := models.StaticDocumentRoot(site.Name)
+	domains := repo.NewDomainRepo(f.db)
+	for _, p := range parked {
+		require.NoError(t, domains.SetAliasTarget(t.Context(), p.ID, &site.ID, static))
+	}
+	require.NoError(t, domains.SetDocumentRoot(t.Context(), site.ID, static))
+	row := f.staticRow(t, site.ID)
+	require.NotNil(t, row, "the site must be turned on first")
+	previous := site.DocumentRoot
+	release := uuid.New()
+	row.PreviousDocumentRoot = &previous
+	row.ActiveRelease = &release
+	row.Confirmed = true
+	require.NoError(t, repo.NewStaticSiteRepo(f.db).Upsert(t.Context(), row))
+	return release
+}
+
+func staticSitePath(id uuid.UUID) string { return "/domains/" + id.String() + "/static-site" }
+
+func decodeStaticStatus(t *testing.T, rec *httptest.ResponseRecorder) map[string]any {
+	t.Helper()
+	var st map[string]any
+	decodeData(t, rec.Body.Bytes(), &st)
+	return st
+}
+
+func TestStaticSiteTurnOnChangesNothingOnTheNode(t *testing.T) {
+	f := setupStaticSite(t)
+	parked := f.addDomain(t, models.DomainTypeParked, f.site.DocumentRoot, &f.site.ID)
+
+	rec := f.do(t, http.MethodPut, staticSitePath(f.site.ID), `{}`)
+	requireStatus(t, rec, http.StatusOK)
+	st := decodeStaticStatus(t, rec)
+	assert.Equal(t, true, st["enabled"])
+	assert.Equal(t, models.StaticSPAModeAuto, st["spa_mode"])
+	assert.Equal(t, f.site.DocumentRoot, st["document_root"])
+
+	row := f.staticRow(t, f.site.ID)
+	require.NotNil(t, row)
+	assert.Nil(t, row.PreviousDocumentRoot, "turning on switches nothing")
+	assert.Nil(t, row.ActiveRelease)
+	assert.Equal(t, f.site.DocumentRoot, f.domain(t, f.site.ID).DocumentRoot)
+	assert.Equal(t, f.site.DocumentRoot, f.domain(t, parked.ID).DocumentRoot)
+	assert.Empty(t, f.agent.takeCalls(), "turning on sends nothing to the node")
+
+	// Without a live version a new mode is only stored.
+	rec = f.do(t, http.MethodPut, staticSitePath(f.site.ID), `{"spa":"on"}`)
+	requireStatus(t, rec, http.StatusOK)
+	assert.Equal(t, models.StaticSPAModeOn, decodeStaticStatus(t, rec)["spa_mode"])
+	assert.Equal(t, models.StaticSPAModeOn, f.staticRow(t, f.site.ID).SPAMode)
+	assert.Empty(t, f.agent.takeCalls())
+
+	// With a live version the site goes first and its parked domain after.
+	f.makeLive(t, f.site, parked)
+	rec = f.do(t, http.MethodPut, staticSitePath(f.site.ID), `{"spa":"off"}`)
+	requireStatus(t, rec, http.StatusOK)
+	row = f.staticRow(t, f.site.ID)
+	assert.Equal(t, models.StaticSPAModeOff, row.SPAMode)
+	require.NotNil(t, row.PreviousDocumentRoot, "a mode change keeps the rest of the row")
+	assert.Equal(t, f.site.DocumentRoot, *row.PreviousDocumentRoot)
+	static := models.StaticDocumentRoot(f.site.Name)
+	assert.Equal(t, []string{
+		"UPDATE " + f.site.Name + " root=" + static + " static=" + f.site.Name + "/off",
+		"UPDATE " + parked.Name + " root=" + static + " static=" + f.site.Name + "/off",
+	}, f.agent.takeCalls())
+
+	// The same mode again pushes nothing.
+	requireStatus(t, f.do(t, http.MethodPut, staticSitePath(f.site.ID), `{"spa":"off"}`), http.StatusOK)
+	assert.Empty(t, f.agent.takeCalls())
+
+	rec = f.do(t, http.MethodPut, staticSitePath(f.site.ID), `{"spa":"sometimes"}`)
+	requireStatus(t, rec, http.StatusUnprocessableEntity)
+	requireErrorCode(t, rec.Body.Bytes(), "invalid_spa_mode")
+}
+
+func TestStaticSiteRefusesDomainsThatCannotHaveOne(t *testing.T) {
+	f := setupStaticSite(t)
+	parked := f.addDomain(t, models.DomainTypeParked, "public_html", nil)
+	sub := f.addDomain(t, models.DomainTypeSubdomain, "public_html/sub", nil)
+
+	for _, d := range []models.Domain{parked, sub} {
+		rec := f.do(t, http.MethodPut, staticSitePath(d.ID), `{}`)
+		requireStatus(t, rec, http.StatusUnprocessableEntity)
+		requireErrorCode(t, rec.Body.Bytes(), "domain_not_eligible")
+		assert.Nil(t, f.staticRow(t, d.ID))
+	}
+
+	f.beat(t, nil, time.Now())
+	rec := f.do(t, http.MethodPut, staticSitePath(f.site.ID), `{}`)
+	requireStatus(t, rec, http.StatusConflict)
+	requireErrorCode(t, rec.Body.Bytes(), "node_unsupported")
+
+	f.beat(t, []string{models.StaticSitesCapability}, time.Now().Add(-time.Hour))
+	rec = f.do(t, http.MethodPut, staticSitePath(f.site.ID), `{}`)
+	requireStatus(t, rec, http.StatusConflict)
+	requireErrorCode(t, rec.Body.Bytes(), "node_unsupported")
+	assert.Nil(t, f.staticRow(t, f.site.ID))
+}
+
+func TestStaticSiteRefusesADomainWithAnApplication(t *testing.T) {
+	f := setupStaticSite(t)
+	insertApp := func(t *testing.T, d models.Domain, sub *uuid.UUID, installPath string) {
+		t.Helper()
+		_, err := f.db.ExecContext(t.Context(), `INSERT INTO installed_apps
+			(account_id, domain_id, subdomain_id, app_slug, app_version, install_path, status)
+			VALUES ($1, $2, $3, 'blog', '1.0', $4, 'ready')`, f.accountID, d.ID, sub, installPath)
+		require.NoError(t, err)
+	}
+	// A WordPress install leaves a databases row of the domain, and no
+	// installed_apps row; age sets how long ago it was made.
+	insertWordPress := func(t *testing.T, d models.Domain, installPath string, age time.Duration) {
+		t.Helper()
+		name := "wp_" + strings.ReplaceAll(uuid.NewString()[:12], "-", "")
+		_, err := f.db.ExecContext(t.Context(), `INSERT INTO databases
+			(account_id, domain_id, install_path, name, engine, username, created_at)
+			VALUES ($1, $2, $3, $4, 'mariadb', $4, NOW() - make_interval(secs => $5))`,
+			f.accountID, d.ID, installPath, name, age.Seconds())
+		require.NoError(t, err)
+	}
+	const old = time.Hour
+
+	for _, tc := range []struct {
+		name    string
+		prepare func(t *testing.T, d models.Domain, folder string)
+		status  int
+		code    string
+	}{
+		{"app at the root", func(t *testing.T, d models.Domain, _ string) { insertApp(t, d, nil, "") },
+			http.StatusConflict, "domain_has_app"},
+		{"app in a sub-path", func(t *testing.T, d models.Domain, _ string) { insertApp(t, d, nil, "/shop") },
+			http.StatusConflict, "domain_has_app"},
+		{"WordPress at the root", func(t *testing.T, d models.Domain, folder string) {
+			insertWordPress(t, d, "", old)
+			f.agent.addFile(folder + "/wp-config.php")
+		}, http.StatusConflict, "domain_has_app"},
+		{"WordPress in a sub-path", func(t *testing.T, d models.Domain, folder string) {
+			insertWordPress(t, d, "/blog", old)
+			f.agent.addFile(folder + "/index.html")
+			f.agent.addFile(folder + "/blog/wp-config.php")
+		}, http.StatusConflict, "domain_has_app"},
+		{"WordPress uploaded by hand", func(t *testing.T, _ models.Domain, folder string) {
+			f.agent.addFile(folder + "/wp-config.php")
+		}, http.StatusConflict, "domain_has_app"},
+		{"WordPress still being installed", func(t *testing.T, d models.Domain, folder string) {
+			insertWordPress(t, d, "", 0)
+			f.agent.addFile(folder + "/index.html")
+		}, http.StatusConflict, "domain_has_app"},
+		{"app on a subdomain", func(t *testing.T, d models.Domain, folder string) {
+			sub := &models.Subdomain{DomainID: d.ID, AccountID: f.accountID, Prefix: "app",
+				DocumentRoot: folder + "/app", Status: models.DomainStatusActive}
+			require.NoError(t, repo.NewSubdomainRepo(f.db).Create(t.Context(), sub))
+			insertApp(t, d, &sub.ID, "")
+		}, http.StatusOK, ""},
+		{"WordPress whose files are gone", func(t *testing.T, d models.Domain, folder string) {
+			insertWordPress(t, d, "/blog", old)
+			f.agent.addFile(folder + "/index.html")
+		}, http.StatusOK, ""},
+		{"WordPress whose folder is gone", func(t *testing.T, d models.Domain, _ string) {
+			insertWordPress(t, d, "/old/blog", old)
+		}, http.StatusOK, ""},
+		{"node that does not answer", func(t *testing.T, _ models.Domain, _ string) {
+			f.agent.set(func(a *staticSiteAgent) { a.browseErr = status.Error(codes.Unavailable, "down") })
+		}, http.StatusServiceUnavailable, "node_unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Cleanup(func() { f.agent.set(func(a *staticSiteAgent) { a.browseErr = nil }) })
+			folder := "sites-" + uuid.NewString()[:8]
+			// An absolute root in the home, as the panel stores it.
+			d := f.addDomain(t, models.DomainTypeAddon, f.home+"/"+folder, nil)
+			f.agent.addFile(folder + "/index.php")
+			tc.prepare(t, d, folder)
+
+			rec := f.do(t, http.MethodPut, staticSitePath(d.ID), `{}`)
+			requireStatus(t, rec, tc.status)
+			if tc.code != "" {
+				requireErrorCode(t, rec.Body.Bytes(), tc.code)
+			}
+			assert.Equal(t, tc.status == http.StatusOK, f.staticRow(t, d.ID) != nil)
+		})
+	}
+}
+
+func TestStaticSiteKeepsApplicationsAndFoldersAway(t *testing.T) {
+	f := setupStaticSite(t)
+	sub := &models.Subdomain{DomainID: f.site.ID, AccountID: f.accountID, Prefix: "shop",
+		DocumentRoot: "public_html/shop", Status: models.DomainStatusActive}
+	require.NoError(t, repo.NewSubdomainRepo(f.db).Create(t.Context(), sub))
+	requireStatus(t, f.do(t, http.MethodPut, staticSitePath(f.site.ID), `{}`), http.StatusOK)
+
+	noDB := "static-nodb-" + uuid.NewString()[:8]
+	m := makeNoDBManifest(noDB)
+	m.Slug = noDB
+	seedInstallCatalogEntry(t, f.db, noDB, m, true)
+	withDB := "static-db-" + uuid.NewString()[:8]
+	m = makeDBManifest(withDB)
+	m.Slug = withDB
+	seedInstallCatalogEntry(t, f.db, withDB, m, true)
+	databases := func() int {
+		var n int
+		require.NoError(t, f.db.QueryRowContext(t.Context(),
+			`SELECT COUNT(*) FROM databases WHERE account_id=$1`, f.accountID).Scan(&n))
+		return n
+	}
+	inputs := map[string]string{"site_title": "Static"}
+
+	for _, slug := range []string{noDB, withDB} {
+		rec := doInstall(t, f.router, f.token, f.site.ID.String(), slug, installBody(inputs, "/app", "small"))
+		requireStatus(t, rec, http.StatusConflict)
+		requireErrorCode(t, rec.Body.Bytes(), "static_site_enabled")
+	}
+	rec := f.do(t, http.MethodPost, "/domains/"+f.site.ID.String()+"/install/wordpress", mustJSON(t, map[string]string{
+		"title": "Blog", "admin_user": "admin", "admin_email": "admin@example.test", "admin_password": "long-enough-1",
+	}))
+	requireStatus(t, rec, http.StatusConflict)
+	requireErrorCode(t, rec.Body.Bytes(), "static_site_enabled")
+	assert.Zero(t, f.agent.installCount(), "a refused install never reaches the node")
+	assert.Zero(t, databases(), "a refused install leaves no database")
+
+	rec = doJSON(t, f.router, f.token, http.MethodPost, "/subdomains/"+sub.ID.String()+"/apps/"+noDB+"/install",
+		mustJSON(t, map[string]any{"inputs": inputs, "sizing_level": "small"}))
+	requireStatus(t, rec, http.StatusAccepted)
+	assert.Equal(t, 1, f.agent.installCount())
+
+	rec = f.do(t, http.MethodPatch, "/domains/"+f.site.ID.String()+"/document-root", `{"document_root":"public_html/new"}`)
+	requireStatus(t, rec, http.StatusConflict)
+	requireErrorCode(t, rec.Body.Bytes(), "static_site_enabled")
+	assert.Equal(t, f.site.DocumentRoot, f.domain(t, f.site.ID).DocumentRoot)
+}
+
+// An install and turning the feature on, started together on one domain:
+// whichever takes the account lock first wins, and the other is refused.
+func TestStaticSiteAndAnInstallNeverBothSucceed(t *testing.T) {
+	f := setupStaticSite(t)
+	slug := "static-race-" + uuid.NewString()[:8]
+	m := makeNoDBManifest(slug)
+	m.Slug = slug
+	seedInstallCatalogEntry(t, f.db, slug, m, true)
+
+	outcomes := map[string]int{}
+	for round := range 10 {
+		// A slower node in later rounds lets the install get ahead.
+		f.agent.set(func(a *staticSiteAgent) { a.browseDelay = time.Duration(round) * 2 * time.Millisecond })
+		folder := fmt.Sprintf("race-%d-%s", round, uuid.NewString()[:8])
+		d := f.addDomain(t, models.DomainTypeAddon, folder, nil)
+		f.agent.addFile(folder + "/index.html")
+
+		var install, enable int
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			install = doInstall(t, f.router, f.token, d.ID.String(), slug,
+				installBody(map[string]string{"site_title": "Race"}, "", "small")).Code
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			enable = f.do(t, http.MethodPut, staticSitePath(d.ID), `{}`).Code
+		}()
+		close(start)
+		wg.Wait()
+
+		var apps int
+		require.NoError(t, f.db.QueryRowContext(t.Context(),
+			`SELECT COUNT(*) FROM installed_apps WHERE domain_id=$1`, d.ID).Scan(&apps))
+		on := f.staticRow(t, d.ID) != nil
+		switch {
+		case install == http.StatusAccepted && enable == http.StatusConflict:
+			outcomes["install"]++
+			assert.Equal(t, 1, apps)
+			assert.False(t, on)
+		case enable == http.StatusOK && install == http.StatusConflict:
+			outcomes["static"]++
+			assert.Zero(t, apps)
+			assert.True(t, on)
+		default:
+			t.Fatalf("round %d: install %d, turning on %d: exactly one must succeed", round, install, enable)
+		}
+	}
+	t.Logf("winners: %v", outcomes)
+}
+
+func TestStaticSiteTurnOffRestoresThePreviousRoot(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		query          string
+		removeErr      error
+		wantRemoveCall bool
+		wantDeleted    bool
+	}{
+		{"versions kept", "", nil, false, false},
+		{"versions deleted", "?delete_releases=true", nil, true, true},
+		{"versions that could not be deleted", "?delete_releases=true", status.Error(codes.FailedPrecondition, "busy"), true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setupStaticSite(t)
+			// A root spelled in a way only a byte for byte restore keeps.
+			original := f.home + "//public_html/"
+			require.NoError(t, repo.NewDomainRepo(f.db).SetDocumentRoot(t.Context(), f.site.ID, original))
+			f.site.DocumentRoot = original
+			follower := f.addDomain(t, models.DomainTypeParked, "public_html", &f.site.ID)
+			loner := f.addDomain(t, models.DomainTypeParked, "elsewhere", nil)
+			requireStatus(t, f.do(t, http.MethodPut, staticSitePath(f.site.ID), `{}`), http.StatusOK)
+			f.makeLive(t, f.site, follower)
+
+			deploys := repo.NewStaticDeployRepo(f.db)
+			open := openStaticDeploy(t, f, models.StaticDeploySourceSession)
+			applying := openStaticDeploy(t, f, models.StaticDeploySourceSession)
+			_, err := f.db.ExecContext(t.Context(), `UPDATE static_deploys SET state='applying',
+				finish_seq=nextval('static_deploys_finish_seq'), finished_at=NOW() WHERE id=$1`, applying.ID)
+			require.NoError(t, err)
+			live := openStaticDeploy(t, f, models.StaticDeploySourceSession)
+			_, err = f.db.ExecContext(t.Context(), `UPDATE static_deploys SET state='active',
+				finish_seq=nextval('static_deploys_finish_seq'), finished_at=NOW() WHERE id=$1`, live.ID)
+			require.NoError(t, err)
+			row := f.staticRow(t, f.site.ID)
+			row.ActiveRelease = &live.ID
+			require.NoError(t, repo.NewStaticSiteRepo(f.db).Upsert(t.Context(), row))
+			f.agent.set(func(a *staticSiteAgent) { a.removeSiteErr = tc.removeErr })
+			f.agent.takeCalls()
+
+			rec := f.do(t, http.MethodDelete, staticSitePath(f.site.ID)+tc.query, "")
+			requireStatus(t, rec, http.StatusOK)
+			var got struct {
+				ReleasesDeleted bool `json:"releases_deleted"`
+			}
+			decodeData(t, rec.Body.Bytes(), &got)
+			assert.Equal(t, tc.wantDeleted, got.ReleasesDeleted)
+
+			assert.Nil(t, f.staticRow(t, f.site.ID))
+			site := f.domain(t, f.site.ID)
+			assert.Equal(t, original, site.DocumentRoot, "the previous root comes back byte for byte")
+			p := f.domain(t, follower.ID)
+			assert.Equal(t, original, p.DocumentRoot)
+			require.NotNil(t, p.AliasTargetDomainID, "the parked domain keeps following its site")
+			assert.Equal(t, f.site.ID, *p.AliasTargetDomainID)
+			assert.Equal(t, "elsewhere", f.domain(t, loner.ID).DocumentRoot)
+
+			for _, id := range []uuid.UUID{open.ID, applying.ID} {
+				d, err := deploys.FindByID(t.Context(), id)
+				require.NoError(t, err)
+				assert.Equal(t, models.StaticDeployFailed, d.State)
+				assert.Equal(t, "site_removed", d.ErrorCode)
+			}
+			kept, err := deploys.FindByID(t.Context(), live.ID)
+			require.NoError(t, err)
+			if tc.wantDeleted {
+				assert.Equal(t, models.StaticDeployRemoved, kept.State, "deleted versions are recorded as removed")
+			} else {
+				assert.Equal(t, models.StaticDeployActive, kept.State)
+			}
+
+			// The parked domain stops naming the site before the site
+			// stops being static; the versions go only after both.
+			want := []string{
+				"UPDATE " + follower.Name + " root=" + original,
+				"UPDATE " + f.site.Name + " root=" + original,
+			}
+			if tc.wantRemoveCall {
+				want = append(want, "RemoveSite "+f.site.Name)
+			}
+			assert.Equal(t, want, f.agent.takeCalls())
+
+			// Off again: nothing left to restore or push.
+			requireStatus(t, f.do(t, http.MethodDelete, staticSitePath(f.site.ID), ""), http.StatusOK)
+			assert.Empty(t, f.agent.takeCalls())
+			assert.Equal(t, original, f.domain(t, f.site.ID).DocumentRoot)
+		})
+	}
+}
+
+func TestStaticSiteTurnOffBeforeAnyDeploy(t *testing.T) {
+	f := setupStaticSite(t)
+	requireStatus(t, f.do(t, http.MethodPut, staticSitePath(f.site.ID), `{}`), http.StatusOK)
+	requireStatus(t, f.do(t, http.MethodDelete, staticSitePath(f.site.ID), ""), http.StatusOK)
+	assert.Nil(t, f.staticRow(t, f.site.ID))
+	assert.Equal(t, f.site.DocumentRoot, f.domain(t, f.site.ID).DocumentRoot)
+	assert.Empty(t, f.agent.takeCalls(), "a site never switched needs no push")
+}
+
+func openStaticDeploy(t *testing.T, f *staticSiteFixture, source string) *models.StaticDeploy {
+	t.Helper()
+	hash := sha256.Sum256([]byte(uuid.NewString()))
+	d := &models.StaticDeploy{
+		DomainID: f.site.ID, AccountID: f.accountID, TicketHash: hash[:],
+		TicketExpiresAt: time.Now().Add(time.Hour), StatusExpiresAt: time.Now().Add(24 * time.Hour),
+		Source: source, Note: "note",
+	}
+	require.NoError(t, repo.NewStaticDeployRepo(f.db).Insert(t.Context(), d))
+	return d
+}
+
+func TestStaticSiteStatus(t *testing.T) {
+	f := setupStaticSite(t)
+	get := func(t *testing.T, id uuid.UUID) map[string]any {
+		t.Helper()
+		rec := f.do(t, http.MethodGet, staticSitePath(id), "")
+		requireStatus(t, rec, http.StatusOK)
+		return decodeStaticStatus(t, rec)
+	}
+	limits := map[string]any{"archive_bytes": float64(536870912), "extracted_bytes": float64(2147483648),
+		"entries": float64(50000), "slice_bytes": float64(16777216)}
+
+	// Folder shared with the site but no recorded target: listed so the
+	// customer can link it. One that follows already, or serves another
+	// folder, is not.
+	unlinked := f.addDomain(t, models.DomainTypeParked, "public_html", nil)
+	f.addDomain(t, models.DomainTypeParked, f.site.DocumentRoot, &f.site.ID)
+	f.addDomain(t, models.DomainTypeParked, "other", nil)
+
+	t.Run("off", func(t *testing.T) {
+		assert.Equal(t, map[string]any{
+			"available": true, "enabled": false, "spa_mode": "auto", "document_root": f.site.DocumentRoot,
+			"live": nil, "settings": nil, "warning": "", "limits": limits,
+			"unlinked_parked": []any{unlinked.Name},
+		}, get(t, f.site.ID))
+	})
+
+	t.Run("every domain answers", func(t *testing.T) {
+		st := get(t, unlinked.ID)
+		assert.Equal(t, false, st["enabled"])
+		assert.Equal(t, []any{}, st["unlinked_parked"])
+	})
+
+	requireStatus(t, f.do(t, http.MethodPut, staticSitePath(f.site.ID), `{"spa":"on"}`), http.StatusOK)
+	release := openStaticDeploy(t, f, models.StaticDeploySourceSession)
+	created := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	f.agent.set(func(a *staticSiteAgent) {
+		a.getSite = &agentv1.GetSiteResponse{
+			Live:        &agentv1.SiteRelease{Id: release.ID.String(), CreatedAt: timestamppb.New(created), Files: 12, Bytes: 90210, Live: true},
+			VhostLoaded: true,
+			Settings: &agentv1.SiteSettings{Spa: true, SpaSource: "file", NotFound: "404.html",
+				Redirects: 3, HeaderRules: 1, HasFile: true},
+		}
+	})
+
+	t.Run("live", func(t *testing.T) {
+		st := get(t, f.site.ID)
+		assert.Equal(t, true, st["enabled"])
+		assert.Equal(t, "on", st["spa_mode"])
+		assert.Equal(t, map[string]any{"id": release.ID.String(), "created_at": "2026-12-15T10:00:00Z",
+			"files": float64(12), "bytes": float64(90210), "note": "note"}, st["live"])
+		assert.Equal(t, map[string]any{"spa": map[string]any{"value": true, "source": "file"},
+			"not_found": "404.html", "redirects": float64(3), "header_rules": float64(1), "has_file": true}, st["settings"])
+		assert.Equal(t, "", st["warning"])
+	})
+
+	t.Run("the note of another domain's deploy is not shown", func(t *testing.T) {
+		other := setupStaticSite(t)
+		foreign := openStaticDeploy(t, other, models.StaticDeploySourceSession)
+		f.agent.set(func(a *staticSiteAgent) { a.getSite.Live.Id = foreign.ID.String() })
+		t.Cleanup(func() { f.agent.set(func(a *staticSiteAgent) { a.getSite.Live.Id = release.ID.String() }) })
+		live, ok := get(t, f.site.ID)["live"].(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, "", live["note"])
+
+		rec := other.do(t, http.MethodGet, staticSitePath(f.site.ID), "")
+		requireStatus(t, rec, http.StatusNotFound)
+		requireErrorCode(t, rec.Body.Bytes(), "domain_not_found")
+	})
+
+	t.Run("node that does not answer", func(t *testing.T) {
+		f.agent.set(func(a *staticSiteAgent) { a.getSiteErr = status.Error(codes.Unavailable, "down") })
+		t.Cleanup(func() { f.agent.set(func(a *staticSiteAgent) { a.getSiteErr = nil }) })
+		st := get(t, f.site.ID)
+		assert.Nil(t, st["live"])
+		assert.Nil(t, st["settings"])
+		assert.Equal(t, "node_unavailable", st["warning"])
+		assert.Equal(t, true, st["enabled"])
+	})
+
+	t.Run("stale heartbeat", func(t *testing.T) {
+		f.beat(t, []string{models.StaticSitesCapability}, time.Now().Add(-time.Hour))
+		t.Cleanup(func() { f.beat(t, []string{models.StaticSitesCapability}, time.Now()) })
+		assert.Equal(t, false, get(t, f.site.ID)["available"])
+	})
+
+	t.Run("deleted domain", func(t *testing.T) {
+		gone := f.addDomain(t, models.DomainTypeAddon, "gone", nil)
+		require.NoError(t, repo.NewDomainRepo(f.db).Delete(t.Context(), gone.ID))
+		for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {
+			rec := f.do(t, method, staticSitePath(gone.ID), `{}`)
+			requireStatus(t, rec, http.StatusNotFound)
+			requireErrorCode(t, rec.Body.Bytes(), "domain_not_found")
+		}
+	})
+}
+
+// Parked domains that could follow the site are listed by name.
+func TestStaticSiteUnlinkedParkedAreSorted(t *testing.T) {
+	f := setupStaticSite(t)
+	var names []string
+	for range 3 {
+		names = append(names, f.addDomain(t, models.DomainTypeParked, "public_html/", nil).Name)
+	}
+	sort.Strings(names)
+	rec := f.do(t, http.MethodGet, staticSitePath(f.site.ID), "")
+	requireStatus(t, rec, http.StatusOK)
+	var st struct {
+		UnlinkedParked []string `json:"unlinked_parked"`
+	}
+	decodeData(t, rec.Body.Bytes(), &st)
+	assert.Equal(t, names, st.UnlinkedParked)
+}

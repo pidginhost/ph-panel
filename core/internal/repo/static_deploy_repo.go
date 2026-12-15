@@ -227,6 +227,28 @@ func (r *StaticDeployRepo) Expire(ctx context.Context, now time.Time) ([]models.
 		RETURNING `+staticDeployColumns, now)
 }
 
+// FailRunning ends the domain's pending, uploading and applying deploys as
+// failed with code and message, and returns them. A lease on one of them is
+// left to its holder, whose RefreshLease then fails, so the next deploy of
+// the site waits until the holder lets go. Run it in the transaction that
+// holds the domain's static_sites row, as whoever finishes a deploy does.
+func (r *StaticDeployRepo) FailRunning(ctx context.Context, domainID uuid.UUID, code, message string) ([]models.StaticDeploy, error) {
+	return r.list(ctx, "fail running static deploys", `
+		UPDATE static_deploys SET state='failed', error_code=$2, error_message=$3, error_line=0, updated_at=NOW()
+		WHERE domain_id=$1 AND state IN ('pending', 'uploading', 'applying')
+		RETURNING `+staticDeployColumns, domainID, code, message)
+}
+
+// MarkRemoved records that the node no longer has any version of the
+// domain: its active and kept deploys become removed.
+func (r *StaticDeployRepo) MarkRemoved(ctx context.Context, domainID uuid.UUID) error {
+	if _, err := r.db.ExecContext(ctx, `UPDATE static_deploys SET state='removed', updated_at=NOW()
+		WHERE domain_id=$1 AND state IN ('active', 'kept')`, domainID); err != nil {
+		return fmt.Errorf("mark static deploys of %s removed: %w", domainID, err)
+	}
+	return nil
+}
+
 func scanStaticDeploy(row rowScanner) (*models.StaticDeploy, error) {
 	var (
 		d       models.StaticDeploy

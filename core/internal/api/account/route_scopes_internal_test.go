@@ -464,9 +464,10 @@ func assertStaticSiteRoutePolicy(t *testing.T, s *mw.ScopedRouter, rt accountRou
 	}
 }
 
-// The static site routes arrive with the feature; until then the
-// policies are checked on a router of the same shape, through the same
-// assertions the account route table applies to them.
+// The static site routes join the account routes a few at a time, where
+// the route table checks each as it arrives. Until all are there, the
+// whole set is also checked on a router of the same shape, through the
+// same assertions.
 func TestStaticSiteRouteScopes(t *testing.T) {
 	router := chi.NewRouter()
 	s := mw.NewScopedRouter(router)

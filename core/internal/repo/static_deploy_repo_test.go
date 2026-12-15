@@ -498,3 +498,84 @@ func TestStaticRowsGoWithTheirDomain(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, deploy)
 }
+
+// Turning a site off ends its running deploys and leaves the rest, and a
+// runner holding one learns it at its next refresh.
+func TestStaticDeployFailRunningEndsWhatHasNotEnded(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newStaticFixture(t, models.StatusActive)
+	site := f.domain(t, models.DomainTypeAddon, "public_html")
+	other := f.domain(t, models.DomainTypeAddon, "other")
+	deploys := repo.NewStaticDeployRepo(f.db)
+	pending := f.deploy(t, site.ID)
+	uploading := f.deploy(t, site.ID)
+	_, err := f.db.ExecContext(t.Context(), `UPDATE static_deploys SET state='uploading' WHERE id=$1`, uploading.ID)
+	require.NoError(t, err)
+	applying := f.applying(t, site.ID)
+	require.Len(t, claimStatic(t, deploys, "runner-a", site.ID), 1)
+	active := f.applying(t, site.ID)
+	expired := f.deploy(t, site.ID)
+	_, err = f.db.ExecContext(t.Context(), `UPDATE static_deploys SET state='active' WHERE id=$1`, active.ID)
+	require.NoError(t, err)
+	_, err = f.db.ExecContext(t.Context(), `UPDATE static_deploys SET state='expired' WHERE id=$1`, expired.ID)
+	require.NoError(t, err)
+	elsewhere := f.deploy(t, other.ID)
+
+	failed, err := deploys.FailRunning(t.Context(), site.ID, "site_removed", "turned off")
+	require.NoError(t, err)
+	require.ElementsMatch(t, []uuid.UUID{pending.ID, uploading.ID, applying.ID}, claimedIDs(failed))
+	for id, want := range map[uuid.UUID]string{
+		pending.ID:   models.StaticDeployFailed,
+		uploading.ID: models.StaticDeployFailed,
+		applying.ID:  models.StaticDeployFailed,
+		active.ID:    models.StaticDeployActive,
+		expired.ID:   models.StaticDeployExpired,
+		elsewhere.ID: models.StaticDeployPending,
+	} {
+		stored, err := deploys.FindByID(t.Context(), id)
+		require.NoError(t, err)
+		require.Equal(t, want, stored.State)
+		if want == models.StaticDeployFailed {
+			require.Equal(t, "site_removed", stored.ErrorCode)
+			require.Equal(t, "turned off", stored.ErrorMessage)
+		}
+	}
+	held, err := deploys.FindByID(t.Context(), applying.ID)
+	require.NoError(t, err)
+	require.Equal(t, "runner-a", held.ClaimedBy, "the lease stays with its holder")
+	require.ErrorIs(t, deploys.RefreshLease(t.Context(), applying.ID, "runner-a"), repo.ErrStaticDeployLeaseLost)
+	require.NoError(t, deploys.ReleaseLease(t.Context(), applying.ID, "runner-a"))
+}
+
+func TestStaticDeployMarkRemovedEndsTheVersions(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newStaticFixture(t, models.StatusActive)
+	site := f.domain(t, models.DomainTypeAddon, "public_html")
+	other := f.domain(t, models.DomainTypeAddon, "other")
+	deploys := repo.NewStaticDeployRepo(f.db)
+	set := func(id uuid.UUID, state string) {
+		_, err := f.db.ExecContext(t.Context(), `UPDATE static_deploys SET state=$2 WHERE id=$1`, id, state)
+		require.NoError(t, err)
+	}
+	active, kept, failed, elsewhere := f.applying(t, site.ID), f.applying(t, site.ID), f.applying(t, site.ID), f.applying(t, other.ID)
+	set(active.ID, models.StaticDeployActive)
+	set(kept.ID, models.StaticDeployKept)
+	set(failed.ID, models.StaticDeployFailed)
+	set(elsewhere.ID, models.StaticDeployActive)
+
+	require.NoError(t, deploys.MarkRemoved(t.Context(), site.ID))
+	for id, want := range map[uuid.UUID]string{
+		active.ID:    models.StaticDeployRemoved,
+		kept.ID:      models.StaticDeployRemoved,
+		failed.ID:    models.StaticDeployFailed,
+		elsewhere.ID: models.StaticDeployActive,
+	} {
+		stored, err := deploys.FindByID(t.Context(), id)
+		require.NoError(t, err)
+		require.Equal(t, want, stored.State)
+	}
+}
