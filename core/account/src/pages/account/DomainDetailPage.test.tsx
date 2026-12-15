@@ -1266,6 +1266,27 @@ describe("DomainDetailPage app uninstall the panel refuses", () => {
     expect(apiMocks.uninstallApp).toHaveBeenLastCalledWith("domain-1", "install-1", { keepFiles: true });
   });
 
+  it.each([
+    [{ kind: "site", name: "blog.example.com" }, /the website blog\.example\.com is in this app's folder/i],
+    [{ kind: "app", name: "example.com/wp", app: "wordpress" }, /wordpress on example\.com\/wp is in this app's folder/i],
+    [{ kind: "app_unknown_folder", name: "other.test", app: "prestashop" }, /does not know the folder of prestashop on other\.test/i],
+  ])("names what is in the way: %o", async (blockedBy, text) => {
+    apiMocks.uninstallApp.mockRejectedValueOnce(
+      new ApiError(en["errors.app_folder_shared"], "app_folder_shared", 409, undefined, { blocked_by: blockedBy }),
+    );
+    const { user, dialog } = await openUninstall();
+    await user.click(within(dialog).getByRole("button", { name: /delete/i }));
+    expect(await within(dialog).findByText(text)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/are, or may be/i)).not.toBeInTheDocument();
+  });
+
+  it("says that removing an install that wrote nothing deletes no files", async () => {
+    apiMocks.uninstallApp.mockResolvedValue({ data: { status: "uninstalled" } });
+    const { dialog } = await openUninstall(installedApp({ status: "failed", wrote_nothing: true, database_id: undefined }));
+    expect(within(dialog).getByText(en["domainDetail.deleteAppEntryDescription"])).toBeInTheDocument();
+    expect(within(dialog).queryByText(/permanently deletes the app's files/i)).not.toBeInTheDocument();
+  });
+
   it("does not take the second click of a double click as the choice", async () => {
     apiMocks.uninstallApp.mockRejectedValueOnce(folderUnknown()).mockResolvedValue({ data: { status: "uninstalled" } });
     const { user, dialog } = await openUninstall();

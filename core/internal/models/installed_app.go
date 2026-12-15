@@ -18,6 +18,9 @@ import (
 // received it; nil when the panel does not know it. It stays inside the
 // panel: uninstall and the install's cron commands use it, and no API
 // answer shows it.
+// WroteNothing is true when the node found an earlier install of the app in
+// the folder and wrote nothing: the files there are not this install's, and
+// its uninstall removes only the record.
 type InstalledApp struct {
 	ID            uuid.UUID  `json:"id"`
 	AccountID     uuid.UUID  `json:"account_id"`
@@ -27,6 +30,7 @@ type InstalledApp struct {
 	AppVersion    string     `json:"app_version"`
 	InstallPath   string     `json:"install_path,omitempty"`
 	DocumentRoot  *string    `json:"-"`
+	WroteNothing  bool       `json:"wrote_nothing,omitempty"`
 	DatabaseID    *uuid.UUID `json:"database_id,omitempty"`
 	DatabaseOwned bool       `json:"database_owned"`
 	Status        string     `json:"status"`

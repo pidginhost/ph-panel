@@ -124,6 +124,16 @@ func TestInstalledAppsFolderMigrationFillsOnlyTheCurrentRoot(t *testing.T) {
 	add("another site's suggested folder", install(domain("public_html/other.example"), ""), "", false)
 	add("another home", install(domain("/home/v/public_html"), ""), "", false)
 
+	// An absolute root inside the home comes from an import and was never
+	// changed: a change stores a home-relative root.
+	add("imported domain, root install", install(domain("/home/u/sites/addon"), ""), "/home/u/sites/addon", true)
+	add("imported domain, path install", install(domain("/home/u/sites/addon"), "/wp"), "/home/u/sites/addon/wp", true)
+	add("a home with a longer name", install(domain("/home/u2/public_html"), ""), "", false)
+	add("the home itself", install(domain("/home/u"), ""), "", false)
+	d = domain("/home/u/sites/addon")
+	change(d, installed.Add(-10*day), "sites/recorded")
+	add("imported domain with a recorded change", install(d, ""), "", false)
+
 	// The last change long before the install set the current root.
 	d = domain("sites/now")
 	change(d, installed.Add(-40*day), "sites/older")
@@ -199,10 +209,14 @@ func TestInstalledAppsFolderMigrationFillsOnlyTheCurrentRoot(t *testing.T) {
 		}
 	}
 
+	var wroteNothing int
+	require.NoError(t, conn.QueryRowContext(t.Context(), `SELECT count(*) FROM installed_apps WHERE wrote_nothing`).Scan(&wroteNothing))
+	assert.Zero(t, wroteNothing, "existing installs count as having written files")
+
 	exec(readMigration(t, folderMigrationDown))
 	var columns int
 	require.NoError(t, conn.QueryRowContext(t.Context(), `SELECT count(*) FROM information_schema.columns
-		WHERE table_name = 'installed_apps' AND column_name = 'document_root'
+		WHERE table_name = 'installed_apps' AND column_name IN ('document_root', 'wrote_nothing')
 		  AND table_schema LIKE 'pg_temp%'`).Scan(&columns))
 	assert.Zero(t, columns, "down drops the column")
 	var rows int
@@ -221,14 +235,14 @@ func TestInstalledAppsFolderMigrationRunsOnTheRealSchema(t *testing.T) {
 		t.Helper()
 		var n int
 		require.NoError(t, tx.QueryRowContext(t.Context(), `SELECT count(*) FROM information_schema.columns
-			WHERE table_schema = 'public' AND table_name = 'installed_apps' AND column_name = 'document_root'`).Scan(&n))
+			WHERE table_schema = 'public' AND table_name = 'installed_apps' AND column_name IN ('document_root', 'wrote_nothing')`).Scan(&n))
 		return n
 	}
-	require.Equal(t, 1, column(), "the migrated database has the column")
+	require.Equal(t, 2, column(), "the migrated database has the columns")
 	_, err = tx.ExecContext(t.Context(), readMigration(t, folderMigrationDown))
 	require.NoError(t, err)
 	require.Zero(t, column())
 	_, err = tx.ExecContext(t.Context(), readMigration(t, folderMigrationUp))
 	require.NoError(t, err)
-	require.Equal(t, 1, column())
+	require.Equal(t, 2, column())
 }

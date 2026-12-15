@@ -2,10 +2,17 @@
 -- the node. Uninstall and the cron commands of the install use it instead
 -- of the domain's current root, which can change after the install. NULL
 -- means the panel does not know the folder; uninstall then refuses to
--- delete files. Adding a nullable column without a default does not
--- rewrite the table, and a panel of the previous version keeps working:
--- it names its columns and leaves this one NULL.
-ALTER TABLE installed_apps ADD COLUMN document_root TEXT;
+-- delete files.
+--
+-- wrote_nothing marks an install for which the node found an earlier
+-- install of the app in the folder and wrote nothing. The files there are
+-- not this install's, so its uninstall removes only the record.
+--
+-- Neither column rewrites the table, and a panel of the previous version
+-- keeps working: it names its columns and leaves these at their defaults.
+ALTER TABLE installed_apps
+    ADD COLUMN document_root TEXT,
+    ADD COLUMN wrote_nothing BOOLEAN NOT NULL DEFAULT false;
 
 -- A subdomain install was sent the subdomain's folder, which never changes.
 -- An empty one would have sent the node to its default folder, the main
@@ -26,9 +33,14 @@ WHERE i.subdomain_id = s.id
 --   install reads the root before its row is stored, and the entry is
 --   written after the change commits);
 --   the last change before that set exactly the current root, or there is
---   none and the current root is one the panel gives a new domain: empty
---   (the node reads it as public_html), <home>/public_html (main domain),
---   public_html (blank folder) or public_html/<domain> (suggested folder).
+--   none and the current root cannot or need not come from a change:
+--     an absolute path inside the account's home, as the main domain and
+--     imported domains get. The only writer of root changes, the account
+--     document-root endpoint, has refused absolute paths since it exists
+--     and stores home-relative ones, so such a root is the first one;
+--     a home-relative root the panel gives a new domain: public_html
+--     (blank folder), public_html/<domain> (suggested folder), or empty,
+--     which the node reads as public_html.
 -- Every other folder stays unknown.
 WITH changes AS NOT MATERIALIZED (
     SELECT a.resource_id, a.created_at, a.details->>'document_root' AS root
@@ -50,8 +62,9 @@ WITH changes AS NOT MATERIALIZED (
     WHERE i.subdomain_id IS NULL
       AND CASE
               WHEN latest.created_at IS NULL THEN COALESCE(d.document_root, '') IN (
-                  '', 'public_html', 'public_html/' || lower(d.name),
-                  rtrim(a.home_dir, '/') || '/public_html')
+                      '', 'public_html', 'public_html/' || lower(d.name))
+                  OR (a.home_dir LIKE '/_%'
+                      AND starts_with(d.document_root, rtrim(a.home_dir, '/') || '/'))
               ELSE latest.created_at < i.created_at - interval '1 hour'
                    AND latest.root = COALESCE(d.document_root, '')
           END

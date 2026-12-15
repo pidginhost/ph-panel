@@ -1,9 +1,11 @@
 package account_test
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -489,6 +491,37 @@ func TestUninstallAppInAFolderOthersUse(t *testing.T) {
 			return target{old.ID.String(), row}
 		}, true},
 
+		{"main site, an app of a deleted domain inside it", func(t *testing.T, f *folderFixture, slug string) target {
+			row, _ := f.install(t, slug, "")
+			gone := f.domain(t, models.DomainTypeAddon, "public_html/gone")
+			f.installOn(t, gone.ID.String(), slug, "")
+			f.wordpress(t, gone.ID, "/wp")
+			require.NoError(t, repo.NewDomainRepo(f.db).Delete(t.Context(), gone.ID))
+			return onMain(f, row)
+		}, false},
+		{"an app of a deleted domain in an unknown folder", func(t *testing.T, f *folderFixture, slug string) target {
+			gone := f.domain(t, models.DomainTypeAddon, "sites/gone")
+			unknown, _ := f.installOn(t, gone.ID.String(), slug, "")
+			_, err := f.db.ExecContext(t.Context(), `UPDATE installed_apps SET document_root = NULL WHERE id = $1`, unknown.ID)
+			require.NoError(t, err)
+			require.NoError(t, repo.NewDomainRepo(f.db).Delete(t.Context(), gone.ID))
+			row, _ := f.install(t, slug, "/shop")
+			return onMain(f, row)
+		}, false},
+		{"main site, an app of a deleted subdomain inside it", func(t *testing.T, f *folderFixture, slug string) target {
+			row, _ := f.install(t, slug, "")
+			sub := f.subdomain(t, "gone", "public_html/gone")
+			f.installOnSubdomain(t, sub, slug)
+			require.NoError(t, repo.NewSubdomainRepo(f.db).Delete(t.Context(), sub.ID))
+			return onMain(f, row)
+		}, true},
+		{"main site, an install on a path that wrote nothing", func(t *testing.T, f *folderFixture, slug string) target {
+			row, _ := f.install(t, slug, "")
+			nothing, _ := f.install(t, slug, "/blog")
+			_, err := f.db.ExecContext(t.Context(), `UPDATE installed_apps SET wrote_nothing = true, status = 'failed' WHERE id = $1`, nothing.ID)
+			require.NoError(t, err)
+			return onMain(f, row)
+		}, false},
 		{"path, other sites beside it", func(t *testing.T, f *folderFixture, slug string) target {
 			row, _ := f.install(t, slug, "/blog")
 			f.domain(t, models.DomainTypeAddon, "public_html/blog2")
@@ -676,4 +709,113 @@ func TestInstallStatusOverKeptFiles(t *testing.T) {
 			assert.Empty(t, f.stub.snapUninstallReqs(), "the earlier files stay")
 		})
 	}
+}
+
+// An install over files of an earlier one wrote nothing. Removing its entry
+// must not touch those files, whose site may still work, nor any database
+// but the one created for it.
+func TestUninstallAppThatWroteNothingRemovesOnlyTheEntry(t *testing.T) {
+	for _, polled := range []bool{true, false} {
+		t.Run(fmt.Sprintf("polled=%v", polled), func(t *testing.T) {
+			f := setupFolderFixture(t)
+			slug := f.seedApp(t, makeDBManifest(folderSlug("nothing")))
+			name := "kept_" + uuid.NewString()[:8]
+			kept := &models.Database{AccountID: f.accountID, Name: name, Engine: "mariadb", Username: name}
+			require.NoError(t, repo.NewDatabaseRepo(f.db).Create(t.Context(), kept))
+			row, _ := f.install(t, slug, "/app")
+			f.stub.mu.Lock()
+			f.stub.installStatusAlready = true
+			f.stub.mu.Unlock()
+			if polled {
+				rec := doInstallStatus(t, f.router, f.token, f.domainID, row.ID.String())
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				assert.Contains(t, rec.Body.String(), `"wrote_nothing":true`)
+			}
+
+			rec := f.uninstall(t, row.ID, "")
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			assert.Empty(t, f.stub.snapUninstallReqs(), "the earlier files stay")
+			assert.False(t, f.rowExists(t, row.ID))
+			for _, req := range f.stub.snapApplyReqs() {
+				if req.GetType() == agentv1.ChangeType_DELETE && req.GetDatabase() != nil {
+					assert.NotEqual(t, name, req.GetDatabase().GetName())
+				}
+			}
+			dbRow, err := repo.NewDatabaseRepo(f.db).FindByID(t.Context(), kept.ID)
+			require.NoError(t, err)
+			assert.NotNil(t, dbRow)
+		})
+	}
+}
+
+// The node goes on deleting when the customer closes the page, so the lock
+// stays until it has answered.
+func TestUninstallAppKeepsTheLockWhenTheRequestIsCancelled(t *testing.T) {
+	f := setupFolderFixture(t)
+	row, _ := f.install(t, f.seedApp(t, makeNoDBManifest(folderSlug("closed"))), "/app")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var lockErr error
+	f.stub.uninstallHook = func() {
+		cancel()
+		time.Sleep(300 * time.Millisecond)
+		_, lockErr = f.db.ExecContext(t.Context(), `SELECT 1 FROM accounts WHERE id = $1 FOR NO KEY UPDATE NOWAIT`, f.accountID)
+	}
+	req := httptest.NewRequestWithContext(ctx, http.MethodDelete, "/domains/"+f.domainID+"/apps/installs/"+row.ID.String(), nil)
+	req.Header.Set("Authorization", "Bearer "+f.token)
+	f.router.ServeHTTP(httptest.NewRecorder(), req)
+	require.Len(t, f.stub.snapUninstallReqs(), 1)
+	require.ErrorContains(t, lockErr, "could not obtain lock")
+}
+
+// No query runs outside the transaction while it is open: a second pooled
+// connection could wait for creates that wait for the account lock.
+func TestUninstallAppNeedsOneConnection(t *testing.T) {
+	f := setupFolderFixture(t)
+	slug := f.seedApp(t, makeDBManifest(folderSlug("one-conn")))
+	removed, _ := f.install(t, slug, "/app")
+	kept, _ := f.install(t, slug, "/kept")
+	f.db.SetMaxOpenConns(1)
+	rec := f.uninstall(t, removed.ID, "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	_, err := f.db.ExecContext(t.Context(), `UPDATE installed_apps SET document_root = NULL WHERE id = $1`, kept.ID)
+	require.NoError(t, err)
+	rec = f.uninstall(t, kept.ID, "keep_files=true")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+}
+
+// The refusal names the first site or app that is in the way.
+func TestUninstallAppRefusalNamesWhatIsInTheWay(t *testing.T) {
+	blockedBy := func(t *testing.T, f *folderFixture, row models.InstalledApp) map[string]string {
+		t.Helper()
+		rec := f.uninstall(t, row.ID, "")
+		require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+		var body struct {
+			Error string `json:"error"`
+			Data  struct {
+				BlockedBy map[string]string `json:"blocked_by"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+		require.Equal(t, "app_folder_shared", body.Error)
+		return body.Data.BlockedBy
+	}
+	f := setupFolderFixture(t)
+	slug := f.seedApp(t, makeNoDBManifest(folderSlug("names")))
+	main, err := repo.NewDomainRepo(f.db).FindByID(t.Context(), uuid.MustParse(f.domainID))
+	require.NoError(t, err)
+	row, _ := f.install(t, slug, "")
+
+	other, _ := f.install(t, slug, "/blog")
+	assert.Equal(t, map[string]string{"kind": "app", "name": main.Name + "/blog", "app": slug}, blockedBy(t, f, row))
+	_, err = f.db.ExecContext(t.Context(), `UPDATE installed_apps SET document_root = NULL WHERE id = $1`, other.ID)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"kind": "app_unknown_folder", "name": main.Name + "/blog", "app": slug}, blockedBy(t, f, row))
+
+	f.subdomain(t, "shop", "public_html/shop")
+	assert.Equal(t, map[string]string{"kind": "site", "name": "shop." + main.Name}, blockedBy(t, f, row))
+	addon := f.domain(t, models.DomainTypeAddon, "public_html/addon")
+	got := blockedBy(t, f, row)
+	assert.Equal(t, "site", got["kind"])
+	assert.Contains(t, []string{addon.Name, "shop." + main.Name}, got["name"])
 }

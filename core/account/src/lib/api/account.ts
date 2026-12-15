@@ -695,6 +695,8 @@ export interface InstallRecord {
   message?: string;
   app_slug?: string;
   agent_job_id?: string;
+  // True when the folder has the files of an earlier install, so nothing was installed.
+  wrote_nothing?: boolean;
 }
 
 // One-click app installer. Today: WordPress only. The endpoint
@@ -848,8 +850,17 @@ export interface InstalledAppEntry {
   database_id?: string;
   // True when the install created its database; uninstall removes only such a database.
   database_owned?: boolean;
+  // True when the folder had the files of an earlier install; uninstall then deletes no files.
+  wrote_nothing?: boolean;
   status: string;
   url: string;
+}
+
+// What keeps the panel from emptying an app's folder: data.blocked_by of app_folder_shared.
+export interface AppFolderBlocker {
+  kind: "site" | "app" | "app_unknown_folder";
+  name: string;
+  app?: string;
 }
 
 // Runtime selector — current account runtime + the panel-supplied

@@ -222,7 +222,8 @@ func TestInstalledAppDocumentRoot(t *testing.T) {
 	if err := r.Create(t.Context(), app); err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	app.Status = "ready"
+	app.Status = "failed"
+	app.WroteNothing = true
 	if err := r.Update(t.Context(), app); err != nil {
 		t.Fatalf("update: %v", err)
 	}
@@ -242,6 +243,9 @@ func TestInstalledAppDocumentRoot(t *testing.T) {
 		if got.DocumentRoot == nil || *got.DocumentRoot != folder {
 			t.Errorf("%s: document root = %v, want %q", name, got.DocumentRoot, folder)
 		}
+		if !got.WroteNothing {
+			t.Errorf("%s: wrote_nothing was not stored", name)
+		}
 	}
 
 	unknown := &models.InstalledApp{
@@ -255,7 +259,7 @@ func TestInstalledAppDocumentRoot(t *testing.T) {
 	if err != nil || got == nil {
 		t.Fatalf("find without folder: %v %v", got, err)
 	}
-	if got.DocumentRoot != nil {
-		t.Errorf("document root = %q, want nil", *got.DocumentRoot)
+	if got.DocumentRoot != nil || got.WroteNothing {
+		t.Errorf("document root = %v, wrote_nothing = %v, want nil and false", got.DocumentRoot, got.WroteNothing)
 	}
 }

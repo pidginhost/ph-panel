@@ -260,6 +260,24 @@ describe("AppInstallForm submission", () => {
     expect(screen.getByRole("button", { name: /install/i })).toBeInTheDocument();
   });
 
+  it("says that files of an earlier installation are in the folder", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    apiMocks.installApp.mockResolvedValue({ data: { id: "inst-5", status: "installing" } });
+    apiMocks.installStatus.mockResolvedValue({ data: { id: "inst-5", status: "failed", wrote_nothing: true } });
+    renderForm();
+    fireEvent.change(screen.getByLabelText(/site title/i), { target: { value: "My Blog" } });
+    fireEvent.change(screen.getByLabelText(/admin password/i), { target: { value: "s3cr3t!" } });
+    fireEvent.click(screen.getByRole("button", { name: /install/i }));
+    await waitFor(() => expect(screen.getByRole("status")).toBeInTheDocument());
+
+    await act(async () => {
+      vi.advanceTimersByTime(3_100);
+    });
+
+    await waitFor(() => expect(toastMocks.error).toHaveBeenCalledWith(expect.stringMatching(/files of an earlier installation of .+choose another path/i)));
+    expect(toastMocks.error).not.toHaveBeenCalledWith(expect.stringMatching(/try again/i));
+  });
+
   it("stops polling and reports the error when the install is gone", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     apiMocks.installApp.mockResolvedValue({ data: { id: "inst-4", status: "installing" } });

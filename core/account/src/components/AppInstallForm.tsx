@@ -153,7 +153,7 @@ export function AppInstallForm({ app, domainId, onInstalled }: AppInstallFormPro
           // Timer has already fired — no clearTimeout needed here.
           setInstalling(null);
           setSubmitting(false);
-          toast.error(record.message || t("appInstallForm.failed"));
+          toast.error(record.wrote_nothing ? t("appInstallForm.filesPresent", { name: app.name }) : record.message || t("appInstallForm.failed"));
         } else {
           // Still installing — schedule the next tick
           scheduleNextPoll(installId);

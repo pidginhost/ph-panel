@@ -21,7 +21,7 @@ import {
   dns as dnsApi,
   apps_installer,
 } from "../../lib/api/account";
-import type { DnsRecord, WordPressInstallEntry, DomainHotlinkProtection, DomainIPRule, DomainDirectoryIndexRule, DomainAccessStats, InstallableApp, InstalledAppEntry } from "../../lib/api/account";
+import type { DnsRecord, WordPressInstallEntry, DomainHotlinkProtection, DomainIPRule, DomainDirectoryIndexRule, DomainAccessStats, InstallableApp, InstalledAppEntry, AppFolderBlocker } from "../../lib/api/account";
 import { AppInstallForm } from "../../components/AppInstallForm";
 import type { Domain, DomainRedirect, DomainErrorPage, Subdomain, EmailAccount, EmailForwarder, ProtectedDirectory } from "@phpanel/core-shared/lib/types";
 import { Textarea } from "@phpanel/ui/components/textarea";
@@ -116,6 +116,17 @@ function sortDirectoryIndexRules(rules: DomainDirectoryIndexRule[]): DomainDirec
 type KeepFilesReason = "app_folder_unknown" | "app_folder_shared";
 const KEEP_FILES_DELAY_MS = 1000;
 
+const blockerReasonKeys: Record<AppFolderBlocker["kind"], string> = {
+  site: "domainDetail.appKeepFilesReasonSite",
+  app: "domainDetail.appKeepFilesReasonApp",
+  app_unknown_folder: "domainDetail.appKeepFilesReasonAppUnknown",
+};
+
+function folderBlocker(err: unknown): AppFolderBlocker | undefined {
+  const data = (err as { data?: { blocked_by?: AppFolderBlocker } } | null)?.data;
+  return data?.blocked_by && data.blocked_by.kind in blockerReasonKeys ? data.blocked_by : undefined;
+}
+
 type DomainWAFState =
   | { domainID: string; status: "loading" | "error" }
   // available is what the node reported on its last heartbeat. A node whose
@@ -192,7 +203,9 @@ export function DomainDetailPage() {
     id: string;
     label: string;
     databaseOwned?: boolean;
+    wroteNothing?: boolean;
     keepFiles?: KeepFilesReason;
+    blockedBy?: AppFolderBlocker;
   } | null>(null);
   const [deleting, setDeleting] = useState(false);
   // The refusal comes back within milliseconds and the choice takes the place
@@ -540,7 +553,7 @@ export function DomainDetailPage() {
         // Nothing was deleted. The choice to keep the files is offered only
         // now, so it cannot be picked by mistake for an app the panel can remove.
         // The page may have moved to another domain meanwhile.
-        setDeleteTarget((current) => (current === deleteTarget ? { ...deleteTarget, keepFiles: code } : current));
+        setDeleteTarget((current) => (current === deleteTarget ? { ...deleteTarget, keepFiles: code, blockedBy: folderBlocker(err) } : current));
         return;
       }
       // The folder is free by now: start again from the normal uninstall.
@@ -1673,6 +1686,7 @@ export function DomainDetailPage() {
                           id: install.id,
                           // Uninstall drops only a database the install created and still links.
                           databaseOwned: install.database_owned === true && !!install.database_id,
+                          wroteNothing: install.wrote_nothing,
                           label: `${appName(install.app_slug)}${install.install_path ? ` (${install.install_path})` : ""}`,
                         })}
                       >
@@ -1775,7 +1789,9 @@ export function DomainDetailPage() {
               <>
                 <AlertDialogTitle className="break-words">{t("domainDetail.appKeepFilesTitle", { label: deleteTarget.label })}</AlertDialogTitle>
                 <AlertDialogDescription>
-                  <span className="block">{t(deleteTarget.keepFiles === "app_folder_shared" ? "domainDetail.appKeepFilesReasonShared" : "domainDetail.appKeepFilesReasonUnknown")}</span>
+                  <span className="block">{deleteTarget.blockedBy
+                    ? t(blockerReasonKeys[deleteTarget.blockedBy.kind], { name: deleteTarget.blockedBy.name, app: appName(deleteTarget.blockedBy.app ?? "") })
+                    : t(deleteTarget.keepFiles === "app_folder_shared" ? "domainDetail.appKeepFilesReasonShared" : "domainDetail.appKeepFilesReasonUnknown")}</span>
                   <span className="mt-2 block">{t(deleteTarget.databaseOwned ? "domainDetail.appKeepFilesRemoves" : "domainDetail.appKeepFilesRemovesNoDatabase")}</span>
                   <span className="mt-2 block">{t("domainDetail.appKeepFilesAfter")}</span>
                 </AlertDialogDescription>
@@ -1783,7 +1799,7 @@ export function DomainDetailPage() {
             ) : (
               <>
                 <AlertDialogTitle className="break-words">{t("domainDetail.deleteTitle", { label: deleteTarget?.label })}</AlertDialogTitle>
-                <AlertDialogDescription>{t(deleteDescriptionKeys[deleteTarget?.type ?? ""] ?? "domainDetail.deleteDescription")}</AlertDialogDescription>
+                <AlertDialogDescription>{t(deleteTarget?.wroteNothing ? "domainDetail.deleteAppEntryDescription" : deleteDescriptionKeys[deleteTarget?.type ?? ""] ?? "domainDetail.deleteDescription")}</AlertDialogDescription>
               </>
             )}
           </AlertDialogHeader>

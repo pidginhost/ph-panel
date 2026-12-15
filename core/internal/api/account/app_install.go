@@ -627,8 +627,17 @@ func (h *Handler) InstallStatus(w http.ResponseWriter, r *http.Request) {
 		// defensive fix), or any other non-running terminal state — finalize as failed.
 		// So is an install with its own new database for which the node found an earlier
 		// install of the app in the folder: it wrote nothing, and the files there do not
-		// use that database.
-		if st.GetAlreadyInstalled() {
+		// use that database. That is stored first, so that no uninstall takes the files
+		// for this install's. It is the only failure known to have written nothing: a
+		// job that failed on the node may have stopped halfway, and for a job the node
+		// no longer knows, or an account without a node, nobody can tell.
+		if st.GetFound() && st.GetAlreadyInstalled() {
+			row.WroteNothing = true
+			if err := h.installedApps.Update(r.Context(), row); err != nil {
+				slog.Error("install status: update failed", "install_id", installID, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
+				httputil.RespondError(w, http.StatusInternalServerError, "install_update_failed")
+				return
+			}
 			slog.Warn("install status: the folder already holds an install of the app; nothing was installed", "install_id", installID, "slug", row.AppSlug) // #nosec G706 -- slog JSON handler escapes structured values
 		}
 		row.Status = "failed"
