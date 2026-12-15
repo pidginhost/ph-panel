@@ -28,27 +28,29 @@ import (
 
 // UninstallApp is the generic app uninstall endpoint. It:
 //  1. Validates ownership (installID must belong to accountID + domainID).
-//  2. Removes the file tree on the agent (idempotent) from the folder the
-//     install went to. When the panel does not know that folder, or another
-//     site or app of the account is or may be in it, it answers 409
-//     (app_folder_unknown, app_folder_shared) and changes nothing.
-//     keep_files=true skips this step, and is accepted only in those two
-//     cases. An install that wrote nothing skips it too: the files in its
-//     folder belong to an earlier install.
-//  3. Drops the database ONLY when DatabaseOwned=true (shared/existing DBs are never touched).
-//  4. Removes manifest-provisioned cron jobs via the event-emitting path (so the agent re-renders cron.d).
-//  5. Deletes the installed_apps row.
+//  2. Asks the node how an install still marked installing ended, and stores
+//     the answer. While it runs, the uninstall is refused.
+//  3. Removes the file tree on the agent (idempotent) from the folder the
+//     install went to, but only for an install the node has confirmed as
+//     finished and as having written its files. For any other the files stay.
+//     When the panel does not know the folder, or another site or app of the
+//     account is or may be in it, it answers 409 (app_folder_unknown,
+//     app_folder_shared) and removes nothing; keep_files=true then skips
+//     this step.
+//  4. Drops the database ONLY when DatabaseOwned=true (shared/existing DBs are never touched).
+//  5. Removes manifest-provisioned cron jobs via the event-emitting path (so the agent re-renders cron.d).
+//  6. Deletes the installed_apps row.
 //
 // @Summary Uninstall an app
 // @Tags Account
 // @Security BearerAuth
 // @Param domainID path string true "Domain ID"
 // @Param installID path string true "Install ID"
-// @Param keep_files query bool false "Leave the app's files in place; the record, its own database and its cron jobs are still removed. Accepted only when the uninstall without it answers app_folder_unknown or app_folder_shared"
-// @Success 200 {string} string
-// @Failure 409 {string} string "Nothing was changed. app_folder_unknown: the folder of the install is not known; app_folder_shared: another site or app is, or may be, in that folder, and data.blocked_by names the first one (kind site, app or app_unknown_folder; name; app); app_keep_files_not_needed: keep_files=true for an app whose files the panel can remove"
-// @Failure 500 {string} string "Nothing was changed. subdomain_lookup_failed: the subdomain of the install could not be read; app_folder_check_failed: the other sites and apps of the account could not be read"
-// @Failure 502 {string} string "uninstall_incomplete_retry: the node did not confirm every removal; the record is kept for a retry"
+// @Param keep_files query bool false "Leave the app's files in place; the record, its own database and its cron jobs are still removed. For an app the panel can remove itself it is accepted only when the uninstall without it answers app_folder_unknown or app_folder_shared"
+// @Success 200 {string} string "files is wiped, or kept when no file was deleted: always for an install that the node did not confirm as finished or that found the app's files already there"
+// @Failure 409 {string} string "Nothing was removed. app_install_in_progress: the install is still running; app_folder_unknown: the folder of the install is not known; app_folder_shared: another site or app is, or may be, in that folder, and data.blocked_by, when the panel is certain, names the first one (kind site, app or app_unknown_folder; name; app); app_keep_files_not_needed: keep_files=true for an app whose files the panel can remove"
+// @Failure 500 {string} string "Nothing was removed. app_install_state_unknown: how the install ended could not be stored; subdomain_lookup_failed: the subdomain of the install could not be read; app_folder_check_failed: the other sites and apps of the account could not be read"
+// @Failure 502 {string} string "app_install_state_unknown: the node did not say how the install ended, nothing was changed; uninstall_incomplete_retry: the node did not confirm every removal; the record is kept for a retry"
 // @Router /account/domains/{domainID}/apps/installs/{installID} [delete]
 func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 	accountID := mw.AccountIDFromCtx(r.Context())
@@ -87,47 +89,36 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The folder the install went to, as the install sent it. The domain's
-	// current root may have changed since, and the parent domain's root is
-	// never the target of a subdomain install.
-	var sub *models.Subdomain
-	if row.SubdomainID != nil {
-		sub, err = h.subdomains.FindByID(r.Context(), *row.SubdomainID)
-		if err != nil || sub == nil {
-			httputil.RespondError(w, http.StatusInternalServerError, "subdomain_lookup_failed")
-			return
-		}
-	}
-
 	// keep_files=true removes the app from the panel, its own database and
 	// cron jobs included, and leaves its files where they are. It is the way
 	// out when the panel must not empty the folder: the tenant deletes the
 	// files. Anywhere else it would only leave a site without its database.
 	keepFiles := r.URL.Query().Get("keep_files") == "true"
 
-	// The node's client is made before the folder check opens its
-	// transaction, as that needs a pooled connection of its own. An error
-	// counts as a failed removal below, after the check had its say.
-	var client *agentclient.Client
-	var clientErr error
-	if !keepFiles && !row.WroteNothing {
-		client, clientErr = h.applyPusher.ProvisioningClient(r.Context(), *account.NodeID)
-		if clientErr == nil {
-			defer func() { _ = client.Close() }()
-		}
-	}
 	// Nobody may have asked yet how this install ended.
-	if client != nil && row.Status == "installing" && row.AgentJobID != "" {
-		statusCtx, cancelStatus := context.WithTimeout(r.Context(), 10*time.Second)
-		st, serr := client.InstallAppStatus(statusCtx, &agentv1.InstallAppStatusRequest{JobId: row.AgentJobID})
-		cancelStatus()
-		if serr != nil {
-			slog.Warn("app uninstall: install state unknown; retaining record for retry", // #nosec G706 -- slog JSON handler escapes structured values
-				"install_id", installID, "slug", row.AppSlug, "error", serr)
-			httputil.RespondError(w, http.StatusBadGateway, "uninstall_incomplete_retry")
+	if row.Status == "installing" {
+		if status, code := h.settleInstall(r.Context(), account, row); code != "" {
+			httputil.RespondError(w, status, code)
 			return
 		}
-		row.WroteNothing = st.GetFound() && st.GetAlreadyInstalled()
+		// Another request may have settled or removed it at the same moment.
+		row, err = h.installedApps.FindByID(r.Context(), installID)
+		if err != nil {
+			httputil.RespondError(w, http.StatusInternalServerError, "install_lookup_failed")
+			return
+		}
+		if row == nil {
+			httputil.RespondError(w, http.StatusNotFound, "install_not_found")
+			return
+		}
+	}
+
+	// Files are deleted only for an install the node has confirmed as finished
+	// and as having written them. A failed one may have written nothing, and
+	// its folder may hold a site the panel does not know.
+	confirmed := row.Status == "ready" && !row.WroteNothing
+	if !confirmed {
+		keepFiles = true
 	}
 
 	// The uninstall is fail-closed: every agent-side deletion is attempted, but
@@ -140,7 +131,30 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 
 	// --- Step 1: remove the file tree on the agent (idempotent) ---
 	var docroot string
-	if !row.WroteNothing {
+	if confirmed {
+		// The folder the install went to, as the install sent it. The domain's
+		// current root may have changed since, and the parent domain's root is
+		// never the target of a subdomain install.
+		var sub *models.Subdomain
+		if row.SubdomainID != nil {
+			sub, err = h.subdomains.FindByID(r.Context(), *row.SubdomainID)
+			if err != nil || sub == nil {
+				httputil.RespondError(w, http.StatusInternalServerError, "subdomain_lookup_failed")
+				return
+			}
+		}
+
+		// The node's client is made before the folder check opens its
+		// transaction, as that needs a pooled connection of its own. An error
+		// counts as a failed removal below, after the check had its say.
+		var client *agentclient.Client
+		var clientErr error
+		if !keepFiles {
+			client, clientErr = h.applyPusher.ProvisioningClient(r.Context(), *account.NodeID)
+			if clientErr == nil {
+				defer func() { _ = client.Close() }()
+			}
+		}
 		folder, refusal, nodeErr, err := h.clearInstallFolder(r.Context(), row, sub, keepFiles, func(ctx context.Context, folder string) error {
 			if clientErr != nil {
 				return clientErr
@@ -318,16 +332,54 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 		"install_id": installID.String(),
 		"slug":       row.AppSlug,
 		"path":       row.InstallPath,
+		"status":     row.Status,
 		"keep_files": strconv.FormatBool(keepFiles),
 	}
-	if row.WroteNothing {
-		details["wrote_nothing"] = "true"
-	} else if !keepFiles {
+	files := "kept"
+	if !keepFiles {
+		files = "wiped"
 		details["document_root"] = docroot // as sent to the node
 	}
 	h.audit.Log(r, models.AuditDelete, "app_install", domainID.String(), details)
 
-	httputil.RespondJSON(w, http.StatusOK, map[string]string{"status": "uninstalled"})
+	httputil.RespondJSON(w, http.StatusOK, map[string]string{"status": "uninstalled", "files": files})
+}
+
+// settleInstall asks the node how row's install ended and stores the answer,
+// so that the uninstall, and any retry of it after the node forgot the job,
+// decides from the stored row. It returns a status and an error code when the
+// install still runs or its outcome could not be learned or stored.
+func (h *Handler) settleInstall(ctx context.Context, account *models.Account, row *models.InstalledApp) (int, string) {
+	var st *agentv1.InstallAppStatusResponse // nil, without a job, reads as not found
+	if row.AgentJobID != "" {
+		var err error
+		nodeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		st, err = h.applyPusher.InstallAppStatus(nodeCtx, *account.NodeID, &agentv1.InstallAppStatusRequest{JobId: row.AgentJobID})
+		cancel()
+		if err != nil {
+			slog.Warn("app uninstall: install state unknown; nothing changed", // #nosec G706 -- slog JSON handler escapes structured values
+				"install_id", row.ID, "slug", row.AppSlug, "error", err)
+			return http.StatusBadGateway, "app_install_state_unknown"
+		}
+	}
+	switch {
+	case st.GetState() == agentv1.InstallJobState_RUNNING:
+		return http.StatusConflict, "app_install_in_progress"
+	case installSucceeded(row, st):
+		code := h.markInstallReady(ctx, account, row, st)
+		if code == "install_update_failed" {
+			code = "app_install_state_unknown"
+		}
+		return http.StatusInternalServerError, code
+	}
+	row.Status = "failed"
+	row.WroteNothing = st.GetFound() && st.GetAlreadyInstalled()
+	if err := h.installedApps.Update(ctx, row); err != nil {
+		slog.Error("app uninstall: install state not stored; nothing removed", // #nosec G706 -- slog JSON handler escapes structured values
+			"install_id", row.ID, "slug", row.AppSlug, "error", err)
+		return http.StatusInternalServerError, "app_install_state_unknown"
+	}
+	return 0, ""
 }
 
 // installFolder returns the folder row's install was sent to and whether
@@ -360,12 +412,12 @@ const (
 // folderRefusal says why an uninstall may not empty the install's folder.
 type folderRefusal struct {
 	code      string
-	blockedBy *folderUser // set for app_folder_shared
+	blockedBy *folderUser // for app_folder_shared, when it is certain
 }
 
 // folderUser is a site or an app of the account and its folder.
 type folderUser struct {
-	Kind string `json:"kind"` // site, app, or app_unknown_folder
+	Kind string `json:"kind"` // site, app, or app_unknown_folder; empty when not known
 	Name string `json:"name"` // host name, with the path of an app
 	App  string `json:"app,omitempty"`
 	root string
@@ -424,20 +476,27 @@ func uninstallFolder(ctx context.Context, tx *sql.Tx, row *models.InstalledApp, 
 		return "", nil, err
 	}
 	for i := range others {
-		if others[i].Kind == "app_unknown_folder" ||
-			documentRootInUse(account.HomeDir, domainDocumentRootOrDefault(folder), []string{others[i].root}) {
-			return "", &folderRefusal{code: "app_folder_shared", blockedBy: &others[i]}, nil
+		unknown := others[i].Kind == "app_unknown_folder"
+		if !unknown && !documentRootInUse(account.HomeDir, domainDocumentRootOrDefault(folder), []string{others[i].root}) {
+			continue
 		}
+		refusal := &folderRefusal{code: "app_folder_shared"}
+		// A root outside the home may be anywhere, so it is not named.
+		_, placed := homeRelativeDocumentRoot(account.HomeDir, domainDocumentRootOrDefault(others[i].root))
+		if unknown || (placed && others[i].Kind != "") {
+			refusal.blockedBy = &others[i]
+		}
+		return "", refusal, nil
 	}
 	return folder, nil, nil
 }
 
 // otherFolders lists the account's other live sites and the other apps
 // installed on its live domains, WordPress included, with their folders.
-// Apps that wrote nothing have no files. An app whose folder the panel does
-// not know may be inside folder, the one of row. Apps of a deleted domain
-// are left out like the domain: the customer can neither see nor remove
-// them. An app of a deleted subdomain is still listed under its domain, and
+// A failed install that wrote nothing has no files. An app whose folder the
+// panel does not know may be inside folder, the one of row. Apps of a
+// deleted domain are left out like the domain: the customer can neither see
+// nor remove them. An app of a deleted subdomain is still listed under its domain, and
 // counts.
 //
 // The site row is installed on is left out when folder is exactly its
@@ -503,7 +562,7 @@ func otherFolders(ctx context.Context, tx *sql.Tx, account *models.Account, row 
 			appDatabases[*app.DatabaseID] = true
 		}
 		domain := live[app.DomainID]
-		if app.ID == row.ID || domain == nil || app.WroteNothing {
+		if app.ID == row.ID || domain == nil || (app.WroteNothing && app.Status == "failed") {
 			continue
 		}
 		user := folderUser{Kind: "app", Name: domain.Name + app.InstallPath, App: app.AppSlug}
@@ -535,12 +594,16 @@ func otherFolders(ctx context.Context, tx *sql.Tx, account *models.Account, row 
 			continue
 		}
 		domain := live[*db.DomainID]
-		user := folderUser{Kind: "app", Name: domain.Name + db.InstallPath, App: "wordpress"}
 		if db.InstallPath != "" && !strings.HasPrefix(db.InstallPath, "/") {
-			// An install on a subdomain that is still starting names its folder.
-			user = folderUser{Kind: "site", Name: domain.Name, root: db.InstallPath}
-			others = append(others, user)
+			// The database of an app install on a subdomain has its folder.
+			others = append(others, folderUser{root: db.InstallPath})
 			continue
+		}
+		// Only the WordPress installer names databases wp_. Others are left
+		// from app installs that did not start, or are about to.
+		var user folderUser
+		if strings.HasPrefix(db.Name, "wp_") {
+			user = folderUser{Kind: "app", Name: domain.Name + db.InstallPath, App: "wordpress"}
 		}
 		user.root = domainDocumentRootOrDefault(domain.DocumentRoot) + db.InstallPath
 		others = append(others, user)

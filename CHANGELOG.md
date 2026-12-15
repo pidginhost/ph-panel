@@ -15,10 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Uninstalling an app installed on a subdomain now clears the subdomain's folder. Before, it emptied the folder of the parent domain, so the main site lost its files and the app stayed.
 - Uninstalling an app from a domain whose folder was changed after the install now removes the app from the folder it was installed into, and its cron jobs use that folder. Before, files in the domain's new folder were deleted and the app stayed.
-- Uninstalling an app no longer deletes the files of other websites or apps in the same folder or in folders inside it, such as added domains and subdomains under the main site's folder. The panel now refuses, names the website or app that is in the way, and offers to remove the app from the panel while keeping its files.
+- Uninstalling an app no longer deletes the files of other websites or apps in the same folder or in folders inside it, such as added domains and subdomains under the main site's folder. The panel now refuses, names the website or app that is in the way when it is certain, and offers to remove the app from the panel while keeping its files.
 - For some apps installed before this release the panel does not know the folder. Uninstalling them deletes nothing and offers the same choice.
 - An app's cron jobs are no longer lost when the panel cannot read the database at the moment the install finishes.
-- Installing an app over files kept from an earlier install of it is now reported as failed, with the reason, when the app got a new database, which those files do not use. Removing that failed entry deletes no files.
+- Installing an app over files kept from an earlier install of it is now reported as failed, with the reason, when the app got a new database, which those files do not use.
+- Uninstalling an app now deletes files only when the server has confirmed that the install finished and wrote them; removing a failed install, or one over files that were already there, keeps the files, and an install that is still running cannot be removed. Before, removing a failed entry emptied its folder, including a site uploaded there by hand.
 
 ## [1.5.0] - 2026-12-09
 

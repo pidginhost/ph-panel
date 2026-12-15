@@ -223,13 +223,14 @@ func (r *InstalledAppRepo) Update(ctx context.Context, a *models.InstalledApp) e
 // the final URL. The WHERE clause guards on status='installing' so the update
 // is a no-op when a concurrent poll has already finalized the row. Returns
 // (true, nil) when a row was affected (this caller wins), (false, nil) when
-// the row was already in a terminal state (no-op, idempotent).
-func (r *InstalledAppRepo) MarkReady(ctx context.Context, id uuid.UUID, url string) (bool, error) {
+// the row was already in a terminal state (no-op, idempotent). wroteNothing
+// says that the app's files were there before the install.
+func (r *InstalledAppRepo) MarkReady(ctx context.Context, id uuid.UUID, url string, wroteNothing bool) (bool, error) {
 	res, err := r.db.ExecContext(ctx,
 		`UPDATE installed_apps
-		    SET status = 'ready', url = $2, updated_at = NOW()
+		    SET status = 'ready', url = $2, wrote_nothing = $3, updated_at = NOW()
 		  WHERE id = $1 AND status = 'installing'`,
-		id, url,
+		id, url, wroteNothing,
 	)
 	if err != nil {
 		return false, fmt.Errorf("mark installed_app ready: %w", err)

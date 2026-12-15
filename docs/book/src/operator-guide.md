@@ -861,30 +861,34 @@ the recorded folder is the new one. If you know of such a domain, set
 `document_root` of its installs to NULL before anyone uninstalls them.
 
 `DELETE /api/account/domains/{id}/apps/installs/{installID}` empties the folder
-of the install, or removes it for an install on a path. It answers 409 and
-changes nothing when it must not do that:
+of the install, or removes it for an install on a path, but only when the node
+has confirmed that the install finished and wrote its files (status `ready`
+without `wrote_nothing`); for any other install it removes the record, the
+app's own new database and its cron jobs and keeps the files. For an install
+still marked `installing` it asks the node first: it answers 409
+`app_install_in_progress` while the install runs and 502
+`app_install_state_unknown` when the node does not answer, and changes nothing.
+It also answers 409 when it must not empty the folder:
 
 - `app_folder_unknown`: the panel does not know the folder.
 - `app_folder_shared`: the folder is also the folder of another live domain or
   subdomain of the account or of another installed app, WordPress included, or
   contains one, or another app of the account is in an unknown folder.
-  `data.blocked_by` names the first one found: `kind` (`site`, `app` or
-  `app_unknown_folder`), `name`, and `app`. An install inside another site's
-  folder is normal and is not refused. Parked domains that show the same site
-  and apps of deleted domains do not count.
+  `data.blocked_by` names the first one found, when the panel is certain what
+  it is: `kind` (`site`, `app` or `app_unknown_folder`), `name`, and `app`. An
+  install inside another site's folder is normal and is not refused. Parked
+  domains that show the same site and apps of deleted domains do not count.
 
-For these two answers only, `?keep_files=true` removes the record, the app's
-own database and its cron jobs and leaves every file in place, for the tenant
-to delete with the File Manager; for any other install it answers 409
-`app_keep_files_not_needed`. The domain page offers "Remove from the panel,
-keep the files" after either answer.
+After these two answers, `?keep_files=true` removes the record, the app's own
+database and its cron jobs and leaves every file in place, for the tenant to
+delete with the File Manager; for an install whose files the panel can delete
+it answers 409 `app_keep_files_not_needed`. The domain page offers "Remove from
+the panel, keep the files" after either answer.
 
 Files that were kept must be deleted before the app is installed there again:
-the node installs nothing where it finds an earlier install. An install that
-got its own new database then ends as failed, that database is removed, and the
-record is marked `wrote_nothing`: uninstalling it removes only the record. Any
-other failed install may have left files, so its uninstall empties the folder
-under the rules above.
+the node installs nothing where it finds an earlier install, and the record is
+marked `wrote_nothing`. An install that got its own new database then ends as
+failed, and that database is removed.
 
 The account stays locked while the node removes the files, for at most 30
 seconds. A removal that takes longer goes on at the node, but the panel no

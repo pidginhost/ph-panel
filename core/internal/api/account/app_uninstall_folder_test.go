@@ -522,6 +522,20 @@ func TestUninstallAppInAFolderOthersUse(t *testing.T) {
 			require.NoError(t, err)
 			return onMain(f, row)
 		}, false},
+		{"main site, a finished install on a path over files that were there", func(t *testing.T, f *folderFixture, slug string) target {
+			row, _ := f.install(t, slug, "")
+			over, _ := f.install(t, slug, "/blog")
+			_, err := f.db.ExecContext(t.Context(), `UPDATE installed_apps SET wrote_nothing = true, status = 'ready' WHERE id = $1`, over.ID)
+			require.NoError(t, err)
+			return onMain(f, row)
+		}, true},
+		{"main site, a failed install on a path", func(t *testing.T, f *folderFixture, slug string) target {
+			row, _ := f.install(t, slug, "")
+			failed, _ := f.install(t, slug, "/blog")
+			_, err := f.db.ExecContext(t.Context(), `UPDATE installed_apps SET status = 'failed' WHERE id = $1`, failed.ID)
+			require.NoError(t, err)
+			return onMain(f, row)
+		}, true},
 		{"path, other sites beside it", func(t *testing.T, f *folderFixture, slug string) target {
 			row, _ := f.install(t, slug, "/blog")
 			f.domain(t, models.DomainTypeAddon, "public_html/blog2")
@@ -632,6 +646,9 @@ func TestUninstallAppAuditRecordsTheFolder(t *testing.T) {
 	_, err := f.db.ExecContext(t.Context(), `UPDATE installed_apps SET document_root = NULL WHERE id = $1`, kept.ID)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, f.uninstall(t, kept.ID, "keep_files=true").Code)
+	failed, _ := f.install(t, slug, "/failed")
+	f.answer(nodeAnswer{state: agentv1.InstallJobState_FAILED, found: true})
+	require.Equal(t, http.StatusOK, f.uninstall(t, failed.ID, "").Code)
 
 	details := func(id uuid.UUID) map[string]string {
 		var raw []byte
@@ -650,6 +667,10 @@ func TestUninstallAppAuditRecordsTheFolder(t *testing.T) {
 	got = details(kept.ID)
 	assert.NotContains(t, got, "document_root", "no folder was sent")
 	assert.Equal(t, "true", got["keep_files"])
+	got = details(failed.ID)
+	assert.NotContains(t, got, "document_root", "no folder was sent")
+	assert.Equal(t, "true", got["keep_files"], "the files stayed")
+	assert.Equal(t, "failed", got["status"])
 }
 
 // The folder is read before the install is marked ready: a failed read
@@ -705,6 +726,7 @@ func TestInstallStatusOverKeptFiles(t *testing.T) {
 			stored, err := repo.NewInstalledAppRepo(f.db).FindByID(t.Context(), row.ID)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, stored.Status)
+			assert.True(t, stored.WroteNothing)
 			assert.Nil(t, stored.DatabaseID, "the unused database is gone")
 			assert.Empty(t, f.stub.snapUninstallReqs(), "the earlier files stay")
 		})
@@ -800,6 +822,32 @@ func TestUninstallAppRefusalNamesWhatIsInTheWay(t *testing.T) {
 		require.Equal(t, "app_folder_shared", body.Error)
 		return body.Data.BlockedBy
 	}
+	t.Run("not certain", func(t *testing.T) {
+		f := setupFolderFixture(t)
+		row, _ := f.install(t, f.seedApp(t, makeNoDBManifest(folderSlug("unnamed"))), "")
+		linked := func(name, path string) {
+			t.Helper()
+			domainID := uuid.MustParse(f.domainID)
+			db := &models.Database{AccountID: f.accountID, DomainID: &domainID, InstallPath: path, Name: name, Engine: "mariadb", Username: name}
+			require.NoError(t, repo.NewDatabaseRepo(f.db).Create(t.Context(), db))
+			assert.Nil(t, blockedBy(t, f, row), path)
+			require.NoError(t, repo.NewDatabaseRepo(f.db).Delete(t.Context(), db.ID))
+		}
+		linked("app_"+uuid.NewString()[:8], "/left")               // not WordPress
+		linked("app_"+uuid.NewString()[:8], "public_html/shop")    // a subdomain's folder
+		f.domain(t, models.DomainTypeAddon, "/srv/elsewhere/site") // not in the home
+		assert.Nil(t, blockedBy(t, f, row))
+	})
+
+	t.Run("WordPress", func(t *testing.T) {
+		f := setupFolderFixture(t)
+		main, err := repo.NewDomainRepo(f.db).FindByID(t.Context(), uuid.MustParse(f.domainID))
+		require.NoError(t, err)
+		row, _ := f.install(t, f.seedApp(t, makeNoDBManifest(folderSlug("wp-name"))), "")
+		f.wordpress(t, main.ID, "/wp")
+		assert.Equal(t, map[string]string{"kind": "app", "name": main.Name + "/wp", "app": "wordpress"}, blockedBy(t, f, row))
+	})
+
 	f := setupFolderFixture(t)
 	slug := f.seedApp(t, makeNoDBManifest(folderSlug("names")))
 	main, err := repo.NewDomainRepo(f.db).FindByID(t.Context(), uuid.MustParse(f.domainID))
@@ -818,4 +866,216 @@ func TestUninstallAppRefusalNamesWhatIsInTheWay(t *testing.T) {
 	got := blockedBy(t, f, row)
 	assert.Equal(t, "site", got["kind"])
 	assert.Contains(t, []string{addon.Name, "shop." + main.Name}, got["name"])
+}
+
+// nodeAnswer is what the node says about an install.
+type nodeAnswer struct {
+	state   agentv1.InstallJobState
+	found   bool
+	already bool
+	err     error
+}
+
+// nodeForgot is the answer after a restart of the node: jobs live in memory.
+var nodeForgot = nodeAnswer{}
+
+func (f *folderFixture) answer(a nodeAnswer) {
+	f.stub.mu.Lock()
+	defer f.stub.mu.Unlock()
+	f.stub.installStatusState, f.stub.installStatusFound = a.state, a.found
+	f.stub.installStatusAlready, f.stub.installStatusErr = a.already, a.err
+}
+
+func (f *folderFixture) stored(t *testing.T, id uuid.UUID) *models.InstalledApp {
+	t.Helper()
+	row, err := repo.NewInstalledAppRepo(f.db).FindByID(t.Context(), id)
+	require.NoError(t, err)
+	return row
+}
+
+func (f *folderFixture) droppedDatabase(name string) bool {
+	for _, req := range f.stub.snapApplyReqs() {
+		if req.GetType() == agentv1.ChangeType_DELETE && req.GetDatabase().GetName() == name {
+			return true
+		}
+	}
+	return false
+}
+
+// The node is asked to delete files only for an install it has confirmed as
+// finished and as having written its files. Any other uninstall removes the
+// record and the install's own database and keeps the files.
+func TestUninstallAppDeletesFilesOnlyOfAConfirmedInstall(t *testing.T) {
+	succeeded := nodeAnswer{state: agentv1.InstallJobState_SUCCEEDED, found: true}
+	already := nodeAnswer{state: agentv1.InstallJobState_SUCCEEDED, found: true, already: true}
+	failed := nodeAnswer{state: agentv1.InstallJobState_FAILED, found: true}
+	running := nodeAnswer{state: agentv1.InstallJobState_RUNNING, found: true}
+	unreachable := nodeAnswer{err: errors.New("node unreachable")}
+	for _, tc := range []struct {
+		name   string
+		set    string // SQL assignments for the stored row
+		answer nodeAnswer
+		query  string
+		code   string // error code; empty for a done uninstall
+		status int
+		files  string
+	}{
+		{"ready", "status = 'ready'", nodeForgot, "", "", 200, "wiped"},
+		{"ready over files that were there", "status = 'ready', wrote_nothing = true", succeeded, "", "", 200, "kept"},
+		{"failed", "status = 'failed'", succeeded, "", "", 200, "kept"},
+		{"failed, keep_files", "status = 'failed'", succeeded, "keep_files=true", "", 200, "kept"},
+		{"failed, folder unknown", "status = 'failed', document_root = NULL", succeeded, "", "", 200, "kept"},
+		{"never confirmed", "status = 'installed'", succeeded, "", "", 200, "kept"},
+		{"installing, finished", "", succeeded, "", "", 200, "wiped"},
+		{"installing, files were there", "", already, "", "", 200, "kept"},
+		{"installing, failed", "", failed, "", "", 200, "kept"},
+		{"installing, node forgot", "", nodeForgot, "", "", 200, "kept"},
+		{"installing, without a job", "agent_job_id = NULL", succeeded, "", "", 200, "kept"},
+		{"installing, running", "", running, "", "app_install_in_progress", 409, ""},
+		{"installing, running, keep_files", "", running, "keep_files=true", "app_install_in_progress", 409, ""},
+		{"installing, node unreachable", "", unreachable, "", "app_install_state_unknown", 502, ""},
+		{"installing, node unreachable, keep_files", "", unreachable, "keep_files=true", "app_install_state_unknown", 502, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setupFolderFixture(t)
+			row, _ := f.install(t, f.seedApp(t, makeDBManifest(folderSlug("state"))), "")
+			require.NotNil(t, row.DatabaseID)
+			own, err := repo.NewDatabaseRepo(f.db).FindByID(t.Context(), *row.DatabaseID)
+			require.NoError(t, err)
+			if tc.set != "" {
+				_, err = f.db.ExecContext(t.Context(), "UPDATE installed_apps SET "+tc.set+" WHERE id = $1", row.ID)
+				require.NoError(t, err)
+			}
+			f.answer(tc.answer)
+
+			rec := f.uninstall(t, row.ID, tc.query)
+			require.Equal(t, tc.status, rec.Code, rec.Body.String())
+			if tc.code != "" {
+				requireErrorCode(t, rec.Body.Bytes(), tc.code)
+				assert.Empty(t, f.stub.snapUninstallReqs())
+				assert.False(t, f.droppedDatabase(own.Name))
+				require.NotNil(t, f.stored(t, row.ID))
+				assert.Equal(t, "installing", f.stored(t, row.ID).Status)
+				return
+			}
+			var body map[string]string
+			decodeData(t, rec.Body.Bytes(), &body)
+			assert.Equal(t, tc.files, body["files"])
+			if tc.files == "wiped" {
+				assert.Len(t, f.stub.snapUninstallReqs(), 1)
+			} else {
+				assert.Empty(t, f.stub.snapUninstallReqs(), "the files stay")
+			}
+			assert.Nil(t, f.stored(t, row.ID))
+			assert.True(t, f.droppedDatabase(own.Name), "its own database goes")
+			gone, err := repo.NewDatabaseRepo(f.db).FindByID(t.Context(), own.ID)
+			require.NoError(t, err)
+			assert.Nil(t, gone)
+		})
+	}
+}
+
+// What the uninstall learned from the node is stored before the next step:
+// tried again after a failed database step, with a node that has restarted
+// in between, it decides the same.
+func TestUninstallAppRetriedAfterTheNodeRestarted(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		answer       nodeAnswer
+		status       string
+		wroteNothing bool
+		removals     int // after both tries
+	}{
+		{"finished", nodeAnswer{state: agentv1.InstallJobState_SUCCEEDED, found: true}, "ready", false, 2},
+		{"files were there", nodeAnswer{state: agentv1.InstallJobState_SUCCEEDED, found: true, already: true}, "failed", true, 0},
+		{"failed", nodeAnswer{state: agentv1.InstallJobState_FAILED, found: true}, "failed", false, 0},
+		{"forgotten", nodeForgot, "failed", false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setupFolderFixture(t)
+			row, _ := f.install(t, f.seedApp(t, makeDBManifest(folderSlug("again"))), "/app")
+			f.answer(tc.answer)
+			f.stub.setDeleteDatabaseResult(&agentv1.ChangeResult{Success: false, Message: "database delete rejected"})
+			rec := f.uninstall(t, row.ID, "")
+			require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
+			requireErrorCode(t, rec.Body.Bytes(), "uninstall_incomplete_retry")
+			stored := f.stored(t, row.ID)
+			require.NotNil(t, stored)
+			assert.Equal(t, tc.status, stored.Status)
+			assert.Equal(t, tc.wroteNothing, stored.WroteNothing)
+
+			f.answer(nodeForgot)
+			f.stub.setDeleteDatabaseResult(nil)
+			rec = f.uninstall(t, row.ID, "")
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			assert.Len(t, f.stub.snapUninstallReqs(), tc.removals)
+			assert.Nil(t, f.stored(t, row.ID))
+		})
+	}
+}
+
+// An app without a database, installed over files the panel does not know,
+// is ready but wrote nothing: its uninstall keeps those files, whoever asked
+// the node first.
+func TestUninstallAppOverFilesThePanelDoesNotKnow(t *testing.T) {
+	for _, polled := range []bool{true, false} {
+		t.Run(fmt.Sprintf("polled=%v", polled), func(t *testing.T) {
+			f := setupFolderFixture(t)
+			row, _ := f.install(t, f.seedApp(t, makeCronManifest(folderSlug("over"))), "")
+			f.answer(nodeAnswer{state: agentv1.InstallJobState_SUCCEEDED, found: true, already: true})
+			if polled {
+				rec := doInstallStatus(t, f.router, f.token, f.domainID, row.ID.String())
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				stored := f.stored(t, row.ID)
+				assert.Equal(t, "ready", stored.Status)
+				assert.True(t, stored.WroteNothing)
+			}
+			rec := f.uninstall(t, row.ID, "")
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			assert.Empty(t, f.stub.snapUninstallReqs())
+			assert.Nil(t, f.stored(t, row.ID))
+			jobs, err := repo.NewCronJobRepo(f.db).ListByAccount(t.Context(), f.accountID)
+			require.NoError(t, err)
+			assert.Empty(t, jobs)
+		})
+	}
+}
+
+// An uninstall that finds the install finished and is then refused leaves
+// it as the poll would have: ready, with its address and cron jobs.
+func TestUninstallAppRefusedAfterItFoundTheInstallFinished(t *testing.T) {
+	f := setupFolderFixture(t)
+	row, _ := f.install(t, f.seedApp(t, makeCronManifest(folderSlug("finished"))), "")
+	f.subdomain(t, "shop", "public_html/shop")
+	rec := f.uninstall(t, row.ID, "")
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	requireErrorCode(t, rec.Body.Bytes(), "app_folder_shared")
+	stored := f.stored(t, row.ID)
+	assert.Equal(t, "ready", stored.Status)
+	assert.NotEmpty(t, stored.URL)
+	jobs, err := repo.NewCronJobRepo(f.db).ListByInstalledApp(t.Context(), row.ID)
+	require.NoError(t, err)
+	assert.Len(t, jobs, 1)
+}
+
+// When the outcome cannot be stored, a retry could decide differently, so
+// nothing is removed.
+func TestUninstallAppStopsWhenTheOutcomeCannotBeStored(t *testing.T) {
+	f := setupFolderFixture(t)
+	row, _ := f.install(t, f.seedApp(t, makeDBManifest(folderSlug("unstored"))), "/app")
+	own, err := repo.NewDatabaseRepo(f.db).FindByID(t.Context(), *row.DatabaseID)
+	require.NoError(t, err)
+	_, err = f.db.ExecContext(t.Context(), fmt.Sprintf(`ALTER TABLE installed_apps ADD CONSTRAINT test_unstored
+		CHECK (id <> '%s' OR status = 'installing')`, row.ID))
+	require.NoError(t, err)
+	defer func() { _, _ = f.db.Exec(`ALTER TABLE installed_apps DROP CONSTRAINT test_unstored`) }()
+
+	for _, a := range []nodeAnswer{{state: agentv1.InstallJobState_FAILED, found: true}, {state: agentv1.InstallJobState_SUCCEEDED, found: true}} {
+		f.answer(a)
+		rec := f.uninstall(t, row.ID, "")
+		require.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
+		requireErrorCode(t, rec.Body.Bytes(), "app_install_state_unknown")
+		assert.Empty(t, f.stub.snapUninstallReqs())
+		assert.False(t, f.droppedDatabase(own.Name))
+	}
 }

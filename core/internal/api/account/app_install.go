@@ -583,36 +583,10 @@ func (h *Handler) InstallStatus(w http.ResponseWriter, r *http.Request) {
 		httputil.RespondJSON(w, http.StatusOK, row)
 		return
 
-	case st.GetState() == agentv1.InstallJobState_SUCCEEDED && st.GetFound() && (!st.GetAlreadyInstalled() || !row.DatabaseOwned):
-		// Everything the cron jobs need is read before the install is marked
-		// ready: they are added only once, so a failed read must leave the
-		// install for the next poll.
-		jobs, errCode := h.manifestCronJobs(r.Context(), account, row)
-		if errCode != "" {
-			slog.Warn("install status: cron jobs could not be prepared; leaving the install for the next poll", "install_id", installID, "slug", row.AppSlug, "error_code", errCode) // #nosec G706 -- slog JSON handler escapes structured values
+	case installSucceeded(row, st):
+		if errCode := h.markInstallReady(r.Context(), account, row, st); errCode != "" {
 			httputil.RespondError(w, http.StatusInternalServerError, errCode)
 			return
-		}
-
-		// Finalize: attempt a conditional transition installing→ready.
-		// MarkReady returns false if another concurrent poll already finalized the row,
-		// making cron provisioning exactly-once under concurrent status polls (M2).
-		ok, err := h.installedApps.MarkReady(r.Context(), installID, st.GetUrl())
-		if err != nil {
-			slog.Error("install status: MarkReady failed", "install_id", installID, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
-			httputil.RespondError(w, http.StatusInternalServerError, "install_update_failed")
-			return
-		}
-
-		if ok {
-			// This poll won the race — provision manifest cron jobs exactly once.
-			for _, job := range jobs {
-				if err := h.cronJobs.Create(r.Context(), job); err != nil {
-					slog.Warn("install status: cron job create failed", "install_id", installID, "slug", row.AppSlug, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
-					continue
-				}
-				h.events.Emit(r.Context(), service.Event{Type: service.EventCronJobCreated, AccountID: accountID, CronJob: job})
-			}
 		}
 
 		// Re-fetch for DB-stamped updated_at regardless of who won the race.
@@ -627,17 +601,9 @@ func (h *Handler) InstallStatus(w http.ResponseWriter, r *http.Request) {
 		// defensive fix), or any other non-running terminal state — finalize as failed.
 		// So is an install with its own new database for which the node found an earlier
 		// install of the app in the folder: it wrote nothing, and the files there do not
-		// use that database. That is stored first, so that no uninstall takes the files
-		// for this install's. It is the only failure known to have written nothing: a
-		// job that failed on the node may have stopped halfway, and for a job the node
-		// no longer knows, or an account without a node, nobody can tell.
-		if st.GetFound() && st.GetAlreadyInstalled() {
-			row.WroteNothing = true
-			if err := h.installedApps.Update(r.Context(), row); err != nil {
-				slog.Error("install status: update failed", "install_id", installID, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
-				httputil.RespondError(w, http.StatusInternalServerError, "install_update_failed")
-				return
-			}
+		// use that database. Any other failure may have left files.
+		row.WroteNothing = st.GetFound() && st.GetAlreadyInstalled()
+		if row.WroteNothing {
 			slog.Warn("install status: the folder already holds an install of the app; nothing was installed", "install_id", installID, "slug", row.AppSlug) // #nosec G706 -- slog JSON handler escapes structured values
 		}
 		row.Status = "failed"
@@ -679,6 +645,48 @@ func (h *Handler) InstallStatus(w http.ResponseWriter, r *http.Request) {
 		}
 		httputil.RespondJSON(w, http.StatusOK, row)
 	}
+}
+
+// installSucceeded reports whether the node has finished the install of row.
+// An install with its own new database for which the node found the app
+// already in the folder has not: those files do not use that database.
+func installSucceeded(row *models.InstalledApp, st *agentv1.InstallAppStatusResponse) bool {
+	return st.GetState() == agentv1.InstallJobState_SUCCEEDED && st.GetFound() &&
+		(!st.GetAlreadyInstalled() || !row.DatabaseOwned)
+}
+
+// markInstallReady stores that the node has finished the install of row and
+// adds the app's cron jobs. It returns an error code, empty when all is well.
+func (h *Handler) markInstallReady(ctx context.Context, account *models.Account, row *models.InstalledApp, st *agentv1.InstallAppStatusResponse) string {
+	// Everything the cron jobs need is read before the install is marked
+	// ready: they are added only once, so a failed read must leave the
+	// install for the next poll.
+	jobs, errCode := h.manifestCronJobs(ctx, account, row)
+	if errCode != "" {
+		slog.Warn("install status: cron jobs could not be prepared; leaving the install for the next poll", "install_id", row.ID, "slug", row.AppSlug, "error_code", errCode) // #nosec G706 -- slog JSON handler escapes structured values
+		return errCode
+	}
+
+	// Finalize: attempt a conditional transition installing→ready.
+	// MarkReady returns false if another concurrent poll already finalized the row,
+	// making cron provisioning exactly-once under concurrent status polls (M2).
+	ok, err := h.installedApps.MarkReady(ctx, row.ID, st.GetUrl(), st.GetAlreadyInstalled())
+	if err != nil {
+		slog.Error("install status: MarkReady failed", "install_id", row.ID, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
+		return "install_update_failed"
+	}
+	if !ok {
+		return ""
+	}
+	// This caller won the race — provision manifest cron jobs exactly once.
+	for _, job := range jobs {
+		if err := h.cronJobs.Create(ctx, job); err != nil {
+			slog.Warn("install status: cron job create failed", "install_id", row.ID, "slug", row.AppSlug, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
+			continue
+		}
+		h.events.Emit(ctx, service.Event{Type: service.EventCronJobCreated, AccountID: row.AccountID, CronJob: job})
+	}
+	return ""
 }
 
 // manifestCronJobs prepares the cron jobs the app's manifest asks for, or

@@ -128,6 +128,8 @@ type installAgentStub struct {
 	// installStatusAlready is the already_installed flag of the status answer:
 	// the node found an earlier install of the app and wrote nothing.
 	installStatusAlready bool
+	// installStatusErr, when non-nil, is returned by InstallAppStatus.
+	installStatusErr error
 	// jobIDCounter increments per InstallApp call so each call gets a unique id.
 	jobIDCounter int
 	// uninstallErr, when non-nil, is returned by UninstallApp so tests can
@@ -232,6 +234,9 @@ func (s *installAgentStub) InstallApp(_ context.Context, req *agentv1.InstallApp
 func (s *installAgentStub) InstallAppStatus(_ context.Context, req *agentv1.InstallAppStatusRequest) (*agentv1.InstallAppStatusResponse, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.installStatusErr != nil {
+		return nil, s.installStatusErr
+	}
 	state := s.installStatusState
 	found := s.installStatusFound
 	url := s.installStatusURL
