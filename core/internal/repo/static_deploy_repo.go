@@ -21,6 +21,9 @@ var (
 	// ErrStaticDeployLeaseLost reports that the caller no longer holds the
 	// deploy, or that it left applying. The runner must stop touching it.
 	ErrStaticDeployLeaseLost = errors.New("static deploy lease is no longer held")
+	// ErrStaticDeployNotUploading reports a deploy that no longer takes
+	// uploads, so it cannot be finished.
+	ErrStaticDeployNotUploading = errors.New("static deploy is not uploading")
 )
 
 const staticDeployColumns = `id, domain_id, account_id, state, ticket_hash, ticket_expires_at,
@@ -117,6 +120,66 @@ func (r *StaticDeployRepo) list(ctx context.Context, what, query string, args ..
 		return nil, fmt.Errorf("%s: %w", what, err)
 	}
 	return out, nil
+}
+
+// CountOpenTickets counts the account's deploys whose ticket still
+// uploads: pending or uploading, with their upload time not passed at now.
+// Count under the account's row lock, so two openings cannot both see room
+// for one more.
+func (r *StaticDeployRepo) CountOpenTickets(ctx context.Context, accountID uuid.UUID, now time.Time) (int, error) {
+	var n int
+	if err := r.db.QueryRowContext(ctx, `SELECT count(*) FROM static_deploys
+		WHERE account_id=$1 AND state IN ('pending', 'uploading') AND ticket_expires_at > $2`,
+		accountID, now).Scan(&n); err != nil {
+		return 0, fmt.Errorf("count open static deploy tickets of %s: %w", accountID, err)
+	}
+	return n, nil
+}
+
+// FindForUpdate locks the deploy for the caller's transaction, or returns
+// nil when there is none. Like WithUpload it does not wait: a deploy held
+// by an upload gives ErrUploadBusy.
+func (r *StaticDeployRepo) FindForUpdate(ctx context.Context, id uuid.UUID) (*models.StaticDeploy, error) {
+	d, err := scanStaticDeploy(r.db.QueryRowContext(ctx,
+		`SELECT `+staticDeployColumns+` FROM static_deploys WHERE id=$1 FOR UPDATE NOWAIT`, id))
+	var pgErr *pq.Error
+	switch {
+	case errors.As(err, &pgErr) && pgErr.Code == "55P03":
+		return nil, ErrUploadBusy
+	case errors.Is(err, ErrStaticDeployNotFound):
+		return nil, nil
+	}
+	return d, err
+}
+
+// MarkFinished starts an uploaded deploy: it becomes applying with the
+// archive's hash and the next place in the finish order. The caller holds
+// the domain's static_sites row (see StaticDeployRepo).
+func (r *StaticDeployRepo) MarkFinished(ctx context.Context, id uuid.UUID, sha256 []byte) error {
+	res, err := r.db.ExecContext(ctx, `UPDATE static_deploys SET state='applying', archive_sha256=$2,
+		finish_seq=nextval('static_deploys_finish_seq'), finished_at=NOW(), updated_at=NOW()
+		WHERE id=$1 AND state IN ('pending', 'uploading')`, id, sha256)
+	if err != nil {
+		return fmt.Errorf("finish static deploy %s: %w", id, err)
+	}
+	return requireOneRow(res, ErrStaticDeployNotUploading)
+}
+
+// Fail ends the deploy as failed with code and message unless it has
+// ended already, and reports whether it ended it now. An earlier end keeps
+// its own error.
+func (r *StaticDeployRepo) Fail(ctx context.Context, id uuid.UUID, code, message string) (bool, error) {
+	res, err := r.db.ExecContext(ctx, `UPDATE static_deploys
+		SET state='failed', error_code=$2, error_message=$3, error_line=0, updated_at=NOW()
+		WHERE id=$1 AND state IN ('pending', 'uploading', 'applying')`, id, code, message)
+	if err != nil {
+		return false, fmt.Errorf("fail static deploy %s: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("fail static deploy %s: %w", id, err)
+	}
+	return n == 1, nil
 }
 
 // WithUpload holds the deploy across one upload request and hands fn the

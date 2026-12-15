@@ -278,6 +278,18 @@ its deploys apply in the order of finish. Finishing an upload locks the
 domain's `static_sites` row before taking `finish_seq`, so the numbers commit
 in order.
 
+Opening a deploy locks the `static_sites` row, then the account row, and
+counts the account's pending and uploading deploys whose
+`ticket_expires_at` has not passed; the eleventh is refused. A ticket is
+found by `id` and compared with `ticket_hash` in constant time. One slice
+upload holds the deploy row (`FOR UPDATE NOWAIT`, so a second upload is
+refused at once rather than queued) only while the node writes the slice,
+which the panel has already read into memory. `received_bytes` is what the
+node held after the last slice; the state answer asks the node instead
+while the deploy uploads. A deploy whose API token is gone ends `failed`
+with `cancelled` when its ticket is next used, and one whose archive the
+node lost ends `failed` with `upload_lost`.
+
 ### subdomains
 
 Subdomains under account domains.

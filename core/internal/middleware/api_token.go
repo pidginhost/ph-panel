@@ -17,6 +17,7 @@ import (
 
 const (
 	CtxAPITokenScopes contextKey = "api_token_scopes"
+	CtxAPITokenID     contextKey = "api_token_id"
 	CtxAuthMethod     contextKey = "auth_method"
 
 	AuthMethodJWT      = "jwt"
@@ -27,6 +28,16 @@ const (
 func APITokenScopesFromCtx(ctx context.Context) []string {
 	scopes, _ := ctx.Value(CtxAPITokenScopes).([]string)
 	return scopes
+}
+
+// APITokenIDFromCtx returns the id of the API token that authenticated
+// the request, or nil for a session.
+func APITokenIDFromCtx(ctx context.Context) *uuid.UUID {
+	id, ok := ctx.Value(CtxAPITokenID).(uuid.UUID)
+	if !ok {
+		return nil
+	}
+	return &id
 }
 
 // AuthMethodFromCtx returns "jwt" or "api_token".
@@ -113,6 +124,7 @@ func handleAPITokenAuth(w http.ResponseWriter, r *http.Request, next http.Handle
 	ctx = context.WithValue(ctx, CtxUsername, user.Username)
 	ctx = context.WithValue(ctx, CtxAuthMethod, AuthMethodAPIToken)
 	ctx = context.WithValue(ctx, CtxAPITokenScopes, []string(token.Scopes))
+	ctx = context.WithValue(ctx, CtxAPITokenID, token.ID)
 
 	// Async update last_used_at. Deliberately detached from the
 	// request context so the timestamp write still lands if the

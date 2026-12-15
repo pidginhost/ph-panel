@@ -193,12 +193,16 @@ func (s *Service) Status(ctx context.Context, d *models.Domain) (*Status, error)
 	if err != nil {
 		return nil, err
 	}
+	limits, err := LoadLimits(ctx, repo.NewSystemSettingsRepo(s.db))
+	if err != nil {
+		return nil, err
+	}
 	st := &Status{
 		Available:    s.available(ctx, account),
 		Enabled:      site != nil,
 		SPAMode:      models.StaticSPAModeAuto,
 		DocumentRoot: d.DocumentRoot,
-		Limits:       DefaultLimits(),
+		Limits:       limits,
 	}
 	if st.UnlinkedParked, err = s.unlinkedParked(ctx, account, d, site); err != nil {
 		return nil, err
@@ -707,14 +711,7 @@ func (s *Service) readSite(ctx context.Context, node uuid.UUID, tenant, domain s
 // available reports whether the account's node reported the capability on
 // a fresh heartbeat. Any doubt reads as no.
 func (s *Service) available(ctx context.Context, account *models.Account) bool {
-	if account.NodeID == nil {
-		return false
-	}
-	health, err := repo.NewNodeHealthRepo(s.db).Get(ctx, *account.NodeID)
-	if err != nil || health.IsStale(s.now(), s.staleAfter) {
-		return false
-	}
-	return health.HasCapability(models.StaticSitesCapability)
+	return nodeServesStaticSites(ctx, s.db, account, s.now(), s.staleAfter)
 }
 
 func (s *Service) account(ctx context.Context, d *models.Domain) (*models.Account, error) {

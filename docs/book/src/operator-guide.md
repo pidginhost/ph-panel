@@ -1607,6 +1607,19 @@ grants only on databases with that same engine. Grant changes are pushed as
 password, while password rotations carry a transient credential just like
 database-owner rotations.
 
+## Static site upload limits
+
+A static site deploy takes an archive of at most 512 MiB that unpacks to
+at most 2 GiB and 50,000 entries. An owner can lower these through the
+system settings API (`PUT /api/admin/settings`) with
+`static_sites.max_archive_bytes`, `static_sites.max_extracted_bytes` and
+`static_sites.max_entries`. Each must be a positive whole number no larger
+than its default; anything else is refused with `422 invalid_setting_value`.
+A lower value applies to every upload from then on, and the opening answer
+and the state of each deploy show the limits in force. To let a billing
+portal upload from the customer's browser, list its origin in
+`PHPANEL_UPLOAD_ORIGINS` (see [Security](security.md)).
+
 ## Delete a Git repository
 
 The account's Git page asks for confirmation before deleting a repository.

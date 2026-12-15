@@ -80,6 +80,7 @@ type Handler struct {
 	events        *service.EventDispatcher
 	applyPusher   *service.ApplyChangePusher
 	staticSites   *staticsite.Service
+	staticDeploys *staticsite.Deploys
 	// tenants builds the Tenant CREATE the installers send, the same one
 	// account creation sends. It only builds; the handler pushes.
 	tenants     *service.AgentPushHooks
@@ -149,6 +150,7 @@ func NewHandler(db *sql.DB, cfg *config.Config, audit *service.AuditLogger, even
 		events:        events,
 		applyPusher:   applyPusher,
 		staticSites:   newStaticSiteService(db, cfg, events, limits, applyPusher),
+		staticDeploys: staticsite.NewDeploys(db, siteDialer(applyPusher), cfg.HeartbeatStaleAfter),
 		tenants:       tenants,
 		config:        cfg,
 		encKeyring:    encKeyring,
@@ -264,6 +266,8 @@ func (h *Handler) Routes(r chi.Router) *mw.ScopedRouter {
 	s.Get("/domains/{domainID}/static-site", tokenSiteRead, h.GetStaticSite)
 	s.Put("/domains/{domainID}/static-site", tokenFullAccess, h.PutStaticSite)
 	s.Delete("/domains/{domainID}/static-site", tokenFullAccess, h.DeleteStaticSite)
+	s.Post("/domains/{domainID}/static-site/deploys", tokenSiteDeploy, h.OpenStaticDeploy)
+	s.Get("/domains/{domainID}/static-site/deploys/{id}", tokenSiteRead, h.GetStaticDeploy)
 	s.Patch("/domains/{domainID}/mail-routing", tokenFullAccess, h.SetDomainMailRouting)
 	s.Patch("/domains/{domainID}/mta-sts", tokenFullAccess, h.SetDomainMTASTSMode)
 	s.Get("/domains/{domainID}/mail-client-settings", tokenAccountRead, h.GetMailClientSettings)

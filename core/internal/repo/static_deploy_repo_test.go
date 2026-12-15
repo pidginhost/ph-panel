@@ -619,3 +619,139 @@ func TestStaticDeployKeepActive(t *testing.T) {
 		require.Equal(t, want, stored.State)
 	}
 }
+
+// Open tickets are the account's deploys that still take uploads: pending
+// or uploading, with their hour not yet passed. Other accounts, ended
+// deploys and finished ones do not count.
+func TestStaticDeployCountOpenTickets(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newStaticFixture(t, models.StatusActive)
+	other := newStaticFixture(t, models.StatusActive)
+	site := f.domain(t, models.DomainTypeAddon, "public_html")
+	deploys := repo.NewStaticDeployRepo(f.db)
+	ctx := t.Context()
+
+	count := func() int {
+		n, err := deploys.CountOpenTickets(ctx, f.accountID, time.Now())
+		require.NoError(t, err)
+		return n
+	}
+	require.Equal(t, 0, count())
+
+	f.deploy(t, site.ID)
+	uploading := f.deploy(t, site.ID)
+	_, err := f.db.ExecContext(ctx, `UPDATE static_deploys SET state='uploading', total_bytes=10 WHERE id=$1`, uploading.ID)
+	require.NoError(t, err)
+	require.Equal(t, 2, count())
+
+	passed := f.deploy(t, site.ID)
+	_, err = f.db.ExecContext(ctx, `UPDATE static_deploys SET ticket_expires_at=NOW() - interval '1 second' WHERE id=$1`, passed.ID)
+	require.NoError(t, err)
+	failed := f.deploy(t, site.ID)
+	_, err = f.db.ExecContext(ctx, `UPDATE static_deploys SET state='failed', error_code='upload_lost' WHERE id=$1`, failed.ID)
+	require.NoError(t, err)
+	f.applying(t, site.ID)
+	other.deploy(t, other.domain(t, models.DomainTypeAddon, "public_html").ID)
+	require.Equal(t, 2, count(), "only the account's deploys that still take uploads")
+}
+
+// FindForUpdate holds the deploy for the caller's transaction and, like
+// WithUpload, refuses at once while another request holds it.
+func TestStaticDeployFindForUpdate(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newStaticFixture(t, models.StatusActive)
+	site := f.domain(t, models.DomainTypeAddon, "public_html")
+	d := f.deploy(t, site.ID)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	tx, err := f.db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	got, err := repo.NewStaticDeployRepo(tx).FindForUpdate(ctx, d.ID)
+	require.NoError(t, err)
+	require.Equal(t, d.ID, got.ID)
+
+	second := repo.NewStaticDeployRepo(openCpanelTestDB(t))
+	_, err = second.FindForUpdate(ctx, d.ID)
+	require.ErrorIs(t, err, repo.ErrUploadBusy)
+	require.ErrorIs(t, second.WithUpload(ctx, d.ID, func(*models.StaticDeploy) error { return nil }), repo.ErrUploadBusy)
+	require.NoError(t, tx.Rollback())
+
+	missing, err := second.FindForUpdate(ctx, uuid.New())
+	require.NoError(t, err)
+	require.Nil(t, missing)
+}
+
+// MarkFinished starts an uploaded deploy: applying, with its hash and the
+// next place in the finish order. A deploy that no longer takes uploads is
+// left alone.
+func TestStaticDeployMarkFinished(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newStaticFixture(t, models.StatusActive)
+	site := f.domain(t, models.DomainTypeAddon, "public_html")
+	deploys := repo.NewStaticDeployRepo(f.db)
+	ctx := t.Context()
+	sum := sha256.Sum256([]byte("archive"))
+
+	first := f.deploy(t, site.ID)
+	second := f.deploy(t, site.ID)
+	for _, d := range []*models.StaticDeploy{first, second} {
+		_, err := f.db.ExecContext(ctx, `UPDATE static_deploys SET state='uploading', total_bytes=7, received_bytes=7 WHERE id=$1`, d.ID)
+		require.NoError(t, err)
+	}
+	require.NoError(t, deploys.MarkFinished(ctx, first.ID, sum[:]))
+	require.NoError(t, deploys.MarkFinished(ctx, second.ID, sum[:]))
+
+	a, err := deploys.FindByID(ctx, first.ID)
+	require.NoError(t, err)
+	b, err := deploys.FindByID(ctx, second.ID)
+	require.NoError(t, err)
+	require.Equal(t, models.StaticDeployApplying, a.State)
+	require.Equal(t, sum[:], a.ArchiveSHA256)
+	require.NotNil(t, a.FinishSeq)
+	require.NotNil(t, a.FinishedAt)
+	require.Less(t, *a.FinishSeq, *b.FinishSeq, "finish order is the order of the calls")
+
+	require.ErrorIs(t, deploys.MarkFinished(ctx, first.ID, sum[:]), repo.ErrStaticDeployNotUploading,
+		"a finished deploy is not finished again")
+	failed := f.deploy(t, site.ID)
+	_, err = f.db.ExecContext(ctx, `UPDATE static_deploys SET state='failed', error_code='upload_lost' WHERE id=$1`, failed.ID)
+	require.NoError(t, err)
+	require.ErrorIs(t, deploys.MarkFinished(ctx, failed.ID, sum[:]), repo.ErrStaticDeployNotUploading)
+}
+
+// Fail ends one deploy that has not ended and reports whether it did.
+func TestStaticDeployFail(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newStaticFixture(t, models.StatusActive)
+	site := f.domain(t, models.DomainTypeAddon, "public_html")
+	deploys := repo.NewStaticDeployRepo(f.db)
+	ctx := t.Context()
+
+	for _, d := range []*models.StaticDeploy{f.deploy(t, site.ID), f.applying(t, site.ID)} {
+		ended, err := deploys.Fail(ctx, d.ID, "cancelled", "The API token was revoked.")
+		require.NoError(t, err)
+		require.True(t, ended)
+		got, err := deploys.FindByID(ctx, d.ID)
+		require.NoError(t, err)
+		require.Equal(t, models.StaticDeployFailed, got.State)
+		require.Equal(t, "cancelled", got.ErrorCode)
+		require.Equal(t, "The API token was revoked.", got.ErrorMessage)
+
+		ended, err = deploys.Fail(ctx, d.ID, "upload_lost", "again")
+		require.NoError(t, err)
+		require.False(t, ended, "an ended deploy keeps its first error")
+		got, err = deploys.FindByID(ctx, d.ID)
+		require.NoError(t, err)
+		require.Equal(t, "cancelled", got.ErrorCode)
+	}
+}

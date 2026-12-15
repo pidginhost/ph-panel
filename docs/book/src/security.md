@@ -247,6 +247,35 @@ is refused to every token, and `TestAccountRoutesDeclareTokenPolicy` fails
 until it has a policy. Finish registration before serving requests or
 calling `Allowed`; the gate snapshots the final handler bindings once.
 
+## Static site deploy tickets
+
+Opening a static site deploy
+(`POST /api/account/domains/{id}/static-site/deploys`, a session or a token
+with `sites:deploy` or that domain's `sites:domain:<id>`) answers a ticket
+that starts with `phsd_`. The ticket is the only credential the routes
+under `/api/static-deploys/{id}` take, and they take nothing else: sessions
+and API tokens are refused there, and the ticket is refused on every other
+route. It appears once, in that answer; the panel stores its SHA-256 and
+never logs it. It uploads and finishes its own deploy for one hour, and
+until finish is accepted; it reads the deploy's state for 24 hours after
+opening. A wrong ticket, another deploy's ticket and an unknown id get the
+same `401 invalid_ticket`. A suspended account's tickets get `403`, and
+revoking the API token that opened a deploy ends the deploy. An account
+holds at most ten tickets that still upload.
+
+Each address may make 300 requests a minute to these routes, beside the
+panel-wide limit, and a slice is at most 16 MiB. The panel holds at most
+eight slices in memory at once (128 MiB per process) and answers
+`429 too_many_uploads` with `Retry-After` beyond that.
+
+A browser page on another origin, such as a billing portal, may call these
+routes when its origin is listed in `PHPANEL_UPLOAD_ORIGINS`
+(comma-separated, exact origins such as `https://billing.example.com`,
+empty by default). Only those routes answer it, also on errors and `429`;
+`*` and credentials are never allowed. The panel refuses to start with an
+entry that has a path, a wildcard or `null`, or that uses `http` outside
+dev mode.
+
 ## Tenant resource ownership
 
 Account API routes take resource ids from the URL or the request body:
