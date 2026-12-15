@@ -36,7 +36,11 @@ func IsDomainNameConflict(err error) bool {
 
 const domainColumns = `id, account_id, name, type, document_root, status,
 	mail_routing, ssl_enabled, ssl_expires_at, ssl_issuer, ssl_fingerprint, ssl_mode,
-	mta_sts_mode, directory_index_mode, php_version, waf_mode, created_at, updated_at`
+	mta_sts_mode, directory_index_mode, php_version, waf_mode, alias_target_domain_id, created_at, updated_at`
+
+// ErrAliasTargetInvalid refuses a parked domain target that is not a live
+// main or addon domain of the same account.
+var ErrAliasTargetInvalid = errors.New("alias target is not a live site of the account")
 
 func scanDomain(row interface {
 	Scan(dest ...interface{}) error
@@ -44,7 +48,7 @@ func scanDomain(row interface {
 	d := &models.Domain{}
 	err := row.Scan(&d.ID, &d.AccountID, &d.Name, &d.Type, &d.DocumentRoot,
 		&d.Status, &d.MailRouting, &d.SSLEnabled, &d.SSLExpiresAt, &d.SSLIssuer, &d.SSLFingerprint, &d.SSLMode,
-		&d.MTASTSMode, &d.DirectoryIndexMode, &d.PHPVersion, &d.WAFMode, &d.CreatedAt, &d.UpdatedAt)
+		&d.MTASTSMode, &d.DirectoryIndexMode, &d.PHPVersion, &d.WAFMode, &d.AliasTargetDomainID, &d.CreatedAt, &d.UpdatedAt)
 	return d, err
 }
 
@@ -54,7 +58,7 @@ func scanDomainWithUser(rows interface {
 	d := &models.Domain{}
 	err := rows.Scan(&d.ID, &d.AccountID, &d.Name, &d.Type, &d.DocumentRoot,
 		&d.Status, &d.MailRouting, &d.SSLEnabled, &d.SSLExpiresAt, &d.SSLIssuer, &d.SSLFingerprint, &d.SSLMode,
-		&d.MTASTSMode, &d.DirectoryIndexMode, &d.PHPVersion, &d.WAFMode, &d.Username, &d.CreatedAt, &d.UpdatedAt)
+		&d.MTASTSMode, &d.DirectoryIndexMode, &d.PHPVersion, &d.WAFMode, &d.AliasTargetDomainID, &d.Username, &d.CreatedAt, &d.UpdatedAt)
 	return d, err
 }
 
@@ -66,7 +70,7 @@ func (r *DomainRepo) ListAll(ctx context.Context, limit, offset int) ([]models.D
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT d.id, d.account_id, d.name, d.type, d.document_root, d.status,
 		        d.mail_routing, d.ssl_enabled, d.ssl_expires_at, d.ssl_issuer, d.ssl_fingerprint, d.ssl_mode,
-		        d.mta_sts_mode, d.directory_index_mode, d.php_version, d.waf_mode, COALESCE(u.username,''), d.created_at, d.updated_at
+		        d.mta_sts_mode, d.directory_index_mode, d.php_version, d.waf_mode, d.alias_target_domain_id, COALESCE(u.username,''), d.created_at, d.updated_at
 		 FROM domains d
 		 LEFT JOIN accounts a ON a.id = d.account_id
 		 LEFT JOIN users u ON u.id = a.user_id
@@ -97,7 +101,7 @@ func (r *DomainRepo) ListByReseller(ctx context.Context, resellerID uuid.UUID, l
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT d.id, d.account_id, d.name, d.type, d.document_root, d.status,
 		        d.mail_routing, d.ssl_enabled, d.ssl_expires_at, d.ssl_issuer, d.ssl_fingerprint, d.ssl_mode,
-		        d.mta_sts_mode, d.directory_index_mode, d.php_version, d.waf_mode, COALESCE(u.username,''), d.created_at, d.updated_at
+		        d.mta_sts_mode, d.directory_index_mode, d.php_version, d.waf_mode, d.alias_target_domain_id, COALESCE(u.username,''), d.created_at, d.updated_at
 		 FROM domains d
 		 LEFT JOIN accounts a ON a.id = d.account_id
 		 LEFT JOIN users u ON u.id = a.user_id
@@ -303,14 +307,59 @@ func (r *DomainRepo) Create(ctx context.Context, d *models.Domain) error {
 				return err
 			}
 		}
+		if d.AliasTargetDomainID != nil {
+			if d.Type != models.DomainTypeParked {
+				return ErrAliasTargetInvalid
+			}
+			var live bool
+			if err := query.QueryRowContext(ctx, `SELECT `+liveAliasTarget(`$1`, `$2`),
+				*d.AliasTargetDomainID, d.AccountID).Scan(&live); err != nil {
+				return fmt.Errorf("check alias target: %w", err)
+			}
+			if !live {
+				return ErrAliasTargetInvalid
+			}
+		}
 		return query.QueryRowContext(ctx,
-			`INSERT INTO domains (account_id, name, type, document_root, status, mail_routing, ssl_enabled, mta_sts_mode, directory_index_mode, php_version, waf_mode)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+			`INSERT INTO domains (account_id, name, type, document_root, status, mail_routing, ssl_enabled, mta_sts_mode, directory_index_mode, php_version, waf_mode, alias_target_domain_id)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		 RETURNING id, created_at, updated_at`,
 			d.AccountID, d.Name, d.Type, d.DocumentRoot, d.Status, d.MailRouting, d.SSLEnabled,
-			d.MTASTSMode, d.DirectoryIndexMode, d.PHPVersion, d.WAFMode,
+			d.MTASTSMode, d.DirectoryIndexMode, d.PHPVersion, d.WAFMode, uuidOrNil(d.AliasTargetDomainID),
 		).Scan(&d.ID, &d.CreatedAt, &d.UpdatedAt)
 	})
+}
+
+// liveAliasTarget is the condition a parked domain's target meets: a live
+// main or addon domain of the account. FOR SHARE holds the target until the
+// caller commits, so a removal of the target waits and then unlinks the
+// parked domain rather than passing between the check and the write.
+func liveAliasTarget(target, account string) string {
+	return `EXISTS (SELECT 1 FROM domains t
+		WHERE t.id = ` + target + ` AND t.account_id = ` + account + `
+		  AND t.type IN ('main', 'addon') AND t.status != 'deleted'
+		FOR SHARE)`
+}
+
+// ListParkedOn returns the live parked domains that show target's site.
+func (r *DomainRepo) ListParkedOn(ctx context.Context, targetID uuid.UUID) ([]models.Domain, error) {
+	rows, err := r.db.QueryContext(ctx, fmt.Sprintf(`SELECT %s FROM domains
+		WHERE alias_target_domain_id=$1 AND type='parked' AND status!='deleted'
+		ORDER BY name, id`, domainColumns), targetID)
+	if err != nil {
+		return nil, fmt.Errorf("list domains parked on %s: %w", targetID, err)
+	}
+	defer rows.Close() //nolint:errcheck
+
+	var domains []models.Domain
+	for rows.Next() {
+		d, err := scanDomain(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan parked domain: %w", err)
+		}
+		domains = append(domains, *d)
+	}
+	return domains, rows.Err()
 }
 
 // SetSSLEnabled flips the ssl_enabled flag on a domain. Returns
@@ -363,6 +412,49 @@ func (r *DomainRepo) SetDocumentRoot(ctx context.Context, id uuid.UUID, root str
 			return sql.ErrNoRows
 		}
 		return nil
+	})
+}
+
+// SetAliasTarget points a parked domain at target and sets its folder in
+// one write. A nil target leaves the parked domain with a folder of its own.
+// It answers sql.ErrNoRows for a missing or removed domain and
+// ErrAliasTargetInvalid for a target, or a domain, that cannot have one.
+func (r *DomainRepo) SetAliasTarget(ctx context.Context, id uuid.UUID, target *uuid.UUID, root string) error {
+	return inTx(ctx, r.db, func(db DBTX) error {
+		domain, err := NewDomainRepo(db).FindByID(ctx, id)
+		if err != nil {
+			return err
+		}
+		if domain == nil {
+			return sql.ErrNoRows
+		}
+		// Account before domain, as SetDocumentRoot and file cleanup do.
+		if _, err := NewAccountRepo(db).FindByIDForUpdate(ctx, domain.AccountID); err != nil {
+			return fmt.Errorf("lock document root account: %w", err)
+		}
+		res, err := db.ExecContext(ctx,
+			`UPDATE domains SET document_root=$2, alias_target_domain_id=$3, updated_at=NOW()
+			 WHERE id=$1 AND status!='deleted'
+			   AND ($3::uuid IS NULL OR (type='parked' AND id != $3 AND `+liveAliasTarget(`$3`, `domains.account_id`)+`))`,
+			id, root, uuidOrNil(target))
+		if err != nil {
+			return err
+		}
+		count, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if count > 0 {
+			return nil
+		}
+		current, err := NewDomainRepo(db).FindByID(ctx, id)
+		if err != nil {
+			return err
+		}
+		if current == nil || current.Status == models.DomainStatusDeleted {
+			return sql.ErrNoRows
+		}
+		return ErrAliasTargetInvalid
 	})
 }
 
@@ -586,6 +678,12 @@ func (r *DomainRepo) Delete(ctx context.Context, id uuid.UUID) error {
 		}
 		if _, err := db.ExecContext(ctx, `DELETE FROM dns_zones WHERE domain_id=$1`, id); err != nil {
 			return fmt.Errorf("delete DNS zone of domain %s: %w", id, err)
+		}
+		// Parked domains that showed this site keep their folder and no
+		// longer follow it.
+		if _, err := db.ExecContext(ctx,
+			`UPDATE domains SET alias_target_domain_id=NULL, updated_at=NOW() WHERE alias_target_domain_id=$1`, id); err != nil {
+			return fmt.Errorf("unlink domains parked on %s: %w", id, err)
 		}
 		_, err := db.ExecContext(ctx,
 			`UPDATE domains SET status='deleted', updated_at=NOW() WHERE id=$1`, id)

@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Each GitHub release now includes its release notes, deploy bundle and checksum, and release candidates are marked as prereleases.
 
+### Changed
+
+- The panel now records which domain a parked domain shows, also for existing parked domains where only one site uses their folder, and the account API can point a parked domain at another site after it was added.
+
 ## [1.5.0] - 2026-12-09
 
 First public release, under the new PH Panel name. Paired with server agent 1.5.0.

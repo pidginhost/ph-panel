@@ -1,0 +1,109 @@
+package models
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// StaticSitesCapability is the node capability for static site deploys.
+const StaticSitesCapability = "static_sites_v1"
+
+// Client-side routing of a static site: "auto" follows the site's settings
+// file, "on" and "off" override it.
+const (
+	StaticSPAModeAuto = "auto"
+	StaticSPAModeOn   = "on"
+	StaticSPAModeOff  = "off"
+)
+
+// Deploy states. A deploy is pending until its first slice, uploading until
+// finish, applying until the node answers, then active, failed or expired;
+// an earlier active deploy becomes kept, then removed.
+const (
+	StaticDeployPending   = "pending"
+	StaticDeployUploading = "uploading"
+	StaticDeployApplying  = "applying"
+	StaticDeployActive    = "active"
+	StaticDeployFailed    = "failed"
+	StaticDeployExpired   = "expired"
+	StaticDeployKept      = "kept"
+	StaticDeployRemoved   = "removed"
+)
+
+// Who opened a deploy.
+const (
+	StaticDeploySourceSession  = "session"
+	StaticDeploySourceAPIToken = "api_token"
+)
+
+// StaticSite is a domain with static hosting turned on.
+type StaticSite struct {
+	DomainID uuid.UUID `json:"domain_id"`
+	SPAMode  string    `json:"spa_mode"`
+	// PreviousDocumentRoot is the domain's root before the first deploy
+	// switched it, byte for byte. Nil while the root was never switched.
+	PreviousDocumentRoot *string `json:"previous_document_root,omitempty"`
+	// ActiveRelease is the live version as last read from the node.
+	ActiveRelease *uuid.UUID `json:"active_release,omitempty"`
+	// Confirmed is set once the node confirmed the static vhost after the
+	// switch.
+	Confirmed bool      `json:"confirmed"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// TicketHash is the SHA-256 of a deploy ticket. Printing, logging or
+// encoding it shows nothing of it, so a deploy row can be logged whole.
+type TicketHash []byte
+
+const redactedTicketHash = "[redacted]"
+
+func (TicketHash) String() string { return redactedTicketHash }
+
+// Format applies to every fmt verb, including %#v, %x and %q.
+func (TicketHash) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, redactedTicketHash) }
+
+func (TicketHash) LogValue() slog.Value { return slog.StringValue(redactedTicketHash) }
+
+func (TicketHash) MarshalJSON() ([]byte, error) { return json.Marshal(redactedTicketHash) }
+
+// StaticDeploy is one upload of a version of a static site. Its ID is also
+// the release ID on the node.
+type StaticDeploy struct {
+	ID              uuid.UUID  `json:"id"`
+	DomainID        uuid.UUID  `json:"domain_id"`
+	AccountID       uuid.UUID  `json:"account_id"`
+	State           string     `json:"state"`
+	TicketHash      TicketHash `json:"-"`
+	TicketExpiresAt time.Time  `json:"ticket_expires_at"`
+	StatusExpiresAt time.Time  `json:"status_expires_at"`
+	StagingID       string     `json:"staging_id,omitempty"`
+	ArchiveSHA256   []byte     `json:"archive_sha256,omitempty"`
+	TotalBytes      int64      `json:"total_bytes"`
+	ReceivedBytes   int64      `json:"received_bytes"`
+	Files           int        `json:"files"`
+	Bytes           int64      `json:"bytes"`
+	Skipped         int        `json:"skipped"`
+	Notices         []string   `json:"notices"`
+	Note            string     `json:"note"`
+	Source          string     `json:"source"`
+	CreatedBy       *uuid.UUID `json:"created_by,omitempty"`
+	APITokenID      *uuid.UUID `json:"api_token_id,omitempty"`
+	ErrorCode       string     `json:"error_code,omitempty"`
+	ErrorMessage    string     `json:"error_message,omitempty"`
+	ErrorLine       int        `json:"error_line,omitempty"`
+	// FinishSeq and FinishedAt are set when finish is accepted. Deploys of
+	// a domain apply in FinishSeq order.
+	FinishSeq     *int64     `json:"finish_seq,omitempty"`
+	FinishedAt    *time.Time `json:"finished_at,omitempty"`
+	NextAttemptAt *time.Time `json:"next_attempt_at,omitempty"`
+	ClaimedBy     string     `json:"claimed_by,omitempty"`
+	ClaimedAt     *time.Time `json:"claimed_at,omitempty"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+}

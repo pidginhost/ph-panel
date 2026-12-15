@@ -1,0 +1,485 @@
+package repo_test
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/lib/pq"
+	"github.com/stretchr/testify/require"
+
+	"github.com/pidginhost/ph-panel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
+)
+
+const staticLease = time.Minute
+
+// claimStatic takes deploys until none is left and returns those of
+// domains. ClaimNext serves the whole panel, so a deploy left by another
+// test is released rather than asserted on.
+func claimStatic(t *testing.T, r *repo.StaticDeployRepo, claimant string, domains ...uuid.UUID) []models.StaticDeploy {
+	t.Helper()
+	mine := map[uuid.UUID]bool{}
+	for _, id := range domains {
+		mine[id] = true
+	}
+	var got, foreign []models.StaticDeploy
+	for range 100 {
+		d, err := r.ClaimNext(t.Context(), claimant, staticLease)
+		require.NoError(t, err)
+		if d == nil {
+			break
+		}
+		if mine[d.DomainID] {
+			got = append(got, *d)
+		} else {
+			foreign = append(foreign, *d)
+		}
+	}
+	for _, d := range foreign {
+		require.NoError(t, r.ReleaseLease(t.Context(), d.ID, claimant))
+	}
+	return got
+}
+
+func claimedIDs(deploys []models.StaticDeploy) []uuid.UUID {
+	ids := make([]uuid.UUID, 0, len(deploys))
+	for _, d := range deploys {
+		ids = append(ids, d.ID)
+	}
+	return ids
+}
+
+func TestStaticDeployInsertRoundTrips(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newStaticFixture(t, models.StatusActive)
+	site := f.domain(t, models.DomainTypeAddon, "public_html")
+	deploys := repo.NewStaticDeployRepo(f.db)
+	ctx := t.Context()
+
+	sum := sha256.Sum256([]byte("round trip ticket"))
+	token := uuid.New()
+	expires := time.Now().Add(time.Hour).UTC().Truncate(time.Microsecond)
+	d := &models.StaticDeploy{
+		DomainID:        site.ID,
+		AccountID:       f.accountID,
+		TicketHash:      sum[:],
+		TicketExpiresAt: expires,
+		StatusExpiresAt: expires.Add(23 * time.Hour),
+		Note:            "first version",
+		Source:          models.StaticDeploySourceAPIToken,
+		APITokenID:      &token,
+	}
+	require.NoError(t, deploys.Insert(ctx, d))
+	require.NotEqual(t, uuid.Nil, d.ID)
+	require.Equal(t, models.StaticDeployPending, d.State)
+
+	got, err := deploys.FindByID(ctx, d.ID)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Equal(t, site.ID, got.DomainID)
+	require.Equal(t, f.accountID, got.AccountID)
+	require.Equal(t, models.StaticDeployPending, got.State)
+	require.Equal(t, sum[:], []byte(got.TicketHash))
+	require.True(t, got.TicketExpiresAt.Equal(expires))
+	require.True(t, got.StatusExpiresAt.Equal(expires.Add(23*time.Hour)))
+	require.Equal(t, "first version", got.Note)
+	require.Equal(t, models.StaticDeploySourceAPIToken, got.Source)
+	require.Equal(t, token, *got.APITokenID)
+	require.Nil(t, got.CreatedBy)
+	require.NotNil(t, got.Notices, "no notices is an empty list, not null")
+	require.Empty(t, got.Notices)
+	require.Nil(t, got.FinishSeq)
+	require.Nil(t, got.ClaimedAt)
+
+	missing, err := deploys.FindByID(ctx, uuid.New())
+	require.NoError(t, err)
+	require.Nil(t, missing)
+}
+
+func TestStaticDeployListsByDomain(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newStaticFixture(t, models.StatusActive)
+	site := f.domain(t, models.DomainTypeAddon, "public_html")
+	other := f.domain(t, models.DomainTypeAddon, "sites/other")
+	deploys := repo.NewStaticDeployRepo(f.db)
+
+	pending := f.deploy(t, site.ID)
+	applying := f.applying(t, site.ID)
+	failed := f.deploy(t, site.ID)
+	_, err := f.db.ExecContext(t.Context(), `UPDATE static_deploys SET state='failed' WHERE id=$1`, failed.ID)
+	require.NoError(t, err)
+	f.deploy(t, other.ID)
+
+	all, err := deploys.ListByDomain(t.Context(), site.ID)
+	require.NoError(t, err)
+	require.Equal(t, []uuid.UUID{failed.ID, applying.ID, pending.ID}, claimedIDs(all), "newest first")
+
+	running, err := deploys.ListRunning(t.Context(), site.ID)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []uuid.UUID{pending.ID, applying.ID}, claimedIDs(running))
+}
+
+// Two requests for one deploy never write its archive at once: the second
+// is told the upload is busy rather than waiting, and what the first
+// changed is stored only when it succeeds.
+func TestStaticDeployWithUploadFromTwoConnections(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newStaticFixture(t, models.StatusActive)
+	site := f.domain(t, models.DomainTypeAddon, "public_html")
+	d := f.deploy(t, site.ID)
+	first := repo.NewStaticDeployRepo(f.db)
+	second := repo.NewStaticDeployRepo(openCpanelTestDB(t))
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	require.NoError(t, first.WithUpload(ctx, d.ID, func(current *models.StaticDeploy) error {
+		err := second.WithUpload(ctx, d.ID, func(*models.StaticDeploy) error {
+			t.Error("a second upload must not run while the first holds the deploy")
+			return nil
+		})
+		require.ErrorIs(t, err, repo.ErrUploadBusy)
+		current.State = models.StaticDeployUploading
+		current.StagingID = "slot-1"
+		current.TotalBytes = 100
+		current.ReceivedBytes = 40
+		return nil
+	}))
+	stored, err := first.FindByID(ctx, d.ID)
+	require.NoError(t, err)
+	require.Equal(t, models.StaticDeployUploading, stored.State)
+	require.Equal(t, "slot-1", stored.StagingID)
+	require.Equal(t, int64(100), stored.TotalBytes)
+	require.Equal(t, int64(40), stored.ReceivedBytes)
+
+	failure := errors.New("node refused the slice")
+	require.ErrorIs(t, second.WithUpload(ctx, d.ID, func(current *models.StaticDeploy) error {
+		require.Equal(t, int64(40), current.ReceivedBytes, "the second request reads what the first stored")
+		current.ReceivedBytes = 80
+		return failure
+	}), failure)
+	stored, err = first.FindByID(ctx, d.ID)
+	require.NoError(t, err)
+	require.Equal(t, int64(40), stored.ReceivedBytes)
+
+	require.ErrorIs(t, first.WithUpload(ctx, uuid.New(), func(*models.StaticDeploy) error {
+		t.Error("an unknown deploy has nothing to upload to")
+		return nil
+	}), repo.ErrStaticDeployNotFound)
+}
+
+// Only an applying deploy whose retry is due is handed out, only the first
+// finished one of its domain, and never one of an account that is not
+// active.
+func TestStaticDeployClaimNextPicksTheDueHeadOfEachSite(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newStaticFixture(t, models.StatusActive)
+	suspended := newStaticFixture(t, models.StatusSuspended)
+	first := f.domain(t, models.DomainTypeAddon, "sites/first")
+	second := f.domain(t, models.DomainTypeAddon, "sites/second")
+	waiting := f.domain(t, models.DomainTypeAddon, "sites/waiting")
+	frozen := suspended.domain(t, models.DomainTypeAddon, "public_html")
+	deploys := repo.NewStaticDeployRepo(f.db)
+
+	f.deploy(t, first.ID) // still uploading: not the runner's
+	head := f.applying(t, first.ID)
+	f.applying(t, first.ID) // finished later: waits for head
+	other := f.applying(t, second.ID)
+	notDue := f.applying(t, waiting.ID)
+	f.applying(t, waiting.ID) // behind a deploy that waits for its retry
+	_, err := f.db.ExecContext(t.Context(), `UPDATE static_deploys SET next_attempt_at = NOW() + interval '1 minute' WHERE id=$1`, notDue.ID)
+	require.NoError(t, err)
+	suspended.applying(t, frozen.ID)
+
+	got := claimStatic(t, deploys, "runner-a", first.ID, second.ID, waiting.ID, frozen.ID)
+	require.Equal(t, []uuid.UUID{head.ID, other.ID}, claimedIDs(got), "in the order of finish")
+	require.Equal(t, "runner-a", got[0].ClaimedBy)
+	require.NotNil(t, got[0].ClaimedAt)
+	require.Equal(t, models.StaticDeployApplying, got[0].State)
+
+	_, err = f.db.ExecContext(t.Context(), `UPDATE static_deploys SET next_attempt_at = NOW() - interval '1 second' WHERE id=$1`, notDue.ID)
+	require.NoError(t, err)
+	require.Equal(t, []uuid.UUID{notDue.ID}, claimedIDs(claimStatic(t, deploys, "runner-a", waiting.ID)))
+}
+
+// A runner that died leaves its lease; once it has passed the deploy is
+// handed out again, and not before.
+func TestStaticDeployClaimNextTakesOverAPassedLease(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newStaticFixture(t, models.StatusActive)
+	site := f.domain(t, models.DomainTypeAddon, "public_html")
+	deploys := repo.NewStaticDeployRepo(f.db)
+	d := f.applying(t, site.ID)
+
+	require.Len(t, claimStatic(t, deploys, "runner-a", site.ID), 1)
+	require.Empty(t, claimStatic(t, deploys, "runner-b", site.ID), "a live lease is not taken over")
+
+	_, err := f.db.ExecContext(t.Context(), `UPDATE static_deploys SET claimed_at = NOW() - interval '2 minutes' WHERE id=$1`, d.ID)
+	require.NoError(t, err)
+	got := claimStatic(t, deploys, "runner-b", site.ID)
+	require.Equal(t, []uuid.UUID{d.ID}, claimedIDs(got))
+	require.Equal(t, "runner-b", got[0].ClaimedBy)
+	require.ErrorIs(t, deploys.RefreshLease(t.Context(), d.ID, "runner-a"), repo.ErrStaticDeployLeaseLost)
+	require.NoError(t, deploys.RefreshLease(t.Context(), d.ID, "runner-b"))
+}
+
+// A site stays with the runner that holds a lease on any of its deploys,
+// even after that deploy left applying, until the runner lets go.
+func TestStaticDeployClaimNextWaitsForTheSiteHolder(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newStaticFixture(t, models.StatusActive)
+	site := f.domain(t, models.DomainTypeAddon, "public_html")
+	deploys := repo.NewStaticDeployRepo(f.db)
+	head := f.applying(t, site.ID)
+	next := f.applying(t, site.ID)
+
+	require.Equal(t, []uuid.UUID{head.ID}, claimedIDs(claimStatic(t, deploys, "runner-a", site.ID)))
+	// The site is turned off while runner-a still works on head.
+	_, err := f.db.ExecContext(t.Context(), `UPDATE static_deploys SET state='failed', error_code='site_removed' WHERE id=$1`, head.ID)
+	require.NoError(t, err)
+	require.ErrorIs(t, deploys.RefreshLease(t.Context(), head.ID, "runner-a"), repo.ErrStaticDeployLeaseLost,
+		"the holder learns that its deploy left applying")
+	require.Empty(t, claimStatic(t, deploys, "runner-b", site.ID), "runner-a still holds the site")
+
+	require.NoError(t, deploys.ReleaseLease(t.Context(), head.ID, "runner-a"))
+	require.Equal(t, []uuid.UUID{next.ID}, claimedIDs(claimStatic(t, deploys, "runner-b", site.ID)))
+	stored, err := deploys.FindByID(t.Context(), head.ID)
+	require.NoError(t, err)
+	require.Empty(t, stored.ClaimedBy)
+	require.Nil(t, stored.ClaimedAt)
+}
+
+// What a second connection sees while a first one claims, under read
+// committed: an uncommitted claim hides the whole site, and so does a
+// committed one; the next deploy is handed out only after the first is
+// done and its lease released, both committed.
+func TestStaticDeployClaimNextFromTwoConnections(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newStaticFixture(t, models.StatusActive)
+	site := f.domain(t, models.DomainTypeAddon, "public_html")
+	other := repo.NewStaticDeployRepo(openCpanelTestDB(t))
+	head := f.applying(t, site.ID)
+	next := f.applying(t, site.ID)
+	ctx := t.Context()
+
+	tx, err := f.db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer tx.Rollback() //nolint:errcheck
+	inTx := repo.NewStaticDeployRepo(tx)
+	var claimed *models.StaticDeploy
+	for range 100 {
+		claimed, err = inTx.ClaimNext(ctx, "runner-a", staticLease)
+		require.NoError(t, err)
+		if claimed == nil || claimed.DomainID == site.ID {
+			break
+		}
+	}
+	require.NotNil(t, claimed)
+	require.Equal(t, head.ID, claimed.ID)
+	require.Empty(t, claimStatic(t, other, "runner-b", site.ID), "an uncommitted claim hides the site")
+	require.NoError(t, tx.Commit())
+	require.Empty(t, claimStatic(t, other, "runner-b", site.ID), "a committed claim hides the site")
+
+	// runner-a finishes head in one transaction; until it commits, the
+	// other connection still sees head applying and next behind it.
+	tx, err = f.db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer tx.Rollback() //nolint:errcheck
+	_, err = tx.ExecContext(ctx, `UPDATE static_deploys SET state='active' WHERE id=$1`, head.ID)
+	require.NoError(t, err)
+	require.NoError(t, repo.NewStaticDeployRepo(tx).ReleaseLease(ctx, head.ID, "runner-a"))
+	require.Empty(t, claimStatic(t, other, "runner-b", site.ID))
+	require.NoError(t, tx.Commit())
+	require.Equal(t, []uuid.UUID{next.ID}, claimedIDs(claimStatic(t, other, "runner-b", site.ID)))
+}
+
+// Many runners on separate connections claim at once. At no moment do two of
+// them hold the same site, and each site's deploys run in finish order.
+func TestStaticDeployConcurrentRunnersNeverShareASite(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newStaticFixture(t, models.StatusActive)
+	const sites, perSite, runners = 3, 4, 6
+	order := map[uuid.UUID][]uuid.UUID{}
+	for range sites {
+		site := f.domain(t, models.DomainTypeAddon, "sites/"+uuid.NewString()[:8])
+		for range perSite {
+			order[site.ID] = append(order[site.ID], f.applying(t, site.ID).ID)
+		}
+	}
+
+	var (
+		mu       sync.Mutex
+		holder   = map[uuid.UUID]string{}
+		ran      = map[uuid.UUID][]uuid.UUID{}
+		done     atomic.Int32
+		failures []string
+	)
+	fail := func(msg string) {
+		mu.Lock()
+		failures = append(failures, msg)
+		mu.Unlock()
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	for i := range runners {
+		db := openCpanelTestDB(t)
+		deploys := repo.NewStaticDeployRepo(db)
+		name := "runner-" + string(rune('a'+i))
+		wg.Go(func() {
+			for done.Load() < sites*perSite && ctx.Err() == nil {
+				d, err := deploys.ClaimNext(ctx, name, staticLease)
+				if err != nil {
+					fail("claim: " + err.Error())
+					return
+				}
+				if d == nil {
+					time.Sleep(time.Millisecond)
+					continue
+				}
+				if _, ours := order[d.DomainID]; !ours {
+					_ = deploys.ReleaseLease(ctx, d.ID, name)
+					continue
+				}
+				mu.Lock()
+				if other, held := holder[d.DomainID]; held {
+					failures = append(failures, name+" claimed a site "+other+" holds")
+				}
+				holder[d.DomainID] = name
+				ran[d.DomainID] = append(ran[d.DomainID], d.ID)
+				mu.Unlock()
+
+				time.Sleep(2 * time.Millisecond)
+
+				// Let go in memory before the database does, so a claim the
+				// database allows is never mistaken for an overlap.
+				mu.Lock()
+				delete(holder, d.DomainID)
+				mu.Unlock()
+				if _, err := db.ExecContext(ctx, `UPDATE static_deploys SET state='active' WHERE id=$1`, d.ID); err != nil {
+					fail("finish: " + err.Error())
+					return
+				}
+				if err := deploys.ReleaseLease(ctx, d.ID, name); err != nil {
+					fail("release: " + err.Error())
+					return
+				}
+				done.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+
+	require.Empty(t, failures)
+	require.Equal(t, int32(sites*perSite), done.Load())
+	require.Equal(t, order, ran)
+}
+
+func TestStaticDeployReleaseLeaseOnlyForTheHolder(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newStaticFixture(t, models.StatusActive)
+	site := f.domain(t, models.DomainTypeAddon, "public_html")
+	deploys := repo.NewStaticDeployRepo(f.db)
+	d := f.applying(t, site.ID)
+	require.Len(t, claimStatic(t, deploys, "runner-a", site.ID), 1)
+
+	require.NoError(t, deploys.ReleaseLease(t.Context(), d.ID, "runner-b"))
+	stored, err := deploys.FindByID(t.Context(), d.ID)
+	require.NoError(t, err)
+	require.Equal(t, "runner-a", stored.ClaimedBy, "another runner cannot release a lease it does not hold")
+}
+
+// The sweep ends unfinished deploys whose upload time has passed, and
+// leaves an upload that is writing right now to the next sweep.
+func TestStaticDeployExpireEndsUnfinishedDeploys(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newStaticFixture(t, models.StatusActive)
+	site := f.domain(t, models.DomainTypeAddon, "public_html")
+	deploys := repo.NewStaticDeployRepo(f.db)
+	sweeper := repo.NewStaticDeployRepo(openCpanelTestDB(t))
+	stale := f.deploy(t, site.ID)
+	uploading := f.deploy(t, site.ID)
+	busy := f.deploy(t, site.ID)
+	fresh := f.deploy(t, site.ID)
+	finished := f.applying(t, site.ID)
+	_, err := f.db.ExecContext(t.Context(), `UPDATE static_deploys SET ticket_expires_at = NOW() - interval '1 second'
+		WHERE id = ANY($1)`, pq.Array([]string{stale.ID.String(), uploading.ID.String(), busy.ID.String(), finished.ID.String()}))
+	require.NoError(t, err)
+	_, err = f.db.ExecContext(t.Context(), `UPDATE static_deploys SET state='uploading' WHERE id=$1`, uploading.ID)
+	require.NoError(t, err)
+
+	var expired []models.StaticDeploy
+	require.NoError(t, deploys.WithUpload(t.Context(), busy.ID, func(*models.StaticDeploy) error {
+		expired, err = sweeper.Expire(t.Context(), time.Now())
+		return err
+	}))
+	var mine []uuid.UUID
+	for _, d := range expired {
+		if d.DomainID == site.ID {
+			require.Equal(t, models.StaticDeployExpired, d.State)
+			mine = append(mine, d.ID)
+		}
+	}
+	require.ElementsMatch(t, []uuid.UUID{stale.ID, uploading.ID}, mine)
+	for id, want := range map[uuid.UUID]string{
+		stale.ID:     models.StaticDeployExpired,
+		uploading.ID: models.StaticDeployExpired,
+		busy.ID:      models.StaticDeployPending,
+		fresh.ID:     models.StaticDeployPending,
+		finished.ID:  models.StaticDeployApplying,
+	} {
+		stored, err := deploys.FindByID(t.Context(), id)
+		require.NoError(t, err)
+		require.Equal(t, want, stored.State)
+	}
+
+	expired, err = sweeper.Expire(t.Context(), time.Now())
+	require.NoError(t, err)
+	require.Contains(t, claimedIDs(expired), busy.ID, "the next sweep ends it")
+}
+
+// Removing an account removes its domains, and with them their static
+// sites and deploys.
+func TestStaticRowsGoWithTheirDomain(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newStaticFixture(t, models.StatusActive)
+	site := f.domain(t, models.DomainTypeAddon, "public_html")
+	require.NoError(t, repo.NewStaticSiteRepo(f.db).Upsert(t.Context(), &models.StaticSite{DomainID: site.ID, SPAMode: models.StaticSPAModeAuto}))
+	d := f.deploy(t, site.ID)
+
+	_, err := f.db.ExecContext(t.Context(), `DELETE FROM accounts WHERE id=$1`, f.accountID)
+	require.NoError(t, err)
+	gone, err := repo.NewStaticSiteRepo(f.db).Find(t.Context(), site.ID)
+	require.NoError(t, err)
+	require.Nil(t, gone)
+	deploy, err := repo.NewStaticDeployRepo(f.db).FindByID(t.Context(), d.ID)
+	require.NoError(t, err)
+	require.Nil(t, deploy)
+}

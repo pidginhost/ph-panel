@@ -158,14 +158,101 @@ CREATE TABLE domains (
     ssl_expires_at  TIMESTAMPTZ,
     php_version     TEXT NOT NULL DEFAULT '',                    -- MultiPHP override; '' inherits accounts.runtime_version (000146)
     waf_mode        TEXT NOT NULL DEFAULT '',                    -- ModSecurity: ''/'off', 'on', 'detect' (000147)
+    -- The main or addon domain whose site a parked domain shows (000196).
+    -- Removing the domain, or giving the parked domain a folder of its own,
+    -- clears it; the parked domain keeps its folder.
+    alias_target_domain_id UUID REFERENCES domains(id) ON DELETE SET NULL,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT domains_alias_target_parked
+        CHECK (alias_target_domain_id IS NULL OR (type = 'parked' AND alias_target_domain_id <> id))
 );
 
 -- Soft-deleted rows do not hold the name (000045).
 CREATE UNIQUE INDEX idx_domains_name_active ON domains(name) WHERE status <> 'deleted';
 CREATE INDEX idx_domains_account ON domains(account_id);
+CREATE INDEX idx_domains_alias_target ON domains(alias_target_domain_id)
+    WHERE alias_target_domain_id IS NOT NULL;
 ```
+
+Migration 000196 filled in the target of existing parked domains when exactly
+one live main or addon domain of the same account used the same folder,
+compared after removing the account's home prefix and trailing slashes. Other
+parked domains were left without a target.
+
+### static_sites
+
+Domains with static hosting turned on (000196). Deleting the domain row
+deletes it.
+
+```sql
+CREATE TABLE static_sites (
+    domain_id              UUID PRIMARY KEY REFERENCES domains(id) ON DELETE CASCADE,
+    spa_mode               TEXT NOT NULL DEFAULT 'auto',         -- 'auto', 'on', 'off'
+    previous_document_root VARCHAR(500),                         -- root before the first deploy switched it; NULL until then
+    active_release         UUID,                                 -- live version as last read from the node
+    confirmed              BOOLEAN NOT NULL DEFAULT FALSE,       -- node confirmed the static vhost after the switch
+    created_at             TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at             TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+```
+
+### static_deploys
+
+One upload of a static site version; `id` is also the release id on the node
+(000196). Deleting the domain row deletes its deploys. The ticket is stored
+only as its SHA-256.
+
+```sql
+CREATE TABLE static_deploys (
+    id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    domain_id         UUID NOT NULL REFERENCES domains(id) ON DELETE CASCADE,
+    account_id        UUID NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    state             TEXT NOT NULL DEFAULT 'pending',            -- pending, uploading, applying, active, failed, expired, kept, removed
+    ticket_hash       BYTEA NOT NULL UNIQUE,                      -- 32 bytes
+    ticket_expires_at TIMESTAMPTZ NOT NULL,                       -- uploads and finish until then
+    status_expires_at TIMESTAMPTZ NOT NULL,                       -- reading the state until then
+    staging_id        TEXT NOT NULL DEFAULT '',
+    archive_sha256    BYTEA,
+    total_bytes       BIGINT NOT NULL DEFAULT 0,
+    received_bytes    BIGINT NOT NULL DEFAULT 0,
+    files             INTEGER NOT NULL DEFAULT 0,
+    bytes             BIGINT NOT NULL DEFAULT 0,
+    skipped           INTEGER NOT NULL DEFAULT 0,
+    notices           JSONB NOT NULL DEFAULT '[]',
+    note              VARCHAR(200) NOT NULL DEFAULT '',
+    source            TEXT NOT NULL,                              -- 'session' or 'api_token'
+    created_by        UUID REFERENCES users(id) ON DELETE SET NULL,
+    api_token_id      UUID,                                       -- no FK: a revoked token's row is gone
+    error_code        TEXT NOT NULL DEFAULT '',
+    error_message     TEXT NOT NULL DEFAULT '',
+    error_line        INTEGER NOT NULL DEFAULT 0,
+    finish_seq        BIGINT UNIQUE,                              -- from static_deploys_finish_seq when finish is accepted
+    finished_at       TIMESTAMPTZ,
+    next_attempt_at   TIMESTAMPTZ,
+    claimed_by        TEXT NOT NULL DEFAULT '',                   -- runner lease
+    claimed_at        TIMESTAMPTZ,
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE SEQUENCE static_deploys_finish_seq;
+CREATE INDEX idx_static_deploys_domain ON static_deploys(domain_id, created_at DESC);
+CREATE INDEX idx_static_deploys_account ON static_deploys(account_id);
+CREATE INDEX idx_static_deploys_applying ON static_deploys(domain_id, finish_seq) WHERE state = 'applying';
+CREATE INDEX idx_static_deploys_unfinished ON static_deploys(ticket_expires_at) WHERE state IN ('pending', 'uploading');
+```
+
+Check constraints keep the states consistent: only a finished deploy
+(`finish_seq` and `finished_at` set together) is applying, active, kept or
+removed; pending, uploading and expired ones never finished; a failed one may
+be either. `api_token_id` is set exactly for `api_token` deploys, and a lease
+has both `claimed_by` and `claimed_at`.
+
+A runner leases an applying deploy only when its retry is due, its account is
+active, it is the first by `finish_seq` of its domain still applying, and no
+other deploy of the domain is under a live lease. So one runner at a time
+holds a site, and its deploys apply in the order of finish.
 
 ### subdomains
 

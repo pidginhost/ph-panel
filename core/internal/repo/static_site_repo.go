@@ -1,0 +1,77 @@
+package repo
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+
+	"github.com/google/uuid"
+
+	"github.com/pidginhost/ph-panel/core/internal/models"
+)
+
+const staticSiteColumns = `domain_id, spa_mode, previous_document_root, active_release, confirmed, created_at, updated_at`
+
+// StaticSiteRepo stores which domains have static hosting turned on.
+type StaticSiteRepo struct {
+	db DBTX
+}
+
+func NewStaticSiteRepo(db DBTX) *StaticSiteRepo {
+	return &StaticSiteRepo{db: db}
+}
+
+// Find returns the domain's static site, or nil when the feature is off.
+func (r *StaticSiteRepo) Find(ctx context.Context, domainID uuid.UUID) (*models.StaticSite, error) {
+	return r.find(ctx, domainID, "")
+}
+
+// FindForUpdate is Find with the row locked until the caller's transaction
+// ends.
+func (r *StaticSiteRepo) FindForUpdate(ctx context.Context, domainID uuid.UUID) (*models.StaticSite, error) {
+	return r.find(ctx, domainID, " FOR UPDATE")
+}
+
+func (r *StaticSiteRepo) find(ctx context.Context, domainID uuid.UUID, lock string) (*models.StaticSite, error) {
+	var s models.StaticSite
+	// #nosec G202 -- lock is one of two fixed clauses; the id is a bind parameter
+	err := r.db.QueryRowContext(ctx, `SELECT `+staticSiteColumns+` FROM static_sites WHERE domain_id=$1`+lock, domainID).
+		Scan(&s.DomainID, &s.SPAMode, &s.PreviousDocumentRoot, &s.ActiveRelease, &s.Confirmed, &s.CreatedAt, &s.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load static site of %s: %w", domainID, err)
+	}
+	return &s, nil
+}
+
+// Upsert turns the feature on for s.DomainID, or stores every field of s
+// over the existing row.
+func (r *StaticSiteRepo) Upsert(ctx context.Context, s *models.StaticSite) error {
+	err := r.db.QueryRowContext(ctx, `
+		INSERT INTO static_sites (domain_id, spa_mode, previous_document_root, active_release, confirmed)
+		VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (domain_id) DO UPDATE SET
+		    spa_mode = EXCLUDED.spa_mode,
+		    previous_document_root = EXCLUDED.previous_document_root,
+		    active_release = EXCLUDED.active_release,
+		    confirmed = EXCLUDED.confirmed,
+		    updated_at = NOW()
+		RETURNING created_at, updated_at`,
+		s.DomainID, s.SPAMode, s.PreviousDocumentRoot, uuidOrNil(s.ActiveRelease), s.Confirmed,
+	).Scan(&s.CreatedAt, &s.UpdatedAt)
+	if err != nil {
+		return fmt.Errorf("store static site of %s: %w", s.DomainID, err)
+	}
+	return nil
+}
+
+// Delete turns the feature off. Deleting a site that is off is not an error.
+func (r *StaticSiteRepo) Delete(ctx context.Context, domainID uuid.UUID) error {
+	if _, err := r.db.ExecContext(ctx, `DELETE FROM static_sites WHERE domain_id=$1`, domainID); err != nil {
+		return fmt.Errorf("delete static site of %s: %w", domainID, err)
+	}
+	return nil
+}

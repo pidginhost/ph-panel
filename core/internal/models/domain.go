@@ -88,6 +88,10 @@ type Domain struct {
 	// WAFMode is the per-domain ModSecurity mode: "" or "off" (no WAF),
 	// "on" (blocking), "detect" (DetectionOnly). See NormalizeWAFMode.
 	WAFMode string `json:"waf_mode,omitempty"`
+	// AliasTargetDomainID is the main or addon domain whose site a parked
+	// domain shows. Nil for other types, and for a parked domain with a
+	// folder of its own or whose target was removed.
+	AliasTargetDomainID *uuid.UUID `json:"alias_target_domain_id,omitempty"`
 	// AES-256-GCM sealed PEM bytes when ssl_mode='custom'. Server-side only.
 	CustomCertEncrypted []byte    `json:"-"`
 	CustomKeyEncrypted  []byte    `json:"-"`

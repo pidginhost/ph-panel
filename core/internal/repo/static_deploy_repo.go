@@ -1,0 +1,242 @@
+package repo
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/lib/pq"
+
+	"github.com/pidginhost/ph-panel/core/internal/models"
+)
+
+var (
+	ErrStaticDeployNotFound = errors.New("static deploy not found")
+	// ErrUploadBusy reports that another request is writing to the deploy.
+	ErrUploadBusy = errors.New("static deploy upload is busy")
+	// ErrStaticDeployLeaseLost reports that the caller no longer holds the
+	// deploy, or that it left applying. The runner must stop touching it.
+	ErrStaticDeployLeaseLost = errors.New("static deploy lease is no longer held")
+)
+
+const staticDeployColumns = `id, domain_id, account_id, state, ticket_hash, ticket_expires_at,
+	status_expires_at, staging_id, archive_sha256, total_bytes, received_bytes, files, bytes,
+	skipped, notices, note, source, created_by, api_token_id, error_code, error_message,
+	error_line, finish_seq, finished_at, next_attempt_at, claimed_by, claimed_at, created_at,
+	updated_at`
+
+// StaticDeployRepo stores the uploads of static site versions and leases
+// the applying ones to runners.
+type StaticDeployRepo struct {
+	db DBTX
+}
+
+func NewStaticDeployRepo(db DBTX) *StaticDeployRepo {
+	return &StaticDeployRepo{db: db}
+}
+
+// Insert opens a deploy; it starts pending.
+func (r *StaticDeployRepo) Insert(ctx context.Context, d *models.StaticDeploy) error {
+	d.State = models.StaticDeployPending
+	if d.Notices == nil {
+		d.Notices = []string{}
+	}
+	notices, err := json.Marshal(d.Notices)
+	if err != nil {
+		return fmt.Errorf("encode static deploy notices: %w", err)
+	}
+	err = r.db.QueryRowContext(ctx, `
+		INSERT INTO static_deploys
+		    (domain_id, account_id, state, ticket_hash, ticket_expires_at, status_expires_at,
+		     notices, note, source, created_by, api_token_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		RETURNING id, created_at, updated_at`,
+		d.DomainID, d.AccountID, d.State, []byte(d.TicketHash), d.TicketExpiresAt, d.StatusExpiresAt,
+		notices, d.Note, d.Source, uuidOrNil(d.CreatedBy), uuidOrNil(d.APITokenID),
+	).Scan(&d.ID, &d.CreatedAt, &d.UpdatedAt)
+	if err != nil {
+		return fmt.Errorf("insert static deploy: %w", err)
+	}
+	return nil
+}
+
+// FindByID returns the deploy, or nil when there is none.
+func (r *StaticDeployRepo) FindByID(ctx context.Context, id uuid.UUID) (*models.StaticDeploy, error) {
+	d, err := scanStaticDeploy(r.db.QueryRowContext(ctx,
+		`SELECT `+staticDeployColumns+` FROM static_deploys WHERE id=$1`, id))
+	if errors.Is(err, ErrStaticDeployNotFound) {
+		return nil, nil
+	}
+	return d, err
+}
+
+// ListByDomain returns every deploy of the domain, newest first.
+func (r *StaticDeployRepo) ListByDomain(ctx context.Context, domainID uuid.UUID) ([]models.StaticDeploy, error) {
+	return r.list(ctx, "list static deploys", `SELECT `+staticDeployColumns+` FROM static_deploys
+		WHERE domain_id=$1 ORDER BY created_at DESC, id DESC`, domainID)
+}
+
+// ListRunning returns the domain's deploys that have not ended: pending,
+// uploading or applying, oldest first.
+func (r *StaticDeployRepo) ListRunning(ctx context.Context, domainID uuid.UUID) ([]models.StaticDeploy, error) {
+	return r.list(ctx, "list running static deploys", `SELECT `+staticDeployColumns+` FROM static_deploys
+		WHERE domain_id=$1 AND state IN ('pending', 'uploading', 'applying')
+		ORDER BY created_at, id`, domainID)
+}
+
+func (r *StaticDeployRepo) list(ctx context.Context, what, query string, args ...any) ([]models.StaticDeploy, error) {
+	rows, err := r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", what, err)
+	}
+	defer rows.Close() //nolint:errcheck
+	var out []models.StaticDeploy
+	for rows.Next() {
+		d, err := scanStaticDeploy(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *d)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("%s: %w", what, err)
+	}
+	return out, nil
+}
+
+// WithUpload holds the deploy across one upload request and hands fn the
+// row as it is now. A second request for the same deploy gets ErrUploadBusy
+// at once rather than waiting, so two uploads never write the archive
+// together. fn may change State, StagingID, TotalBytes, ReceivedBytes,
+// ErrorCode and ErrorMessage; they are stored only when fn returns nil.
+func (r *StaticDeployRepo) WithUpload(ctx context.Context, id uuid.UUID, fn func(*models.StaticDeploy) error) error {
+	return inTx(ctx, r.db, func(db DBTX) error {
+		d, err := scanStaticDeploy(db.QueryRowContext(ctx,
+			`SELECT `+staticDeployColumns+` FROM static_deploys WHERE id=$1 FOR UPDATE NOWAIT`, id))
+		var pgErr *pq.Error
+		if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+			return ErrUploadBusy
+		}
+		if err != nil {
+			return err
+		}
+		if err := fn(d); err != nil {
+			return err
+		}
+		if _, err := db.ExecContext(ctx, `UPDATE static_deploys SET state=$2, staging_id=$3,
+			total_bytes=$4, received_bytes=$5, error_code=$6, error_message=$7, updated_at=NOW()
+			WHERE id=$1`, id, d.State, d.StagingID, d.TotalBytes, d.ReceivedBytes, d.ErrorCode, d.ErrorMessage); err != nil {
+			return fmt.Errorf("record static deploy upload: %w", err)
+		}
+		return nil
+	})
+}
+
+// ClaimNext leases one applying deploy to claimant, or returns nil when
+// none is ready. A deploy is ready when its retry is due, its account is
+// active, it is the first finished of its domain still applying, its own
+// lease is free or has passed, and no other deploy of its domain is under a
+// live lease. So at most one runner holds a site, and a site's deploys run
+// in the order of finish.
+//
+// FOR UPDATE SKIP LOCKED is what makes runners on several connections safe:
+// a deploy another transaction is claiming is passed over, not waited on.
+// Only the head of a domain can be ready, so passing it over never hands out
+// the deploy behind it. A runner that let its lease pass while still working
+// learns it from RefreshLease.
+func (r *StaticDeployRepo) ClaimNext(ctx context.Context, claimant string, lease time.Duration) (*models.StaticDeploy, error) {
+	if claimant == "" {
+		return nil, errors.New("repo: claimant is required")
+	}
+	if lease <= 0 {
+		return nil, errors.New("repo: lease must be positive")
+	}
+	d, err := scanStaticDeploy(r.db.QueryRowContext(ctx, `
+		UPDATE static_deploys SET claimed_by = $1, claimed_at = NOW(), updated_at = NOW()
+		WHERE id = (
+		    SELECT s.id FROM static_deploys s
+		     WHERE s.state = 'applying'
+		       AND (s.next_attempt_at IS NULL OR s.next_attempt_at <= NOW())
+		       AND (s.claimed_at IS NULL OR s.claimed_at < NOW() - $2::interval)
+		       AND EXISTS (SELECT 1 FROM accounts a WHERE a.id = s.account_id AND a.status = 'active')
+		       AND NOT EXISTS (SELECT 1 FROM static_deploys e
+		                        WHERE e.domain_id = s.domain_id AND e.state = 'applying'
+		                          AND e.finish_seq < s.finish_seq)
+		       AND NOT EXISTS (SELECT 1 FROM static_deploys h
+		                        WHERE h.domain_id = s.domain_id AND h.id <> s.id
+		                          AND h.claimed_at >= NOW() - $2::interval)
+		     ORDER BY s.finish_seq
+		     FOR UPDATE OF s SKIP LOCKED
+		     LIMIT 1
+		)
+		RETURNING `+staticDeployColumns,
+		claimant, intervalArg(lease)))
+	if errors.Is(err, ErrStaticDeployNotFound) {
+		return nil, nil
+	}
+	return d, err
+}
+
+// RefreshLease extends the caller's hold on an applying deploy. It fails
+// once another runner took the deploy over or it left applying, for example
+// because the site was turned off.
+func (r *StaticDeployRepo) RefreshLease(ctx context.Context, id uuid.UUID, claimant string) error {
+	res, err := r.db.ExecContext(ctx, `UPDATE static_deploys SET claimed_at=NOW(), updated_at=NOW()
+		WHERE id=$1 AND claimed_by=$2 AND state='applying'`, id, claimant)
+	if err != nil {
+		return fmt.Errorf("refresh static deploy lease: %w", err)
+	}
+	return requireOneRow(res, ErrStaticDeployLeaseLost)
+}
+
+// ReleaseLease gives the site back so its next deploy need not wait for the
+// lease to pass. Only the holder can release.
+func (r *StaticDeployRepo) ReleaseLease(ctx context.Context, id uuid.UUID, claimant string) error {
+	if _, err := r.db.ExecContext(ctx, `UPDATE static_deploys SET claimed_by='', claimed_at=NULL, updated_at=NOW()
+		WHERE id=$1 AND claimed_by=$2`, id, claimant); err != nil {
+		return fmt.Errorf("release static deploy lease: %w", err)
+	}
+	return nil
+}
+
+// Expire ends the pending and uploading deploys whose upload time passed
+// before now and returns them. An upload in progress holds its row and is
+// left to the next sweep rather than waited on.
+func (r *StaticDeployRepo) Expire(ctx context.Context, now time.Time) ([]models.StaticDeploy, error) {
+	return r.list(ctx, "expire static deploys", `
+		UPDATE static_deploys SET state='expired', updated_at=NOW()
+		WHERE id IN (
+		    SELECT id FROM static_deploys
+		     WHERE state IN ('pending', 'uploading') AND ticket_expires_at <= $1
+		     FOR UPDATE SKIP LOCKED
+		)
+		RETURNING `+staticDeployColumns, now)
+}
+
+func scanStaticDeploy(row rowScanner) (*models.StaticDeploy, error) {
+	var (
+		d       models.StaticDeploy
+		hash    []byte
+		notices []byte
+	)
+	err := row.Scan(&d.ID, &d.DomainID, &d.AccountID, &d.State, &hash, &d.TicketExpiresAt,
+		&d.StatusExpiresAt, &d.StagingID, &d.ArchiveSHA256, &d.TotalBytes, &d.ReceivedBytes, &d.Files, &d.Bytes,
+		&d.Skipped, &notices, &d.Note, &d.Source, &d.CreatedBy, &d.APITokenID, &d.ErrorCode, &d.ErrorMessage,
+		&d.ErrorLine, &d.FinishSeq, &d.FinishedAt, &d.NextAttemptAt, &d.ClaimedBy, &d.ClaimedAt, &d.CreatedAt,
+		&d.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrStaticDeployNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("scan static deploy: %w", err)
+	}
+	d.TicketHash = hash
+	if err := json.Unmarshal(notices, &d.Notices); err != nil {
+		return nil, fmt.Errorf("decode static deploy notices: %w", err)
+	}
+	return &d, nil
+}

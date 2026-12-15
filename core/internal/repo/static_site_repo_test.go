@@ -1,0 +1,139 @@
+package repo_test
+
+import (
+	"crypto/sha256"
+	"database/sql"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+
+	"github.com/pidginhost/ph-panel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
+)
+
+// staticFixture is an account with domains for the static site tests. The
+// account row is removed at the end, which takes its domains and their
+// static rows with it.
+type staticFixture struct {
+	db        *sql.DB
+	accountID uuid.UUID
+}
+
+func newStaticFixture(t *testing.T, status string) *staticFixture {
+	t.Helper()
+	db := openCpanelTestDB(t)
+	accountID, cleanup := seedDomainRepoAccount(t, db)
+	t.Cleanup(cleanup)
+	if status != models.StatusActive {
+		_, err := db.ExecContext(t.Context(), `UPDATE accounts SET status=$2 WHERE id=$1`, accountID, status)
+		require.NoError(t, err)
+	}
+	return &staticFixture{db: db, accountID: accountID}
+}
+
+func (f *staticFixture) domain(t *testing.T, typ, root string) *models.Domain {
+	t.Helper()
+	d := &models.Domain{
+		AccountID:    f.accountID,
+		Name:         "static-" + uuid.NewString()[:8] + ".test",
+		Type:         typ,
+		DocumentRoot: root,
+		Status:       models.DomainStatusActive,
+	}
+	require.NoError(t, repo.NewDomainRepo(f.db).Create(t.Context(), d))
+	return d
+}
+
+// deploy opens a deploy on domain the way a session does.
+func (f *staticFixture) deploy(t *testing.T, domainID uuid.UUID) *models.StaticDeploy {
+	t.Helper()
+	sum := sha256.Sum256([]byte(uuid.NewString()))
+	d := &models.StaticDeploy{
+		DomainID:        domainID,
+		AccountID:       f.accountID,
+		TicketHash:      sum[:],
+		TicketExpiresAt: time.Now().Add(time.Hour),
+		StatusExpiresAt: time.Now().Add(24 * time.Hour),
+		Source:          models.StaticDeploySourceSession,
+	}
+	require.NoError(t, repo.NewStaticDeployRepo(f.db).Insert(t.Context(), d))
+	return d
+}
+
+// applying moves a deploy to applying as an accepted finish does, taking
+// the next place in the finish order.
+func (f *staticFixture) applying(t *testing.T, domainID uuid.UUID) *models.StaticDeploy {
+	t.Helper()
+	d := f.deploy(t, domainID)
+	_, err := f.db.ExecContext(t.Context(), `UPDATE static_deploys
+		SET state='applying', finish_seq=nextval('static_deploys_finish_seq'), finished_at=NOW()
+		WHERE id=$1`, d.ID)
+	require.NoError(t, err)
+	return d
+}
+
+func TestStaticSiteFindIsNilWhenOff(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newStaticFixture(t, models.StatusActive)
+	d := f.domain(t, models.DomainTypeAddon, "public_html")
+
+	site, err := repo.NewStaticSiteRepo(f.db).Find(t.Context(), d.ID)
+	require.NoError(t, err)
+	require.Nil(t, site)
+}
+
+// The previous root comes back byte for byte, an absolute path with a
+// trailing slash included, because turning the feature off restores it.
+func TestStaticSiteUpsertRoundTrips(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newStaticFixture(t, models.StatusActive)
+	d := f.domain(t, models.DomainTypeAddon, "/home/alice/public_html/")
+	sites := repo.NewStaticSiteRepo(f.db)
+	ctx := t.Context()
+
+	require.NoError(t, sites.Upsert(ctx, &models.StaticSite{DomainID: d.ID, SPAMode: models.StaticSPAModeAuto}))
+	site, err := sites.Find(ctx, d.ID)
+	require.NoError(t, err)
+	require.NotNil(t, site)
+	require.Equal(t, models.StaticSPAModeAuto, site.SPAMode)
+	require.Nil(t, site.PreviousDocumentRoot)
+	require.Nil(t, site.ActiveRelease)
+	require.False(t, site.Confirmed)
+	created := site.CreatedAt
+
+	previous := "/home/alice/public_html/"
+	release := uuid.New()
+	site.SPAMode = models.StaticSPAModeOn
+	site.PreviousDocumentRoot = &previous
+	site.ActiveRelease = &release
+	site.Confirmed = true
+	tx, err := f.db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	locked, err := repo.NewStaticSiteRepo(tx).FindForUpdate(ctx, d.ID)
+	require.NoError(t, err)
+	require.NotNil(t, locked)
+	require.NoError(t, repo.NewStaticSiteRepo(tx).Upsert(ctx, site))
+	require.NoError(t, tx.Commit())
+
+	stored, err := sites.Find(ctx, d.ID)
+	require.NoError(t, err)
+	require.Equal(t, models.StaticSPAModeOn, stored.SPAMode)
+	require.Equal(t, previous, *stored.PreviousDocumentRoot)
+	require.Equal(t, release, *stored.ActiveRelease)
+	require.True(t, stored.Confirmed)
+	require.True(t, stored.CreatedAt.Equal(created), "an update keeps the time the feature was turned on")
+
+	require.NoError(t, sites.Delete(ctx, d.ID))
+	gone, err := sites.Find(ctx, d.ID)
+	require.NoError(t, err)
+	require.Nil(t, gone)
+	locked, err = sites.FindForUpdate(ctx, d.ID)
+	require.NoError(t, err)
+	require.Nil(t, locked)
+}

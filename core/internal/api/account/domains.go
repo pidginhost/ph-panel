@@ -94,7 +94,7 @@ func (h *Handler) AddDomain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	documentRoot, errCode := h.resolveNewDomainDocumentRoot(r.Context(), accountID, domainType, req.DocumentRoot, req.AliasTargetDomainID)
+	documentRoot, aliasTarget, errCode := h.resolveDomainDocumentRoot(r.Context(), accountID, domainType, req.DocumentRoot, req.AliasTargetDomainID)
 	if errCode != "" {
 		httputil.RespondError(w, http.StatusUnprocessableEntity, errCode)
 		return
@@ -110,12 +110,13 @@ func (h *Handler) AddDomain(w http.ResponseWriter, r *http.Request) {
 		sslEnabled = *req.SSLEnabled
 	}
 	domain := &models.Domain{
-		AccountID:    accountID,
-		Name:         name,
-		Type:         domainType,
-		DocumentRoot: documentRoot,
-		Status:       models.DomainStatusActive,
-		SSLEnabled:   sslEnabled,
+		AccountID:           accountID,
+		Name:                name,
+		Type:                domainType,
+		DocumentRoot:        documentRoot,
+		Status:              models.DomainStatusActive,
+		SSLEnabled:          sslEnabled,
+		AliasTargetDomainID: aliasTarget,
 	}
 
 	if err := h.limits.AddDomain(r.Context(), domain); err != nil {
@@ -141,6 +142,9 @@ func respondAddDomainError(w http.ResponseWriter, err error) {
 	case errors.Is(err, service.ErrDomainNameForeignParent),
 		errors.Is(err, service.ErrDomainNameTooLong):
 		respondDomainNameError(w, err)
+	case errors.Is(err, repo.ErrAliasTargetInvalid):
+		// The target was removed after it was checked.
+		httputil.RespondError(w, http.StatusUnprocessableEntity, "invalid_alias_target_domain")
 	case repo.IsDomainNameConflict(err):
 		httputil.RespondError(w, http.StatusConflict, service.ErrDomainNameTaken.Error())
 	default:
@@ -162,25 +166,29 @@ func respondDomainNameError(w http.ResponseWriter, err error) {
 	httputil.RespondError(w, status, code)
 }
 
-func (h *Handler) resolveNewDomainDocumentRoot(ctx context.Context, accountID uuid.UUID, domainType, requested, aliasTargetID string) (string, string) {
+// resolveDomainDocumentRoot picks the folder of a domain being added or
+// changed. A parked domain may name the site it shows instead of a folder;
+// it then takes that site's folder and records the site as its target.
+func (h *Handler) resolveDomainDocumentRoot(ctx context.Context, accountID uuid.UUID, domainType, requested, aliasTargetID string) (string, *uuid.UUID, string) {
 	if strings.TrimSpace(aliasTargetID) != "" {
 		if domainType != models.DomainTypeParked {
-			return "", "alias_target_requires_parked_domain"
+			return "", nil, "alias_target_requires_parked_domain"
 		}
 		targetID, err := uuid.Parse(strings.TrimSpace(aliasTargetID))
 		if err != nil {
-			return "", "invalid_alias_target_domain"
+			return "", nil, "invalid_alias_target_domain"
 		}
 		target, err := h.domains.FindByID(ctx, targetID)
 		if err != nil || target == nil || target.AccountID != accountID || target.Status == models.DomainStatusDeleted {
-			return "", "invalid_alias_target_domain"
+			return "", nil, "invalid_alias_target_domain"
 		}
 		if target.Type == models.DomainTypeParked {
-			return "", "invalid_alias_target_domain"
+			return "", nil, "invalid_alias_target_domain"
 		}
-		return domainDocumentRootOrDefault(target.DocumentRoot), ""
+		return domainDocumentRootOrDefault(target.DocumentRoot), &target.ID, ""
 	}
-	return normalizeTenantDocumentRoot(requested)
+	root, errCode := normalizeTenantDocumentRoot(requested)
+	return root, nil, errCode
 }
 
 // GetDomain returns a single domain with its subdomains and email counts.
@@ -256,24 +264,39 @@ func (h *Handler) SetDomainDocumentRoot(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var req struct {
-		DocumentRoot string `json:"document_root"`
+		DocumentRoot        string `json:"document_root"`
+		AliasTargetDomainID string `json:"alias_target_domain_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		httputil.RespondError(w, http.StatusBadRequest, "invalid_request_body")
 		return
 	}
-	docroot, errCode := normalizeTenantDocumentRoot(req.DocumentRoot)
+	docroot, target, errCode := h.resolveDomainDocumentRoot(r.Context(), accountID, domain.Type, req.DocumentRoot, req.AliasTargetDomainID)
 	if errCode != "" {
 		httputil.RespondError(w, http.StatusUnprocessableEntity, errCode)
 		return
 	}
-	if domain.DocumentRoot == docroot {
+	if domain.DocumentRoot == docroot && sameDomainID(domain.AliasTargetDomainID, target) {
 		httputil.RespondJSON(w, http.StatusOK, domain)
 		return
 	}
 
 	domain.DocumentRoot = docroot
-	if err := h.domains.SetDocumentRoot(r.Context(), domain.ID, docroot); err != nil {
+	domain.AliasTargetDomainID = target
+	// A parked domain given a plain folder stops following its target.
+	if domain.Type == models.DomainTypeParked {
+		err = h.domains.SetAliasTarget(r.Context(), domain.ID, target, docroot)
+	} else {
+		err = h.domains.SetDocumentRoot(r.Context(), domain.ID, docroot)
+	}
+	switch {
+	case errors.Is(err, repo.ErrAliasTargetInvalid):
+		httputil.RespondError(w, http.StatusUnprocessableEntity, "invalid_alias_target_domain")
+		return
+	case errors.Is(err, sql.ErrNoRows):
+		httputil.RespondError(w, http.StatusNotFound, "domain_not_found")
+		return
+	case err != nil:
 		httputil.RespondError(w, http.StatusInternalServerError, "document_root_update_failed")
 		return
 	}
@@ -281,11 +304,22 @@ func (h *Handler) SetDomainDocumentRoot(w http.ResponseWriter, r *http.Request) 
 	h.events.Emit(r.Context(), service.Event{
 		Type: service.EventDomainUpdated, AccountID: accountID, Domain: domain,
 	})
-	h.audit.Log(r, models.AuditUpdate, "domain", domainID.String(), map[string]string{
+	details := map[string]string{
 		"field":         "document_root",
 		"document_root": docroot,
-	})
+	}
+	if target != nil {
+		details["alias_target_domain_id"] = target.String()
+	}
+	h.audit.Log(r, models.AuditUpdate, "domain", domainID.String(), details)
 	httputil.RespondJSON(w, http.StatusOK, domain)
+}
+
+func sameDomainID(a, b *uuid.UUID) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 func (h *Handler) SetDomainMailRouting(w http.ResponseWriter, r *http.Request) {
