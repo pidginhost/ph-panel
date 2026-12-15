@@ -2770,6 +2770,7 @@
   "errors.invalid_path": "Enter a folder inside the site, such as blog or shop/new, or leave it empty for the site root.",
   "errors.account_has_no_node": "This account is not set up on a server yet. Contact support.",
   "errors.uninstall_incomplete_retry": "The app was only partly removed. Try the removal again.",
+  "errors.app_folder_unknown": "The panel does not know which folder this app was installed in, because the site's folder was changed after the installation. Nothing was deleted. Delete the app's files with the File Manager, then uninstall the app again choosing to keep its files: the panel then removes only its record, its database and its cron jobs.",
   "errors.owned_database_lookup_failed": "Could not check the database of the app, so nothing was removed. Try again in a moment.",
   "errors.cron_lookup_failed": "Could not check the cron jobs of the app, so nothing was removed. Try again in a moment.",
   "errors.database_record_delete_failed": "The app was removed from the server, but its database is still listed. Try the removal again.",

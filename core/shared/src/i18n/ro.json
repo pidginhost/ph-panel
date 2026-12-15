@@ -2570,6 +2570,7 @@
   "errors.invalid_path": "Introduceți un folder din interiorul site-ului, de exemplu blog sau shop/new, sau lăsați câmpul gol pentru rădăcina site-ului.",
   "errors.account_has_no_node": "Acest cont nu este încă configurat pe un server. Contactați echipa de suport.",
   "errors.uninstall_incomplete_retry": "Aplicația a fost eliminată doar parțial. Încercați din nou eliminarea.",
+  "errors.app_folder_unknown": "Panoul nu știe în ce folder a fost instalată această aplicație, deoarece folderul site-ului a fost schimbat după instalare. Nu a fost șters nimic. Ștergeți fișierele aplicației din Managerul de fișiere, apoi dezinstalați din nou aplicația alegând să păstrați fișierele: panoul va elimina atunci doar înregistrarea, baza de date și sarcinile cron ale aplicației.",
   "errors.owned_database_lookup_failed": "Baza de date a aplicației nu a putut fi verificată, așa că nu s-a eliminat nimic. Încercați din nou peste câteva momente.",
   "errors.cron_lookup_failed": "Sarcinile cron ale aplicației nu au putut fi verificate, așa că nu s-a eliminat nimic. Încercați din nou peste câteva momente.",
   "errors.database_record_delete_failed": "Aplicația a fost eliminată de pe server, dar baza ei de date apare în continuare în listă. Încercați din nou eliminarea.",

@@ -3,6 +3,8 @@ package account
 import (
 	"strings"
 	"testing"
+
+	"github.com/pidginhost/ph-panel/core/internal/models"
 )
 
 // TestShellSingleQuote verifies the shellSingleQuote helper.
@@ -113,5 +115,34 @@ func TestRenderCronCommand_NoSpacedVariant(t *testing.T) {
 	want := "wp cron event run --path='/home/u/public_html'"
 	if result != want {
 		t.Errorf("got %q, want %q", result, want)
+	}
+}
+
+// installFolder trusts a recorded folder for a domain install, the
+// subdomain's folder for a subdomain install, and nothing else.
+func TestInstallFolder(t *testing.T) {
+	folder := func(s string) *string { return &s }
+	sub := &models.Subdomain{DocumentRoot: "public_html/shop"}
+	for _, tc := range []struct {
+		name      string
+		row       *models.InstalledApp
+		sub       *models.Subdomain
+		want      string
+		wantKnown bool
+	}{
+		{"domain, recorded", &models.InstalledApp{DocumentRoot: folder("public_html/blog")}, nil, "public_html/blog", true},
+		{"domain, recorded empty", &models.InstalledApp{DocumentRoot: folder("")}, nil, "", true},
+		{"domain, unknown", &models.InstalledApp{}, nil, "", false},
+		{"subdomain, recorded", &models.InstalledApp{DocumentRoot: folder("public_html/shop")}, sub, "public_html/shop", true},
+		{"subdomain, not recorded", &models.InstalledApp{}, sub, "public_html/shop", true},
+		{"subdomain, recorded elsewhere", &models.InstalledApp{DocumentRoot: folder("public_html")}, sub, "", false},
+		{"subdomain without a folder", &models.InstalledApp{}, &models.Subdomain{}, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, known := installFolder(tc.row, tc.sub)
+			if got != tc.want || known != tc.wantKnown {
+				t.Fatalf("installFolder = (%q, %v), want (%q, %v)", got, known, tc.want, tc.wantKnown)
+			}
+		})
 	}
 }

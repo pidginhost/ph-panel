@@ -444,6 +444,7 @@ func (h *Handler) runAppInstall(
 		Sizing:         sizingOrEmpty(m.ResolveSizing(sizingLevel)),
 		SharedDatabase: sharedDatabase,
 	}
+	folder := installReq.DocumentRoot
 	row := &models.InstalledApp{
 		AccountID:     accountID,
 		DomainID:      t.DomainID,
@@ -451,6 +452,7 @@ func (h *Handler) runAppInstall(
 		AppSlug:       m.Slug,
 		AppVersion:    m.Version,
 		InstallPath:   t.InstallPath,
+		DocumentRoot:  &folder,
 		DatabaseID:    dbID,
 		DatabaseOwned: dbOwned,
 		Status:        "installing",
@@ -597,16 +599,18 @@ func (h *Handler) InstallStatus(w http.ResponseWriter, r *http.Request) {
 			// Re-resolve the manifest so we do not depend on in-memory state from
 			// the install request (this path runs on a different request entirely).
 			if rec, cerr := h.appCatalog.FindBySlug(r.Context(), row.AppSlug); cerr == nil && rec != nil {
-				// Derive docroot and siteURL from the stored domain + install_path.
-				// For subdomain installs row.InstallPath is always ""; docroot comes from the subdomain.
+				// The commands run in the folder the install went to, not in the
+				// domain's current root, which may have changed since. The site
+				// URL comes from the stored domain + install_path; for subdomain
+				// installs row.InstallPath is always "".
 				domain, derr := h.domains.FindByID(r.Context(), row.DomainID)
 				if derr == nil && domain != nil {
 					var docroot, siteURL string
+					folderKnown := false
 					if row.SubdomainID != nil {
-						// Subdomain install: look up the subdomain for its DocumentRoot.
 						sub, serr := h.subdomains.FindByID(r.Context(), *row.SubdomainID)
 						if serr == nil && sub != nil {
-							docroot = sub.DocumentRoot
+							docroot, folderKnown = installFolder(row, sub)
 							// Cron's working directory is not the tenant home.
 							if docroot != "" && !path.IsAbs(docroot) {
 								docroot = path.Join(account.HomeDir, docroot)
@@ -618,13 +622,15 @@ func (h *Handler) InstallStatus(w http.ResponseWriter, r *http.Request) {
 							siteURL = scheme + "://" + sub.Prefix + "." + domain.Name
 						}
 					} else {
-						// Domain-level install.
-						docroot = wordpressDocumentRoot(domain, row.InstallPath)
+						docroot, folderKnown = installFolder(row, nil)
 						scheme := "http"
 						if domain.SSLEnabled {
 							scheme = "https"
 						}
 						siteURL = scheme + "://" + domain.Name + row.InstallPath
+					}
+					if !folderKnown && len(rec.Manifest.Cron) > 0 {
+						slog.Warn("install status: folder of the install unknown; skipping manifest cron entries", "install_id", installID, "slug", row.AppSlug) // #nosec G706 -- slog JSON handler escapes structured values
 					}
 					if docroot != "" {
 						for i := range rec.Manifest.Cron {

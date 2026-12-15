@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Each GitHub release now includes its release notes, deploy bundle and checksum, and release candidates are marked as prereleases.
 
+### Fixed
+
+- Uninstalling an app installed on a subdomain now clears the subdomain's folder. Before, it emptied the folder of the parent domain, so the main site lost its files and the app stayed.
+- Uninstalling an app from a domain whose folder was changed after the install now removes the app from the folder it was installed into. Before, it emptied the domain's new folder, or removed a folder of the same name under it for an app installed on a path, and the app stayed. The cron jobs added when an install finishes also use the app's folder. For apps installed before this release the panel knows the folder only where the domain's change history proves it; for the others, uninstall deletes nothing and explains how to remove the app from the panel while keeping its files.
+
 ## [1.5.0] - 2026-12-09
 
 First public release, under the new PH Panel name. Paired with server agent 1.5.0.

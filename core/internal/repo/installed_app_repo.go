@@ -24,7 +24,8 @@ func NewInstalledAppRepo(db DBTX) *InstalledAppRepo {
 }
 
 // scanInstalledApp scans a single installed_apps row into an InstalledApp.
-// database_id and subdomain_id are nullable so we scan into *uuid.UUID.
+// database_id and subdomain_id are nullable so we scan into *uuid.UUID,
+// and document_root into *string.
 // agent_job_id is nullable text so we scan through sql.NullString.
 func scanInstalledApp(row interface {
 	Scan(dest ...any) error
@@ -35,7 +36,7 @@ func scanInstalledApp(row interface {
 	var agentJobID sql.NullString
 	err := row.Scan(
 		&a.ID, &a.AccountID, &a.DomainID, &subID,
-		&a.AppSlug, &a.AppVersion, &a.InstallPath,
+		&a.AppSlug, &a.AppVersion, &a.InstallPath, &a.DocumentRoot,
 		&dbID, &a.DatabaseOwned,
 		&a.Status, &a.URL, &agentJobID,
 		&a.CreatedAt, &a.UpdatedAt,
@@ -73,11 +74,11 @@ func (r *InstalledAppRepo) Create(ctx context.Context, a *models.InstalledApp) e
 
 	err := r.db.QueryRowContext(ctx,
 		`INSERT INTO installed_apps
-		 (account_id, domain_id, subdomain_id, app_slug, app_version, install_path, database_id, database_owned, status, url, agent_job_id)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		 (account_id, domain_id, subdomain_id, app_slug, app_version, install_path, document_root, database_id, database_owned, status, url, agent_job_id)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		 RETURNING id, created_at, updated_at`,
 		a.AccountID, a.DomainID, a.SubdomainID, a.AppSlug, a.AppVersion,
-		a.InstallPath, a.DatabaseID, a.DatabaseOwned, a.Status, a.URL,
+		a.InstallPath, a.DocumentRoot, a.DatabaseID, a.DatabaseOwned, a.Status, a.URL,
 		sql.NullString{String: a.AgentJobID, Valid: a.AgentJobID != ""},
 	).Scan(&a.ID, &a.CreatedAt, &a.UpdatedAt)
 	if err != nil {
@@ -91,7 +92,7 @@ func (r *InstalledAppRepo) Create(ctx context.Context, a *models.InstalledApp) e
 // domain, which is a legitimate state.
 func (r *InstalledAppRepo) ListByDomain(ctx context.Context, domainID uuid.UUID) ([]models.InstalledApp, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT id, account_id, domain_id, subdomain_id, app_slug, app_version, install_path,
+		`SELECT id, account_id, domain_id, subdomain_id, app_slug, app_version, install_path, document_root,
 		        database_id, database_owned, status, url, agent_job_id, created_at, updated_at
 		   FROM installed_apps
 		  WHERE domain_id = $1
@@ -118,7 +119,7 @@ func (r *InstalledAppRepo) ListByDomain(ctx context.Context, domainID uuid.UUID)
 // domain_id then install_path so operators see a stable order.
 func (r *InstalledAppRepo) ListByAccount(ctx context.Context, accountID uuid.UUID) ([]models.InstalledApp, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT id, account_id, domain_id, subdomain_id, app_slug, app_version, install_path,
+		`SELECT id, account_id, domain_id, subdomain_id, app_slug, app_version, install_path, document_root,
 		        database_id, database_owned, status, url, agent_job_id, created_at, updated_at
 		   FROM installed_apps
 		  WHERE account_id = $1
@@ -146,7 +147,7 @@ func (r *InstalledAppRepo) ListByAccount(ctx context.Context, accountID uuid.UUI
 // row exists — mirroring the not-found convention used throughout this package.
 func (r *InstalledAppRepo) FindByDomainPath(ctx context.Context, domainID uuid.UUID, installPath string) (*models.InstalledApp, error) {
 	row := r.db.QueryRowContext(ctx,
-		`SELECT id, account_id, domain_id, subdomain_id, app_slug, app_version, install_path,
+		`SELECT id, account_id, domain_id, subdomain_id, app_slug, app_version, install_path, document_root,
 		        database_id, database_owned, status, url, agent_job_id, created_at, updated_at
 		   FROM installed_apps
 		  WHERE domain_id = $1 AND install_path = $2 AND subdomain_id IS NULL`, domainID, installPath)
@@ -164,7 +165,7 @@ func (r *InstalledAppRepo) FindByDomainPath(ctx context.Context, domainID uuid.U
 // or (nil, nil) when no row exists. Mirrors FindByDomainPath for subdomain installs.
 func (r *InstalledAppRepo) FindBySubdomainPath(ctx context.Context, subdomainID uuid.UUID, installPath string) (*models.InstalledApp, error) {
 	row := r.db.QueryRowContext(ctx,
-		`SELECT id, account_id, domain_id, subdomain_id, app_slug, app_version, install_path,
+		`SELECT id, account_id, domain_id, subdomain_id, app_slug, app_version, install_path, document_root,
 		        database_id, database_owned, status, url, agent_job_id, created_at, updated_at
 		   FROM installed_apps
 		  WHERE subdomain_id = $1 AND install_path = $2`, subdomainID, installPath)
@@ -182,7 +183,7 @@ func (r *InstalledAppRepo) FindBySubdomainPath(ctx context.Context, subdomainID 
 // (nil, nil) when no row exists.
 func (r *InstalledAppRepo) FindByID(ctx context.Context, id uuid.UUID) (*models.InstalledApp, error) {
 	row := r.db.QueryRowContext(ctx,
-		`SELECT id, account_id, domain_id, subdomain_id, app_slug, app_version, install_path,
+		`SELECT id, account_id, domain_id, subdomain_id, app_slug, app_version, install_path, document_root,
 		        database_id, database_owned, status, url, agent_job_id, created_at, updated_at
 		   FROM installed_apps
 		  WHERE id = $1`, id)
@@ -197,7 +198,8 @@ func (r *InstalledAppRepo) FindByID(ctx context.Context, id uuid.UUID) (*models.
 }
 
 // Update persists changes to status, url, agent_job_id, and updated_at
-// for an existing installed_apps row (identified by id). Task 4 calls
+// for an existing installed_apps row (identified by id). document_root is
+// never changed: it records where the install went. Task 4 calls
 // this to transition installing→ready/failed and record the final URL.
 func (r *InstalledAppRepo) Update(ctx context.Context, a *models.InstalledApp) error {
 	if a == nil {

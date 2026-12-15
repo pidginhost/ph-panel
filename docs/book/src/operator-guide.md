@@ -835,6 +835,24 @@ App installs on subdomains expand the stored root against the account home
 when rendering scheduled commands, so cron does not depend on its working
 directory. Existing absolute roots from imports are preserved.
 
+Each app install records the folder it was sent to (`installed_apps.document_root`):
+the domain's root at that moment plus the install path, or the subdomain's
+root. Uninstall and the cron jobs added when the install finishes use that
+folder, so changing a domain's root later, which stays allowed, does not move
+them. API answers do not show it. Installs from before the column existed
+were filled in by migration 000196 only where certain: subdomain installs from
+the subdomain's root, domain installs from the current root when the audit
+log shows no root change after the install, or from the last recorded change
+before it. A change within an hour of the install, an audit log whose last
+root differs from the domain's, or a change after the install with none
+before it leaves the folder unknown (NULL); so do installs stored by a panel
+of the previous version while an upgrade rolls out. For such an install,
+`DELETE /api/account/domains/{id}/apps/installs/{installID}` answers 409
+`app_folder_unknown` and changes nothing; with `?keep_files=true` it removes
+the record, the app's own database and its cron jobs and leaves every file in
+place, for the tenant to delete with the File Manager. A subdomain install
+without a recorded folder uses the subdomain's root, which cannot change.
+
 Deleting a subdomain or a mailbox keeps its row, marked deleted, for history
 and frees the name: a new subdomain with the same prefix, or a new mailbox with
 the same address, can be created on the domain. A recreated mailbox is a new
