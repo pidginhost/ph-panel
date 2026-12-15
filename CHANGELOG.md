@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Each GitHub release now includes its release notes, deploy bundle and checksum, and release candidates are marked as prereleases.
 
+### Fixed
+
+- The audit log no longer loses the actions of clients with a long IPv6 address. It now stores the client's address without the connection's port.
+
 ## [1.5.0] - 2026-12-09
 
 First public release, under the new PH Panel name. Paired with server agent 1.5.0.

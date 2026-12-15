@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/netip"
 	"sync"
 
 	"github.com/google/uuid"
@@ -68,7 +70,7 @@ func (a *AuditLogger) record(r *http.Request, userID *uuid.UUID, role, action, r
 		Action:       action,
 		ResourceType: resourceType,
 		ResourceID:   resourceID,
-		IPAddress:    r.RemoteAddr,
+		IPAddress:    auditAddress(r.RemoteAddr),
 		Details:      detailsJSON,
 	}
 
@@ -86,4 +88,19 @@ func (a *AuditLogger) record(r *http.Request, userID *uuid.UUID, role, action, r
 				"error", err)
 		}
 	}()
+}
+
+// auditAddress is the client's address in remoteAddr without the port and
+// the IPv6 zone, or "" when there is none. With them an IPv6 address may
+// not fit audit_logs.ip_address, and the whole entry would be refused.
+func auditAddress(remoteAddr string) string {
+	host := remoteAddr
+	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
+		host = h
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return ""
+	}
+	return addr.Unmap().WithZone("").String()
 }
