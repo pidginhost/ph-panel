@@ -151,6 +151,8 @@ export const domains = {
         ? `/api/account/domains/${id}?keep_files=true`
         : `/api/account/domains/${id}`,
     ),
+  setCAA: (id: string, enabled: boolean) =>
+    apiPatch<Domain>(`/api/account/domains/${id}/caa`, { enabled }),
   setSSL: (id: string, enabled: boolean) =>
     apiPatch<Domain>(`/api/account/domains/${id}/ssl`, { enabled }),
   // Custom SSL pin (GitLab #30). Replaces the ACME-issued cert for
@@ -416,6 +418,8 @@ export interface DnsRecord {
   ttl: number;
   priority: number;
   comment: string;
+  // True for a row the panel publishes and keeps up to date itself.
+  managed?: boolean;
   created_at: string;
   updated_at: string;
 }

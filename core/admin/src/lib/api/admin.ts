@@ -618,8 +618,16 @@ export interface NSApplyStatus {
   pending_zones_total: number;
 }
 
+// The operator's extra CAA issuers; defaults are published on every domain.
+export interface CAAIssuers {
+  issuers: string[];
+  defaults: string[];
+}
+
 export const dns = {
   health: () => apiGet<DnsClusterHealth>("/api/admin/dns/health"),
+  caaIssuers: () => apiGet<CAAIssuers>("/api/admin/dns/caa"),
+  saveCAAIssuers: (issuers: string[]) => apiPut<CAAIssuers>("/api/admin/dns/caa", { issuers }),
   nameservers: () => apiGet<FleetNameservers>("/api/admin/dns/nameservers"),
   saveNameservers: (body: { revision: number; entries: { name: string; node_id: string }[] }) =>
     apiPut<FleetNameservers>("/api/admin/dns/nameservers", body),

@@ -27,6 +27,9 @@ vi.mock("@phpanel/core-shared/components/TwoFactorSettings", () => ({
   TwoFactorSettings: () => null,
 }));
 
+vi.mock("../components/CAAIssuersCard", () => ({
+  CAAIssuersCard: () => <div>caa issuers card</div>,
+}));
 vi.mock("../components/FleetNameserversCard", () => ({
   FleetNameserversCard: () => <div>fleet nameservers card</div>,
 }));
@@ -374,6 +377,7 @@ describe("SettingsPage fleet tab", () => {
 
     await user.click(screen.getByRole("tab", { name: "Fleet" }));
     expect(await screen.findByText("fleet nameservers card")).toBeInTheDocument();
+    expect(screen.getByText("caa issuers card")).toBeInTheDocument();
   });
 
   it("opens on the tab named in the URL", async () => {
@@ -401,6 +405,7 @@ describe("SettingsPage fleet tab", () => {
       await user.click(screen.getByRole("tab", { name: "Fleet" }));
       expect(await screen.findByText("Let's Encrypt contact email")).toBeInTheDocument();
       expect(screen.queryByText("fleet nameservers card")).not.toBeInTheDocument();
+      expect(screen.queryByText("caa issuers card")).not.toBeInTheDocument();
     } finally {
       auth.role = "owner";
     }

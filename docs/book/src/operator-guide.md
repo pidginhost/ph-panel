@@ -1215,8 +1215,10 @@ Importing a zone file removes the panel's rows with the other records and
 then applies the setting again, so they come back unless the imported zone has
 its own apex CAA.
 
-Customers turn the records off or on per domain with
+Customers turn the records off or on per domain with the "Restrict
+certificate issuers (CAA)" switch on the domain page, or with
 `PATCH /api/account/domains/{domainID}/caa`, body `{"enabled": false}`. The
+switch says when the customer's own apex records are in use instead. The
 change is audited, removes or adds the panel's rows, bumps the serial and
 pushes the zone. Turn it off (or add the CA's own record) before ordering a
 certificate from another CA.
@@ -1231,7 +1233,8 @@ records and lists them. Records stored before this check are left as they are.
 ### Extra CAA issuers
 
 Nodes on `ssl.acme.provider: custom` order from a CA the panel does not know.
-Add that CA with `PUT /api/admin/dns/caa`, body
+Add that CA under Settings, Fleet, Certificate issuers (CAA), one domain
+name per line, or with `PUT /api/admin/dns/caa`, body
 `{"issuers": ["ca.example.net"]}`. Each value is the CA's domain name, as the CA
 documents it for CAA, up to 10 of them; `GET /api/admin/dns/caa` returns the
 list and the built-in issuers. Every domain with CAA records on gets one more
