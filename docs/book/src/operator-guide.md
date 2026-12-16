@@ -1228,6 +1228,19 @@ single word, with `\"`, `\\` and `\DDD` escapes and no unquoted `;` or
 parenthesis, line break or control character. A zone import skips such
 records and lists them. Records stored before this check are left as they are.
 
+### Extra CAA issuers
+
+Nodes on `ssl.acme.provider: custom` order from a CA the panel does not know.
+Add that CA with `PUT /api/admin/dns/caa`, body
+`{"issuers": ["ca.example.net"]}`. Each value is the CA's domain name, as the CA
+documents it for CAA, up to 10 of them; `GET /api/admin/dns/caa` returns the
+list and the built-in issuers. Every domain with CAA records on gets one more
+`0 issue "<value>"` row for each value. Saving the list is audited and
+republishes the rows on every domain in the background, adding new values and
+removing the ones taken off the list, and pushes each changed zone.
+
+### Upgrading
+
 On the first start after upgrading, the panel adds the rows to every existing
 domain once, skipping domains with their own apex CAA, and pushes each changed
 zone to its node. If that pass fails for a zone it is logged and retried on
