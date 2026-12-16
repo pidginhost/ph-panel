@@ -1187,6 +1187,33 @@ The add-domain page never looks up the name being added. The DNS tab of a
 domain whose node does not serve DNS shows only the "not served" warning, with
 no nameserver section.
 
+## Certificate authority (CAA) records
+
+Every zone the panel creates gets CAA records at its apex that allow only
+the certificate authorities the agents order from:
+
+```
+@ 3600 CAA 0 issue "letsencrypt.org"
+@ 3600 CAA 0 issue "sectigo.com"
+```
+
+`letsencrypt.org` covers the `letsencrypt` and `letsencrypt-staging`
+providers, and `sectigo.com` covers `zerossl`, which issues through Sectigo.
+Both are published whatever a node's `ssl.acme.provider` is, so switching
+provider or moving an account to another node never breaks renewals. An
+`issue` record also allows wildcard certificates, so there is no `issuewild`
+record, and subdomains inherit the apex records. There is no `iodef` record.
+
+The rows are panel-managed, like the mail records: the panel only adds or
+removes its own rows, and a customer who edits one takes it over. When the
+zone has a CAA record of the customer's own at the apex, the panel publishes
+none, since its issuers would loosen the customer's policy.
+
+On the first start after upgrading, the panel adds the rows to every existing
+domain once, skipping domains with their own apex CAA, and pushes each changed
+zone to its node. If that pass fails for a zone it is logged and retried on
+the next start.
+
 ## DNS transfer identity
 
 Each DNS node reports its zone transfer identity on every heartbeat: a pin of

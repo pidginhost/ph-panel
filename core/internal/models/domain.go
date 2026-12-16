@@ -88,6 +88,9 @@ type Domain struct {
 	// WAFMode is the per-domain ModSecurity mode: "" or "off" (no WAF),
 	// "on" (blocking), "detect" (DetectionOnly). See NormalizeWAFMode.
 	WAFMode string `json:"waf_mode,omitempty"`
+	// CAAEnabled publishes the panel's CAA records at the zone apex, which
+	// limit certificate issuance to the CAs the panel orders from.
+	CAAEnabled bool `json:"caa_enabled"`
 	// AES-256-GCM sealed PEM bytes when ssl_mode='custom'. Server-side only.
 	CustomCertEncrypted []byte    `json:"-"`
 	CustomKeyEncrypted  []byte    `json:"-"`

@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Each GitHub release now includes its release notes, deploy bundle and checksum, and release candidates are marked as prereleases.
+- New and existing domains publish CAA records, so only Let's Encrypt and ZeroSSL can issue certificates for them.
 
 ### Fixed
 

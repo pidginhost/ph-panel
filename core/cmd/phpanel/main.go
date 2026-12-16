@@ -273,6 +273,17 @@ func main() {
 		nsApplyCtx, nsApplyCancel := context.WithCancel(context.Background())
 		defer nsApplyCancel()
 		go nsApply.Run(nsApplyCtx)
+
+		// Domains created before the panel published CAA records get them
+		// once, and each changed zone is pushed to its node.
+		caaLogger := slog.Default().With("component", "dns.caa")
+		caa := service.WireEvents(database, service.NewApplyChangePusher(database, nil, nsApplyTLS),
+			encKeyring, cfg.PublicURL, caaLogger).CAA
+		go func() {
+			if err := caa.BackfillOnce(nsApplyCtx); err != nil {
+				caaLogger.Error("CAA record backfill failed; it is retried on the next start", "error", err)
+			}
+		}()
 	}
 
 	// DNS cluster reconciliation: per-node snapshots and zone publication,

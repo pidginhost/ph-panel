@@ -36,7 +36,7 @@ func IsDomainNameConflict(err error) bool {
 
 const domainColumns = `id, account_id, name, type, document_root, status,
 	mail_routing, ssl_enabled, ssl_expires_at, ssl_issuer, ssl_fingerprint, ssl_mode,
-	mta_sts_mode, directory_index_mode, php_version, waf_mode, created_at, updated_at`
+	mta_sts_mode, directory_index_mode, php_version, waf_mode, caa_enabled, created_at, updated_at`
 
 func scanDomain(row interface {
 	Scan(dest ...interface{}) error
@@ -44,7 +44,7 @@ func scanDomain(row interface {
 	d := &models.Domain{}
 	err := row.Scan(&d.ID, &d.AccountID, &d.Name, &d.Type, &d.DocumentRoot,
 		&d.Status, &d.MailRouting, &d.SSLEnabled, &d.SSLExpiresAt, &d.SSLIssuer, &d.SSLFingerprint, &d.SSLMode,
-		&d.MTASTSMode, &d.DirectoryIndexMode, &d.PHPVersion, &d.WAFMode, &d.CreatedAt, &d.UpdatedAt)
+		&d.MTASTSMode, &d.DirectoryIndexMode, &d.PHPVersion, &d.WAFMode, &d.CAAEnabled, &d.CreatedAt, &d.UpdatedAt)
 	return d, err
 }
 
@@ -54,7 +54,7 @@ func scanDomainWithUser(rows interface {
 	d := &models.Domain{}
 	err := rows.Scan(&d.ID, &d.AccountID, &d.Name, &d.Type, &d.DocumentRoot,
 		&d.Status, &d.MailRouting, &d.SSLEnabled, &d.SSLExpiresAt, &d.SSLIssuer, &d.SSLFingerprint, &d.SSLMode,
-		&d.MTASTSMode, &d.DirectoryIndexMode, &d.PHPVersion, &d.WAFMode, &d.Username, &d.CreatedAt, &d.UpdatedAt)
+		&d.MTASTSMode, &d.DirectoryIndexMode, &d.PHPVersion, &d.WAFMode, &d.CAAEnabled, &d.Username, &d.CreatedAt, &d.UpdatedAt)
 	return d, err
 }
 
@@ -66,7 +66,7 @@ func (r *DomainRepo) ListAll(ctx context.Context, limit, offset int) ([]models.D
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT d.id, d.account_id, d.name, d.type, d.document_root, d.status,
 		        d.mail_routing, d.ssl_enabled, d.ssl_expires_at, d.ssl_issuer, d.ssl_fingerprint, d.ssl_mode,
-		        d.mta_sts_mode, d.directory_index_mode, d.php_version, d.waf_mode, COALESCE(u.username,''), d.created_at, d.updated_at
+		        d.mta_sts_mode, d.directory_index_mode, d.php_version, d.waf_mode, d.caa_enabled, COALESCE(u.username,''), d.created_at, d.updated_at
 		 FROM domains d
 		 LEFT JOIN accounts a ON a.id = d.account_id
 		 LEFT JOIN users u ON u.id = a.user_id
@@ -97,7 +97,7 @@ func (r *DomainRepo) ListByReseller(ctx context.Context, resellerID uuid.UUID, l
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT d.id, d.account_id, d.name, d.type, d.document_root, d.status,
 		        d.mail_routing, d.ssl_enabled, d.ssl_expires_at, d.ssl_issuer, d.ssl_fingerprint, d.ssl_mode,
-		        d.mta_sts_mode, d.directory_index_mode, d.php_version, d.waf_mode, COALESCE(u.username,''), d.created_at, d.updated_at
+		        d.mta_sts_mode, d.directory_index_mode, d.php_version, d.waf_mode, d.caa_enabled, COALESCE(u.username,''), d.created_at, d.updated_at
 		 FROM domains d
 		 LEFT JOIN accounts a ON a.id = d.account_id
 		 LEFT JOIN users u ON u.id = a.user_id
@@ -306,10 +306,10 @@ func (r *DomainRepo) Create(ctx context.Context, d *models.Domain) error {
 		return query.QueryRowContext(ctx,
 			`INSERT INTO domains (account_id, name, type, document_root, status, mail_routing, ssl_enabled, mta_sts_mode, directory_index_mode, php_version, waf_mode)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-		 RETURNING id, created_at, updated_at`,
+		 RETURNING id, caa_enabled, created_at, updated_at`,
 			d.AccountID, d.Name, d.Type, d.DocumentRoot, d.Status, d.MailRouting, d.SSLEnabled,
 			d.MTASTSMode, d.DirectoryIndexMode, d.PHPVersion, d.WAFMode,
-		).Scan(&d.ID, &d.CreatedAt, &d.UpdatedAt)
+		).Scan(&d.ID, &d.CAAEnabled, &d.CreatedAt, &d.UpdatedAt)
 	})
 }
 
@@ -477,6 +477,26 @@ func (r *DomainRepo) SetWAFMode(ctx context.Context, id uuid.UUID, mode string) 
 	res, err := r.db.ExecContext(ctx,
 		`UPDATE domains SET waf_mode=$2, updated_at=NOW() WHERE id=$1 AND status!='deleted'`,
 		id, mode,
+	)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// SetCAAEnabled turns the panel's CAA records on or off for a domain.
+// Returns sql.ErrNoRows for missing/deleted rows.
+func (r *DomainRepo) SetCAAEnabled(ctx context.Context, id uuid.UUID, enabled bool) error {
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE domains SET caa_enabled=$2, updated_at=NOW() WHERE id=$1 AND status!='deleted'`,
+		id, enabled,
 	)
 	if err != nil {
 		return err
