@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -219,6 +220,18 @@ func TestDeleteReleaseTheLinkNamesFails(t *testing.T) {
 	}
 }
 
+// breakable opens the test database through a connector that can refuse.
+func breakable(t *testing.T) (*sql.DB, *breakableDB) {
+	t.Helper()
+	connector, err := pq.NewConnector(os.Getenv("DATABASE_URL"))
+	require.NoError(t, err)
+	broken := &breakableDB{Connector: connector}
+	db := sql.OpenDB(broken)
+	db.SetMaxIdleConns(-1)
+	t.Cleanup(func() { _ = db.Close() })
+	return db, broken
+}
+
 // After the answer only the log tells the operator how it ended.
 func TestActivateReleaseLogsWhatNobodyReads(t *testing.T) {
 	t.Run("a known end", func(t *testing.T) {
@@ -258,6 +271,22 @@ func TestActivateReleaseLogsWhatNobodyReads(t *testing.T) {
 		require.True(t, got.Running)
 		require.Eventually(t, func() bool { return bytes.Contains([]byte(logs.String()), []byte("config_invalid")) }, 5*time.Second, 5*time.Millisecond)
 		assert.NotContains(t, logs.String(), "my-secret-option")
+	})
+	t.Run("an error of the panel, also before the answer", func(t *testing.T) {
+		f, logs := setupSites(t), captureLogs(t)
+		site, first, _ := f.served(t)
+		db, broken := breakable(t)
+		f.node.set(func(n *deployNode) {
+			n.onActivate = func(context.Context, *agentv1.ActivateSiteRequest) (*agentv1.ActivateSiteResponse, error) {
+				broken.down.Store(true)
+				return nil, nil
+			}
+		})
+		_, err := f.newService(db).Activate(t.Context(), site, first, nil)
+		require.Error(t, err)
+		require.Eventually(t, func() bool {
+			return strings.Contains(logs.String(), `"static site: activation failed" domain=`+site.Name)
+		}, 5*time.Second, 5*time.Millisecond)
 	})
 	t.Run("a panic, with its stack", func(t *testing.T) {
 		f, logs := setupSites(t), captureLogs(t)
@@ -476,14 +505,9 @@ func TestDeleteReleaseWithoutTheDatabase(t *testing.T) {
 	second := f.finish(t, site)
 	f.waitState(t, second.ID, models.StaticDeployActive)
 	stop()
-	connector, err := pq.NewConnector(os.Getenv("DATABASE_URL"))
-	require.NoError(t, err)
-	broken := &breakableDB{Connector: connector}
-	db := sql.OpenDB(broken)
-	db.SetMaxIdleConns(-1)
-	t.Cleanup(func() { _ = db.Close() })
+	db, broken := breakable(t)
 	f.node.set(func(n *deployNode) { n.onDelete = func() error { broken.down.Store(true); return nil } })
-	err = f.newService(db).DeleteRelease(t.Context(), site, first.ID, nil)
+	err := f.newService(db).DeleteRelease(t.Context(), site, first.ID, nil)
 	require.Error(t, err)
 	require.NotErrorIs(t, err, staticsite.ErrNodeUnavailable)
 	assert.Equal(t, models.StaticDeployKept, f.stored(t, first.ID).State)
