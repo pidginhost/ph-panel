@@ -898,6 +898,8 @@ domain, and the cPanel importer.
 - Names under a special-use or local-only top-level domain are refused:
   `localhost`, `localdomain`, `local`, `internal`, `invalid`, `onion`, `alt` and
   `arpa`. `test` and `example` stay allowed for lab installs.
+- Public suffixes such as `co.uk` or `com.ro` are refused, so one account
+  cannot block every other account from the names under them.
 - The panel's own hostnames and every name under them are refused: the hosts in
   `PHPANEL_PUBLIC_URL`, `PHPANEL_ACCOUNT_PUBLIC_URL`, `PHPANEL_ADMIN_PUBLIC_URL`,
   `APP_URLS` and `PHPANEL_GRPC_SERVER_ADDRS`, every node hostname, and every

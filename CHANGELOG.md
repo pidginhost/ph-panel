@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A crafted link to a remote image can no longer run scripts in a signed-in webmail session.
 - Webmail skips remote images when the sender's server reports an empty, repeated or wildcard image type.
 - Webmail now marks a PGP-signed message as verified only when its signature checks out against a trusted key for the sender, and warns otherwise.
+- Public suffixes such as co.uk can no longer be added as a domain, so no account can block others from the names under them.
 
 ## [1.5.0] - 2026-12-09
 

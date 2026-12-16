@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"golang.org/x/net/publicsuffix"
 
 	"github.com/pidginhost/ph-panel/core/internal/domainname"
 	"github.com/pidginhost/ph-panel/core/internal/models"
@@ -70,9 +71,9 @@ func (p *DomainNamePolicy) CheckNewDomain(ctx context.Context, accountID uuid.UU
 }
 
 // Validate canonicalises raw and refuses a name that is not a valid
-// hostname, sits under a special-use TLD, or belongs to the panel: its
-// public hostnames, a reseller's branded panel hostname, a node's
-// hostname, or any name under one of those.
+// hostname, sits under a special-use TLD, is a public suffix, or belongs
+// to the panel: its public hostnames, a reseller's branded panel
+// hostname, a node's hostname, or any name under one of those.
 func (p *DomainNamePolicy) Validate(ctx context.Context, raw string) (string, error) {
 	name, err := domainname.Normalize(raw)
 	switch {
@@ -80,6 +81,11 @@ func (p *DomainNamePolicy) Validate(ctx context.Context, raw string) (string, er
 		return "", fmt.Errorf("%w: %v", ErrDomainNameReserved, err)
 	case err != nil:
 		return "", fmt.Errorf("%w: %v", ErrDomainNameInvalid, err)
+	}
+	// Every registrant under a public suffix such as co.uk shares it:
+	// one account holding it would block all other names below it.
+	if suffix, icann := publicsuffix.PublicSuffix(name); icann && suffix == name {
+		return "", fmt.Errorf("%w: %s is a public suffix", ErrDomainNameReserved, name)
 	}
 	if err := p.checkPanelHosts(ctx, name); err != nil {
 		return "", err
