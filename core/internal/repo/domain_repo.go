@@ -286,6 +286,42 @@ func (r *DomainRepo) findByNames(ctx context.Context, names []string, includeDel
 	return domains, rows.Err()
 }
 
+// ListRemovedByNames returns, for each of names that accountID had and has
+// no more, its last removed domain.
+func (r *DomainRepo) ListRemovedByNames(ctx context.Context, accountID uuid.UUID, names []string) ([]models.Domain, error) {
+	// #nosec G202 -- domainColumns is a constant; every value is a bind parameter
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT DISTINCT ON (lower(name)) `+domainColumns+` FROM domains d
+		 WHERE account_id = $1 AND status = 'deleted' AND lower(name) = ANY($2)
+		   AND NOT EXISTS (SELECT 1 FROM domains n
+		                    WHERE n.account_id = $1 AND n.status <> 'deleted' AND lower(n.name) = lower(d.name))
+		 ORDER BY lower(name), created_at DESC`, accountID, pq.Array(lowerAll(names)))
+	if err != nil {
+		return nil, fmt.Errorf("list removed domains of account %s: %w", accountID, err)
+	}
+	defer rows.Close() //nolint:errcheck
+	var domains []models.Domain
+	for rows.Next() {
+		d, err := scanDomain(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan removed domain: %w", err)
+		}
+		domains = append(domains, *d)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list removed domains of account %s: %w", accountID, err)
+	}
+	return domains, nil
+}
+
+func lowerAll(names []string) []string {
+	out := make([]string, len(names))
+	for i, name := range names {
+		out[i] = strings.ToLower(name)
+	}
+	return out
+}
+
 func (r *DomainRepo) Create(ctx context.Context, d *models.Domain) error {
 	if d.MailRouting == "" {
 		d.MailRouting = models.DomainMailRoutingLocal

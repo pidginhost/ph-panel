@@ -2694,7 +2694,7 @@
   "errors.invalid_credentials": "Wrong username or password",
   "errors.account_suspended": "This account is suspended. Contact support.",
   "errors.node_unavailable": "The server that hosts this account did not answer. Try again in a moment.",
-  "errors.node_unsupported": "The server that hosts this account cannot serve static sites yet.",
+  "errors.node_unsupported": "The server cannot serve static sites yet, or has not reported recently.",
   "errors.static_site_enabled": "Static hosting is on for this domain. Turn it off first.",
   "errors.static_site_lookup_failed": "Could not load static hosting for this domain",
   "errors.static_site_update_failed": "Could not change static hosting for this domain",

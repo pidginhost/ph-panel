@@ -27,3 +27,10 @@ func (s *Service) WithAnswerTime(answer, node time.Duration) *Service {
 	s.answerTime, s.switchTime = answer, node
 	return s
 }
+
+// WithFolderTime bounds the calls that delete the folder of a removed
+// domain, and what is waited on top when an answer is lost.
+func (s *Service) WithFolderTime(limit, margin time.Duration) *Service {
+	s.folders.limit, s.folders.margin = limit, margin
+	return s
+}

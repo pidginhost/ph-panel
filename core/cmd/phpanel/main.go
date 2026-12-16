@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/google/uuid"
+
 	panelv1 "github.com/pidginhost/ph-panel-agent/gen/proto/panel/v1"
 
 	"github.com/pidginhost/ph-panel/core/appinit"
@@ -290,10 +292,10 @@ func main() {
 		}
 		staticLogger := slog.Default().With("component", "static.deploy")
 		staticPusher := service.NewApplyChangePusher(database, nil, staticTLS)
-		staticEvents := service.WireEvents(database, staticPusher, encKeyring, cfg.PublicURL, staticLogger).Events
-		// Only turning a site on looks at its files; the runner never does.
-		staticSites := staticsite.NewService(database, staticEvents, service.NewLimitChecker(database),
-			staticPusher.SitesClient, nil, cfg.HeartbeatStaleAfter)
+		staticWiring := service.WireEvents(database, staticPusher, encKeyring, cfg.PublicURL, staticLogger)
+		staticSites := staticsite.NewServiceFromPusher(database, staticWiring.Events, service.NewLimitChecker(database),
+			staticPusher, cfg.HeartbeatStaleAfter).
+			WithRepair(func(accountID uuid.UUID) { staticWiring.Repair.Schedule(accountID) })
 		staticRunner := staticsite.NewRunner(staticSites, staticsite.RunnerConfig{
 			Claimant: migrationClaimant(),
 			Logger:   staticLogger,

@@ -116,6 +116,7 @@ type Service struct {
 	// a version or to delete one within a request.
 	answerTime time.Duration
 	switchTime time.Duration
+	folders    folderRemoval
 	now        func() time.Time
 }
 
@@ -136,6 +137,7 @@ func NewService(db *sql.DB, events *service.EventDispatcher, limits *service.Lim
 		clearTime:   defaultClearTime,
 		answerTime:  defaultAnswerTime,
 		switchTime:  defaultSwitchTime,
+		folders:     folderRemoval{limit: defaultFolderTime, margin: defaultFolderMargin},
 		now:         time.Now,
 	}
 }

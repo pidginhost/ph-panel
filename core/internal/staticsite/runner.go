@@ -108,11 +108,12 @@ func (r *Runner) Start(ctx context.Context) {
 	ticker := time.NewTicker(r.cfg.Tick)
 	defer ticker.Stop()
 	places := make(chan struct{}, maxRunningDeploys)
-	finishing := make(chan struct{}, 1)
+	finishing, removing := make(chan struct{}, 1), make(chan struct{}, 1)
 	var running sync.WaitGroup
 	defer running.Wait()
 	for {
-		r.finishAbandoned(ctx, finishing, &running)
+		r.beside(ctx, finishing, &running, "finish abandoned switches", r.svc.FinishAbandoned)
+		r.beside(ctx, removing, &running, "delete the folders of removed domains", r.svc.RemoveFolders)
 		r.look(ctx, places, &running)
 		select {
 		case <-ctx.Done():
@@ -123,23 +124,23 @@ func (r *Runner) Start(ctx context.Context) {
 	}
 }
 
-// finishAbandoned finishes the switches no deploy brings back, beside the
-// deploys and one pass at a time: each may wait for its node.
-func (r *Runner) finishAbandoned(ctx context.Context, finishing chan struct{}, running *sync.WaitGroup) {
+// beside runs pass, work no deploy does, beside the deploys unless its last
+// run still holds place: each may wait for its node.
+func (r *Runner) beside(ctx context.Context, place chan struct{}, running *sync.WaitGroup, what string, pass func(context.Context) error) {
 	select {
-	case finishing <- struct{}{}:
+	case place <- struct{}{}:
 	default:
 		return
 	}
 	running.Go(func() {
-		defer func() { <-finishing }()
+		defer func() { <-place }()
 		defer func() {
 			if p := recover(); p != nil {
-				r.log.ErrorContext(ctx, "static deploy runner: finishing switches panicked", "panic", p)
+				r.log.ErrorContext(ctx, "static deploy runner: "+what+" panicked", "panic", p)
 			}
 		}()
-		if err := r.svc.FinishAbandoned(ctx); err != nil {
-			r.warn(ctx, "finish abandoned switches", err)
+		if err := pass(ctx); err != nil {
+			r.warn(ctx, what, err)
 		}
 	})
 }

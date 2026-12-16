@@ -1,8 +1,6 @@
 package account
 
 import (
-	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -14,33 +12,13 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
-	agentv1 "github.com/pidginhost/ph-panel-agent/gen/proto/agent/v1"
-
 	"github.com/pidginhost/ph-panel/core/internal/api/staticdeploy"
-	"github.com/pidginhost/ph-panel/core/internal/config"
 	"github.com/pidginhost/ph-panel/core/internal/httputil"
 	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
 	"github.com/pidginhost/ph-panel/core/internal/models"
 	"github.com/pidginhost/ph-panel/core/internal/service"
 	"github.com/pidginhost/ph-panel/core/internal/staticsite"
 )
-
-// newStaticSiteService builds the static site service. Without an agent
-// pusher every question to the node reads as unanswered.
-func newStaticSiteService(db *sql.DB, cfg *config.Config, events *service.EventDispatcher, limits *service.LimitChecker, pusher *service.ApplyChangePusher) *staticsite.Service {
-	var files staticsite.FileDialer
-	sites := siteDialer(pusher)
-	if pusher != nil {
-		files = func(ctx context.Context, nodeID uuid.UUID) (agentv1.FileServiceClient, func() error, error) {
-			client, err := pusher.FilesClient(ctx, nodeID)
-			if err != nil {
-				return nil, nil, err
-			}
-			return client.Files(), client.Close, nil
-		}
-	}
-	return staticsite.NewService(db, events, limits, sites, files, cfg.HeartbeatStaleAfter)
-}
 
 // siteDialer is the pusher's SiteService dialer, or nil without a pusher.
 func siteDialer(pusher *service.ApplyChangePusher) staticsite.SiteDialer {

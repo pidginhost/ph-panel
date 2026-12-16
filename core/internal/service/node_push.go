@@ -44,7 +44,9 @@ type NodePushService struct {
 	statics    *repo.StaticSiteRepo
 	events     *EventDispatcher
 	pusher     *ApplyChangePusher
-	builders   *AgentPushHooks
+	// inventory asks a node which domains it holds; nil asks nothing.
+	inventory *ApplyChangePusher
+	builders  *AgentPushHooks
 	// accountLimit bounds the accounts one resync covers. A node past it
 	// fails the resync rather than re-sending part of its accounts.
 	accountLimit int
@@ -69,6 +71,11 @@ type domainResync struct {
 	forwarders []models.EmailForwarder
 	// static is set when the domain's message names a static site.
 	static bool
+}
+
+// ordinary reports a main or addon domain that serves no static site.
+func (d *domainResync) ordinary() bool {
+	return !d.static && d.domain.Type != models.DomainTypeParked
 }
 
 // NewNodePushService preflights tenant and domain payloads using the same
@@ -97,6 +104,13 @@ func NewNodePushService(db *sql.DB, keyring *crypto.Keyring, events *EventDispat
 // Event replay follows only after the agent accepts the parent.
 func (s *NodePushService) WithPusher(pusher *ApplyChangePusher) *NodePushService {
 	s.pusher = pusher
+	return s.WithInventory(pusher)
+}
+
+// WithInventory lets a replay ask the node which domains it holds, so that
+// it also sends the removals the node missed.
+func (s *NodePushService) WithInventory(pusher *ApplyChangePusher) *NodePushService {
+	s.inventory = pusher
 	return s
 }
 
@@ -168,25 +182,40 @@ func (s *NodePushService) PushAccountState(ctx context.Context, accountID uuid.U
 }
 
 // replayAccount sends one preflighted account, stopping at its first failed
-// delivery because its later events build on the earlier ones.
+// delivery because its later events build on the earlier ones. The removal
+// of a domain the panel no longer has is the exception: the rest goes on
+// without it where the node allows that, and the failure is returned at the
+// end, so that the replay is repeated.
 func (s *NodePushService) replayAccount(ctx context.Context, nodeID uuid.UUID, r *accountResync) error {
 	if s.pusher != nil {
 		if err := s.pushTenantSync(ctx, nodeID, r.tenant); err != nil {
 			return fmt.Errorf("node push: create tenant %s: %w", r.account.ID, err)
 		}
 	}
-	for _, event := range r.events(nodeID) {
+	var failures []error
+	removed, err := s.missedRemovals(ctx, nodeID, r.account.ID)
+	if err != nil {
+		failures = append(failures, fmt.Errorf("node push: look for removed domains of account %s: %w", r.account.ID, err))
+	}
+	for _, event := range r.events(nodeID, removed) {
 		event.Replay = true
 		pushCtx, result := SynchronousAgentPushes(ctx)
 		s.events.Emit(pushCtx, event)
 		if err := result(); err != nil {
-			return fmt.Errorf("node push: %s for account %s: %w", event.Type, r.account.ID, err)
+			failures = append(failures, fmt.Errorf("node push: %s for account %s: %w", event.Type, r.account.ID, err))
+			if event.Type != EventDomainDeleted {
+				break
+			}
 		}
 	}
-	return nil
+	return errors.Join(failures...)
 }
 
-func (r *accountResync) events(nodeID uuid.UUID) []Event {
+// events lists what a replay sends. removed are the domains the node still
+// has and the panel does not; with any, r.domains has the order of
+// orderForStaticSites.
+func (r *accountResync) events(nodeID uuid.UUID, removed []models.Domain) []Event {
+	first, later := removalEvents(r.account.ID, nodeID, removed)
 	var events []Event
 	events = append(events, Event{
 		Type:      EventAccountCreated,
@@ -195,9 +224,13 @@ func (r *accountResync) events(nodeID uuid.UUID) []Event {
 		Account:   &r.account,
 		User:      r.user,
 	})
+	events = append(events, first...)
 
 	for j := range r.domains {
 		d := &r.domains[j]
+		if d.ordinary() {
+			events, later = append(events, later...), nil
+		}
 		events = append(events, Event{
 			Type:      EventDomainCreated,
 			AccountID: r.account.ID,
@@ -221,6 +254,7 @@ func (r *accountResync) events(nodeID uuid.UUID) []Event {
 			})
 		}
 	}
+	events = append(events, later...)
 
 	for j := range r.emails {
 		events = append(events, Event{

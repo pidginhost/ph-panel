@@ -149,7 +149,7 @@ func NewHandler(db *sql.DB, cfg *config.Config, audit *service.AuditLogger, even
 		audit:         audit,
 		events:        events,
 		applyPusher:   applyPusher,
-		staticSites:   newStaticSiteService(db, cfg, events, limits, applyPusher),
+		staticSites:   staticsite.NewServiceFromPusher(db, events, limits, applyPusher, cfg.HeartbeatStaleAfter),
 		staticDeploys: staticsite.NewDeploys(db, siteDialer(applyPusher), cfg.HeartbeatStaleAfter),
 		tenants:       tenants,
 		config:        cfg,

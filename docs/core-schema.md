@@ -254,6 +254,32 @@ no deploy row, and after a turning off whose push was lost this mark is what
 makes a full push of the account send its domains in the order for static
 sites.
 
+### static_site_removals
+
+Folders `sites/<domain>` of removed domains that the node still has to delete
+(000196). A domain is removed by its status, so its row stays and names the
+account and the folder.
+
+```sql
+CREATE TABLE static_site_removals (
+    domain_id       UUID PRIMARY KEY REFERENCES domains(id) ON DELETE CASCADE,
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TIMESTAMPTZ NOT NULL,
+    last_error      TEXT NOT NULL DEFAULT '',
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+```
+
+The row is inserted in the transaction that removes the domain, and goes when
+the node has deleted the folder or the folder is to stay. Whoever works on it
+locks the account and queue rows together, skipping locked accounts, and
+checks under both that the account
+has not added the name again and that no other domain or subdomain of it uses
+the folder. Both locks are held until the node can no longer be deleting.
+Rows of a suspended account wait. A full restore, and a restore of paths that
+overwrites, delete the account's rows first, so that what they bring back
+stays.
+
 ### static_activations
 
 The version a customer asked to make live (000196), at most one per site.

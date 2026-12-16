@@ -496,8 +496,10 @@ not stop it. A second request for the same account gets `409` with
 A refused move answers with a code and no other text; the cause is in the
 panel log. `409`: `restore_in_progress`, `account_already_on_node`,
 `migration_node_unavailable` (the current or the chosen node is missing or
-has no agent address), `node_dns_only`, and `backup_repository_mismatch`,
-which also returns the failed row as `data.migration`. `404`:
+has no agent address), `node_dns_only`, `node_unsupported` (see
+[static sites](#static-sites-in-moves-restores-and-imports)), and
+`backup_repository_mismatch`, which also returns the failed row as
+`data.migration`. `404`:
 `account_not_found`. `503`: `panel_shutting_down`. Anything else is
 `500 account_migration_failed`.
 
@@ -646,6 +648,22 @@ that account until the wipe returns. Closing the browser does not cancel
 committed cleanup or deletion delivery. Failed wipes retain linked databases;
 check the panel logs and clean up remaining data manually. Repeating a delete
 for a removed domain returns 404 and does not retry data removal.
+
+A domain that had a static site also has its versions in `sites/<domain>`.
+Without `keep_files=true` that folder is deleted too, also when static hosting
+was turned off before and the versions were kept. The folder the domain used
+before its first deploy stays, with the databases linked to it. For domains with
+versions, `files` says `scheduled` for a deletion that
+was queued, `shared` when another site of the account serves from the folder,
+and `kept` when it was asked to stay or overlaps the folder from before. The
+panel deletes a queued folder once the server has dropped the domain, and
+tries again after 15 seconds up to every hour until it is gone, also after a
+restart of the panel. While the account is suspended the deletion waits. It is
+dropped, and the files stay, when the domain was added again, when another
+site uses the folder by then, when `sites` is a link, and when a backup of the
+account is restored first. `static_site_removals` holds what is still queued,
+with the last error. Versions uploaded only over SFTP, on a domain whose
+static hosting is off, are not known to the panel and stay.
 Forwarder deletes name both the source and destination. Deploy the companion
 agent support before relying on destination-specific deletion; it also keeps
 multiple recipients in one alias map entry. Queued forwarder creates are
@@ -1606,6 +1624,33 @@ grants only on databases with that same engine. Grant changes are pushed as
 `DatabaseUser` updates; grants-only updates preserve the existing agent-side
 password, while password rotations carry a transient credential just like
 database-owner rotations.
+
+## Static sites in moves, restores and imports
+
+An account with a live static site can move only to a server whose agent
+supports static sites and has reported recently. Otherwise the move, and a
+change of the account's server, answers `409 node_unsupported` before anything
+is changed. The same is checked when the job starts and again right before the
+account is switched to the new server; a refusal there ends the migration and
+the account stays on its server. A site that was turned on and never deployed
+does not stop a move.
+
+A full restore brings back the versions and the live one of the snapshot. The
+panel then reads from the server which version is live. When the snapshot has
+no version, the domain and its parked domains go back to their folder from
+before the first deploy, and static hosting stays on. If the server does not
+answer, the restore still succeeds, and the panel log names the account and
+the domain.
+
+A restore of single paths into `sites/<domain>` tells the panel nothing. Make
+a version restored that way live at once, through the account API: the server's
+hourly cleanup removes a version that is not among those a site keeps.
+
+A cPanel import leaves out every document root of a domain whose static
+hosting is on, and every one whose copy would write into that domain's
+folders. Nothing is copied into them. The report lists each as an error with
+the domain and the reason, and the rest is imported. To import the files, turn
+static hosting off for the domain and run the transfer again.
 
 ## Static site upload limits
 

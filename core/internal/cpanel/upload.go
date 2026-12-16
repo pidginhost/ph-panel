@@ -241,6 +241,8 @@ type TransferRequest struct {
 	Size        int64
 	Plan        *MigrationPlan
 	Credentials map[string]DatabaseCredential
+	// StaticSites lists the domains whose files are left alone.
+	StaticSites StaticSiteReader
 	ChunkBytes  int
 }
 
@@ -284,11 +286,16 @@ func TransferArchive(ctx context.Context, client agentv1.MigrationServiceClient,
 	}
 
 	applyReq.StagingId = stagingID
+	refused, err := leaveOutStaticSites(ctx, req.StaticSites, applyReq, req.Plan)
+	if err != nil {
+		return nil, err
+	}
 	progress, err := client.ApplyData(ctx, applyReq)
 	if err != nil {
 		return nil, fmt.Errorf("cpanel migration: start the node-side apply: %w", err)
 	}
 	outcome, err := collectApplyProgress(progress)
+	outcome.prepend(refused)
 	if err != nil {
 		return outcome, err
 	}

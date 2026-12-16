@@ -27,6 +27,7 @@ import (
 	"github.com/pidginhost/ph-panel/core/internal/models"
 	"github.com/pidginhost/ph-panel/core/internal/repo"
 	"github.com/pidginhost/ph-panel/core/internal/service"
+	"github.com/pidginhost/ph-panel/core/internal/staticsite"
 )
 
 // ListDomains returns domains for the authenticated account.
@@ -785,8 +786,11 @@ func (h *Handler) SetDomainSSL(w http.ResponseWriter, r *http.Request) {
 // resources: its forwarders, mailboxes and subdomains, and, when no
 // other live site of the account serves its document root, the
 // document_root files on the agent and the databases linked via
-// domain_id. A parked domain never removes files. The response and the
-// audit entry say which happened ("wiped", "shared", "kept" or "failed").
+// domain_id. A parked domain never removes files. The versions of a static
+// site are deleted later, once the node dropped the domain, and the folder
+// the domain served before its first deploy stays. The response and the
+// audit entry say which happened ("wiped", "scheduled", "shared", "kept" or
+// "failed").
 // Recovery from accidental delete is the backup system's job, not
 // built-in soft-delete + undo. The `keep_files=true` query param skips
 // the file and database cascade. Mail and subdomains go with the
@@ -816,6 +820,11 @@ func (h *Handler) RemoveDomain(w http.ResponseWriter, r *http.Request) {
 	// The zone's removal is recorded under the DNS fleet lock, which is
 	// taken before the domain row lock.
 	if err := repo.LockDNSFleetActivation(r.Context(), tx); err != nil {
+		httputil.RespondError(w, http.StatusInternalServerError, "domain_delete_failed")
+		return
+	}
+	// Whoever changes a static site locks it before its domain.
+	if err := staticsite.LockSite(r.Context(), tx, domainID); err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "domain_delete_failed")
 		return
 	}
@@ -873,6 +882,12 @@ func (h *Handler) RemoveDomain(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	static, err := h.staticSites.RemoveDomain(r.Context(), tx, domain, keepFiles)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "domain delete: static site", "domain_id", domain.ID, "error", err)
+		httputil.RespondError(w, http.StatusInternalServerError, "domain_delete_failed")
+		return
+	}
 	if err := domains.Delete(r.Context(), domain.ID); err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "domain_delete_failed")
 		return
@@ -883,7 +898,13 @@ func (h *Handler) RemoveDomain(w http.ResponseWriter, r *http.Request) {
 	}
 	files := domainFilesKept
 	var linkedDBs []models.Database
-	if !keepFiles {
+	switch {
+	case keepFiles:
+	case static.Folder != staticsite.SiteFolderNone:
+		// Turning off static hosting puts the original root back. Keep it
+		// and its databases even when only the versions remain.
+		files = string(static.Folder)
+	default:
 		files, linkedDBs, err = h.cleanupDomainFiles(context.WithoutCancel(r.Context()), accountID, domain)
 		if err != nil {
 			slog.WarnContext(r.Context(), "domain data cleanup failed", "domain_id", domain.ID, "error", err)
@@ -923,6 +944,7 @@ func (h *Handler) RemoveDomain(w http.ResponseWriter, r *http.Request) {
 		})
 		h.audit.Log(r, models.AuditDelete, "database", db.ID.String(), map[string]string{"name": db.Name, "reason": "domain_removed"})
 	}
+	h.staticSites.DomainRemoved(pushCtx, static)
 	h.events.Emit(pushCtx, service.Event{
 		Type: service.EventDomainDeleted, AccountID: accountID, Domain: domain,
 	})
@@ -935,7 +957,9 @@ func (h *Handler) RemoveDomain(w http.ResponseWriter, r *http.Request) {
 	httputil.RespondJSON(w, http.StatusOK, map[string]string{"status": "deleted", "files": files})
 }
 
-// What RemoveDomain did with a deleted domain's document root.
+// What RemoveDomain did with a deleted domain's document root. That of a
+// static site is the site's folder, and its fate is the staticsite package's
+// word: kept, shared, or scheduled when the node deletes it later.
 const (
 	domainFilesKept   = "kept"   // the caller asked to keep them
 	domainFilesShared = "shared" // another live site serves them
@@ -1014,7 +1038,12 @@ func domainFilesDisposition(ctx context.Context, tx *sql.Tx, account *models.Acc
 	if err != nil {
 		return "", "", fmt.Errorf("list subdomains: %w", err)
 	}
-	others := make([]string, 0, len(domains)+len(subs))
+	// A static site also needs its versions while it is off, and the folder
+	// it goes back to.
+	others, err := repo.NewStaticSiteRepo(tx).AccountFolders(ctx, account.ID, domain.ID)
+	if err != nil {
+		return "", "", err
+	}
 	for i := range domains {
 		others = append(others, domains[i].DocumentRoot)
 	}

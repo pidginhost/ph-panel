@@ -61,6 +61,7 @@ type staticSiteAgent struct {
 	getSiteErr     error
 	removeSiteErr  error
 	removeSiteSeen []string
+	deleted        []string
 	// installErr fails InstallApp, as a node that refuses the install.
 	installErr error
 	// onInstall and onPush run inside InstallApp and inside each domain
@@ -248,6 +249,22 @@ func (a *staticSiteAgent) RemoveSite(_ context.Context, req *agentv1.RemoveSiteR
 	return &agentv1.RemoveSiteResponse{}, nil
 }
 
+// Delete records what the panel had deleted at once.
+func (a *staticSiteAgent) Delete(_ context.Context, req *agentv1.DeleteRequest) (*agentv1.DeleteResponse, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.deleted = append(a.deleted, req.GetPath())
+	return &agentv1.DeleteResponse{Success: true}, nil
+}
+
+func (a *staticSiteAgent) takeDeleted() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := a.deleted
+	a.deleted = nil
+	return out
+}
+
 func (a *staticSiteAgent) addFile(p string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -302,6 +319,11 @@ func setupStaticSite(t *testing.T) *staticSiteFixture {
 	}
 	_, db, userID, acctID := setupAccountRouter(t)
 	t.Cleanup(func() { _ = db.Close() })
+	t.Cleanup(func() {
+		// The account stays, and a runner of another test would find these.
+		_, err := repo.NewStaticSiteRemovalRepo(db).CancelForAccount(context.WithoutCancel(t.Context()), acctID)
+		assert.NoError(t, err)
+	})
 
 	agent := newStaticSiteAgent()
 	var server *grpc.Server

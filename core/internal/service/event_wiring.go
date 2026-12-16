@@ -77,7 +77,7 @@ func WireEvents(db *sql.DB, pusher *ApplyChangePusher, keyring *crypto.Keyring, 
 	repairEvents := agentRepairEvents(events, pushHooks)
 	// The guarded account event creates the tenant. A direct preflight push
 	// would bypass both the delivery gate and the current-state checks.
-	replay := NewNodePushService(db, keyring, repairEvents)
+	replay := NewNodePushService(db, keyring, repairEvents).WithInventory(pusher)
 	repair := NewAccountRepairer(replay.PushAccountState, logger)
 	pushHooks.WithRepair(repair)
 	RegisterWebhookDispatcher(events, NewWebhookDispatcher(
@@ -113,6 +113,7 @@ func agentRepairEvents(events *EventDispatcher, live *AgentPushHooks) *EventDisp
 	}{
 		{EventAccountCreated, hooks.onAccountCreated},
 		{EventDomainCreated, hooks.onDomainCreated},
+		{EventDomainDeleted, hooks.onDomainDeleted},
 		{EventSubdomainCreated, hooks.onSubdomainCreated},
 		{EventEmailForwarderCreated, hooks.onForwarderCreated},
 		{EventEmailCreated, hooks.onEmailCreated},

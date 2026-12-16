@@ -7,6 +7,8 @@ import (
 	"net/netip"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/pidginhost/ph-panel/core/internal/repo"
 )
 
@@ -82,4 +84,9 @@ func (s *NSApplyService) WithProbe(probe func(context.Context, netip.AddrPort, s
 // production delays.
 func (r *AccountRepairer) RunAtOnce() {
 	r.afterFunc = func(_ time.Duration, f func()) { go f() }
+}
+
+// PushNow runs one repair of accountID and returns its result.
+func (r *AccountRepairer) PushNow(ctx context.Context, accountID uuid.UUID) error {
+	return r.push(ctx, accountID)
 }

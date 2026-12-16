@@ -77,6 +77,17 @@ CREATE TABLE static_activations (
     CONSTRAINT static_activations_end CHECK ((running_until IS NULL) = (error_code <> ''))
 );
 
+-- Folders sites/<domain> of removed domains that the node still has to
+-- delete. Kept until the node did it: it refuses until it has applied the
+-- removal of the domain, and for a while after its agent starts.
+CREATE TABLE static_site_removals (
+    domain_id       UUID PRIMARY KEY REFERENCES domains(id) ON DELETE CASCADE,
+    attempts        INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    next_attempt_at TIMESTAMPTZ NOT NULL,
+    last_error      TEXT NOT NULL DEFAULT '',
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 -- Set with the first static site of an account that is switched, and never
 -- cleared: the node may hold the site after the panel forgot it.
 ALTER TABLE accounts ADD COLUMN had_static_site BOOLEAN NOT NULL DEFAULT FALSE;

@@ -318,6 +318,15 @@ func (h *Handler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
 				}
 				return
 			}
+			err := service.CheckStaticSiteNode(r.Context(), tx, id, *req.NodeID, h.config.HeartbeatStaleAfter)
+			if errors.Is(err, service.ErrNodeLacksStaticSites) {
+				httputil.RespondError(w, http.StatusConflict, "node_unsupported")
+				return
+			}
+			if err != nil {
+				httputil.RespondError(w, http.StatusInternalServerError, "account_update_failed")
+				return
+			}
 		}
 		account.NodeID = req.NodeID
 	}
@@ -589,7 +598,8 @@ func (h *Handler) MigrateAccount(w http.ResponseWriter, r *http.Request) {
 	}
 
 	migrationSvc := service.NewTenantMigrationService(h.db, h.backupConfigs, h.backupSvc, h.nodePush, h.accountSvc, h.events, nil).
-		WithDNSSEC(h.applyPusher)
+		WithDNSSEC(h.applyPusher).
+		WithHeartbeatStaleAfter(h.config.HeartbeatStaleAfter)
 	migration, err := migrationSvc.Start(r.Context(), service.TenantMigrationInput{
 		AccountID: id,
 		ToNodeID:  req.ToNodeID,
@@ -649,6 +659,8 @@ func respondMoveRefusal(w http.ResponseWriter, r *http.Request, accountID uuid.U
 		status, code = http.StatusConflict, "migration_node_unavailable"
 	case errors.Is(err, models.ErrNodeDNSOnly):
 		status, code = http.StatusConflict, "node_dns_only"
+	case errors.Is(err, service.ErrNodeLacksStaticSites):
+		status, code = http.StatusConflict, "node_unsupported"
 	case errors.Is(err, service.ErrBackupRepositoryMismatch):
 		status, code = http.StatusConflict, "backup_repository_mismatch"
 	}

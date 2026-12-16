@@ -146,7 +146,7 @@ export const domains = {
   updateMTASTSMode: (id: string, mode: "none" | "testing" | "enforce") =>
     apiPatch<Domain>(`/api/account/domains/${id}/mta-sts`, { mta_sts_mode: mode }),
   remove: (id: string, opts?: { keepFiles?: boolean }) =>
-    apiDelete<{ status: string; files?: "wiped" | "shared" | "kept" | "failed" }>(
+    apiDelete<{ status: string; files?: "wiped" | "scheduled" | "shared" | "kept" | "failed" }>(
       opts?.keepFiles
         ? `/api/account/domains/${id}?keep_files=true`
         : `/api/account/domains/${id}`,

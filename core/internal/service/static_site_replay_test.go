@@ -35,8 +35,13 @@ type staticNode struct {
 	accounts map[string][]*agentv1.Domain
 	down     bool
 	refused  []string
-	// sent lists the domain names of every domain message, in order.
+	// sent lists the domain names of every domain message, in order, those
+	// of a removal as "remove <name>".
 	sent []string
+	// keeps are domains whose removal the node refuses.
+	keeps []string
+	// listErr fails the list of what the node holds.
+	listErr error
 }
 
 func newStaticNode() *staticNode { return &staticNode{accounts: map[string][]*agentv1.Domain{}} }
@@ -73,12 +78,36 @@ func (n *staticNode) ApplyChange(_ context.Context, req *agentv1.ChangeRequest) 
 			}
 		}
 	}
+	if d := req.GetDomain(); d != nil && req.Type == agentv1.ChangeType_DELETE {
+		n.sent = append(n.sent, "remove "+d.GetName())
+		i := slices.IndexFunc(next, func(o *agentv1.Domain) bool { return o.GetName() == d.GetName() })
+		if i < 0 || slices.Contains(n.keeps, d.GetName()) {
+			return &agentv1.ChangeResult{Success: false, Message: "domain not found for delete"}, nil
+		}
+		next = slices.Delete(slices.Clone(next), i, i+1)
+	}
 	if err := staticRule(next); err != nil {
 		n.refused = append(n.refused, err.Error())
 		return &agentv1.ChangeResult{Success: false, Message: err.Error()}, nil
 	}
 	n.accounts[req.TenantId] = next
 	return &agentv1.ChangeResult{Success: true}, nil
+}
+
+func (n *staticNode) ListResources(context.Context, *agentv1.ListResourcesRequest) (*agentv1.ListResourcesResponse, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.listErr != nil {
+		return nil, n.listErr
+	}
+	resp := &agentv1.ListResourcesResponse{}
+	for tenant, domains := range n.accounts {
+		resp.Resources = append(resp.Resources, &agentv1.ResourceRef{TenantId: tenant, ResourceType: "tenant", ResourceId: tenant})
+		for _, d := range domains {
+			resp.Resources = append(resp.Resources, &agentv1.ResourceRef{TenantId: tenant, ResourceType: "domain", ResourceId: d.GetName()})
+		}
+	}
+	return resp, nil
 }
 
 // staticRule is the node's check: a static domain names a domain of the
@@ -131,6 +160,8 @@ type staticReplay struct {
 	events *service.EventDispatcher
 	hooks  *service.AgentPushHooks
 	resync *service.NodePushService
+	// replay is the resync's, or that of the account repair.
+	replay func(context.Context, uuid.UUID) error
 }
 
 func newStaticReplay(t *testing.T) *staticReplay {
@@ -145,6 +176,7 @@ func newStaticReplay(t *testing.T) *staticReplay {
 	r.hooks.WithSpawn(service.InlineSpawn(nil))
 	service.RegisterAgentPushHooks(r.events, r.hooks)
 	r.resync = service.NewNodePushService(db, nil, r.events).WithPusher(pusher)
+	r.replay = r.resync.PushAccountState
 	return r
 }
 
@@ -185,7 +217,7 @@ func (r *staticReplay) off(t *testing.T, site *models.Domain, folder string, par
 
 func (r *staticReplay) repair(t *testing.T) {
 	t.Helper()
-	require.NoError(t, r.resync.PushAccountState(t.Context(), r.accountID))
+	require.NoError(t, r.replay(t.Context(), r.accountID))
 	_, refused := r.node.take()
 	require.Empty(t, refused)
 }
@@ -356,4 +388,103 @@ func TestTenantCreateCarriesTheSiteOfAParkedDomain(t *testing.T) {
 		_, err := r.hooks.TenantCreateRequest(t.Context(), r.accountID, account, "alice", r.reload(t, parked.ID))
 		require.Error(t, err)
 	})
+}
+
+// gone removes a domain in the panel only, as when its push is lost.
+func (r *staticReplay) gone(t *testing.T, d *models.Domain) {
+	t.Helper()
+	require.NoError(t, repo.NewStaticSiteRepo(r.db).Delete(t.Context(), d.ID))
+	require.NoError(t, repo.NewDomainRepo(r.db).Delete(t.Context(), d.ID))
+}
+
+// A domain the panel removed, and the node did not, names its site for
+// good. The node then refuses to turn that site off, and everything after
+// it would never be sent.
+func TestReplayRemovesDomainsTheNodeMissed(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	for _, wired := range []bool{false, true} {
+		t.Run(fmt.Sprintf("wired=%t", wired), func(t *testing.T) {
+			r := newStaticReplay(t)
+			if wired {
+				pusher := service.NewApplyChangePusher(r.db, quietLogger(), nil)
+				pusher.WithDialer(startRecordingStub(t, r.node))
+				wiring := service.WireEvents(r.db, pusher, nil, "https://panel.example", quietLogger())
+				r.replay = wiring.Repair.PushNow
+			}
+			site := r.domain(t, "mm-site.example", models.DomainTypeAddon, "public_html", nil)
+			parked := r.domain(t, "zz-parked.example", models.DomainTypeParked, "public_html", &site.ID)
+			removed := r.domain(t, "nn-removed.example", models.DomainTypeAddon, "public_html/r", nil)
+			follower := r.domain(t, "yy-follower.example", models.DomainTypeParked, "public_html/r", &removed.ID)
+			goneToo := r.domain(t, "zz-gone-too.example", models.DomainTypeParked, "public_html/r", &removed.ID)
+			other := r.domain(t, "oo-other.example", models.DomainTypeAddon, "public_html/other", nil)
+			r.live(t, site, parked)
+			r.live(t, removed, follower, goneToo)
+			r.repair(t)
+
+			// The parked domain goes and its site is turned off; the other
+			// site goes with one parked domain, and the other one stays.
+			r.gone(t, parked)
+			r.off(t, site, "public_html")
+			r.gone(t, goneToo)
+			r.gone(t, removed)
+			r.repair(t)
+			require.Equal(t, map[string]string{site.Name: "", follower.Name: "", other.Name: ""}, r.node.held(r.accountID))
+
+			r.repair(t)
+			require.Equal(t, map[string]string{site.Name: "", follower.Name: "", other.Name: ""}, r.node.held(r.accountID))
+		})
+	}
+}
+
+func TestReplayRemovesOnlyWhatThePanelRemoved(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	r := newStaticReplay(t)
+	site := r.domain(t, "mm-site.example", models.DomainTypeAddon, "public_html", nil)
+	again := r.domain(t, "again.example", models.DomainTypeAddon, "public_html/a", nil)
+	r.live(t, site)
+	r.gone(t, again)
+	again = r.domain(t, "again.example", models.DomainTypeAddon, "public_html/b", nil)
+	// An orphan the panel never had is for the operator to decide.
+	r.node.accounts[r.accountID.String()] = []*agentv1.Domain{{Name: "orphan.example"}, {Name: again.Name}}
+	// Another account of the node has a domain that this one had before.
+	moved := r.domain(t, "moved.example", models.DomainTypeAddon, "public_html/m", nil)
+	r.gone(t, moved)
+	stranger := uuid.NewString()
+	r.node.accounts[stranger] = []*agentv1.Domain{{Name: moved.Name}}
+	require.NoError(t, r.replay(t.Context(), r.accountID))
+	sent, _ := r.node.take()
+	require.Equal(t, []string{site.Name, again.Name}, sent)
+	require.Contains(t, r.node.held(r.accountID), "orphan.example")
+}
+
+// What could not be removed, or asked for, does not hold up the rest, and
+// the replay still fails so that it is repeated.
+func TestReplayGoesOnPastARemovalThatFails(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	r := newStaticReplay(t)
+	site := r.domain(t, "mm-site.example", models.DomainTypeAddon, "public_html", nil)
+	removed := r.domain(t, "nn-removed.example", models.DomainTypeAddon, "public_html/r", nil)
+	r.live(t, site)
+	r.repair(t)
+	r.gone(t, removed)
+	last := r.domain(t, "zz-last.example", models.DomainTypeAddon, "public_html/last", nil)
+	r.node.keeps = []string{removed.Name}
+	require.ErrorContains(t, r.replay(t.Context(), r.accountID), "domain.deleted")
+	require.Contains(t, r.node.held(r.accountID), last.Name)
+
+	r.node.keeps, r.node.listErr = nil, status.Error(codes.Unavailable, "restarting")
+	r.node.take()
+	require.ErrorContains(t, r.replay(t.Context(), r.accountID), "restarting")
+	sent, _ := r.node.take()
+	require.Equal(t, []string{site.Name, last.Name}, sent)
+
+	r.node.listErr = nil
+	r.repair(t)
+	require.NotContains(t, r.node.held(r.accountID), removed.Name)
 }

@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -40,8 +41,20 @@ import (
 type deployNode struct {
 	agentv1.UnimplementedProvisioningServiceServer
 	agentv1.UnimplementedSiteServiceServer
+	agentv1.UnimplementedFileServiceServer
 
 	mu sync.Mutex
+	// gone are the domains whose removal the node applied: it knows no site
+	// of them. keepsDomains fails every removal.
+	gone         map[string]bool
+	keepsDomains bool
+	// sitesIsLink makes the folder sites a link of the customer's.
+	sitesIsLink bool
+	// removeErr fails RemoveSite before it looks at the site.
+	removeErr error
+	// onDeleteFolder runs before a folder is deleted; an answer or an error is
+	// Delete's.
+	onDeleteFolder func(context.Context, *agentv1.DeleteRequest) (*agentv1.DeleteResponse, error)
 	// calls lists pushes, Deploy and Activate in the order they arrived.
 	calls    []string
 	pushed   map[string]*agentv1.Domain
@@ -98,7 +111,7 @@ type deployNode struct {
 func newDeployNode() *deployNode {
 	return &deployNode{
 		pushed: map[string]*agentv1.Domain{}, releases: map[string][]string{}, live: map[string]string{}, previous: map[string]string{}, keep: 2,
-		locks: map[string]*sync.RWMutex{},
+		locks: map[string]*sync.RWMutex{}, gone: map[string]bool{},
 	}
 }
 
@@ -114,6 +127,12 @@ func (n *deployNode) takeCalls() []string {
 	out := n.calls
 	n.calls = nil
 	return out
+}
+
+func (n *deployNode) seenCalls() []string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return slices.Clone(n.calls)
 }
 
 func (n *deployNode) deployCount() int {
@@ -135,6 +154,17 @@ func (n *deployNode) ApplyChange(_ context.Context, req *agentv1.ChangeRequest) 
 	if d == nil {
 		return &agentv1.ChangeResult{Success: true}, nil
 	}
+	if req.GetType() == agentv1.ChangeType_DELETE {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		n.calls = append(n.calls, "remove "+d.GetName())
+		if n.keepsDomains {
+			return &agentv1.ChangeResult{Message: "nginx did not reload"}, nil
+		}
+		delete(n.pushed, d.GetName())
+		n.gone[d.GetName()] = true
+		return &agentv1.ChangeResult{Success: true}, nil
+	}
 	n.mu.Lock()
 	before := n.beforePush
 	n.mu.Unlock()
@@ -154,6 +184,7 @@ func (n *deployNode) ApplyChange(_ context.Context, req *agentv1.ChangeRequest) 
 		}
 	}
 	n.pushed[d.GetName()] = d
+	delete(n.gone, d.GetName())
 	hook, refuse := n.onPush, n.refusePush
 	n.mu.Unlock()
 	if hook != nil {
@@ -253,6 +284,12 @@ func (n *deployNode) RemoveSite(ctx context.Context, req *agentv1.RemoveSiteRequ
 	if deadline, ok := ctx.Deadline(); ok {
 		n.removeTime = time.Until(deadline)
 	}
+	if n.removeErr != nil {
+		return nil, n.removeErr
+	}
+	if n.gone[site] {
+		return nil, status.Error(codes.NotFound, "domain not found")
+	}
 	for _, d := range n.pushed {
 		if d.GetStaticSite().GetSite() == site {
 			return nil, status.Error(codes.FailedPrecondition, "the site is served")
@@ -261,6 +298,46 @@ func (n *deployNode) RemoveSite(ctx context.Context, req *agentv1.RemoveSiteRequ
 	delete(n.releases, site)
 	delete(n.live, site)
 	return &agentv1.RemoveSiteResponse{}, nil
+}
+
+// Browse lists the home and its folder sites, which is all a removal asks.
+func (n *deployNode) Browse(_ context.Context, req *agentv1.BrowseRequest) (*agentv1.BrowseResponse, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	resp := &agentv1.BrowseResponse{}
+	switch req.GetPath() {
+	case "":
+		resp.Entries = append(resp.Entries, &agentv1.FileEntry{Name: "public_html", IsDir: true})
+		if len(n.releases) > 0 || n.sitesIsLink {
+			resp.Entries = append(resp.Entries, &agentv1.FileEntry{Name: "sites", IsDir: !n.sitesIsLink})
+		}
+	case "sites":
+		for site := range n.releases {
+			resp.Entries = append(resp.Entries, &agentv1.FileEntry{Name: site, IsDir: true})
+		}
+	default:
+		return nil, status.Error(codes.Unknown, "file worker browse failed: no such file or directory")
+	}
+	return resp, nil
+}
+
+// Delete removes a folder; one that is missing is deleted already.
+func (n *deployNode) Delete(ctx context.Context, req *agentv1.DeleteRequest) (*agentv1.DeleteResponse, error) {
+	n.mu.Lock()
+	n.calls = append(n.calls, "Delete "+req.GetPath())
+	hook := n.onDeleteFolder
+	n.mu.Unlock()
+	if hook != nil {
+		if resp, err := hook(ctx, req); resp != nil || err != nil {
+			return resp, err
+		}
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	site := strings.TrimPrefix(req.GetPath(), "sites/")
+	delete(n.releases, site)
+	delete(n.live, site)
+	return &agentv1.DeleteResponse{Success: true}, nil
 }
 
 func (n *deployNode) releasesOf(site string) []string {
@@ -400,6 +477,9 @@ func setupSites(t *testing.T) *siteFixture {
 	})
 	acct, err = repo.NewAccountRepo(db).FindByID(ctx, acct.ID)
 	require.NoError(t, err)
+	// A test that was stopped leaves its account, and the queue is the panel's.
+	_, err = db.ExecContext(ctx, `DELETE FROM static_site_removals`)
+	require.NoError(t, err)
 
 	f := &siteFixture{db: db, node: newDeployNode(), account: acct}
 	f.dial = f.node.serve(t)
@@ -434,7 +514,14 @@ func (f *siteFixture) newService(db *sql.DB) *staticsite.Service {
 		}
 		return agentv1.NewSiteServiceClient(conn), conn.Close, nil
 	}
-	return staticsite.NewService(db, events, service.NewLimitChecker(db), sites, nil, time.Minute).
+	files := func(context.Context, uuid.UUID) (agentv1.FileServiceClient, func() error, error) {
+		conn, err := f.dial()
+		if err != nil {
+			return nil, nil, err
+		}
+		return agentv1.NewFileServiceClient(conn), conn.Close, nil
+	}
+	return staticsite.NewService(db, events, service.NewLimitChecker(db), sites, files, time.Minute).
 		WithConfirmTime(time.Second, 10*time.Millisecond)
 }
 
@@ -445,6 +532,7 @@ func (n *deployNode) serve(t *testing.T) func() (*grpc.ClientConn, error) {
 	srv := grpc.NewServer()
 	agentv1.RegisterSiteServiceServer(srv, n)
 	agentv1.RegisterProvisioningServiceServer(srv, n)
+	agentv1.RegisterFileServiceServer(srv, n)
 	go func() { _ = srv.Serve(lis) }()
 	t.Cleanup(func() {
 		srv.Stop()
@@ -572,8 +660,8 @@ func (f *siteFixture) waitState(t *testing.T, id uuid.UUID, state string) *model
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	require.FailNowf(t, "deploy did not get there", "want %s, is %s (%s %s), held by %q",
-		state, last.State, last.ErrorCode, last.ErrorMessage, last.ClaimedBy)
+	require.FailNowf(t, "deploy did not get there", "want %s, is %s (%s %s), held by %q, last error %q",
+		state, last.State, last.ErrorCode, last.ErrorMessage, last.ClaimedBy, last.LastError)
 	return nil
 }
 
