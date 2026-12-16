@@ -16,7 +16,7 @@ variables:
   # Dockerfile under ci/images/ changes. See ci/images/README.md for the
   # bootstrap + version-bump workflow.
   CI_IMAGES_REGISTRY: "registry.pidginhost.cloud/phpanel"
-  CI_IMAGES_TAG: "v14"
+  CI_IMAGES_TAG: "v15"
   # Redirect Go's module cache + pnpm's store into project-relative
   # paths so GitLab cache (which only captures CI_PROJECT_DIR) can hold
   # them across runs. -modcacherw makes the mod cache writable so
@@ -314,7 +314,7 @@ sec-backend:
 # Vulnerability scan against the Go module graph + installed Go
 # toolchain. Blocking: stdlib CVEs surface here when the pinned ci-go
 # image lags a Go patch release. The fix is to bump the base in
-# ci/images/ci-go/Dockerfile (currently golang:1.27.4) and let the
+# ci/images/ci-go/Dockerfile (currently golang:1.27.5) and let the
 # ci-images stage rebuild the image before this job runs.
 vuln-backend:
   image: ${CI_IMAGES_REGISTRY}/ci-go:${CI_IMAGES_TAG}
