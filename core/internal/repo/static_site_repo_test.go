@@ -23,6 +23,9 @@ type staticFixture struct {
 
 func newStaticFixture(t *testing.T, status string) *staticFixture {
 	t.Helper()
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
 	db := openCpanelTestDB(t)
 	accountID, cleanup := seedDomainRepoAccount(t, db)
 	t.Cleanup(cleanup)
@@ -75,9 +78,6 @@ func (f *staticFixture) applying(t *testing.T, domainID uuid.UUID) *models.Stati
 }
 
 func TestStaticSiteFindIsNilWhenOff(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping integration test")
-	}
 	f := newStaticFixture(t, models.StatusActive)
 	d := f.domain(t, models.DomainTypeAddon, "public_html")
 
@@ -89,9 +89,6 @@ func TestStaticSiteFindIsNilWhenOff(t *testing.T) {
 // The previous root comes back byte for byte, an absolute path with a
 // trailing slash included, because turning the feature off restores it.
 func TestStaticSiteUpsertRoundTrips(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping integration test")
-	}
 	f := newStaticFixture(t, models.StatusActive)
 	d := f.domain(t, models.DomainTypeAddon, "/home/alice/public_html/")
 	sites := repo.NewStaticSiteRepo(f.db)
