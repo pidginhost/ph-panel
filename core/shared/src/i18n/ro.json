@@ -2631,6 +2631,8 @@
   "errors.mail_routing_update_failed": "Rutarea emailului nu a putut fi salvată. Încercați din nou peste câteva momente.",
   "errors.invalid_mta_sts_mode": "Alegeți unul dintre modurile MTA-STS din listă.",
   "errors.mta_sts_update_failed": "Modul MTA-STS nu a putut fi salvat. Încercați din nou peste câteva momente.",
+  "errors.invalid_caa_record": "Această înregistrare CAA nu este validă",
+  "errors.caa_update_failed": "Setarea emitenților de certificate nu a putut fi salvată. Încercați din nou peste câteva momente.",
   "errors.record_lookup_failed": "Înregistrările DNS nu au putut fi încărcate. Încercați din nou peste câteva momente.",
   "errors.delegation_unavailable": "Verificarea serverelor de nume nu este disponibilă pe acest panou.",
   "errors.nameservers_load_failed": "Serverele de nume nu au putut fi încărcate. Încercați din nou peste câteva momente.",

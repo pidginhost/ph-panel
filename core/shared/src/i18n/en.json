@@ -2831,6 +2831,8 @@
   "errors.mail_routing_update_failed": "Could not save the mail routing. Try again in a moment.",
   "errors.invalid_mta_sts_mode": "Choose one of the listed MTA-STS modes.",
   "errors.mta_sts_update_failed": "Could not save the MTA-STS mode. Try again in a moment.",
+  "errors.invalid_caa_record": "This CAA record is not valid",
+  "errors.caa_update_failed": "Could not save the certificate issuer setting. Try again in a moment.",
   "errors.record_lookup_failed": "Could not load the DNS records. Try again in a moment.",
   "errors.delegation_unavailable": "Nameserver checks are not available on this panel.",
   "errors.nameservers_load_failed": "Could not load the nameservers. Try again in a moment.",

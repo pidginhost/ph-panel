@@ -287,6 +287,9 @@ func (h *Handler) CreateDNSRecord(w http.ResponseWriter, r *http.Request) {
 		httputil.RespondError(w, http.StatusBadRequest, "name_and_content_required")
 		return
 	}
+	if !validateCAARecord(w, req.Type, req.Content) {
+		return
+	}
 	if req.TTL <= 0 {
 		req.TTL = 3600
 	}
@@ -308,6 +311,9 @@ func (h *Handler) CreateDNSRecord(w http.ResponseWriter, r *http.Request) {
 	if err := h.dnsRecords.Create(r.Context(), rec); err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "record_create_failed")
 		return
+	}
+	if rec.Type == "CAA" {
+		h.reconcileCAA(r.Context(), zone.ID)
 	}
 
 	h.bumpSerial(r.Context(), zone.ID)
@@ -364,11 +370,18 @@ func (h *Handler) UpdateDNSRecord(w http.ResponseWriter, r *http.Request) {
 		httputil.RespondError(w, http.StatusBadRequest, "unsupported_record_type")
 		return
 	}
+	if !validateCAARecord(w, next.Type, next.Content) {
+		return
+	}
+	wasCAA := strings.EqualFold(rec.Type, "CAA")
 	rec = &next
 
 	if err := h.dnsRecords.Update(r.Context(), rec); err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "record_update_failed")
 		return
+	}
+	if wasCAA || strings.EqualFold(rec.Type, "CAA") {
+		h.reconcileCAA(r.Context(), zone.ID)
 	}
 
 	h.bumpSerial(r.Context(), zone.ID)
@@ -413,6 +426,11 @@ func (h *Handler) DeleteDNSRecord(w http.ResponseWriter, r *http.Request) {
 	if err := h.dnsRecords.Delete(r.Context(), recordID); err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "record_delete_failed")
 		return
+	}
+	// Removing a tenant CAA can bring the panel's rows back. A deleted
+	// panel row stays deleted until the setting is turned off and on.
+	if strings.EqualFold(rec.Type, "CAA") && !rec.Managed {
+		h.reconcileCAA(r.Context(), zone.ID)
 	}
 
 	h.bumpSerial(r.Context(), zone.ID)
@@ -503,6 +521,15 @@ func (h *Handler) ImportDNSZone(w http.ResponseWriter, r *http.Request) {
 			})
 			continue
 		}
+		if p.Type == "CAA" {
+			if err := service.ValidateCAA(p.Content); err != nil {
+				skipped = append(skipped, skippedRecord{
+					Type: p.Type, Name: p.Name, Content: p.Content,
+					Reason: "invalid CAA record: " + err.Error(),
+				})
+				continue
+			}
+		}
 		toImport = append(toImport, p)
 	}
 
@@ -543,6 +570,9 @@ func (h *Handler) ImportDNSZone(w http.ResponseWriter, r *http.Request) {
 		httputil.RespondError(w, http.StatusInternalServerError, "zone_import_failed")
 		return
 	}
+	// The import removed the panel's CAA rows with the rest; the setting
+	// still holds, unless the imported zone has its own apex CAA.
+	h.reconcileCAA(r.Context(), zone.ID)
 
 	h.bumpSerial(r.Context(), zone.ID)
 	h.audit.Log(r, models.AuditCreate, "dns_import", domain.ID.String(), nil)

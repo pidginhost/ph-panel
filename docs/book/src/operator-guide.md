@@ -1207,7 +1207,26 @@ record, and subdomains inherit the apex records. There is no `iodef` record.
 The rows are panel-managed, like the mail records: the panel only adds or
 removes its own rows, and a customer who edits one takes it over. When the
 zone has a CAA record of the customer's own at the apex, the panel publishes
-none, since its issuers would loosen the customer's policy.
+none, since its issuers would loosen the customer's policy. Adding, editing or
+removing a CAA record re-applies this: a customer's own apex record removes the
+panel's rows, and they come back once the customer has none. A panel row the
+customer deletes stays deleted until the setting is turned off and on again.
+Importing a zone file removes the panel's rows with the other records and
+then applies the setting again, so they come back unless the imported zone has
+its own apex CAA.
+
+Customers turn the records off or on per domain with
+`PATCH /api/account/domains/{domainID}/caa`, body `{"enabled": false}`. The
+change is audited, removes or adds the panel's rows, bumps the serial and
+pushes the zone. Turn it off (or add the CA's own record) before ordering a
+certificate from another CA.
+
+The DNS tab checks CAA data the way the node reads it and refuses a record
+the node would reject with `422 invalid_caa_record`, naming the problem: flags
+0 to 255, a tag of 1 to 15 letters and digits, and a value that is quoted or a
+single word, with `\"`, `\\` and `\DDD` escapes and no unquoted `;` or
+parenthesis, line break or control character. A zone import skips such
+records and lists them. Records stored before this check are left as they are.
 
 On the first start after upgrading, the panel adds the rows to every existing
 domain once, skipping domains with their own apex CAA, and pushes each changed

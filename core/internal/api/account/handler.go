@@ -47,6 +47,7 @@ type Handler struct {
 	dnsZones      *repo.DnsZoneRepo
 	dnsRecords    *repo.DnsRecordRepo
 	zoneCreator   *service.ZoneCreator
+	caa           *service.CAAService
 	protected     *repo.ProtectedDirectoryRepo
 	hotlink       *repo.DomainHotlinkRepo
 	ipRules       *repo.DomainIPRuleRepo
@@ -117,6 +118,7 @@ func NewHandler(db *sql.DB, cfg *config.Config, audit *service.AuditLogger, even
 		dnsZones:      repo.NewDnsZoneRepo(db),
 		dnsRecords:    repo.NewDnsRecordRepo(db),
 		zoneCreator:   service.NewZoneCreator(db),
+		caa:           service.NewCAAService(db, events),
 		protected:     repo.NewProtectedDirectoryRepo(db),
 		hotlink:       repo.NewDomainHotlinkRepo(db),
 		ipRules:       repo.NewDomainIPRuleRepo(db),
@@ -254,6 +256,7 @@ func (h *Handler) Routes(r chi.Router) *mw.ScopedRouter {
 	s.Patch("/domains/{domainID}/document-root", tokenFullAccess, h.SetDomainDocumentRoot)
 	s.Patch("/domains/{domainID}/mail-routing", tokenFullAccess, h.SetDomainMailRouting)
 	s.Patch("/domains/{domainID}/mta-sts", tokenFullAccess, h.SetDomainMTASTSMode)
+	s.Patch("/domains/{domainID}/caa", tokenFullAccess, h.SetDomainCAA)
 	s.Get("/domains/{domainID}/mail-client-settings", tokenAccountRead, h.GetMailClientSettings)
 	s.Patch("/domains/{domainID}/ssl", tokenFullAccess, h.SetDomainSSL)
 	s.Put("/domains/{domainID}/ssl/custom", tokenFullAccess, h.UploadCustomSSL)
