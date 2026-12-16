@@ -151,6 +151,18 @@ func (r *StaticSiteRepo) StillAbandoned(ctx context.Context, listed models.Stati
 	return still, nil
 }
 
+// LockOfAccount locks the static_sites rows of the account's domains, in one
+// order. Who deletes the account calls it before locking the account, as a
+// switch of a site locks the site's row first.
+func (r *StaticSiteRepo) LockOfAccount(ctx context.Context, accountID uuid.UUID) error {
+	if _, err := r.db.ExecContext(ctx, `SELECT 1 FROM static_sites
+		WHERE domain_id IN (SELECT id FROM domains WHERE account_id=$1)
+		ORDER BY domain_id FOR UPDATE`, accountID); err != nil {
+		return fmt.Errorf("lock the static sites of account %s: %w", accountID, err)
+	}
+	return nil
+}
+
 // MarkAccount records, for good, that a site of accountID was switched. A
 // version made over SFTP leaves no deploy behind that would tell.
 func (r *StaticSiteRepo) MarkAccount(ctx context.Context, accountID uuid.UUID) error {
