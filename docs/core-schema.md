@@ -203,6 +203,11 @@ CREATE TABLE static_sites (
 );
 ```
 
+The [site token selector](book/src/static-sites.md) lists domains in the
+account with this row, excluding deleted domains. A null `active_release` still
+allows the first deploy. Turning hosting off removes the row even when
+the customer keeps older versions on disk.
+
 Turning the feature on inserts the row under the account row lock. It is
 refused while the domain has any `installed_apps` row without a subdomain,
 whatever its status, until that install is uninstalled, or a WordPress

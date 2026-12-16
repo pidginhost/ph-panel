@@ -28,6 +28,25 @@ Panel dials each agent on demand.
 | `ApplyChange` | Targeted mutation. Carries an `operation_id` UUID for idempotency — the agent serialises by id and the panel can retry safely. |
 | `ListResources` | Read the agent's current resource inventory: tenants and their domains, subdomains, mailboxes, forwarders, databases, database users, and cron jobs, each keyed the way `ApplyChange` keys it. Used by the panel's orphan-reconciliation scanner. |
 
+### `SiteService` (hosted by each agent)
+
+Roll out the agent first. A recent heartbeat with `static_sites_v1` makes
+the account tab available for eligible domains. All calls go from the panel
+to the account's node over mTLS. The panel authenticates the
+[upload ticket](security.md#static-site-deploy-tickets) and sends the
+tenant ID to the agent. The agent never needs the ticket.
+
+| RPC | Contract |
+|---|---|
+| `UploadArchive`, `GetUploadStatus` | Stream from the accepted offset in a tenant-bound staging slot. A missing slot ends the upload with `upload_lost`. |
+| `Deploy` | Verify digest, apply limits, extract and switch. Reuse the deploy UUID for retries. |
+| `GetSite`, `ListReleases` | Report the loaded vhost, effective rules and versions present on disk. A restore can change these independently of the panel. |
+| `Activate`, `DeleteRelease`, `RemoveSite` | Recheck and activate kept rules, delete an inactive version, or remove all versions. |
+
+A successful RPC can carry a `SiteError`. Report its code, message and
+optional configuration line to the customer. A lost response requires
+checking the node's state before repeating an operation.
+
 ### `BootstrapService` (hosted by each agent, one-time)
 
 Reached only between install and first `Finalize`.

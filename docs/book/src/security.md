@@ -266,6 +266,15 @@ uploading then ends as `cancelled`, while one whose finish was accepted is
 applied all the same. An account holds at most ten tickets that still
 upload.
 
+Send `Authorization: Bearer <ticket>` on these three routes. The upload
+URL in the [customer guide](static-sites.md) contains only the deploy ID.
+
+| Route under `/api/static-deploys/{id}` | Payload |
+|---|---|
+| `PUT /archive` | Raw bytes, with `Content-Range: bytes start-end/total` (inclusive end) |
+| `GET` | No body. Returns state, accepted offset, limits, notices and error |
+| `POST /finish` | JSON with `sha256` for the whole archive. A repeat with the same digest is safe |
+
 Each address may make 300 requests a minute to these routes, beside the
 panel-wide limit, and a slice is at most 16 MiB. A slice is read whole into
 memory before it goes to the node, so each takes a place first: one per

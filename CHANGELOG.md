@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A finished deploy of a static site goes live on its server, in the order the deploys were finished. The first one moves the domain and its parked domains to the site, and moves them back if the server does not start serving it. The webhook events `static_site.deployed` and `static_site.deploy_failed` report how a deploy ended.
 - The account API lists the versions of a static site that are on its server, makes an earlier one live again, and deletes one that is not live. On a site without a live version, the one its server still points to can be deleted once it is the only one. When a version cannot go live, the answer says why, with the line for an error in its settings file, and the site goes on as it was.
 - Moves check the destination can serve live static sites, restores follow the version in the backup, and cPanel imports leave static sites alone. Removing a domain deletes its uploaded versions unless its files are shared or kept.
+- The static site guide includes a CI upload example, routing rules and help for failed deploys.
 - The domain page now publishes static sites from ZIP and tar.gz archives and manages versions. Customers can limit a deploy token to one site, and owners can lower upload limits in Fleet settings.
 
 ### Changed

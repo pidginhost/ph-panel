@@ -1671,6 +1671,27 @@ site. The selector uses `GET /api/account/domains?static_sites=true`, which
 includes a site waiting for its first deploy. **Deploy static sites** grants
 access to all static sites of the account and includes read access.
 
+For archive rules, automation and error handling see the
+[static site guide](static-sites.md). Roll out the agent first and check
+the node reports `static_sites_v1` before troubleshooting a missing tab.
+
+### Validate a static site
+
+Use `scripts/smoke-test-static-sites.sh --help` for the environment. Run
+this only on an isolated validation panel. It moves the entire disposable
+account and removes its addon domain, including mail and subdomains.
+Set the exact domain name in `PHPANEL_STATIC_CONFIRM_DELETE`. Use a fresh
+addon with ACME enabled, two eligible nodes with working backups, and DNS
+that follows the move. Configure HTTP-01 and arrange a renewal during
+the test. The script waits for a new renewal event on the destination.
+It does not force issuance.
+
+The script publishes two archives and checks deep links, redirects and
+headers before and after rollback. It uses the migration's own snapshot
+and restore, checks the restored version and reads its file after
+`keep_files=true` deletion. It leaves the account on the destination.
+Revoke the test token and retire the disposable account after inspection.
+
 ## Static site upload limits
 
 The owner can lower these limits in **Settings → Fleet → Static site upload
