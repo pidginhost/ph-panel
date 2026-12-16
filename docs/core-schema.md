@@ -247,9 +247,12 @@ minutes, with no applying deploy or unfinished activation on the domain, lost
 its panel process or did not reach the node, and a runner finishes it once the
 account is active. The runner takes it up in a transaction that locks the row,
 requires it to be as it was listed and stores it again; the new `updated_at`
-keeps other panels away and puts off the next try by ten minutes. Sending the
-same roots again is no `domain.updated` for the customer's webhooks. On a
-confirmed site a new version only changes `active_release`.
+keeps other panels away and puts off the next try by ten minutes. Sending an
+undoing again is no `domain.updated` for the customer's webhooks, nor is a
+switch that a failed attempt of the deploy already sent. After a panel that
+stopped or died it is one, also for an activation, as that panel may not have
+told of every domain. On a confirmed site a new version only changes
+`active_release`.
 
 The switch also sets `accounts.had_static_site`. A version made over SFTP has
 no deploy row, and after a turning off whose push was lost this mark is what

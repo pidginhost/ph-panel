@@ -332,6 +332,9 @@ func (r *Runner) makeLive(ctx context.Context, dep *models.StaticDeploy, domain 
 
 	var ended *models.StaticDeploy
 	err = r.svc.publish(ctx, dep.DomainID, dep.ID, publishSteps{
+		// A panel that stopped during the push may not have told of every
+		// domain, and counted no attempt.
+		told: dep.Attempts > 0,
 		switching: func(ctx context.Context, tx *sql.Tx) error {
 			return repo.NewStaticDeployRepo(tx).RefreshLease(ctx, dep.ID, r.cfg.Claimant)
 		},
