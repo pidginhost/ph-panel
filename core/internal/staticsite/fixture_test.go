@@ -103,6 +103,10 @@ type deployNode struct {
 	// onActivate runs before Activate changes anything; an answer or an
 	// error is Activate's.
 	onActivate func(context.Context, *agentv1.ActivateSiteRequest) (*agentv1.ActivateSiteResponse, error)
+	// onRemove runs before RemoveSite does anything, and onDelete once
+	// DeleteRelease is done; an error is the call's.
+	onRemove func(context.Context) error
+	onDelete func() error
 	// siteErr fails GetSite.
 	siteErr  error
 	requests []*agentv1.DeploySiteRequest
@@ -268,11 +272,24 @@ func (n *deployNode) DeleteRelease(_ context.Context, req *agentv1.DeleteSiteRel
 		return &agentv1.DeleteSiteReleaseResponse{Error: &agentv1.SiteError{Code: "release_live", Message: "The version is live."}}, nil
 	}
 	n.releases[site] = slices.DeleteFunc(n.releases[site], func(r string) bool { return r == id })
+	if n.onDelete != nil {
+		if err := n.onDelete(); err != nil {
+			return nil, err
+		}
+	}
 	return &agentv1.DeleteSiteReleaseResponse{}, nil
 }
 
 func (n *deployNode) RemoveSite(ctx context.Context, req *agentv1.RemoveSiteRequest) (*agentv1.RemoveSiteResponse, error) {
 	site := req.GetDomain()
+	n.mu.Lock()
+	hook := n.onRemove
+	n.mu.Unlock()
+	if hook != nil {
+		if err := hook(ctx); err != nil {
+			return nil, err
+		}
+	}
 	lock := n.lockOf(site)
 	if !lock.TryLock() {
 		return nil, status.Error(codes.Unavailable, "the site is busy")
@@ -422,8 +439,9 @@ type siteFixture struct {
 	svc     *staticsite.Service
 	account *models.Account
 
-	mu     sync.Mutex
-	events []service.Event
+	mu      sync.Mutex
+	events  []service.Event
+	notices []string
 }
 
 func openSiteDB(t *testing.T) *sql.DB {
@@ -507,6 +525,14 @@ func (f *siteFixture) newService(db *sql.DB) *staticsite.Service {
 			f.events = append(f.events, e)
 		})
 	}
+	events.On(service.EventDomainUpdated, func(_ context.Context, e service.Event) {
+		if e.Replay {
+			return // the customer's webhooks skip it
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.notices = append(f.notices, e.Domain.Name)
+	})
 	sites := func(context.Context, uuid.UUID) (agentv1.SiteServiceClient, func() error, error) {
 		conn, err := f.dial()
 		if err != nil {
@@ -634,6 +660,16 @@ func (f *siteFixture) site(t *testing.T, id uuid.UUID) *models.StaticSite {
 	s, err := repo.NewStaticSiteRepo(f.db).Find(t.Context(), id)
 	require.NoError(t, err)
 	return s
+}
+
+// takeNotices returns the domains whose change the customer's webhooks were
+// told of so far, in order.
+func (f *siteFixture) takeNotices() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := f.notices
+	f.notices = nil
+	return out
 }
 
 // takeEvents returns "<type> <deploy id>" of the deploy events so far.

@@ -209,7 +209,13 @@ func TestStaticSiteListAbandoned(t *testing.T) {
 	f.applying(t, switched)
 	require.False(t, still(was), "a deploy came")
 
-	_, err = f.db.ExecContext(t.Context(), `UPDATE accounts SET status='deleted' WHERE id=$1`, f.accountID)
+	// Nothing can be published for an account that is not active.
+	_, err = f.db.ExecContext(t.Context(), `UPDATE static_sites SET updated_at=NOW() - INTERVAL '11 minutes' WHERE domain_id=$1`, undoing)
 	require.NoError(t, err)
-	require.Empty(t, abandoned())
+	require.Equal(t, []uuid.UUID{undoing}, abandoned())
+	for _, accountStatus := range []string{models.StatusSuspended, models.StatusDeleted} {
+		_, err = f.db.ExecContext(t.Context(), `UPDATE accounts SET status=$2 WHERE id=$1`, f.accountID, accountStatus)
+		require.NoError(t, err)
+		require.Empty(t, abandoned(), accountStatus)
+	}
 }

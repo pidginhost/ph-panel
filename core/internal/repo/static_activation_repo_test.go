@@ -221,3 +221,67 @@ func TestStaticDeployMarkDeleted(t *testing.T) {
 		require.Equal(t, want, got.State)
 	}
 }
+
+// A panel that stops leaves its activation to the next one at once.
+func TestStaticActivationGiveBack(t *testing.T) {
+	f := newStaticFixture(t, models.StatusActive)
+	activations := repo.NewStaticActivationRepo(f.db)
+	site, holder := f.site(t), uuid.New()
+	require.NoError(t, activations.Start(t.Context(), site, uuid.New(), holder, time.Minute))
+	require.NoError(t, activations.GiveBack(t.Context(), site, uuid.New()))
+	require.NoError(t, activations.Held(t.Context(), site, holder), "another holder changes nothing")
+	require.NoError(t, activations.GiveBack(t.Context(), site, holder))
+	require.ErrorIs(t, activations.Held(t.Context(), site, holder), repo.ErrStaticActivationLost)
+	require.NoError(t, activations.TakeOver(t.Context(), site, holder, uuid.New(), time.Minute))
+	require.NoError(t, activations.GiveBack(t.Context(), uuid.New(), holder), "none is no error")
+}
+
+// A removal holds the site like an activation, and a later activation is
+// not taken for one.
+func TestStaticActivationRemoval(t *testing.T) {
+	f := newStaticFixture(t, models.StatusActive)
+	activations := repo.NewStaticActivationRepo(f.db)
+	site, holder := f.site(t), uuid.New()
+	require.NoError(t, activations.StartRemoval(t.Context(), site, uuid.New(), holder, time.Minute))
+	require.ErrorIs(t, activations.Start(t.Context(), site, uuid.New(), uuid.New(), time.Minute), repo.ErrStaticActivationRunning)
+	found, err := activations.Find(t.Context(), site)
+	require.NoError(t, err)
+	require.True(t, found.Running)
+	require.True(t, found.Removing)
+	f.expire(t, site)
+	require.NoError(t, activations.Start(t.Context(), site, uuid.New(), holder, time.Minute))
+	found, err = activations.Find(t.Context(), site)
+	require.NoError(t, err)
+	require.False(t, found.Removing)
+}
+
+// The lost activation of a suspended account waits for the account, unless
+// its domain is gone.
+func TestStaticActivationLostOfASuspendedAccount(t *testing.T) {
+	f := newStaticFixture(t, models.StatusActive)
+	activations := repo.NewStaticActivationRepo(f.db)
+	site, gone := f.site(t), f.site(t)
+	for _, id := range []uuid.UUID{site, gone} {
+		require.NoError(t, activations.Start(t.Context(), id, uuid.New(), uuid.New(), time.Minute))
+		f.expire(t, id)
+	}
+	lost := func() []uuid.UUID {
+		t.Helper()
+		all, err := activations.ListLost(t.Context())
+		require.NoError(t, err)
+		var own []uuid.UUID
+		for _, a := range all {
+			if a.DomainID == site || a.DomainID == gone {
+				own = append(own, a.DomainID)
+			}
+		}
+		return own
+	}
+	require.ElementsMatch(t, []uuid.UUID{site, gone}, lost())
+	_, err := f.db.ExecContext(t.Context(), `UPDATE accounts SET status='suspended' WHERE id=(SELECT account_id FROM domains WHERE id=$1)`, site)
+	require.NoError(t, err)
+	require.Empty(t, lost())
+	_, err = f.db.ExecContext(t.Context(), `UPDATE domains SET status='deleted' WHERE id=$1`, gone)
+	require.NoError(t, err)
+	require.Equal(t, []uuid.UUID{gone}, lost())
+}

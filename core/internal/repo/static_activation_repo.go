@@ -34,11 +34,11 @@ func NewStaticActivationRepo(db DBTX) *StaticActivationRepo {
 	return &StaticActivationRepo{db: db}
 }
 
-const staticActivationColumns = `domain_id, release_id, holder, running_until IS NOT NULL, error_code, error_message, error_line`
+const staticActivationColumns = `domain_id, release_id, holder, running_until IS NOT NULL, removing, error_code, error_message, error_line`
 
 func scanStaticActivation(row rowScanner) (*models.StaticActivation, error) {
 	var a models.StaticActivation
-	if err := row.Scan(&a.DomainID, &a.Release, &a.Holder, &a.Running, &a.ErrorCode, &a.ErrorMessage, &a.ErrorLine); err != nil {
+	if err := row.Scan(&a.DomainID, &a.Release, &a.Holder, &a.Running, &a.Removing, &a.ErrorCode, &a.ErrorMessage, &a.ErrorLine); err != nil {
 		return nil, err
 	}
 	return &a, nil
@@ -62,14 +62,24 @@ func (r *StaticActivationRepo) Find(ctx context.Context, domainID uuid.UUID) (*m
 // replaces an activation that failed or whose time passed; a running one
 // gives ErrStaticActivationRunning.
 func (r *StaticActivationRepo) Start(ctx context.Context, domainID, release, holder uuid.UUID, limit time.Duration) error {
+	return r.start(ctx, domainID, release, holder, limit, false)
+}
+
+// StartRemoval reserves the site like Start, for removing release from the
+// node.
+func (r *StaticActivationRepo) StartRemoval(ctx context.Context, domainID, release, holder uuid.UUID, limit time.Duration) error {
+	return r.start(ctx, domainID, release, holder, limit, true)
+}
+
+func (r *StaticActivationRepo) start(ctx context.Context, domainID, release, holder uuid.UUID, limit time.Duration, removing bool) error {
 	return r.write(ctx, "start", domainID, ErrStaticActivationRunning, `
-		INSERT INTO static_activations AS a (domain_id, release_id, holder, running_until)
-		VALUES ($1, $2, $3, clock_timestamp() + $4::interval)
+		INSERT INTO static_activations AS a (domain_id, release_id, holder, running_until, removing)
+		VALUES ($1, $2, $3, clock_timestamp() + $4::interval, $5)
 		ON CONFLICT (domain_id) DO UPDATE SET
 		    release_id = EXCLUDED.release_id, holder = EXCLUDED.holder, running_until = EXCLUDED.running_until,
-		    error_code = '', error_message = '', error_line = 0
+		    removing = EXCLUDED.removing, error_code = '', error_message = '', error_line = 0
 		WHERE a.running_until IS NULL OR a.running_until <= clock_timestamp()`,
-		domainID, release, holder, intervalArg(limit))
+		domainID, release, holder, intervalArg(limit), removing)
 }
 
 // Extend gives holder limit from now, or ErrStaticActivationLost.
@@ -108,11 +118,22 @@ func (r *StaticActivationRepo) Fail(ctx context.Context, domainID, holder uuid.U
 		domainID, holder, why.Code, why.Message, why.Line)
 }
 
+// GiveBack ends the time of holder's activation, which stays unfinished: the
+// next runner takes it up. One that is gone is not an error.
+func (r *StaticActivationRepo) GiveBack(ctx context.Context, domainID, holder uuid.UUID) error {
+	return r.write(ctx, "give back", domainID, nil, `
+		UPDATE static_activations SET running_until = clock_timestamp()
+		WHERE domain_id=$1 AND holder=$2 AND running_until > clock_timestamp()`, domainID, holder)
+}
+
 // ListLost returns the activations whose time passed before they ended, the
-// oldest first.
+// oldest first. Those of a suspended account wait for it, as its deploys do.
 func (r *StaticActivationRepo) ListLost(ctx context.Context) ([]models.StaticActivation, error) {
 	rows, err := r.db.QueryContext(ctx, `SELECT `+staticActivationColumns+` FROM static_activations
-		WHERE running_until <= clock_timestamp() ORDER BY running_until`)
+		WHERE running_until <= clock_timestamp()
+		  AND NOT EXISTS (SELECT 1 FROM domains d JOIN accounts c ON c.id = d.account_id
+		                   WHERE d.id = domain_id AND d.status <> 'deleted' AND c.status NOT IN ('active', 'deleted'))
+		ORDER BY running_until`)
 	if err != nil {
 		return nil, fmt.Errorf("list lost static activations: %w", err)
 	}

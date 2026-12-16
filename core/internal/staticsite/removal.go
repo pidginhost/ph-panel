@@ -172,7 +172,7 @@ func (s *Service) folderFate(ctx context.Context, tx *sql.Tx, account *models.Ac
 // following the removed site. The node may serve them from the site as long
 // as it has them as they were, so they go before the domain's own removal.
 func (s *Service) DomainRemoved(ctx context.Context, removed *RemovedDomain) {
-	_ = s.emitUpdates(ctx, removed.parked) // logged there
+	_ = s.emitUpdates(ctx, removed.parked, false) // logged there
 	for _, dep := range removed.ended {
 		// One never finished is not reported when it ends anywhere else.
 		if dep.FinishSeq != nil {

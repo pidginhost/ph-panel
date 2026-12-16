@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,9 +22,18 @@ import (
 )
 
 const (
-	// defaultAnswerTime and one question to the node after it fit the 60
-	// seconds a request has.
+	// defaultAnswerTime, defaultLookTime for the versions as they are then
+	// and noteTime fit the 60 seconds a request has.
 	defaultAnswerTime = 50 * time.Second
+	defaultLookTime   = 7 * time.Second
+	noteTime          = time.Second
+	// deleteTime and recordTime bound DeleteRelease after its checks, for
+	// the same reason.
+	deleteTime = 45 * time.Second
+	// removalTime is how long the removal of a site's last version holds the
+	// site. It outlasts every call made meanwhile, so one whose answer was
+	// lost is no longer on its way when the next deploy starts.
+	removalTime = time.Minute
 	// defaultSwitchTime leaves a site that is already served time for the
 	// rest of the activation before the answer.
 	defaultSwitchTime = 40 * time.Second
@@ -41,6 +52,10 @@ var (
 	ErrReleaseMissing = errors.New("the version does not exist")
 	// ErrReleaseLive: the node serves the version, so it is not deleted.
 	ErrReleaseLive = errors.New("the version is live")
+	// ErrReleaseLinked: no version of the site is live, but the node's link
+	// still names this one among others, and the node deletes no such
+	// version.
+	ErrReleaseLinked = errors.New("the server's link names the version")
 )
 
 // RefusedError is the node's refusal of a version. Why is for the customer
@@ -98,7 +113,7 @@ func (s *Service) Releases(ctx context.Context, d *models.Domain) ([]Release, er
 		r := &releases[i]
 		switch {
 		case r.ID != activation.Release.String():
-		case activation.Running && !r.Live:
+		case activation.Running && !activation.Removing && !r.Live:
 			r.Activation = &Activation{State: ActivationRunning}
 		case !activation.Running && live == nil:
 			r.Activation = &Activation{State: ActivationFailed, Error: &DeployError{
@@ -123,26 +138,37 @@ func liveOf(releases []Release) *Release {
 // deploy does (see Publish), which can take minutes: past answerTime the
 // answer is the version with Running set, and the list of versions tells the
 // outcome. The work does not depend on ctx, so a caller that goes away
-// leaves nothing half done, and a Runner finishes what a panel that died
-// left. The answer is the version the node serves in the end, which is
+// leaves nothing half done, and a Runner finishes what a panel that stopped
+// left. accepted, if not nil, runs once the work is certain to start, before
+// the node is asked. The answer is the version the node serves in the end, which is
 // another one when somebody else changed it meanwhile.
-func (s *Service) Activate(ctx context.Context, d *models.Domain, release uuid.UUID) (*Activated, error) {
+func (s *Service) Activate(ctx context.Context, d *models.Domain, release uuid.UUID, accepted func()) (*Activated, error) {
 	if !eligible(d) {
 		return nil, ErrNotEligible
 	}
+	workCtx, end, err := s.work.start(ctx)
+	if err != nil {
+		return nil, err
+	}
 	holder := uuid.New()
 	if err := s.claimActivation(ctx, d, release, holder); err != nil {
+		end()
 		return nil, err
+	}
+	if accepted != nil {
+		accepted()
 	}
 	type outcome struct {
 		out *Activated
 		err error
 	}
 	done, switched := make(chan outcome, 1), make(chan switchedRelease, 1)
-	ctx = context.WithoutCancel(ctx)
+	var answered atomic.Bool
 	go func() {
-		out, err := s.activate(ctx, d, release, holder, switched)
+		defer end()
+		out, err := s.activate(workCtx, d, release, holder, switched)
 		done <- outcome{out, err}
+		logActivation(workCtx, d, release, err, answered.Load())
 	}()
 	timer := time.NewTimer(s.answerTime)
 	defer timer.Stop()
@@ -150,7 +176,31 @@ func (s *Service) Activate(ctx context.Context, d *models.Domain, release uuid.U
 	case o := <-done:
 		return o.out, o.err
 	case <-timer.C:
+	}
+	answered.Store(true)
+	select {
+	case o := <-done: // it ended right now, perhaps without a log
+		return o.out, o.err
+	default:
 		return s.stillActivating(ctx, d, release, switched), nil
+	}
+}
+
+// logActivation tells the operator how an activation ended that nobody may
+// be told of: one whose request was answered before, and any error that is
+// the panel's own. A refusal's text is the customer's and stays out.
+func logActivation(ctx context.Context, d *models.Domain, release uuid.UUID, err error, answered bool) {
+	log := slog.With("domain", d.Name, "release", release)
+	why, known := activationFailure(err)
+	switch {
+	case err != nil && ctx.Err() != nil:
+		log.InfoContext(ctx, "static site: an activation is left to the next panel", "error", err)
+	case err != nil && !known:
+		log.ErrorContext(ctx, "static site: activation failed", "error", err)
+	case err != nil && answered:
+		log.WarnContext(ctx, "static site: activation ended after its answer", "code", why.Code, "error", err)
+	case answered:
+		log.InfoContext(ctx, "static site: activation ended after its answer")
 	}
 }
 
@@ -162,7 +212,9 @@ func (s *Service) stillActivating(ctx context.Context, d *models.Domain, release
 	default:
 	}
 	out := &Activated{Notices: on.notices, Running: true}
-	releases, err := s.Releases(ctx, d)
+	lookCtx, cancel := context.WithTimeout(ctx, s.lookTime)
+	defer cancel()
+	releases, err := s.Releases(lookCtx, d)
 	if err != nil {
 		slog.WarnContext(ctx, "static site: read the versions during an activation", "domain", d.Name, "error", err)
 	}
@@ -187,6 +239,8 @@ func (s *Service) stillActivating(ctx context.Context, d *models.Domain, release
 // describe is release as the node named it when it switched, or with no more
 // than its id when the node did not.
 func (s *Service) describe(ctx context.Context, d *models.Domain, release uuid.UUID, on *agentv1.SiteRelease, live bool) Release {
+	ctx, cancel := context.WithTimeout(ctx, noteTime)
+	defer cancel()
 	note := ""
 	if dep, err := repo.NewStaticDeployRepo(s.db).FindByID(ctx, release); err != nil {
 		slog.WarnContext(ctx, "static site: read the note of a version", "domain", d.Name, "error", err)
@@ -258,13 +312,18 @@ type switchedRelease struct {
 }
 
 // activate carries out an activation that holder holds, ends it and
-// describes what is live. When ctx ends, it is left to the next panel.
-func (s *Service) activate(ctx context.Context, d *models.Domain, release, holder uuid.UUID, switched chan<- switchedRelease) (*Activated, error) {
+// describes what is live. When ctx ends, it is given back to the next panel.
+func (s *Service) activate(ctx context.Context, d *models.Domain, release, holder uuid.UUID, switched chan<- switchedRelease) (out *Activated, err error) {
+	defer recovered(ctx, d, &err)
 	on, err := s.makeLive(ctx, d, release, holder, switched)
 	if err != nil && ctx.Err() != nil {
+		s.releaseSite(ctx, d, func(ctx context.Context, activations *repo.StaticActivationRepo) error {
+			return activations.GiveBack(ctx, d.ID, holder)
+		})
 		return nil, err
 	}
-	if errors.Is(err, repo.ErrStaticActivationLost) {
+	// A removed domain takes its site with it, so off may mean either.
+	if errors.Is(err, repo.ErrStaticActivationLost) || errors.Is(err, ErrStaticSiteOff) {
 		err = s.whyLost(ctx, d)
 	}
 	why, known := activationFailure(err)
@@ -283,7 +342,7 @@ func (s *Service) activate(ctx context.Context, d *models.Domain, release, holde
 	live := liveOf(releases)
 	switch {
 	case live != nil && (err == nil || errors.Is(err, ErrSuperseded) || live.ID == release.String()):
-		out := &Activated{Release: *live, Notices: []string{}}
+		out = &Activated{Release: *live, Notices: []string{}}
 		if on != nil && live.ID == release.String() {
 			out.Notices = on.notices
 		}
@@ -297,15 +356,21 @@ func (s *Service) activate(ctx context.Context, d *models.Domain, release, holde
 	return &Activated{Release: s.describe(ctx, d, release, on.release, true), Notices: on.notices}, nil
 }
 
+// recovered turns a panic of the work on d into its error. The stack is only
+// in the log.
+func recovered(ctx context.Context, d *models.Domain, err *error) {
+	if p := recover(); p != nil {
+		slog.ErrorContext(ctx, "static site: panic while making a version live",
+			"domain", d.Name, "panic", p, "stack", string(debug.Stack()))
+		*err = fmt.Errorf("make a version of %s live: panic: %v", d.Name, p)
+	}
+}
+
 // makeLive has the node switch to release and records it, with the roots for
 // a site's first version. It returns what the node switched to, also with an
 // error of what came after.
 func (s *Service) makeLive(ctx context.Context, d *models.Domain, release, holder uuid.UUID, switched chan<- switchedRelease) (on *switchedRelease, err error) {
-	defer func() {
-		if p := recover(); p != nil {
-			err = fmt.Errorf("make a version of %s live: panic: %v", d.Name, p)
-		}
-	}()
+	defer recovered(ctx, d, &err)
 	on, err = s.switchOnNode(ctx, d, release, holder)
 	if err == nil {
 		switched <- *on
@@ -323,6 +388,8 @@ func (s *Service) makeLive(ctx context.Context, d *models.Domain, release, holde
 	if err == nil || errors.Is(err, repo.ErrStaticActivationLost) || ctx.Err() != nil {
 		return on, err
 	}
+	// Unlike Publish this also takes back a switch to release that it only
+	// went on with: whoever made that one is gone, as the site is held.
 	err = s.undoUnlessPublished(ctx, d.ID, release, err)
 	if errors.Is(err, ErrVhostNotConfirmed) && s.suspended(ctx, d) {
 		// The node serves every site of a suspended account as suspended.
@@ -472,6 +539,21 @@ func (s *Service) endActivation(ctx context.Context, d *models.Domain, holder uu
 	}
 }
 
+// releaseSite runs fn on the site's reservation with the site's row locked,
+// also when ctx ended. When that fails the reservation lasts for its time.
+func (s *Service) releaseSite(ctx context.Context, d *models.Domain, fn func(context.Context, *repo.StaticActivationRepo) error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTime)
+	defer cancel()
+	if err := s.inTx(ctx, func(tx *sql.Tx) error {
+		if _, err := repo.NewStaticSiteRepo(tx).FindForUpdate(ctx, d.ID); err != nil {
+			return err
+		}
+		return fn(ctx, repo.NewStaticActivationRepo(tx))
+	}); err != nil {
+		slog.ErrorContext(ctx, "static site: release a site", "domain", d.Name, "error", err)
+	}
+}
+
 // finishActivations finishes lost, the activations whose panel died, a few
 // at a time.
 func (s *Service) finishActivations(ctx context.Context, lost []models.StaticActivation) error {
@@ -484,6 +566,8 @@ func (s *Service) finishActivations(ctx context.Context, lost []models.StaticAct
 			defer func() { <-places }()
 			defer func() {
 				if p := recover(); p != nil {
+					slog.ErrorContext(ctx, "static site: panic while finishing an activation",
+						"domain_id", a.DomainID, "panic", p, "stack", string(debug.Stack()))
 					failures[i] = fmt.Errorf("finish the activation on %s: panic: %v", a.DomainID, p)
 				}
 			}()
@@ -500,7 +584,8 @@ func (s *Service) finishActivations(ctx context.Context, lost []models.StaticAct
 // The first version of a site is made live after all, as the customer sees
 // it running. A site that is served may have been switched on the node
 // without the panel knowing: it follows the node, and no old wish is carried
-// out on it. A deploy that came since decides for itself.
+// out on it. A deploy that came since decides for itself, and a removal is
+// the customer's to ask for again.
 func (s *Service) finishActivation(ctx context.Context, lost models.StaticActivation) error {
 	holder := uuid.New()
 	served := false
@@ -521,9 +606,16 @@ func (s *Service) finishActivation(ctx context.Context, lost models.StaticActiva
 		if err != nil {
 			return err
 		}
-		if domain == nil || domain.Status == models.DomainStatusDeleted || busy {
+		if domain == nil || domain.Status == models.DomainStatusDeleted || busy || lost.Removing {
 			domain = nil
 			return activations.Drop(ctx, lost.DomainID, lost.Holder)
+		}
+		account, err := repo.NewAccountRepo(tx).FindByID(ctx, domain.AccountID)
+		if err != nil {
+			return fmt.Errorf("load account of %s: %w", domain.Name, err)
+		}
+		if account != nil && account.Status != models.StatusActive && account.Status != models.StatusDeleted {
+			return repo.ErrStaticActivationLost // suspended since it was listed
 		}
 		if served = site.Confirmed; served {
 			return nil
@@ -531,7 +623,7 @@ func (s *Service) finishActivation(ctx context.Context, lost models.StaticActiva
 		return activations.TakeOver(ctx, lost.DomainID, lost.Holder, holder, activationTime)
 	})
 	if errors.Is(err, repo.ErrStaticActivationLost) {
-		return nil // another panel was first, or the site is off
+		return nil // another panel was first, the site is off or the account waits
 	}
 	if err != nil || domain == nil {
 		return err
@@ -557,37 +649,38 @@ func (s *Service) finishActivation(ctx context.Context, lost models.StaticActiva
 // DeleteRelease has the node delete release, a version of d that is not
 // live. Deleting one that is gone succeeds. While a version of the site is
 // being made live none is deleted: that one, the live one and the one the
-// node goes back to when it fails are all needed.
-func (s *Service) DeleteRelease(ctx context.Context, d *models.Domain, release uuid.UUID) error {
+// node goes back to when it fails are all needed. Like Activate it does not
+// depend on ctx once accepted, if not nil, ran.
+//
+// A site that was turned off and on again, or whose first version was not
+// confirmed, has none live, yet the node's link names one, which the node
+// deletes only with the whole site. DeleteRelease does that when it is the
+// only version, and answers ErrReleaseLinked when there are others.
+func (s *Service) DeleteRelease(ctx context.Context, d *models.Domain, release uuid.UUID, accepted func()) error {
 	if !eligible(d) {
 		return ErrNotEligible
 	}
+	workCtx, end, err := s.work.start(ctx)
+	if err != nil {
+		return err
+	}
+	defer end()
+	confirmed := false
 	if err := s.inTx(ctx, func(tx *sql.Tx) error {
-		site, err := lockChangeable(ctx, tx, d)
+		site, err := lockDeletable(ctx, tx, d, release)
 		if err != nil {
 			return err
 		}
-		activation, err := repo.NewStaticActivationRepo(tx).Find(ctx, d.ID)
-		if err != nil {
-			return err
-		}
-		// An unconfirmed switch that nobody works on is published again by
-		// the next runner.
-		if activation != nil && activation.Running ||
-			!site.Confirmed && site.ActiveRelease != nil && *site.ActiveRelease == release {
-			return ErrActivationRunning
-		}
-		dep, err := repo.NewStaticDeployRepo(tx).FindByID(ctx, release)
-		if err != nil {
-			return err
-		}
-		if dep != nil && dep.DomainID == d.ID && dep.State == models.StaticDeployApplying {
-			return ErrDeployRunning
-		}
+		confirmed = site.Confirmed
 		return nil
 	}); err != nil {
 		return err
 	}
+	if accepted != nil {
+		accepted()
+	}
+	ctx, cancel := context.WithTimeout(workCtx, deleteTime)
+	defer cancel()
 	account, err := s.account(ctx, d)
 	if err != nil {
 		return err
@@ -602,21 +695,153 @@ func (s *Service) DeleteRelease(ctx context.Context, d *models.Domain, release u
 		refused = resp.GetError()
 		return err
 	})
-	switch {
-	case status.Code(err) == codes.Unimplemented:
-		return fmt.Errorf("%w: %w", ErrNodeUnsupported, err)
-	case err != nil:
-		return fmt.Errorf("%w: %w", ErrNodeUnavailable, err)
-	case refused != nil:
-		return refusedVersion(refused)
+	if err != nil {
+		return nodeFailure(err)
 	}
-	// The version is gone, whether or not the caller still waits.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTime)
-	defer cancel()
+	if refused != nil {
+		err := refusedVersion(refused)
+		if confirmed || !errors.Is(err, ErrReleaseLive) {
+			return err
+		}
+		return s.removeLinked(ctx, d, account, release)
+	}
+	// The version is gone, whether or not there is time left.
+	ctx, cancelRecord := context.WithTimeout(context.WithoutCancel(ctx), recordTime)
+	defer cancelRecord()
 	return s.inTx(ctx, func(tx *sql.Tx) error {
 		if _, err := repo.NewStaticSiteRepo(tx).FindForUpdate(ctx, d.ID); err != nil {
 			return err
 		}
 		return repo.NewStaticDeployRepo(tx).MarkDeleted(ctx, d.ID, release)
 	})
+}
+
+// lockDeletable is lockChangeable for a deletion of release, which nothing
+// at work on the site may need.
+func lockDeletable(ctx context.Context, tx *sql.Tx, d *models.Domain, release uuid.UUID) (*models.StaticSite, error) {
+	site, err := lockChangeable(ctx, tx, d)
+	if err != nil {
+		return nil, err
+	}
+	activation, err := repo.NewStaticActivationRepo(tx).Find(ctx, d.ID)
+	if err != nil {
+		return nil, err
+	}
+	// An unconfirmed switch that nobody works on is published again by the
+	// next runner.
+	if activation != nil && activation.Running ||
+		!site.Confirmed && site.ActiveRelease != nil && *site.ActiveRelease == release {
+		return nil, ErrActivationRunning
+	}
+	dep, err := repo.NewStaticDeployRepo(tx).FindByID(ctx, release)
+	if err != nil {
+		return nil, err
+	}
+	if dep != nil && dep.DomainID == d.ID && dep.State == models.StaticDeployApplying {
+		return nil, ErrDeployRunning
+	}
+	return site, nil
+}
+
+// nodeFailure sorts the gRPC error of a call about versions.
+func nodeFailure(err error) error {
+	if status.Code(err) == codes.Unimplemented {
+		return fmt.Errorf("%w: %w", ErrNodeUnsupported, err)
+	}
+	return fmt.Errorf("%w: %w", ErrNodeUnavailable, err)
+}
+
+// removeLinked removes the site of d from the node when release, which the
+// node's link names, is its only version; the site stays on. It holds the
+// site like an activation does, so no version arrives between the last look
+// and the removal: a deploy waits, and activations are refused.
+func (s *Service) removeLinked(ctx context.Context, d *models.Domain, account *models.Account, release uuid.UUID) error {
+	node, tenant := nodeOf(account), account.ID.String()
+	only := func() error {
+		onNode, err := s.listReleases(ctx, node, tenant, d.Name)
+		if err != nil {
+			return nodeFailure(err)
+		}
+		for _, r := range onNode {
+			if r.GetId() != release.String() {
+				return ErrReleaseLinked
+			}
+		}
+		return nil
+	}
+	// Looked at first without the reservation, which would replace the
+	// reason of an activation that failed.
+	if err := only(); err != nil {
+		return err
+	}
+	holder := uuid.New()
+	if err := s.inTx(ctx, func(tx *sql.Tx) error {
+		site, err := lockDeletable(ctx, tx, d, release)
+		if err != nil {
+			return err
+		}
+		if site.Confirmed {
+			return ErrReleaseLive // since the node was asked
+		}
+		busy, err := repo.NewStaticDeployRepo(tx).SiteBusy(ctx, d.ID)
+		if err != nil {
+			return err
+		}
+		if busy {
+			return ErrDeployRunning
+		}
+		return repo.NewStaticActivationRepo(tx).StartRemoval(ctx, d.ID, release, holder, removalTime)
+	}); errors.Is(err, repo.ErrStaticActivationRunning) {
+		return ErrActivationRunning
+	} else if err != nil {
+		return err
+	}
+	free := func() {
+		s.releaseSite(ctx, d, func(ctx context.Context, activations *repo.StaticActivationRepo) error {
+			return activations.Drop(ctx, d.ID, holder)
+		})
+	}
+	if err := only(); err != nil {
+		free()
+		return err
+	}
+	asked := false
+	err := s.onNode(ctx, node, s.switchTime, func(ctx context.Context, client agentv1.SiteServiceClient) error {
+		if err := repo.NewStaticActivationRepo(s.db).Held(ctx, d.ID, holder); err != nil {
+			return err
+		}
+		asked = true
+		_, err := client.RemoveSite(ctx, &agentv1.RemoveSiteRequest{TenantId: tenant, Domain: d.Name})
+		return err
+	})
+	switch {
+	case errors.Is(err, repo.ErrStaticActivationLost):
+		return s.whyLost(ctx, d)
+	case err != nil:
+		if !asked || refusesRemoval(err) {
+			free()
+		}
+		return nodeFailure(err)
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTime)
+	defer cancel()
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		if _, err := repo.NewStaticSiteRepo(tx).FindForUpdate(ctx, d.ID); err != nil {
+			return err
+		}
+		if err := repo.NewStaticDeployRepo(tx).MarkDeleted(ctx, d.ID, release); err != nil {
+			return err
+		}
+		return repo.NewStaticActivationRepo(tx).Drop(ctx, d.ID, holder)
+	})
+}
+
+// refusesRemoval reports whether err is the node's own answer that it
+// removed nothing. After any other error the call may still be at work.
+func refusesRemoval(err error) bool {
+	switch status.Code(err) {
+	case codes.FailedPrecondition, codes.NotFound, codes.InvalidArgument, codes.Unimplemented:
+		return true
+	}
+	return false
 }

@@ -141,6 +141,8 @@ func TestOrderedPushesContinueAfterFailedChild(t *testing.T) {
 					for _, req := range requests {
 						h.dispatch(ctx, node, req)
 					}
+					after := 0
+					AfterOrderedPushes(ctx, func() { after = len(calls) })
 					require.Empty(t, jobs)
 					run()
 					require.Len(t, jobs, 1, "the batch must use one background job")
@@ -148,6 +150,7 @@ func TestOrderedPushesContinueAfterFailedChild(t *testing.T) {
 					cancel()
 					jobs[0]()
 					require.Equal(t, requests, calls, "attempt every child in order, then the domain, despite a failed child")
+					require.Equal(t, len(requests), after, "after the last push")
 				})
 			}
 		})

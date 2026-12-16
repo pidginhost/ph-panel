@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -115,9 +116,12 @@ type Service struct {
 	// answers without one, and switchTime how long the node has to switch to
 	// a version or to delete one within a request.
 	answerTime time.Duration
+	// lookTime bounds the reading of the versions after answerTime.
+	lookTime   time.Duration
 	switchTime time.Duration
 	folders    folderRemoval
 	now        func() time.Time
+	work       work
 }
 
 // NewService builds the service. A nil dialer reads as a node that does not
@@ -136,9 +140,11 @@ func NewService(db *sql.DB, events *service.EventDispatcher, limits *service.Lim
 		confirmPoll: defaultConfirmPoll,
 		clearTime:   defaultClearTime,
 		answerTime:  defaultAnswerTime,
+		lookTime:    defaultLookTime,
 		switchTime:  defaultSwitchTime,
 		folders:     folderRemoval{limit: defaultFolderTime, margin: defaultFolderMargin},
 		now:         time.Now,
+		work:        newWork(),
 	}
 }
 
@@ -239,7 +245,8 @@ func (s *Service) Status(ctx context.Context, d *models.Domain) (*Status, error)
 		return st, nil
 	}
 	st.Warning = resp.GetWarning()
-	if live := resp.GetLive(); live != nil {
+	// The node's link names a version also while the site serves none.
+	if live := resp.GetLive(); live != nil && site.Confirmed {
 		if st.Live, err = s.liveRelease(ctx, d, live); err != nil {
 			return nil, err
 		}
@@ -368,7 +375,7 @@ func (s *Service) setMode(ctx context.Context, d *models.Domain, mode string) (b
 		return false, err
 	}
 	if changed && site.ActiveRelease != nil {
-		s.pushSiteFirst(ctx, d.ID)
+		s.pushMode(ctx, site)
 	}
 	return true, nil
 }
@@ -541,7 +548,7 @@ func (s *Service) Disable(ctx context.Context, d *models.Domain, deleteReleases 
 	if err != nil {
 		return err
 	}
-	switched := false
+	var off *storedSite // set when the roots were switched
 	var restored, kept []uuid.UUID
 	var ended []models.StaticDeploy
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
@@ -570,7 +577,7 @@ func (s *Service) Disable(ctx context.Context, d *models.Domain, deleteReleases 
 			if restored, err = moveRoots(ctx, domains, locked.HomeDir, current, previous); err != nil {
 				return err
 			}
-			switched = true
+			off = &storedSite{roots: slices.Repeat([]string{previous}, len(restored)+1)}
 		}
 		deploys := repo.NewStaticDeployRepo(tx)
 		if ended, err = deploys.FailRunning(ctx, d.ID, SiteRemovedCode, "Static hosting was turned off."); err != nil {
@@ -586,8 +593,9 @@ func (s *Service) Disable(ctx context.Context, d *models.Domain, deleteReleases 
 	if err != nil {
 		return err
 	}
-	if switched {
-		_ = s.pushParkedFirst(ctx, d.ID, restored) // logged there
+	if off != nil {
+		_ = s.pushParkedFirst(ctx, d.ID, restored, false) // logged there
+		s.pushIfReplaced(ctx, d.ID, restored, off.same)
 	}
 	for _, dep := range ended {
 		// One never finished is not reported when it ends anywhere else.
@@ -633,41 +641,62 @@ func moveRoots(ctx context.Context, domains *repo.DomainRepo, home string, site 
 	return moved, nil
 }
 
-// pushSiteFirst sends a site that stays static, then the parked domains
-// that follow it, in one background batch. A failed push is repaired like
-// any background push; the stored change stands.
-func (s *Service) pushSiteFirst(ctx context.Context, siteID uuid.UUID) {
-	domains := repo.NewDomainRepo(s.db)
-	parked, err := domains.ListParkedOn(ctx, siteID)
+// pushMode sends the new mode of a live site, the site first, in one
+// background batch. A failed push is repaired like any background push; the
+// stored change stands.
+func (s *Service) pushMode(ctx context.Context, site *models.StaticSite) {
+	ctx = context.WithoutCancel(ctx)
+	ids := s.siteFirst(ctx, site.DomainID, nil)
+	pushCtx, run := service.OrderedAgentPushes(ctx)
+	_ = s.emitUpdates(pushCtx, ids, false) // logged there
+	service.AfterOrderedPushes(pushCtx, func() {
+		s.pushIfReplaced(ctx, site.DomainID, ids[1:], unchangedSince(site.UpdatedAt))
+	})
+	run()
+}
+
+// siteFirst is the order for a site that stays static: the site, the parked
+// domains that follow it, and those of parked that do not any more.
+func (s *Service) siteFirst(ctx context.Context, siteID uuid.UUID, parked []uuid.UUID) []uuid.UUID {
+	following, err := repo.NewDomainRepo(s.db).ListParkedOn(ctx, siteID)
 	if err != nil {
 		slog.ErrorContext(ctx, "static site: list parked domains to push", "domain_id", siteID, "error", err)
 	}
 	ids := []uuid.UUID{siteID}
-	for _, p := range parked {
+	for _, p := range following {
 		ids = append(ids, p.ID)
 	}
-	pushCtx, run := service.OrderedAgentPushes(context.WithoutCancel(ctx))
-	_ = s.emitUpdates(pushCtx, ids) // logged there
-	run()
+	for _, id := range parked {
+		if !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // pushParkedFirst sends the parked domains that stopped naming the site,
 // then the site that stopped being static, and waits for the node, so the
-// versions can be deleted, or the next one deployed, after it. The stored
-// change stands whatever the error. A push that did not arrive schedules
-// the account repair; one the node refused does not.
-func (s *Service) pushParkedFirst(ctx context.Context, siteID uuid.UUID, parked []uuid.UUID) error {
+// versions can be deleted, or the next one deployed, after it.
+func (s *Service) pushParkedFirst(ctx context.Context, siteID uuid.UUID, parked []uuid.UUID, again bool) error {
+	return s.pushAwaited(ctx, siteID, append(slices.Clone(parked), siteID), again)
+}
+
+// pushAwaited sends the domains of a site in order and waits for the node.
+// The stored change stands whatever the error. A push that did not arrive
+// schedules the account repair; one the node refused does not.
+func (s *Service) pushAwaited(ctx context.Context, siteID uuid.UUID, ids []uuid.UUID, again bool) error {
 	pushCtx, result := service.AwaitedAgentPushes(context.WithoutCancel(ctx))
-	err := s.emitUpdates(pushCtx, append(append([]uuid.UUID{}, parked...), siteID))
+	err := s.emitUpdates(pushCtx, ids, again)
 	if err = errors.Join(err, result()); err != nil {
-		slog.WarnContext(ctx, "static site: push of the restored roots failed", "domain_id", siteID, "error", err)
+		slog.WarnContext(ctx, "static site: push of the stored roots failed", "domain_id", siteID, "error", err)
 	}
 	return err
 }
 
 // emitUpdates pushes each domain as it is stored now, in order. The error
-// names those that could not be read and were not pushed.
-func (s *Service) emitUpdates(ctx context.Context, ids []uuid.UUID) error {
+// names those that could not be read and were not pushed. With again nothing
+// changed since the last push, and the customer's webhooks are not told.
+func (s *Service) emitUpdates(ctx context.Context, ids []uuid.UUID, again bool) error {
 	if s.events == nil {
 		return nil
 	}
@@ -682,7 +711,7 @@ func (s *Service) emitUpdates(ctx context.Context, ids []uuid.UUID) error {
 			}
 			continue
 		}
-		s.events.Emit(ctx, service.Event{Type: service.EventDomainUpdated, AccountID: d.AccountID, Domain: d})
+		s.events.Emit(ctx, service.Event{Type: service.EventDomainUpdated, AccountID: d.AccountID, Domain: d, Replay: again})
 	}
 	return errors.Join(failures...)
 }

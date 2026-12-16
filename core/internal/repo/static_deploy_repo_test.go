@@ -842,6 +842,33 @@ func TestStaticDeployRetry(t *testing.T) {
 	require.Equal(t, repo.StaticDeployRetryTime, got.NextAttemptAt.Sub(*got.FinishedAt), "the hour bounds the last wait")
 }
 
+// The size the node lists is stored for a live version that has none.
+func TestStaticDeployRecordSize(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newStaticFixture(t, models.StatusActive)
+	site := f.domain(t, models.DomainTypeAddon, "public_html")
+	deploys := repo.NewStaticDeployRepo(f.db)
+	ctx := t.Context()
+	d := f.applying(t, site.ID)
+	size := func() []int64 {
+		t.Helper()
+		got, err := deploys.FindByID(ctx, d.ID)
+		require.NoError(t, err)
+		return []int64{int64(got.Files), got.Bytes}
+	}
+	require.NoError(t, deploys.RecordSize(ctx, d.ID, 3, 4096))
+	require.Equal(t, []int64{0, 0}, size(), "not live")
+
+	require.Len(t, claimStatic(t, deploys, "runner-a", site.ID), 1)
+	require.NoError(t, deploys.MarkActive(ctx, d.ID, "runner-a", repo.StaticDeployResult{}))
+	require.NoError(t, deploys.RecordSize(ctx, d.ID, 3, 4096))
+	require.Equal(t, []int64{3, 4096}, size())
+	require.NoError(t, deploys.RecordSize(ctx, d.ID, 9, 1))
+	require.Equal(t, []int64{3, 4096}, size(), "what is known stays")
+}
+
 // Past its hour a deploy is handed out only to be ended, whatever became
 // of its account, and under the same rules of one runner per site.
 func TestStaticDeployClaimOverdue(t *testing.T) {

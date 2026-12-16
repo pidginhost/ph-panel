@@ -75,6 +75,9 @@ type staticSiteAgent struct {
 	releases   []*agentv1.SiteRelease
 	releaseErr error
 	refusal    *agentv1.SiteError
+	// linked is the version the node's link names on a site that serves
+	// none.
+	linked string
 }
 
 func newStaticSiteAgent() *staticSiteAgent {
@@ -229,7 +232,7 @@ func (a *staticSiteAgent) DeleteRelease(_ context.Context, req *agentv1.DeleteSi
 		if r.GetId() != req.GetReleaseId() {
 			continue
 		}
-		if r.GetLive() {
+		if r.GetLive() || r.GetId() == a.linked {
 			return &agentv1.DeleteSiteReleaseResponse{Error: &agentv1.SiteError{Code: "release_live", Message: "live"}}, nil
 		}
 		a.releases = append(a.releases[:i:i], a.releases[i+1:]...)
@@ -246,6 +249,7 @@ func (a *staticSiteAgent) RemoveSite(_ context.Context, req *agentv1.RemoveSiteR
 	if a.removeSiteErr != nil {
 		return nil, a.removeSiteErr
 	}
+	a.releases, a.linked = nil, ""
 	return &agentv1.RemoveSiteResponse{}, nil
 }
 
@@ -293,6 +297,7 @@ func (a *staticSiteAgent) installCount() int {
 
 type staticSiteFixture struct {
 	router    *chi.Mux
+	handler   *account.Handler
 	db        *sql.DB
 	token     string
 	accountID uuid.UUID
@@ -356,7 +361,8 @@ func setupStaticSite(t *testing.T) *staticSiteFixture {
 	router.Use(mw.Authenticator([]string{testSecret}, repo.NewUserRepo(db), nil))
 	router.Use(mw.RequireRole(models.RoleOwner, models.RoleReseller, models.RoleAccount))
 	router.Use(mw.AccountScope(db))
-	account.NewHandler(db, config.Load(), service.NewAuditLogger(db), events, pusher).Routes(router)
+	f.handler = account.NewHandler(db, config.Load(), service.NewAuditLogger(db), events, pusher)
+	f.handler.Routes(router)
 	f.router = router
 
 	acct, err := repo.NewAccountRepo(db).FindByID(t.Context(), acctID)
@@ -850,8 +856,28 @@ func TestStaticSiteStatus(t *testing.T) {
 			Settings: &agentv1.SiteSettings{Spa: true, SpaSource: "file", NotFound: "404.html",
 				Redirects: 3, HeaderRules: 1, HasFile: true},
 		}
+		a.releases = []*agentv1.SiteRelease{proto.CloneOf(a.getSite.Live)}
+		// A site that serves none has no live version in the node's list.
+		a.releases[0].Live = false
 	})
 
+	// The node's link names a version before one is served, and after the
+	// site was turned off and on again.
+	t.Run("a link without a live version", func(t *testing.T) {
+		st := get(t, f.site.ID)
+		assert.Nil(t, st["live"])
+		assert.NotNil(t, st["settings"])
+		var listed []map[string]any
+		rec := f.do(t, http.MethodGet, staticReleasesPath(f.site.ID), "")
+		requireStatus(t, rec, http.StatusOK)
+		decodeData(t, rec.Body.Bytes(), &listed)
+		require.Len(t, listed, 1)
+		assert.Equal(t, false, listed[0]["live"], "the list says the same")
+	})
+
+	row := f.staticRow(t, f.site.ID)
+	row.ActiveRelease, row.Confirmed = &release.ID, true
+	require.NoError(t, repo.NewStaticSiteRepo(f.db).Upsert(t.Context(), row))
 	t.Run("live", func(t *testing.T) {
 		st := get(t, f.site.ID)
 		assert.Equal(t, true, st["enabled"])

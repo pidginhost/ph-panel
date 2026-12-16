@@ -71,10 +71,14 @@ CREATE TABLE static_activations (
     holder        UUID NOT NULL,
     -- Past this time whoever worked on it is gone. NULL once it failed.
     running_until TIMESTAMPTZ,
+    -- Not an activation: the site's last version is being removed from the
+    -- node, and nothing else may work on the site meanwhile.
+    removing      BOOLEAN NOT NULL DEFAULT FALSE,
     error_code    TEXT NOT NULL DEFAULT '',
     error_message TEXT NOT NULL DEFAULT '',
     error_line    INTEGER NOT NULL DEFAULT 0 CHECK (error_line >= 0),
-    CONSTRAINT static_activations_end CHECK ((running_until IS NULL) = (error_code <> ''))
+    CONSTRAINT static_activations_end CHECK ((running_until IS NULL) = (error_code <> '')),
+    CONSTRAINT static_activations_removing CHECK (NOT removing OR running_until IS NOT NULL)
 );
 
 -- Folders sites/<domain> of removed domains that the node still has to

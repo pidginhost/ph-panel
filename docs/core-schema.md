@@ -241,13 +241,18 @@ the domain and the parked domains that follow it to `sites/<domain>/current`.
 a minute of the push, the roots go back and `active_release` is cleared in
 one transaction. `previous_document_root` is cleared only when the node
 accepted the restored roots and has no static vhost loaded for the domain and
-those parked domains. So a row that is not confirmed and has a previous root is a
-switch or an undoing that is not finished. One that stays unchanged for ten
+those parked domains. So a row that is not confirmed and has a previous root is
+a switch or an undoing that is not finished. One that stays unchanged for ten
 minutes, with no applying deploy or unfinished activation on the domain, lost
-its panel process or did not reach the node, and a runner finishes it. The runner takes it up in a
-transaction that locks the row, requires it to be as it was listed and stores it
-again; the new `updated_at` keeps other panels away and puts off the next try
-by ten minutes. On a confirmed site a new version only changes `active_release`.
+its panel process or did not reach the node, and a runner finishes it once the
+account is active. The runner takes it up in a transaction that locks the row,
+requires it to be as it was listed and stores it again; the new `updated_at`
+keeps other panels away and puts off the next try by ten minutes. Sending an
+undoing again is no `domain.updated` for the customer's webhooks, nor is a
+switch that a failed attempt of the deploy already sent. After a panel that
+stopped or died it is one, also for an activation, as that panel may not have
+told of every domain. On a confirmed site a new version only changes
+`active_release`.
 
 The switch also sets `accounts.had_static_site`. A version made over SFTP has
 no deploy row, and after a turning off whose push was lost this mark is what
@@ -291,6 +296,7 @@ CREATE TABLE static_activations (
     release_id    UUID NOT NULL,                                -- no foreign key: a version made over SFTP has no deploy
     holder        UUID NOT NULL,                                -- one per attempt; only it may write for the activation
     running_until TIMESTAMPTZ,                                  -- past it, whoever worked on it is gone; NULL once failed
+    removing      BOOLEAN NOT NULL DEFAULT FALSE,               -- no activation: the last version is being removed from the node
     error_code    TEXT NOT NULL DEFAULT '',                     -- set exactly when running_until is NULL
     error_message TEXT NOT NULL DEFAULT '',
     error_line    INTEGER NOT NULL DEFAULT 0
@@ -303,7 +309,19 @@ still held by a runner, and while no other activation runs. A deploy finished
 later waits: no deploy of a domain is claimed while its activation runs. So
 one caller at a time changes what the node serves. An activation runs for 90
 seconds, and for ten minutes from the moment it switches the roots of a site
-without a live version.
+without a live version. A panel that stops sets `running_until` to now, and a
+runner goes on at once. The activation of a suspended account waits for the
+account, like its deploys.
+
+The node's link still names a version when the site was turned off and on again
+or its first switch was undone, and the node deletes that version only with the
+whole site. When it is the only one, the panel holds the site with a `removing`
+row for up to a minute while the node removes it. The row goes away with the
+answer; without an answer it stays for its time, and a runner then drops it.
+`static_sites` keeps its row, so the site stays on.
+
+Who deletes an account locks the `static_sites` rows of its domains before the
+account row, in the order above.
 
 The row is deleted in the transaction that records the version as live. When
 the version does not go live, the row of a confirmed site is deleted, as the
@@ -387,7 +405,8 @@ only. One hour after `finished_at` the deploy ends `failed`, whatever the state
 of its account: `node_unreachable` (whatever kept the version from going live,
 also a full node), `account_suspended` or `site_removed`. After the first two
 the runner reads the versions from the node once more; when this one is live on
-a confirmed site, the deploy becomes `active` after all. The other codes a
+a confirmed site, the deploy becomes `active` after all, with the files and
+bytes the node lists and `skipped` 0. The other codes a
 runner sets are `node_unsupported`, `vhost_not_confirmed`, `limit_exceeded`
 (the archive is above a limit lowered since its upload; checked before the
 first attempt only, as the node may have the version after it) and

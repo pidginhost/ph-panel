@@ -333,6 +333,9 @@ func (r *Runner) makeLive(ctx context.Context, dep *models.StaticDeploy, domain 
 
 	var ended *models.StaticDeploy
 	err = r.svc.publish(ctx, dep.DomainID, dep.ID, publishSteps{
+		// A panel that stopped during the push may not have told of every
+		// domain, and counted no attempt.
+		told: dep.Attempts > 0,
 		switching: func(ctx context.Context, tx *sql.Tx) error {
 			return repo.NewStaticDeployRepo(tx).RefreshLease(ctx, dep.ID, r.cfg.Claimant)
 		},
@@ -567,16 +570,21 @@ func (r *Runner) endLate(ctx context.Context, dep *models.StaticDeploy, domain *
 	// cancels ctx.
 	syncCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTime)
 	defer cancel()
-	releases, err := r.svc.Sync(syncCtx, domain)
-	if err != nil {
+	if _, err := r.svc.Sync(syncCtx, domain); err != nil {
 		log.WarnContext(ctx, "static deploy: read the versions after an overdue end", "error", err)
 	}
-	for _, release := range releases {
-		if release.Live && release.ID == dep.ID.String() {
-			ended.State, ended.ErrorCode, ended.ErrorMessage, ended.ErrorLine = models.StaticDeployActive, "", "", 0
-		}
+	// Sync may have recorded the version before it failed. Only a version
+	// that was live leaves failed, also when the site was turned off since.
+	readCtx, cancelRead := context.WithTimeout(context.WithoutCancel(ctx), releaseTime)
+	defer cancelRead()
+	stored, err := repo.NewStaticDeployRepo(r.svc.db).FindByID(readCtx, dep.ID)
+	if err != nil {
+		log.WarnContext(ctx, "static deploy: read an overdue deploy again", "error", err)
 	}
-	if ended.State != models.StaticDeployActive {
+	if stored != nil && stored.State != models.StaticDeployFailed {
+		ended = stored
+		ended.State = models.StaticDeployActive
+	} else {
 		log.ErrorContext(ctx, "static deploy: not live within its time", "code", code,
 			"attempts", dep.Attempts, "last_error", dep.LastError)
 	}
@@ -641,7 +649,7 @@ func refusal(e *agentv1.SiteError) repo.StaticDeployFailure {
 func result(resp *agentv1.DeploySiteResponse) repo.StaticDeployResult {
 	return repo.StaticDeployResult{
 		Files:   clampInt32(resp.GetRelease().GetFiles()),
-		Bytes:   int64(min(resp.GetRelease().GetBytes(), math.MaxInt64)), // #nosec G115 -- bounded by min
+		Bytes:   clampInt64(resp.GetRelease().GetBytes()),
 		Skipped: clampInt32(resp.GetSkipped()),
 		Notices: cleanNotices(resp.GetNotices()),
 	}
@@ -657,6 +665,9 @@ func cleanNotices(notices []string) []string {
 
 // clampInt32 fits a count of the node into a PostgreSQL INTEGER.
 func clampInt32(n uint32) int { return int(min(n, math.MaxInt32)) }
+
+// clampInt64 fits a size of the node into a PostgreSQL BIGINT.
+func clampInt64(n uint64) int64 { return int64(min(n, math.MaxInt64)) } // #nosec G115 -- bounded by min
 
 // cleanText makes text of the node storable: valid UTF-8 without NUL,
 // which PostgreSQL refuses, and at most limit bytes.

@@ -105,14 +105,14 @@ const abandonedStaticSites = `
 		JOIN domains d ON d.id = s.domain_id
 		JOIN accounts a ON a.id = d.account_id
 		WHERE NOT s.confirmed AND s.previous_document_root IS NOT NULL
-		  AND d.status <> 'deleted' AND a.status <> 'deleted'
+		  AND d.status <> 'deleted' AND a.status = 'active'
 		  AND NOT EXISTS (SELECT 1 FROM static_deploys p WHERE p.domain_id = s.domain_id AND p.state = 'applying')
 		  AND NOT EXISTS (SELECT 1 FROM static_activations v WHERE v.domain_id = s.domain_id AND v.running_until IS NOT NULL)`
 
 // ListAbandoned returns the sites whose switch, or its undoing, was left
 // unfinished: not confirmed, with a previous document root, unchanged for
 // age, and with no applying deploy or unfinished activation, which finishes
-// it.
+// it. Those of an account that is not active wait for it, as its deploys do.
 func (r *StaticSiteRepo) ListAbandoned(ctx context.Context, age time.Duration) ([]models.StaticSite, error) {
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT s.domain_id, s.spa_mode, s.previous_document_root, s.active_release, s.confirmed, s.created_at, s.updated_at`+
@@ -149,6 +149,18 @@ func (r *StaticSiteRepo) StillAbandoned(ctx context.Context, listed models.Stati
 		return false, fmt.Errorf("look up the abandoned switch of %s: %w", listed.DomainID, err)
 	}
 	return still, nil
+}
+
+// LockOfAccount locks the static_sites rows of the account's domains, in one
+// order. Who deletes the account calls it before locking the account, as a
+// switch of a site locks the site's row first.
+func (r *StaticSiteRepo) LockOfAccount(ctx context.Context, accountID uuid.UUID) error {
+	if _, err := r.db.ExecContext(ctx, `SELECT 1 FROM static_sites
+		WHERE domain_id IN (SELECT id FROM domains WHERE account_id=$1)
+		ORDER BY domain_id FOR UPDATE`, accountID); err != nil {
+		return fmt.Errorf("lock the static sites of account %s: %w", accountID, err)
+	}
+	return nil
 }
 
 // MarkAccount records, for good, that a site of accountID was switched. A
