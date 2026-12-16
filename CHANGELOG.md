@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A crafted link to a remote image can no longer run scripts in a signed-in webmail session.
+- Webmail skips remote images when the sender's server reports an empty, repeated or wildcard image type.
 
 ## [1.5.0] - 2026-12-09
 

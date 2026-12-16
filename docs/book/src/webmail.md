@@ -88,6 +88,17 @@ outbound HTTPS to the push services.
 Native mobile push (APNs/FCM) is not implemented; it is a tracked
 follow-up.
 
+## Remote images
+
+The image proxy checks the upstream `Content-Type` before reading the
+body. If present, it must give a single image type. Empty, repeated or
+malformed fields, wildcards and XML image types return HTTP 415.
+
+The proxy serves the type it detects from the image bytes. For unknown
+binary formats it uses the declared image type without parameters. If the
+server omits `Content-Type`, the proxy must recognize the image. Image
+responses use a sandbox policy and `nosniff`.
+
 ## Received attachments
 
 Email/get lists each attachment with a `download_url` of the form
