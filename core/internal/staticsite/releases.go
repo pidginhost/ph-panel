@@ -388,6 +388,8 @@ func (s *Service) makeLive(ctx context.Context, d *models.Domain, release, holde
 	if err == nil || errors.Is(err, repo.ErrStaticActivationLost) || ctx.Err() != nil {
 		return on, err
 	}
+	// Unlike Publish this also takes back a switch to release that it only
+	// went on with: whoever made that one is gone, as the site is held.
 	err = s.undoUnlessPublished(ctx, d.ID, release, err)
 	if errors.Is(err, ErrVhostNotConfirmed) && s.suspended(ctx, d) {
 		// The node serves every site of a suspended account as suspended.

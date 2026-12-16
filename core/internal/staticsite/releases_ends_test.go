@@ -568,3 +568,53 @@ func TestActivateReleaseBesideANodeMove(t *testing.T) {
 	assert.True(t, got.out.Live)
 	f.requireLive(t, site, second)
 }
+
+// Activations of a first version push like deploys do: what changes
+// meanwhile outlasts the push, and a panel that went away told nobody for
+// sure.
+func TestActivateReleasePushesLikeADeploy(t *testing.T) {
+	t.Run("a new mode meanwhile", func(t *testing.T) {
+		f := setupSites(t)
+		site, first, _ := f.kept(t)
+		parked := f.addDomain(t, models.DomainTypeParked, site.DocumentRoot, &site.ID)
+		arrived, leave := f.holdPush(t, site)
+		done := f.activateAsync(t, site, first)
+		requireArrived(t, arrived)
+		_, err := f.newService(f.db).Enable(t.Context(), f.domain(t, site.ID), models.StaticSPAModeOn)
+		require.NoError(t, err)
+		require.Eventually(t, func() bool { return f.pushedMode(parked) == models.StaticSPAModeOn }, 5*time.Second, 5*time.Millisecond)
+		leave()
+		require.NoError(t, (<-done).err)
+		assert.Equal(t, models.StaticSPAModeOn, f.pushedMode(site))
+		assert.Equal(t, models.StaticSPAModeOn, f.pushedMode(parked))
+		f.requireLive(t, site, first)
+	})
+	t.Run("a panel that stops during the push", func(t *testing.T) {
+		f := setupSites(t)
+		site, first, _ := f.kept(t)
+		parked := f.addDomain(t, models.DomainTypeParked, site.DocumentRoot, &site.ID)
+		arrived, leave := f.holdPush(t, site)
+		done := f.activateAsync(t, site, first)
+		requireArrived(t, arrived)
+		stopped := make(chan error, 1)
+		go func() { stopped <- f.svc.Stop(context.WithoutCancel(t.Context())) }()
+		time.Sleep(50 * time.Millisecond)
+		leave()
+		require.NoError(t, <-stopped)
+		require.Error(t, (<-done).err)
+		f.takeNotices()
+		require.NoError(t, f.newService(f.db).FinishAbandoned(t.Context()))
+		f.requireLive(t, site, first)
+		assert.Equal(t, []string{site.Name, parked.Name}, f.takeNotices())
+	})
+	t.Run("going on with an unfinished switch", func(t *testing.T) {
+		f := setupSites(t)
+		site := f.addSite(t)
+		release := f.abandon(t, site, "1 minute")
+		f.node.set(func(n *deployNode) { n.neverLoads = true })
+		f.svc.WithConfirmTime(50*time.Millisecond, 10*time.Millisecond)
+		_, err := f.svc.Activate(t.Context(), site, release, nil)
+		require.ErrorIs(t, err, staticsite.ErrVhostNotConfirmed)
+		f.requireTakenBack(t, site)
+	})
+}
