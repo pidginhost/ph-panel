@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/pidginhost/ph-panel/core/internal/config"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
 )
 
 func listOwnSessions(t *testing.T, router http.Handler, token string) map[string]bool {
@@ -126,6 +127,54 @@ func TestOwnPreferenceRoutes_Integration(t *testing.T) {
 		})
 	}
 
+	t.Run("accepts a full length Unicode key at the request limit", func(t *testing.T) {
+		_, name := seedUser(t, db, "owner")
+		token := login(t, router, name).AccessToken
+		key := strings.Repeat("\u00e9", 100)
+		body := `{"` + key + `":true}`
+		body += strings.Repeat(" ", 16*1024-len(body))
+		rec := serveJSON(t, router, http.MethodPut, path, token, strings.NewReader(body))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.Equal(t, map[string]any{key: true}, ownPreferences(t, router, token, path))
+	})
+
+	t.Run("preserves valid Unicode and literal escapes in keys", func(t *testing.T) {
+		_, name := seedUser(t, db, "owner")
+		token := login(t, router, name).AccessToken
+		body := `{"\uD834\uDD1E":true,"\\ud800":true,"\ufffd":true}`
+		rec := serveJSON(t, router, http.MethodPut, path, token, strings.NewReader(body))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		want := map[string]any{"\U0001d11e": true, `\ud800`: true, "\ufffd": true}
+		require.Equal(t, want, ownPreferences(t, router, token, path))
+
+		rec = serveJSON(t, router, http.MethodPut, path, token, strings.NewReader(`{"\ud800":false}`))
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		require.Equal(t, want, ownPreferences(t, router, token, path))
+	})
+
+	t.Run("shares the limit across apps and routes", func(t *testing.T) {
+		ownerID, _ := seedUser(t, db, "owner")
+		tenantID, name := seedUser(t, db, "account")
+		seedAccount(t, db, tenantID, ownerID)
+		token := login(t, router, name).AccessToken
+		prefs := make(map[string]bool)
+		for i := range repo.MaxPreferencesPerUser {
+			prefs[strings.Repeat("x", i+1)] = true
+		}
+		rec := doJSON(t, router, http.MethodPut, path, token, prefs)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		const other = "/api/account/preferences/other"
+		rec = doJSON(t, router, http.MethodPut, other, token, map[string]bool{"x": true})
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		require.Contains(t, rec.Body.String(), "too_many_preferences")
+		require.Empty(t, ownPreferences(t, router, token, other))
+		rec = doJSON(t, router, http.MethodPut, path, token, map[string]bool{"x": false})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		saved := ownPreferences(t, router, token, path)
+		require.Len(t, saved, repo.MaxPreferencesPerUser)
+		require.Equal(t, false, saved["x"])
+	})
+
 	t.Run("saves a batch as one change", func(t *testing.T) {
 		id, name := seedUser(t, db, "owner")
 		token := loginSession(t, router, cfg, name, "testpass123").access
@@ -135,10 +184,14 @@ func TestOwnPreferenceRoutes_Integration(t *testing.T) {
 		require.NoError(t, db.QueryRow(`SELECT count(DISTINCT xmin::text) FROM preferences WHERE user_id=$1`, id).Scan(&transactions))
 		require.Equal(t, 1, transactions)
 
-		// Postgres cannot store a null character in JSONB.
-		rec = serveJSON(t, router, http.MethodPut, path, token, strings.NewReader(`{"theme":"light","language":"\u0000"}`))
-		require.NotEqual(t, http.StatusOK, rec.Code)
-		require.Equal(t, map[string]any{"theme": "dark", "language": "ro"}, ownPreferences(t, router, token, path))
+		// These values parse as JSON but cannot be stored as JSONB.
+		for _, value := range []string{`"\u0000"`, `"\ud800"`, `1e200000`} {
+			body := `{"theme":"light","language":` + value + `}`
+			rec = serveJSON(t, router, http.MethodPut, path, token, strings.NewReader(body))
+			require.Equal(t, http.StatusBadRequest, rec.Code, value)
+			require.Contains(t, rec.Body.String(), "invalid_preference_value")
+			require.Equal(t, map[string]any{"theme": "dark", "language": "ro"}, ownPreferences(t, router, token, path))
+		}
 	})
 
 	t.Run("account route reads the same preferences", func(t *testing.T) {

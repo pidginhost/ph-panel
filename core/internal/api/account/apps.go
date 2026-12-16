@@ -7,7 +7,10 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 
@@ -304,6 +307,38 @@ func validPreferenceApp(name string) bool {
 	return true
 }
 
+// encoding/json silently turns unpaired surrogate escapes in object keys
+// into U+FFFD. Check the original escapes so a malformed key cannot update
+// a real U+FFFD key. Unmarshal has already checked JSON syntax.
+func validPreferenceEscapes(body []byte) bool {
+	for i := 0; i < len(body); i++ {
+		if body[i] != '\\' {
+			continue
+		}
+		i++
+		if body[i] != 'u' {
+			continue
+		}
+		code, err := strconv.ParseUint(string(body[i+1:i+5]), 16, 16)
+		if err != nil {
+			return false
+		}
+		i += 4
+		if !utf16.IsSurrogate(rune(code)) {
+			continue
+		}
+		if len(body)-i < 7 || body[i+1] != '\\' || body[i+2] != 'u' {
+			return false
+		}
+		next, err := strconv.ParseUint(string(body[i+3:i+7]), 16, 16)
+		if err != nil || utf16.DecodeRune(rune(code), rune(next)) == utf8.RuneError {
+			return false
+		}
+		i += 6
+	}
+	return true
+}
+
 // OwnPreferences serves a signed-in user's own per-app UI preferences. It
 // reads the user from the request context and nothing from the account, so
 // it is mounted for every role beside /api/auth/me as well as on the
@@ -381,13 +416,7 @@ func (p *OwnPreferences) Set(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, maxPreferenceRequestBytes)
-	decoder := json.NewDecoder(r.Body)
-	var prefs map[string]json.RawMessage
-	err := decoder.Decode(&prefs)
-	if err == nil && decoder.Decode(&struct{}{}) != io.EOF {
-		err = errors.New("trailing data after preferences")
-	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxPreferenceRequestBytes))
 	if err != nil {
 		var maxBytesErr *http.MaxBytesError
 		if errors.As(err, &maxBytesErr) {
@@ -397,18 +426,37 @@ func (p *OwnPreferences) Set(w http.ResponseWriter, r *http.Request) {
 		httputil.RespondError(w, http.StatusBadRequest, "invalid_request_body")
 		return
 	}
+	// Unmarshal silently replaces malformed UTF-8 in keys, which can
+	// change which saved preference the request updates.
+	if !utf8.Valid(body) {
+		httputil.RespondError(w, http.StatusBadRequest, "invalid_request_body")
+		return
+	}
+	var prefs map[string]json.RawMessage
+	if err := json.Unmarshal(body, &prefs); err != nil || prefs == nil {
+		httputil.RespondError(w, http.StatusBadRequest, "invalid_request_body")
+		return
+	}
+	if !validPreferenceEscapes(body) {
+		httputil.RespondError(w, http.StatusBadRequest, "invalid_preference_value")
+		return
+	}
 	if len(prefs) > repo.MaxPreferencesPerUser {
 		httputil.RespondError(w, http.StatusBadRequest, "too_many_preferences")
 		return
 	}
 	for key := range prefs {
-		if key == "" || len(key) > maxPreferenceKeyLength {
+		if key == "" || strings.ContainsRune(key, '\x00') || utf8.RuneCountInString(key) > maxPreferenceKeyLength {
 			httputil.RespondError(w, http.StatusBadRequest, "invalid_preference_key")
 			return
 		}
 	}
 
 	if err := p.prefs.SetAll(r.Context(), userID, app, prefs); err != nil {
+		if errors.Is(err, repo.ErrInvalidPreferenceValue) {
+			httputil.RespondError(w, http.StatusBadRequest, "invalid_preference_value")
+			return
+		}
 		if errors.Is(err, repo.ErrTooManyPreferences) {
 			httputil.RespondError(w, http.StatusBadRequest, "too_many_preferences")
 			return

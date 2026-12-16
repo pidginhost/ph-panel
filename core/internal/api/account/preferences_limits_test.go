@@ -14,6 +14,7 @@ import (
 
 	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
 	"github.com/pidginhost/ph-panel/core/internal/repo"
+	"github.com/pidginhost/ph-panel/core/internal/service"
 )
 
 // Requests the handler must refuse before it reaches the database: the
@@ -23,7 +24,9 @@ func TestOwnPreferencesSetRefusesBeforeStoring(t *testing.T) {
 	db, err := sql.Open("postgres", "")
 	require.NoError(t, err)
 	require.NoError(t, db.Close())
-	h := NewOwnPreferences(repo.NewPreferenceRepo(db), nil)
+	audit := service.NewAuditLogger(db)
+	t.Cleanup(audit.Flush)
+	h := NewOwnPreferences(repo.NewPreferenceRepo(db), audit)
 	router := chi.NewRouter()
 	router.Put("/preferences/{app}", h.Set)
 
@@ -32,9 +35,16 @@ func TestOwnPreferencesSetRefusesBeforeStoring(t *testing.T) {
 		code            int
 	}{
 		{"oversized body", "phpanel", `{"k":"` + strings.Repeat("a", maxPreferenceRequestBytes) + `"}`, http.StatusRequestEntityTooLarge},
+		{"oversized padding", "phpanel", `{}` + strings.Repeat(" ", maxPreferenceRequestBytes-1), http.StatusRequestEntityTooLarge},
+		{"null body", "phpanel", "null", http.StatusBadRequest},
 		{"app name with a space", "php%20panel", `{"k":1}`, http.StatusBadRequest},
 		{"app name too long", strings.Repeat("a", 51), `{"k":1}`, http.StatusBadRequest},
 		{"empty key", "phpanel", `{"":1}`, http.StatusBadRequest},
+		{"invalid UTF-8 key", "phpanel", "{\"a\xff\":1}", http.StatusBadRequest},
+		{"unpaired high surrogate in key", "phpanel", `{"a\ud800b":1}`, http.StatusBadRequest},
+		{"unpaired low surrogate in key", "phpanel", `{"\uDFFF":1}`, http.StatusBadRequest},
+		{"invalid UTF-8 value", "phpanel", "{\"k\":\"\xff\"}", http.StatusBadRequest},
+		{"null character in key", "phpanel", `{"a\u0000b":1}`, http.StatusBadRequest},
 		{"key too long", "phpanel", `{"` + strings.Repeat("k", 101) + `":1}`, http.StatusBadRequest},
 		{"too many keys in one request", "phpanel", manyKeys(repo.MaxPreferencesPerUser + 1), http.StatusBadRequest},
 		{"trailing data", "phpanel", `{"k":1} {"k":2}`, http.StatusBadRequest},

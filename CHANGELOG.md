@@ -17,7 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Webmail skips remote images when the sender's server reports an empty, repeated or wildcard image type.
 - Webmail now marks a PGP-signed message as verified only when its signature checks out against a trusted key for the sender, and warns otherwise.
 - Public suffixes such as co.uk can no longer be added as a domain, so no account can block others from the names under them.
-- Interface preferences now have a size limit, so one user can no longer fill the panel database.
+- You can still update saved interface preferences when you reach the shared limit across apps.
+- Invalid preference names no longer overwrite other settings.
+- Spam subject prefixes now match what the mail server receives, even when shortened.
 - A spam subject prefix with hidden control characters can no longer stop spam filtering and DKIM signing for every account on the node.
 
 ## [1.5.0] - 2026-12-09

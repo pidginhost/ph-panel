@@ -182,6 +182,16 @@ func TestDomainNamePolicyAcceptsAndCanonicalises(t *testing.T) {
 	got, err = f.policy.CheckNewDomain(t.Context(), f.owner, "site-"+label+".co.uk")
 	require.NoError(t, err)
 	require.Equal(t, "site-"+label+".co.uk", got)
+	for _, suffix := range []string{"github.io", "example", "test", "www.ck"} {
+		name := "site-" + label + "." + suffix
+		got, err := f.policy.CheckNewDomain(t.Context(), f.owner, name)
+		require.NoError(t, err, name)
+		require.Equal(t, name, got)
+	}
+	// The wildcard for .ck has an exception for www.ck itself.
+	got, err = f.policy.Validate(t.Context(), "WWW.CK.")
+	require.NoError(t, err)
+	require.Equal(t, "www.ck", got)
 
 	// The panel's parent domain is not the panel's own hostname.
 	_, err = f.policy.CheckNewDomain(t.Context(), f.owner, f.panelDom)

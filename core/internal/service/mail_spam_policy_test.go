@@ -47,6 +47,11 @@ func TestNormalizeSpamSubjectPrefixDropsControlCharacters(t *testing.T) {
 	assert.Equal(t, "a b c", service.NormalizeSpamSubjectPrefix("a\tb\x01c\x7f"))
 	assert.Equal(t, "[SPAM] x", service.NormalizeSpamSubjectPrefix("[SPAM]\u0085x\r\n"))
 	assert.Equal(t, models.DefaultSpamSubjectPrefix, service.NormalizeSpamSubjectPrefix("\x00\x1b"))
+	// Saving and rebuilding desired state must produce the same prefix.
+	want := strings.Repeat("x", 31)
+	got := service.NormalizeSpamSubjectPrefix(want + "\x01y")
+	assert.Equal(t, want, got)
+	assert.Equal(t, got, service.NormalizeSpamSubjectPrefix(got))
 }
 
 func TestBuildMailSpamPolicyMapsListsAndScore(t *testing.T) {

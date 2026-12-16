@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 
 	"github.com/pidginhost/ph-panel/core/internal/models"
 )
@@ -66,9 +67,11 @@ func (r *PreferenceRepo) ListByUserAndApp(ctx context.Context, userID uuid.UUID,
 // so a signed-in user cannot grow the panel database without bound.
 const MaxPreferencesPerUser = 64
 
-// ErrTooManyPreferences means an edit would store more than
-// MaxPreferencesPerUser keys for the user.
+// ErrTooManyPreferences means adding keys would exceed the user's limit.
 var ErrTooManyPreferences = errors.New("too_many_preferences")
+
+// ErrInvalidPreferenceValue means PostgreSQL cannot represent the JSON value.
+var ErrInvalidPreferenceValue = errors.New("invalid_preference_value")
 
 // SetAll applies one preference edit atomically. Ordering keys keeps
 // concurrent edits that overlap from locking the same rows in reverse order.
@@ -80,7 +83,9 @@ func (r *PreferenceRepo) SetAll(ctx context.Context, userID uuid.UUID, app strin
 	if err != nil {
 		return fmt.Errorf("encode preferences: %w", err)
 	}
-	tx, err := r.db.BeginTx(ctx, nil)
+	// The count needs a fresh snapshot after waiting for the user lock.
+	// A repeatable-read default would keep the snapshot from before the wait.
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return err
 	}
@@ -90,17 +95,24 @@ func (r *PreferenceRepo) SetAll(ctx context.Context, userID uuid.UUID, app strin
 	if _, err := tx.ExecContext(ctx, `SELECT 1 FROM users WHERE id=$1 FOR NO KEY UPDATE`, userID); err != nil {
 		return err
 	}
-	var total int
+	var stored, added int
 	if err := tx.QueryRowContext(ctx,
-		`SELECT (SELECT COUNT(*) FROM preferences WHERE user_id=$1)
-		      + (SELECT COUNT(*) FROM jsonb_object_keys($3::jsonb) k
+		`SELECT (SELECT COUNT(*) FROM preferences WHERE user_id=$1),
+		        (SELECT COUNT(*) FROM jsonb_object_keys($3::jsonb) k
 		          WHERE NOT EXISTS (SELECT 1 FROM preferences
 		                            WHERE user_id=$1 AND app=$2 AND key=k))`,
 		userID, app, data,
-	).Scan(&total); err != nil {
+	).Scan(&stored, &added); err != nil {
+		// JSONB rejects some valid JSON, including escaped NUL and
+		// numbers outside PostgreSQL's numeric range.
+		var pgErr *pq.Error
+		if errors.As(err, &pgErr) && (pgErr.Code == "22P05" || pgErr.Code == "22P02" || pgErr.Code == "22003") {
+			return fmt.Errorf("%w: %w", ErrInvalidPreferenceValue, err)
+		}
 		return err
 	}
-	if total > MaxPreferencesPerUser {
+	// Users already above the limit can still change their existing settings.
+	if added > 0 && stored+added > MaxPreferencesPerUser {
 		return ErrTooManyPreferences
 	}
 	if _, err := tx.ExecContext(ctx,

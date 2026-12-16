@@ -177,7 +177,7 @@ func NormalizeSpamSubjectPrefix(prefix string) string {
 	}
 	runes := []rune(prefix)
 	if len(runes) > 32 {
-		prefix = string(runes[:32])
+		prefix = strings.TrimSpace(string(runes[:32]))
 	}
 	return prefix
 }
