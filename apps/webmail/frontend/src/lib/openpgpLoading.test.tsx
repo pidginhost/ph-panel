@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
@@ -6,6 +7,10 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("openpgp", () => {
   throw new Error("The WebCrypto API is not available");
 });
+
+vi.mock("@/lib/rpc", () => ({
+  call: vi.fn(async () => ({ entries: [] })),
+}));
 
 describe("unavailable browser crypto", () => {
   it("loads the compose and key-management helpers before crypto is requested", async () => {
@@ -23,8 +28,33 @@ describe("unavailable browser crypto", () => {
   it("renders ordinary mail without initializing OpenPGP", async () => {
     const { PgpBody } = await import("@/features/message/PgpBody");
 
-    render(<PgpBody text="An ordinary message" />);
+    render(<PgpBody text="An ordinary message" senderEmail="" />);
 
     expect(screen.getByText("An ordinary message")).toBeInTheDocument();
+  });
+
+  it("shows a signed message with a warning when its signature cannot be checked", async () => {
+    const { PgpBody } = await import("@/features/message/PgpBody");
+
+    render(
+      <QueryClientProvider
+        client={
+          new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        }
+      >
+        <PgpBody
+          text={
+            "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\n" +
+            "signed body\n-----BEGIN PGP SIGNATURE-----\nabc"
+          }
+          senderEmail="alice@example.com"
+        />
+      </QueryClientProvider>,
+    );
+
+    expect(
+      await screen.findByText("PGP signature could not be verified"),
+    ).toHaveClass("wm-pgp-status--invalid");
+    expect(screen.getByText("signed body")).toBeInTheDocument();
   });
 });

@@ -156,7 +156,7 @@ export function MessageView({ message, allowRemoteImages }: Props) {
           />
         ) : (
           <div className="wm-text-body wm-body-wrap min-w-0">
-            <PgpBody text={message.body_text ?? ""} />
+            <PgpBody text={message.body_text ?? ""} senderEmail={from} />
           </div>
         )}
         <AttachmentList items={message.attachments ?? []} />

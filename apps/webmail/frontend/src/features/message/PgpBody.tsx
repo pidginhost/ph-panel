@@ -5,20 +5,30 @@
 //     user for their passphrase, unwraps their private key from the
 //     panel (Openpgp/key/list), and decrypts in the browser.
 //   - "-----BEGIN PGP SIGNED MESSAGE-----" -> cleartext-signed. The
-//     plain text after the headers is rendered as-is and a verify
-//     badge is shown.
+//     signature is checked in the browser against the trusted trust-ring
+//     keys and bound to the single From address. Only a verified
+//     signature shows the signed text with a verified status; anything
+//     else shows the extracted text under a warning or neutral status.
 // Anything else falls through to the regular TextBody.
 
 import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 
 import { call } from "@/lib/rpc";
-import { unwrapBundle, type KdfParams } from "@/lib/openpgpCrypto";
+import {
+  unwrapBundle,
+  verifyCleartext,
+  type KdfParams,
+} from "@/lib/openpgpCrypto";
 import type { OpenpgpKeyListOut, OpenpgpKeyWirePayload } from "@/lib/types";
 
 import { TextBody } from "./TextBody";
+import { useOpenpgpRing } from "./useOpenpgpRing";
 
 interface Props {
   text: string;
+  // Displayed From header; the signature must belong to this sender.
+  senderEmail: string;
 }
 
 type Mode = "idle" | "decrypting" | "decrypted" | "error";
@@ -73,21 +83,58 @@ async function decryptWithKey(
   return typeof data === "string" ? data : "";
 }
 
-export function PgpBody({ text }: Props) {
+function SignedBody({ text, senderEmail }: Props) {
+  const ring = useOpenpgpRing();
+  const check = useQuery({
+    enabled: ring.isSuccess,
+    queryKey: ["openpgp-verify", senderEmail, text, ring.dataUpdatedAt],
+    queryFn: () => verifyCleartext(text, ring.data ?? [], senderEmail),
+    staleTime: Infinity,
+    retry: false,
+  });
+  const result = check.data;
+
+  if (result?.status === "verified") {
+    return (
+      <div>
+        <div
+          className="wm-pgp-status wm-pgp-status--verified mx-4 my-2"
+          title={`fp ${result.fingerprint}`}
+        >
+          {`PGP signature verified: ${result.signer}`}
+        </div>
+        <TextBody text={result.text} />
+      </div>
+    );
+  }
+
+  let tone = "checking";
+  let label = "Checking PGP signature…";
+  if (ring.isError || check.isError || result?.status === "invalid") {
+    tone = "invalid";
+    label = "PGP signature could not be verified";
+  } else if (result?.status === "unknown_key") {
+    tone = "unknown";
+    label = "PGP signed by a key not in your trusted keyring";
+  }
+  return (
+    <div>
+      <div className={`wm-pgp-status wm-pgp-status--${tone} mx-4 my-2`}>
+        {label}
+      </div>
+      <TextBody text={extractCleartext(text)} />
+    </div>
+  );
+}
+
+export function PgpBody({ text, senderEmail }: Props) {
   const [mode, setMode] = useState<Mode>("idle");
   const [passphrase, setPassphrase] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [plain, setPlain] = useState<string>("");
 
   if (looksCleartextSigned(text)) {
-    return (
-      <div>
-        <div className="wm-pgp-status wm-pgp-status--signed mx-4 my-2">
-          PGP signed (cleartext)
-        </div>
-        <TextBody text={extractCleartext(text)} />
-      </div>
-    );
+    return <SignedBody text={text} senderEmail={senderEmail} />;
   }
 
   if (!looksEncrypted(text)) {

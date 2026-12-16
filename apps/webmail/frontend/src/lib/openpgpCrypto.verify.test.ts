@@ -1,0 +1,232 @@
+// @vitest-environment node
+//
+// Cleartext signature verification against the real openpgp library.
+// Keys are generated per run for example.com / example.org identities.
+
+import * as openpgp from "openpgp";
+import { beforeAll, describe, expect, it } from "vitest";
+
+import type { OpenpgpRingEntryWirePayload } from "./types";
+import {
+  signCleartext,
+  singleFromAddress,
+  verifyCleartext,
+} from "./openpgpCrypto";
+
+interface TestKey {
+  privateArmored: string;
+  publicArmored: string;
+}
+
+async function newKey(email: string): Promise<TestKey> {
+  const { privateKey, publicKey } = await openpgp.generateKey({
+    userIDs: [{ name: "Test", email }],
+    type: "ecc",
+    curve: "ed25519Legacy",
+    format: "armored",
+  });
+  return { privateArmored: privateKey, publicArmored: publicKey };
+}
+
+function ringEntry(
+  email: string,
+  key: TestKey,
+  overrides: Partial<OpenpgpRingEntryWirePayload> = {},
+): OpenpgpRingEntryWirePayload {
+  return {
+    id: `ring-${email}`,
+    recipient_email: email,
+    fingerprint_hex: "a".repeat(40),
+    key_id: "abcd1234",
+    pubkey_armored: key.publicArmored,
+    trust_state: "trusted",
+    created_at: "2026-12-01T00:00:00Z",
+    ...overrides,
+  };
+}
+
+const FROM_ALICE = "Alice Example <alice@example.com>";
+
+let alice: TestKey;
+let bob: TestKey;
+let outsider: TestKey;
+
+beforeAll(async () => {
+  [alice, bob, outsider] = await Promise.all([
+    newKey("alice@example.com"),
+    newKey("bob@example.org"),
+    newKey("alice@example.com"),
+  ]);
+});
+
+describe("verifyCleartext", () => {
+  it("does not verify a forged signed block from a trusted contact", async () => {
+    const forged =
+      "-----BEGIN PGP SIGNED MESSAGE-----\n" +
+      "Hash: SHA256\n" +
+      "\n" +
+      "Please pay the attached invoice.\n" +
+      "-----BEGIN PGP SIGNATURE-----\n" +
+      "\n" +
+      "iQEzBAEBCAAdFiEEAAAAAAAAAAAAAAAAAAAAAAAAAAAFAmAAAAAACgkQAAAAAAAA\n" +
+      "-----END PGP SIGNATURE-----\n";
+
+    const result = await verifyCleartext(
+      forged,
+      [ringEntry("alice@example.com", alice)],
+      FROM_ALICE,
+    );
+
+    expect(result.status).not.toBe("verified");
+  });
+
+  it("does not verify a signature by an outside key that claims the sender", async () => {
+    const signed = await signCleartext(
+      "Please pay the attached invoice.",
+      outsider.privateArmored,
+    );
+
+    const result = await verifyCleartext(
+      signed,
+      [ringEntry("alice@example.com", alice)],
+      FROM_ALICE,
+    );
+
+    expect(result).toEqual({ status: "unknown_key" });
+  });
+
+  it("verifies a message signed by the sender's trusted key", async () => {
+    const signed = await signCleartext(
+      "Lunch at noon?\n- Alice",
+      alice.privateArmored,
+    );
+
+    const result = await verifyCleartext(
+      signed,
+      [
+        ringEntry("bob@example.org", bob),
+        ringEntry("alice@example.com", alice),
+      ],
+      FROM_ALICE,
+    );
+
+    expect(result).toMatchObject({
+      status: "verified",
+      signer: "alice@example.com",
+      text: "Lunch at noon?\n- Alice",
+    });
+  });
+
+  it("does not verify a valid signature whose key user ID is not the sender", async () => {
+    const signed = await signCleartext("Lunch at noon?", bob.privateArmored);
+
+    // Bob's key filed under Alice's address: the ring entry matches From
+    // but no user ID on the key does.
+    const filedUnderSender = await verifyCleartext(
+      signed,
+      [ringEntry("alice@example.com", bob)],
+      FROM_ALICE,
+    );
+    // Bob's key filed under Bob: a trusted contact signing as someone else.
+    const otherContact = await verifyCleartext(
+      signed,
+      [ringEntry("bob@example.org", bob)],
+      FROM_ALICE,
+    );
+
+    expect(filedUnderSender).toEqual({ status: "invalid" });
+    expect(otherContact).toEqual({ status: "invalid" });
+  });
+
+  it("rejects a tampered body", async () => {
+    const signed = await signCleartext("Pay 10 EUR.", alice.privateArmored);
+    const tampered = signed.replace("Pay 10 EUR.", "Pay 9000 EUR.");
+    expect(tampered).not.toBe(signed);
+
+    const result = await verifyCleartext(
+      tampered,
+      [ringEntry("alice@example.com", alice)],
+      FROM_ALICE,
+    );
+
+    expect(result).toEqual({ status: "invalid" });
+  });
+
+  it("never verifies when From does not name exactly one address", async () => {
+    const signed = await signCleartext("Lunch at noon?", alice.privateArmored);
+    const ring = [ringEntry("alice@example.com", alice)];
+
+    for (const from of [
+      "",
+      "alice@example.com, Bob <bob@example.org>",
+      "Bob <bob@example.org>, Alice <alice@example.com>",
+      "undisclosed-recipients:;",
+    ]) {
+      const result = await verifyCleartext(signed, ring, from);
+      expect(result.status, from).not.toBe("verified");
+    }
+  });
+
+  it("ignores untrusted and revoked ring entries", async () => {
+    const signed = await signCleartext("Lunch at noon?", alice.privateArmored);
+
+    const result = await verifyCleartext(
+      signed,
+      [
+        ringEntry("alice@example.com", alice, { trust_state: "untrusted" }),
+        ringEntry("alice@example.com", alice, {
+          id: "ring-2",
+          revoked_at: "2026-12-02T00:00:00Z",
+        }),
+        ringEntry("alice@example.com", alice, {
+          id: "ring-3",
+          trust_state: "revoked",
+        }),
+      ],
+      FROM_ALICE,
+    );
+
+    expect(result).toEqual({ status: "unknown_key" });
+  });
+
+  it("reports malformed armor as invalid and skips unreadable ring keys", async () => {
+    const signed = await signCleartext("Lunch at noon?", alice.privateArmored);
+    const ring = [
+      ringEntry("alice@example.com", alice, {
+        id: "broken",
+        pubkey_armored: "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nnot a key",
+      }),
+      ringEntry("alice@example.com", alice),
+    ];
+
+    await expect(
+      verifyCleartext(
+        "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\nhi\n",
+        ring,
+        FROM_ALICE,
+      ),
+    ).resolves.toEqual({ status: "invalid" });
+    await expect(
+      verifyCleartext(signed, ring, FROM_ALICE),
+    ).resolves.toMatchObject({ status: "verified" });
+  });
+});
+
+describe("singleFromAddress", () => {
+  it.each([
+    ["alice@example.com", "alice@example.com"],
+    ["  Alice@Example.COM ", "alice@example.com"],
+    ["Alice Example <alice@example.com>", "alice@example.com"],
+    ["Example, Alice <alice@example.com>", "alice@example.com"],
+    ["", null],
+    ["Alice Example", null],
+    ["alice@example.com, bob@example.org", null],
+    ["alice@example.com, Bob <bob@example.org>", null],
+    ["Bob <bob@example.org>, Alice <alice@example.com>", null],
+    ["Alice <alice@example.com> trailing", null],
+    ["Alice <alice@example.com", null],
+    ["<>", null],
+  ])("%j -> %j", (raw, want) => {
+    expect(singleFromAddress(raw)).toBe(want);
+  });
+});

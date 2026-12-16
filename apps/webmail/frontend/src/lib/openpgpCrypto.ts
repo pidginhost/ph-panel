@@ -7,7 +7,7 @@
 // parameters. The panel persists those opaquely; the panel can never
 // recover the plaintext key.
 
-import type { PrivateKey } from "openpgp";
+import type { Key, PrivateKey } from "openpgp";
 
 import {
   type KdfParams,
@@ -16,6 +16,7 @@ import {
   deriveAesKey,
   newKdfParams,
 } from "./argon2id";
+import type { OpenpgpRingEntryWirePayload } from "./types";
 
 const GCM_NONCE_BYTES = 12;
 
@@ -277,6 +278,122 @@ export async function encryptArmored(
     encryptionKeys,
     format: "armored",
   })) as string;
+}
+
+export type CleartextVerification =
+  | { status: "verified"; text: string; signer: string; fingerprint: string }
+  | { status: "invalid" }
+  | { status: "unknown_key" };
+
+// singleFromAddress returns the lowercased address when the displayed
+// From names exactly one mailbox, else null. The server joins several
+// From mailboxes with ", " and a display name may itself hold a comma,
+// so only one "Name <addr>" or one bare addr counts as a single sender.
+export function singleFromAddress(raw: string): string | null {
+  const s = raw.trim();
+  const lt = s.indexOf("<");
+  if (lt < 0) return bareAddress(s);
+  if (
+    lt !== s.lastIndexOf("<") ||
+    s.indexOf(">") !== s.length - 1 ||
+    s.slice(0, lt).includes("@")
+  ) {
+    return null;
+  }
+  return bareAddress(s.slice(lt + 1, -1));
+}
+
+function bareAddress(s: string): string | null {
+  const addr = s.trim().toLowerCase();
+  return /^[^\s@,<>]+@[^\s@,<>]+$/.test(addr) ? addr : null;
+}
+
+// verifyCleartext checks a cleartext-signed armor against the trusted,
+// unrevoked keys in the mailbox's ring. Keys carried in the message are
+// never used. "verified" needs a good signature from a ring key that is
+// filed under the single From address and has a valid user ID for it,
+// matching the S/MIME signer-to-From binding. A bad signature, a ring
+// key signing for another address, or unreadable armor is "invalid"; a
+// signature from no trusted ring key is "unknown_key".
+export async function verifyCleartext(
+  armored: string,
+  ring: OpenpgpRingEntryWirePayload[],
+  from: string,
+): Promise<CleartextVerification> {
+  const openpgp = await import("openpgp");
+  let message;
+  try {
+    message = await openpgp.readCleartextMessage({ cleartextMessage: armored });
+  } catch {
+    return { status: "invalid" };
+  }
+  const signerIDs = message.getSigningKeyIDs();
+  if (signerIDs.length === 0) return { status: "invalid" };
+
+  // The ring may file one key under several addresses.
+  const candidates = new Map<string, { key: Key; emails: Set<string> }>();
+  for (const entry of ring) {
+    if (entry.revoked_at || entry.trust_state !== "trusted") continue;
+    let keys: Key[];
+    try {
+      keys = await openpgp.readKeys({ armoredKeys: entry.pubkey_armored });
+    } catch {
+      continue;
+    }
+    const key = keys[0];
+    if (keys.length !== 1 || !key) continue;
+    if (!signerIDs.some((id) => key.getKeys(id).length > 0)) continue;
+    const fp = key.getFingerprint();
+    const c = candidates.get(fp) ?? { key, emails: new Set<string>() };
+    c.emails.add(entry.recipient_email.trim().toLowerCase());
+    candidates.set(fp, c);
+  }
+
+  const sender = singleFromAddress(from);
+  let invalid = false;
+  let verified: CleartextVerification | null = null;
+  for (const { key, emails } of candidates.values()) {
+    let result;
+    try {
+      result = await openpgp.verify({ message, verificationKeys: key });
+    } catch {
+      return { status: "invalid" };
+    }
+    for (const sig of result.signatures) {
+      if (key.getKeys(sig.keyID).length === 0) continue;
+      try {
+        await sig.verified;
+      } catch {
+        invalid = true;
+        continue;
+      }
+      if (sender && emails.has(sender) && (await hasValidUserID(key, sender))) {
+        verified = {
+          status: "verified",
+          text: result.data,
+          signer: sender,
+          fingerprint: key.getFingerprint(),
+        };
+      } else {
+        invalid = true;
+      }
+    }
+  }
+  if (invalid) return { status: "invalid" };
+  return verified ?? { status: "unknown_key" };
+}
+
+async function hasValidUserID(key: Key, email: string): Promise<boolean> {
+  for (const user of key.users) {
+    if (user.userID?.email.toLowerCase() !== email) continue;
+    try {
+      await user.verify();
+      return true;
+    } catch {
+      // A forged or revoked user ID does not bind; try the next one.
+    }
+  }
+  return false;
 }
 
 // Re-export the KDF helpers callers commonly want alongside the

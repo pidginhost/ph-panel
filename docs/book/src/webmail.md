@@ -160,6 +160,17 @@ unlocked from its passphrase-wrapped bundle and never leaves the client;
 the server transmits the resulting cleartext-signed or inline-encrypted
 armor as-is.
 
+Inbound cleartext-signed OpenPGP messages are checked in the browser
+against the trusted keys in the mailbox's OpenPGP trust ring; keys carried
+in the message are never used. A message shows as verified only when the
+signing key is filed under its single From address and has a valid user
+ID for that address, and the view then shows only the signed text. A bad
+signature, or a valid one from a key filed for another address, shows a
+warning; a From line naming more than one address never verifies; a
+signature from a key outside the trusted ring shows as unknown. The badge
+next to the sender only says a key for that address is on file and does
+not vouch for the message.
+
 Browser-side key management, signing, and decryption require WebCrypto,
 available over HTTPS or on localhost. Ordinary mail views and composition
 remain usable when WebCrypto is unavailable; crypto operations report an
