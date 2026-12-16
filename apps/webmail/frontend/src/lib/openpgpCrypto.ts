@@ -7,7 +7,7 @@
 // parameters. The panel persists those opaquely; the panel can never
 // recover the plaintext key.
 
-import type { Key, PrivateKey } from "openpgp";
+import type { Key, KeyID, PrivateKey } from "openpgp";
 
 import {
   type KdfParams,
@@ -304,7 +304,7 @@ export function singleFromAddress(raw: string): string | null {
 }
 
 function bareAddress(s: string): string | null {
-  const addr = s.trim().toLowerCase();
+  const addr = s.toLowerCase();
   return /^[^\s@,<>]+@[^\s@,<>]+$/.test(addr) ? addr : null;
 }
 
@@ -330,10 +330,28 @@ export async function verifyCleartext(
   const signerIDs = message.getSigningKeyIDs();
   if (signerIDs.length === 0) return { status: "invalid" };
 
-  // The ring may file one key under several addresses.
-  const candidates = new Map<string, { key: Key; emails: Set<string> }>();
+  const sender = singleFromAddress(from);
+  if (!sender) return { status: "invalid" };
+
+  // Copies of the same primary key may carry different user IDs or
+  // revocations. Check the certificate filed for this mailbox.
+  const groups = new Map<
+    string,
+    { copies: Key[]; matched: boolean; senderKey?: Key }
+  >();
+  const trusted = new Set(
+    ring.filter((e) => !e.revoked_at && e.trust_state === "trusted"),
+  );
+  for (const entry of trusted) {
+    groups.set(entry.fingerprint_hex.toLowerCase(), {
+      copies: [],
+      matched: false,
+    });
+  }
   for (const entry of ring) {
-    if (entry.revoked_at || entry.trust_state !== "trusted") continue;
+    const fp = entry.fingerprint_hex.toLowerCase();
+    const group = groups.get(fp);
+    if (!group) continue;
     let keys: Key[];
     try {
       keys = await openpgp.readKeys({ armoredKeys: entry.pubkey_armored });
@@ -341,51 +359,83 @@ export async function verifyCleartext(
       continue;
     }
     const key = keys[0];
-    if (keys.length !== 1 || !key) continue;
+    if (keys.length !== 1 || !key || key.isPrivate()) continue;
+    if (fp !== key.getFingerprint()) continue;
+    group.copies.push(key);
+    if (!trusted.has(entry)) continue;
     if (!signerIDs.some((id) => key.getKeys(id).length > 0)) continue;
-    const fp = key.getFingerprint();
-    const c = candidates.get(fp) ?? { key, emails: new Set<string>() };
-    c.emails.add(entry.recipient_email.trim().toLowerCase());
-    candidates.set(fp, c);
+    group.matched = true;
+    if (entry.recipient_email.trim().toLowerCase() === sender) {
+      group.senderKey = key;
+    }
   }
 
-  const sender = singleFromAddress(from);
-  let invalid = false;
   let verified: CleartextVerification | null = null;
-  for (const { key, emails } of candidates.values()) {
-    let result;
-    try {
-      result = await openpgp.verify({ message, verificationKeys: key });
-    } catch {
+  for (const [fp, { copies, matched, senderKey: key }] of groups) {
+    if (!matched) continue;
+    if (!key || !(await hasValidUserID(key, sender, copies))) {
       return { status: "invalid" };
     }
-    for (const sig of result.signatures) {
-      if (key.getKeys(sig.keyID).length === 0) continue;
-      try {
+    try {
+      const result = await openpgp.verify({ message, verificationKeys: key });
+      for (const sig of result.signatures) {
+        if (key.getKeys(sig.keyID).length === 0) continue;
         await sig.verified;
-      } catch {
-        invalid = true;
-        continue;
-      }
-      if (sender && emails.has(sender) && (await hasValidUserID(key, sender))) {
+        if (await signingKeyRevoked(key, sig.keyID, copies)) {
+          return { status: "invalid" };
+        }
         verified = {
           status: "verified",
           text: result.data,
           signer: sender,
-          fingerprint: key.getFingerprint(),
+          fingerprint: fp,
         };
-      } else {
-        invalid = true;
       }
+    } catch {
+      return { status: "invalid" };
     }
   }
-  if (invalid) return { status: "invalid" };
   return verified ?? { status: "unknown_key" };
 }
 
-async function hasValidUserID(key: Key, email: string): Promise<boolean> {
+// OpenPGP verifies the key at signing time. Check current revocations
+// too, including signed revocations saved with another copy of this key.
+async function signingKeyRevoked(
+  key: Key,
+  id: KeyID,
+  copies: Key[],
+): Promise<boolean> {
+  const signingSubkey = key.getSubkeys(id)[0];
+  for (const copy of copies) {
+    if (await copy.isRevoked()) return true;
+    if (!signingSubkey) continue;
+    for (const subkey of copy.getSubkeys(id)) {
+      if (subkey.getFingerprint() !== signingSubkey.getFingerprint()) continue;
+      for (const binding of signingSubkey.bindingSignatures) {
+        if (await subkey.isRevoked(binding, key.keyPacket)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+async function hasValidUserID(
+  key: Key,
+  email: string,
+  copies: Key[],
+): Promise<boolean> {
   for (const user of key.users) {
     if (user.userID?.email.toLowerCase() !== email) continue;
+    // Only revocations can come from other copies. The self-certification
+    // must be present on the sender's own trusted entry.
+    for (const copy of copies) {
+      if (copy === key) continue;
+      for (const other of copy.users) {
+        if (other.userID?.userID === user.userID.userID) {
+          user.revocationSignatures.push(...other.revocationSignatures);
+        }
+      }
+    }
     try {
       await user.verify();
       return true;

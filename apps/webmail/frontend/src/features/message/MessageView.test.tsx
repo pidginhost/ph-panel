@@ -2,8 +2,10 @@ import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("./PgpBody", () => ({
-  PgpBody: ({ text }: { text: string }) => (
-    <pre data-testid="pgp-body">{text}</pre>
+  PgpBody: ({ text, senderEmail }: { text: string; senderEmail: string }) => (
+    <pre data-testid="pgp-body" data-sender={senderEmail}>
+      {text}
+    </pre>
   ),
 }));
 
@@ -93,6 +95,10 @@ describe("MessageView", () => {
       />,
     );
 
+    expect(screen.getByTestId("pgp-body")).toHaveAttribute(
+      "data-sender",
+      "Alice <alice@example.org>",
+    );
     expect(screen.getAllByText("Alice <alice@example.org>")).toHaveLength(2);
     expect(
       screen.getByText("Bob <bob@example.org>, carol@example.org"),
@@ -100,6 +106,20 @@ describe("MessageView", () => {
     expect(screen.getByTestId("pgp-sender")).toHaveTextContent(
       "Alice <alice@example.org>",
     );
+  });
+
+  it.each([
+    { from: { name: "alice@example.org" } },
+    { from: { name: "Alice", email: " alice@example.org" } },
+    { from: " alice@example.org" },
+    { from: [{ name: "Alice" }, { email: "alice@example.org" }] },
+    { from: [{ email: "alice@example.org" }, null] },
+  ])("requires a single mailbox for PGP with $from", ({ from }) => {
+    render(
+      <MessageView message={message({ from })} allowRemoteImages={false} />,
+    );
+    expect(screen.getByTestId("pgp-body")).toHaveAttribute("data-sender", "");
+    expect(screen.getByTestId("pgp-sender")).toBeEmptyDOMElement();
   });
 
   it("does not crash on missing sender or recipients", () => {

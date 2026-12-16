@@ -71,7 +71,9 @@ describe("OpenpgpTrustBadge", () => {
     const client = renderBadge("alice@example.com, Bob <bob@example.org>");
 
     await waitFor(() =>
-      expect(client.getQueryState(["openpgp-ring"])?.status).toBe("success"),
+      expect(client.getQueryState(["openpgp-ring", null])?.status).toBe(
+        "success",
+      ),
     );
     expect(screen.queryByText(/PGP/)).not.toBeInTheDocument();
   });

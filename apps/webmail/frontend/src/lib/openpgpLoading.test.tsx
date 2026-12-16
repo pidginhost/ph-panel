@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { call } from "@/lib/rpc";
 
 // OpenPGP.js 6 throws during module initialization in browsers without
 // SubtleCrypto. Ordinary mail must remain usable in those contexts.
@@ -20,9 +21,11 @@ describe("unavailable browser crypto", () => {
     expect(helpers.importAndWrapKey).toBeTypeOf("function");
     expect(helpers.signCleartext).toBeTypeOf("function");
     expect(helpers.encryptArmored).toBeTypeOf("function");
-    await expect(helpers.signCleartext("body", "unused")).rejects.toMatchObject({
-      cause: { message: "The WebCrypto API is not available" },
-    });
+    await expect(helpers.signCleartext("body", "unused")).rejects.toMatchObject(
+      {
+        cause: { message: "The WebCrypto API is not available" },
+      },
+    );
   });
 
   it("renders ordinary mail without initializing OpenPGP", async () => {
@@ -31,6 +34,28 @@ describe("unavailable browser crypto", () => {
     render(<PgpBody text="An ordinary message" senderEmail="" />);
 
     expect(screen.getByText("An ordinary message")).toBeInTheDocument();
+  });
+
+  it("leaves quoted or inline mentions of signed armor as ordinary text", async () => {
+    const { PgpBody } = await import("@/features/message/PgpBody");
+    const text =
+      "Example: -----BEGIN PGP SIGNED MESSAGE-----\n> -----BEGIN PGP SIGNED MESSAGE-----\n\nBody";
+    render(<PgpBody text={text} senderEmail="alice@example.com" />);
+    expect(screen.getByText(/Example:/).textContent).toBe(text);
+  });
+
+  it("keeps a standalone header without a signature as ordinary mail", async () => {
+    const { PgpBody } = await import("@/features/message/PgpBody");
+    vi.mocked(call).mockClear();
+    const text =
+      "The first line should be:\n-----BEGIN PGP SIGNED MESSAGE-----\n\nThen the body.";
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <PgpBody text={text} senderEmail="alice@example.com" />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByText(/The first line/).textContent).toBe(text);
+    expect(call).not.toHaveBeenCalled();
   });
 
   it("shows a signed message with a warning when its signature cannot be checked", async () => {

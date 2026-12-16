@@ -16,6 +16,7 @@ import {
 interface TestKey {
   privateArmored: string;
   publicArmored: string;
+  fingerprint: string;
 }
 
 async function newKey(email: string): Promise<TestKey> {
@@ -23,9 +24,13 @@ async function newKey(email: string): Promise<TestKey> {
     userIDs: [{ name: "Test", email }],
     type: "ecc",
     curve: "ed25519Legacy",
-    format: "armored",
+    format: "object",
   });
-  return { privateArmored: privateKey, publicArmored: publicKey };
+  return {
+    privateArmored: privateKey.armor(),
+    publicArmored: publicKey.armor(),
+    fingerprint: publicKey.getFingerprint(),
+  };
 }
 
 function ringEntry(
@@ -36,7 +41,7 @@ function ringEntry(
   return {
     id: `ring-${email}`,
     recipient_email: email,
-    fingerprint_hex: "a".repeat(40),
+    fingerprint_hex: key.fingerprint,
     key_id: "abcd1234",
     pubkey_armored: key.publicArmored,
     trust_state: "trusted",
@@ -138,6 +143,151 @@ describe("verifyCleartext", () => {
     expect(otherContact).toEqual({ status: "invalid" });
   });
 
+  it("requires the actual signing key to match the trusted fingerprint", async () => {
+    const signed = await signCleartext(
+      "Lunch at noon?",
+      outsider.privateArmored,
+    );
+    const entry = ringEntry("alice@example.com", alice, {
+      pubkey_armored: outsider.publicArmored,
+    });
+    const result = await verifyCleartext(signed, [entry], FROM_ALICE);
+    expect(result.status).not.toBe("verified");
+  });
+
+  it("checks the certificate filed for From even when another address shares the key", async () => {
+    const signed = await signCleartext("Lunch at noon?", alice.privateArmored);
+    const key = await openpgp.readPrivateKey({
+      armoredKey: alice.privateArmored,
+    });
+    const { publicKey } = await openpgp.revokeKey({ key });
+    const other = ringEntry("alias@example.com", alice);
+    const revoked = ringEntry("alice@example.com", alice, {
+      pubkey_armored: publicKey,
+    });
+    for (const ring of [
+      [other, revoked],
+      [revoked, other],
+    ]) {
+      const result = await verifyCleartext(signed, ring, FROM_ALICE);
+      expect(result.status).toBe("invalid");
+    }
+  });
+
+  it("honors a key revocation recorded under another mailbox", async () => {
+    const signed = await signCleartext("Lunch at noon?", alice.privateArmored);
+    const key = await openpgp.readPrivateKey({
+      armoredKey: alice.privateArmored,
+    });
+    const { publicKey } = await openpgp.revokeKey({ key });
+    const result = await verifyCleartext(
+      signed,
+      [
+        ringEntry("alias@example.com", alice, { pubkey_armored: publicKey }),
+        ringEntry("alice@example.com", alice),
+      ],
+      FROM_ALICE,
+    );
+    expect(result.status).toBe("invalid");
+  });
+
+  it("does not borrow a user ID from another copy of a key", async () => {
+    const signed = await signCleartext("Lunch at noon?", alice.privateArmored);
+    const privateKey = await openpgp.readPrivateKey({
+      armoredKey: alice.privateArmored,
+    });
+    const { publicKey } = await openpgp.reformatKey({
+      privateKey,
+      userIDs: [{ email: "alias@example.com" }],
+    });
+    const result = await verifyCleartext(
+      signed,
+      [
+        ringEntry("alias@example.com", alice),
+        ringEntry("alice@example.com", alice, { pubkey_armored: publicKey }),
+      ],
+      FROM_ALICE,
+    );
+    expect(result.status).toBe("invalid");
+  });
+
+  it("honors signed revocations even on retired ring entries", async () => {
+    const signed = await signCleartext("Lunch at noon?", alice.privateArmored);
+    const key = await openpgp.readPrivateKey({
+      armoredKey: alice.privateArmored,
+    });
+    const { publicKey } = await openpgp.revokeKey({ key });
+    const result = await verifyCleartext(
+      signed,
+      [
+        ringEntry("alias@example.com", alice, {
+          pubkey_armored: publicKey,
+          trust_state: "revoked",
+        }),
+        ringEntry("alice@example.com", alice),
+      ],
+      FROM_ALICE,
+    );
+    expect(result.status).toBe("invalid");
+  });
+
+  it("checks a signing subkey and its revocation across copies", async () => {
+    const { privateKey, publicKey } = await openpgp.generateKey({
+      userIDs: [{ email: "alice@example.com" }],
+      type: "ecc",
+      curve: "ed25519Legacy",
+      subkeys: [{ sign: true }],
+      format: "object",
+    });
+    const signingKey = privateKey.subkeys[0]!;
+    const signed = await signCleartext("Lunch at noon?", privateKey.armor());
+    const message = await openpgp.readCleartextMessage({
+      cleartextMessage: signed,
+    });
+    expect(message.getSigningKeyIDs()[0]?.toHex()).toBe(
+      signingKey.getKeyID().toHex(),
+    );
+    const entry = ringEntry("alice@example.com", alice, {
+      fingerprint_hex: publicKey.getFingerprint(),
+      pubkey_armored: publicKey.armor(),
+    });
+    expect((await verifyCleartext(signed, [entry], FROM_ALICE)).status).toBe(
+      "verified",
+    );
+    privateKey.subkeys[0] = await signingKey.revoke(
+      privateKey.keyPacket as openpgp.SecretKeyPacket,
+    );
+    const alias = {
+      ...entry,
+      recipient_email: "alias@example.com",
+      pubkey_armored: privateKey.toPublic().armor(),
+    };
+    expect(
+      (await verifyCleartext(signed, [entry, alias], FROM_ALICE)).status,
+    ).toBe("invalid");
+  });
+
+  it("honors a signed user ID revocation across copies", async () => {
+    const signed = await signCleartext("Lunch at noon?", alice.privateArmored);
+    const key = await openpgp.readPrivateKey({
+      armoredKey: alice.privateArmored,
+    });
+    key.users[0] = await key.users[0]!.revoke(
+      key.keyPacket as openpgp.SecretKeyPacket,
+    );
+    const result = await verifyCleartext(
+      signed,
+      [
+        ringEntry("alice@example.com", alice),
+        ringEntry("alias@example.com", alice, {
+          pubkey_armored: key.toPublic().armor(),
+        }),
+      ],
+      FROM_ALICE,
+    );
+    expect(result.status).toBe("invalid");
+  });
+
   it("rejects a tampered body", async () => {
     const signed = await signCleartext("Pay 10 EUR.", alice.privateArmored);
     const tampered = signed.replace("Pay 10 EUR.", "Pay 9000 EUR.");
@@ -218,6 +368,7 @@ describe("singleFromAddress", () => {
     ["  Alice@Example.COM ", "alice@example.com"],
     ["Alice Example <alice@example.com>", "alice@example.com"],
     ["Example, Alice <alice@example.com>", "alice@example.com"],
+    ["Alice < alice@example.com>", null],
     ["", null],
     ["Alice Example", null],
     ["alice@example.com, bob@example.org", null],
