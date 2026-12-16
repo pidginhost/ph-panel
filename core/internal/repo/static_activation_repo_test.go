@@ -254,3 +254,34 @@ func TestStaticActivationRemoval(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, found.Removing)
 }
+
+// The lost activation of a suspended account waits for the account, unless
+// its domain is gone.
+func TestStaticActivationLostOfASuspendedAccount(t *testing.T) {
+	f := newStaticFixture(t, models.StatusActive)
+	activations := repo.NewStaticActivationRepo(f.db)
+	site, gone := f.site(t), f.site(t)
+	for _, id := range []uuid.UUID{site, gone} {
+		require.NoError(t, activations.Start(t.Context(), id, uuid.New(), uuid.New(), time.Minute))
+		f.expire(t, id)
+	}
+	lost := func() []uuid.UUID {
+		t.Helper()
+		all, err := activations.ListLost(t.Context())
+		require.NoError(t, err)
+		var own []uuid.UUID
+		for _, a := range all {
+			if a.DomainID == site || a.DomainID == gone {
+				own = append(own, a.DomainID)
+			}
+		}
+		return own
+	}
+	require.ElementsMatch(t, []uuid.UUID{site, gone}, lost())
+	_, err := f.db.ExecContext(t.Context(), `UPDATE accounts SET status='suspended' WHERE id=(SELECT account_id FROM domains WHERE id=$1)`, site)
+	require.NoError(t, err)
+	require.Empty(t, lost())
+	_, err = f.db.ExecContext(t.Context(), `UPDATE domains SET status='deleted' WHERE id=$1`, gone)
+	require.NoError(t, err)
+	require.Equal(t, []uuid.UUID{gone}, lost())
+}

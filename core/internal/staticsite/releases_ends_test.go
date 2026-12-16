@@ -410,6 +410,10 @@ func TestActivateReleaseLeftByADeadPanelOfASuspendedAccount(t *testing.T) {
 	require.NotNil(t, f.activation(t, site))
 	assert.True(t, f.activation(t, site).Running)
 	assert.Nil(t, f.activation(t, gone), "a removed domain waits for nothing")
+	// Suspended only after it was listed.
+	require.NoError(t, f.svc.FinishActivations(t.Context(), []models.StaticActivation{*f.activation(t, site)}))
+	assert.Empty(t, f.node.takeCalls())
+	assert.True(t, f.activation(t, site).Running)
 	f.exec(t, `UPDATE accounts SET status='active' WHERE id=$1`, f.account.ID)
 	require.NoError(t, f.svc.FinishAbandoned(t.Context()))
 	f.requireLive(t, site, first)

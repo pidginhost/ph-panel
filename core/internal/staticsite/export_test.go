@@ -1,6 +1,11 @@
 package staticsite
 
-import "time"
+import (
+	"context"
+	"time"
+
+	"github.com/pidginhost/ph-panel/core/internal/models"
+)
 
 // WithConfirmTime sets how long and how often Publish asks the node.
 func (s *Service) WithConfirmTime(limit, poll time.Duration) *Service {
@@ -33,4 +38,9 @@ func (s *Service) WithAnswerTime(answer, node time.Duration) *Service {
 func (s *Service) WithLookTime(d time.Duration) *Service {
 	s.lookTime = d
 	return s
+}
+
+// FinishActivations finishes lost, as listed some time before.
+func (s *Service) FinishActivations(ctx context.Context, lost []models.StaticActivation) error {
+	return s.finishActivations(ctx, lost)
 }
