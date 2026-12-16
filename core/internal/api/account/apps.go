@@ -2,7 +2,9 @@ package account
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -280,6 +282,28 @@ func mergeConnectionExtraConfig(credentials map[string]interface{}, appName stri
 
 // --- Preferences ---
 
+// Preference edits are small UI choices (theme, language, mode). The
+// lengths match the preferences table's app and key columns.
+const (
+	maxPreferenceRequestBytes = 16 * 1024
+	maxPreferenceAppLength    = 50
+	maxPreferenceKeyLength    = 100
+)
+
+// validPreferenceApp reports whether an app name is lower-case letters,
+// digits, '-' and '_', at most maxPreferenceAppLength characters.
+func validPreferenceApp(name string) bool {
+	if name == "" || len(name) > maxPreferenceAppLength {
+		return false
+	}
+	for _, c := range name {
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' && c != '_' {
+			return false
+		}
+	}
+	return true
+}
+
 // OwnPreferences serves a signed-in user's own per-app UI preferences. It
 // reads the user from the request context and nothing from the account, so
 // it is mounted for every role beside /api/auth/me as well as on the
@@ -352,14 +376,43 @@ func (p *OwnPreferences) Get(w http.ResponseWriter, r *http.Request) {
 func (p *OwnPreferences) Set(w http.ResponseWriter, r *http.Request) {
 	userID := mw.UserIDFromCtx(r.Context())
 	app := chi.URLParam(r, "app")
-
-	var prefs map[string]json.RawMessage
-	if err := json.NewDecoder(r.Body).Decode(&prefs); err != nil {
-		httputil.RespondError(w, http.StatusBadRequest, "invalid_request_body")
+	if !validPreferenceApp(app) {
+		httputil.RespondError(w, http.StatusBadRequest, "invalid_preference_app")
 		return
 	}
 
+	r.Body = http.MaxBytesReader(w, r.Body, maxPreferenceRequestBytes)
+	decoder := json.NewDecoder(r.Body)
+	var prefs map[string]json.RawMessage
+	err := decoder.Decode(&prefs)
+	if err == nil && decoder.Decode(&struct{}{}) != io.EOF {
+		err = errors.New("trailing data after preferences")
+	}
+	if err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			httputil.RespondError(w, http.StatusRequestEntityTooLarge, "request_body_too_large")
+			return
+		}
+		httputil.RespondError(w, http.StatusBadRequest, "invalid_request_body")
+		return
+	}
+	if len(prefs) > repo.MaxPreferencesPerUser {
+		httputil.RespondError(w, http.StatusBadRequest, "too_many_preferences")
+		return
+	}
+	for key := range prefs {
+		if key == "" || len(key) > maxPreferenceKeyLength {
+			httputil.RespondError(w, http.StatusBadRequest, "invalid_preference_key")
+			return
+		}
+	}
+
 	if err := p.prefs.SetAll(r.Context(), userID, app, prefs); err != nil {
+		if errors.Is(err, repo.ErrTooManyPreferences) {
+			httputil.RespondError(w, http.StatusBadRequest, "too_many_preferences")
+			return
+		}
 		httputil.RespondError(w, http.StatusInternalServerError, "preferences_save_failed")
 		return
 	}

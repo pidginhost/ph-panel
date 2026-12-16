@@ -128,7 +128,9 @@ with its sign-in time and the time, IP, and browser of its latest refresh.
   reads and saves its own interface preferences at
   `GET` and `PUT /api/auth/me/preferences/{app}`. The user comes from the
   session, never from the request, so these reach no other user's data.
-  Each preference request saves all its changes together.
+  Each preference request saves all its changes together. A user stores
+  at most 64 preference keys across all apps, and one request is limited
+  to 16 KiB.
   Tenants also keep `/api/account/sessions` and `/api/account/preferences`.
 - If Redis cannot check revocation, authenticated requests return `503`,
   except that a token a password change invalidated still gets `401`: the

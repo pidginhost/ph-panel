@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
@@ -61,6 +62,14 @@ func (r *PreferenceRepo) ListByUserAndApp(ctx context.Context, userID uuid.UUID,
 	return prefs, rows.Err()
 }
 
+// MaxPreferencesPerUser caps the keys one user can store across all apps,
+// so a signed-in user cannot grow the panel database without bound.
+const MaxPreferencesPerUser = 64
+
+// ErrTooManyPreferences means an edit would store more than
+// MaxPreferencesPerUser keys for the user.
+var ErrTooManyPreferences = errors.New("too_many_preferences")
+
 // SetAll applies one preference edit atomically. Ordering keys keeps
 // concurrent edits that overlap from locking the same rows in reverse order.
 func (r *PreferenceRepo) SetAll(ctx context.Context, userID uuid.UUID, app string, values map[string]json.RawMessage) error {
@@ -71,13 +80,38 @@ func (r *PreferenceRepo) SetAll(ctx context.Context, userID uuid.UUID, app strin
 	if err != nil {
 		return fmt.Errorf("encode preferences: %w", err)
 	}
-	_, err = r.db.ExecContext(ctx,
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	// The user row lock makes concurrent edits of one user count in turn,
+	// so they cannot pass the cap together.
+	if _, err := tx.ExecContext(ctx, `SELECT 1 FROM users WHERE id=$1 FOR NO KEY UPDATE`, userID); err != nil {
+		return err
+	}
+	var total int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT (SELECT COUNT(*) FROM preferences WHERE user_id=$1)
+		      + (SELECT COUNT(*) FROM jsonb_object_keys($3::jsonb) k
+		          WHERE NOT EXISTS (SELECT 1 FROM preferences
+		                            WHERE user_id=$1 AND app=$2 AND key=k))`,
+		userID, app, data,
+	).Scan(&total); err != nil {
+		return err
+	}
+	if total > MaxPreferencesPerUser {
+		return ErrTooManyPreferences
+	}
+	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO preferences (user_id, app, key, value)
 		 SELECT $1, $2, key, value FROM jsonb_each($3::jsonb) ORDER BY key
 		 ON CONFLICT (user_id, app, key) DO UPDATE SET value=EXCLUDED.value, updated_at=NOW()`,
 		userID, app, data,
-	)
-	return err
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (r *PreferenceRepo) Delete(ctx context.Context, userID uuid.UUID, app, key string) error {
