@@ -1213,7 +1213,8 @@ panel's rows, and they come back once the customer has none. A panel row the
 customer deletes stays deleted until the setting is turned off and on again.
 Importing a zone file removes the panel's rows with the other records and
 then applies the setting again, so they come back unless the imported zone has
-its own apex CAA.
+its own apex CAA. A cPanel migration that brings an apex CAA
+removes them the same way.
 
 Customers turn the records off or on per domain with the "Restrict
 certificate issuers (CAA)" switch on the domain page, or with
@@ -1227,8 +1228,8 @@ The DNS tab checks CAA data the way the node reads it and refuses a record
 the node would reject with `422 invalid_caa_record`, naming the problem: flags
 0 to 255, a tag of 1 to 15 letters and digits, and a value that is quoted or a
 single word, with `\"`, `\\` and `\DDD` escapes and no unquoted `;` or
-parenthesis, line break or control character. A zone import skips such
-records and lists them. Records stored before this check are left as they are.
+parenthesis, line break or control character. A zone import and a cPanel
+migration skip such records and list them. Records stored before this check are left as they are.
 
 ### Extra CAA issuers
 

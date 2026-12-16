@@ -49,6 +49,7 @@ type Importer struct {
 	dnsRecords *repo.DnsRecordRepo
 	// zoneCreator is the only path that creates zones.
 	zoneCreator *service.ZoneCreator
+	caa         *service.CAAService
 	accountSvc  *service.AccountService
 	limits      *service.LimitChecker
 	events      *service.EventDispatcher
@@ -76,6 +77,7 @@ func NewImporter(db *sql.DB, events *service.EventDispatcher, names *service.Dom
 		dnsZones:    repo.NewDnsZoneRepo(db),
 		dnsRecords:  repo.NewDnsRecordRepo(db),
 		zoneCreator: service.NewZoneCreator(db),
+		caa:         service.NewCAAService(db, events),
 		accountSvc:  service.NewAccountService(db, service.NewNodeProvisionService(db), events),
 		events:      events,
 		names:       names,
@@ -839,6 +841,12 @@ func (im *Importer) importDNS(ctx context.Context, plan *MigrationPlan, accountI
 		if !changed && im.credentials == nil {
 			continue
 		}
+		if changed {
+			// A tenant apex CAA from cPanel replaces the panel's CAA rows.
+			if _, _, err := im.caa.Reconcile(ctx, zone.ID); err != nil {
+				res.warn("apply CAA records for " + zoneName + ": " + err.Error())
+			}
+		}
 		if err := im.dnsZones.IncrementSerial(ctx, zone.ID); err != nil {
 			res.warn("increment DNS serial for " + zoneName + ": " + err.Error())
 		}
@@ -867,6 +875,11 @@ func skipImportedDNSRecord(rec DNSRecordEntry) (string, bool) {
 	case "A", "AAAA":
 		if name == "mail" {
 			return "mail host is panel-managed", true
+		}
+	case "CAA":
+		// The node refuses a zone with a CAA record it cannot read.
+		if err := service.ValidateCAA(rec.Content); err != nil {
+			return "invalid CAA record: " + err.Error(), true
 		}
 	case "TXT":
 		if name == "_dmarc" || strings.HasSuffix(name, "._domainkey") {
