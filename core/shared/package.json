@@ -7,6 +7,7 @@
     "./*": "./src/*"
   },
   "dependencies": {
+    "@noble/hashes": "2.0.1",
     "@phpanel/ui": "workspace:*",
     "@tanstack/react-table": "9.3.1",
     "i18next": "27.2.10",

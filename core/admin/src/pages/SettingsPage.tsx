@@ -1,3 +1,4 @@
+import { StaticSiteLimits } from "../components/StaticSiteLimits";
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
@@ -327,6 +328,7 @@ export function SettingsPage() {
           </Card>
 
           {isOwner && <FleetNameserversCard />}
+          {isOwner && <StaticSiteLimits />}
         </TabsContent>
       </Tabs>
     </div>

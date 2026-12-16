@@ -1652,7 +1652,29 @@ folders. Nothing is copied into them. The report lists each as an error with
 the domain and the reason, and the rest is imported. To import the files, turn
 static hosting off for the domain and run the transfer again.
 
+## Publishing a static site
+
+Open **Domains**, choose a main or addon domain, then **Static hosting**.
+This tab only appears on a server that supports static sites. Turn hosting
+on, add an optional version note and drop a ZIP or tar.gz archive onto the
+upload area. Choosing a file starts the upload. Keep the tab open. The
+first successful deploy switches the domain and any parked domains linked
+to it. To link a parked domain, edit its document root and select its target.
+
+The routing option comes from `pidgin.toml` when the archive sets it. Change
+the file and deploy again to override that choice. **Versions** lets you
+publish an earlier version or delete an inactive one. Turning off static
+hosting restores the previous document root and offers to delete the versions.
+
+For a CI job, open **API tokens**, select **Only one site** and pick the
+site. The selector uses `GET /api/account/domains?static_sites=true`, which
+includes a site waiting for its first deploy. **Deploy static sites** grants
+access to all static sites of the account and includes read access.
+
 ## Static site upload limits
+
+The owner can lower these limits in **Settings → Fleet → Static site upload
+limits**. Sizes in this form are in bytes.
 
 A static site deploy takes an archive of at most 512 MiB that unpacks to
 at most 2 GiB and 50,000 entries. An owner can lower these through the

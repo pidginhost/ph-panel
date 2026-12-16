@@ -123,6 +123,9 @@ export const mailSettings = {
 };
 
 export const domains = {
+  staticList: () => apiGet<Domain[]>("/api/account/domains?static_sites=true"),
+  follow: (id: string, target: string) =>
+    apiPatch<Domain>(`/api/account/domains/${id}/document-root`, { alias_target_domain_id: target }),
   list: () => apiGet<Domain[]>("/api/account/domains"),
   get: (id: string) => apiGet<{
     domain: Domain;

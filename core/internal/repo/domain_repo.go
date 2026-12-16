@@ -124,9 +124,21 @@ func (r *DomainRepo) ListByReseller(ctx context.Context, resellerID uuid.UUID, l
 }
 
 func (r *DomainRepo) ListByAccount(ctx context.Context, accountID uuid.UUID) ([]models.Domain, error) {
+	return r.listByAccount(ctx, accountID, false)
+}
+
+// ListStaticSites lists only domains with static hosting turned on. A site
+// can have a deploy token before its first version.
+func (r *DomainRepo) ListStaticSites(ctx context.Context, accountID uuid.UUID) ([]models.Domain, error) {
+	return r.listByAccount(ctx, accountID, true)
+}
+
+func (r *DomainRepo) listByAccount(ctx context.Context, accountID uuid.UUID, staticOnly bool) ([]models.Domain, error) {
 	rows, err := r.db.QueryContext(ctx,
-		fmt.Sprintf(`SELECT %s FROM domains WHERE account_id=$1 AND status!='deleted' ORDER BY type, name`, domainColumns),
-		accountID,
+		fmt.Sprintf(`SELECT %s FROM domains WHERE account_id=$1 AND status!='deleted'
+			AND (NOT $2::boolean OR EXISTS (SELECT 1 FROM static_sites WHERE domain_id = domains.id))
+			ORDER BY type, name`, domainColumns),
+		accountID, staticOnly,
 	)
 	if err != nil {
 		return nil, err

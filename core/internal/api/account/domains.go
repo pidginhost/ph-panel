@@ -38,7 +38,11 @@ import (
 // @Router /account/domains [get]
 func (h *Handler) ListDomains(w http.ResponseWriter, r *http.Request) {
 	accountID := mw.AccountIDFromCtx(r.Context())
-	domains, err := h.domains.ListByAccount(r.Context(), accountID)
+	list := h.domains.ListByAccount
+	if r.URL.Query().Get("static_sites") == "true" {
+		list = h.domains.ListStaticSites
+	}
+	domains, err := list(r.Context(), accountID)
 	if err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "domains_list_failed")
 		return

@@ -6,6 +6,9 @@ import type { DomainAccessStats, DomainHotlinkProtection } from "../../lib/api/a
 
 const apiMocks = vi.hoisted(() => ({
   domainsGet: vi.fn(),
+  staticStatus: vi.fn(async () => ({ data: {available:false} })),
+  domainsList: vi.fn(),
+  follow: vi.fn(),
   updateDocumentRoot: vi.fn(),
   updateMailRouting: vi.fn(),
   uploadCustomSSL: vi.fn(),
@@ -64,9 +67,12 @@ const apiMocks = vi.hoisted(() => ({
   nameserversCheckNow: vi.fn(),
 }));
 
+vi.mock("../../lib/api/static-sites", () => ({staticSites:{status:apiMocks.staticStatus}}));
 vi.mock("../../lib/api/account", () => ({
   domains: {
     get: apiMocks.domainsGet,
+    list: apiMocks.domainsList,
+    follow: apiMocks.follow,
     updateDocumentRoot: apiMocks.updateDocumentRoot,
     updateMailRouting: apiMocks.updateMailRouting,
     uploadCustomSSL: apiMocks.uploadCustomSSL,
@@ -2668,4 +2674,38 @@ describe("DomainDetailPage in Romanian", () => {
     expect(panel).toHaveTextContent("Visitor statistics from this domain's access log.");
     expect(panel).not.toHaveTextContent(/\b(node|agent)\b/i);
   });
+});
+
+it.each([false,true])("offers static hosting only when the server supports it (%s)", async available => {
+  apiMocks.staticStatus.mockResolvedValue({data:{available}});
+  renderDomainDetailPage();
+  await screen.findByText("example.com", {selector:"h2"});
+  await waitFor(() => expect(apiMocks.staticStatus).toHaveBeenCalledWith("domain-1"));
+  if (available) expect(await screen.findByRole("tab",{name:"Static hosting"})).toBeVisible();
+  else expect(screen.queryByRole("tab",{name:"Static hosting"})).toBeNull();
+});
+
+it("lets a parked domain follow another website and closes its editor when the domain changes", async () => {
+  installRadixSelectDOMStubs();
+  const user = userEvent.setup();
+  const parked = { ...baseDomain, type: "parked" };
+  const target = { ...baseDomain, id: "domain-2", name: "target.example" };
+  apiMocks.domainsGet.mockResolvedValueOnce({ data: { domain: parked } }).mockResolvedValue({ data: { domain: target } });
+  apiMocks.domainsList.mockResolvedValue({ data: [parked, target] });
+  apiMocks.follow.mockResolvedValue({ data: { ...parked, alias_target_domain_id: target.id } });
+  renderDomainDetailPage({ withSecondDomainLink: true });
+
+  await user.click(await screen.findByRole("button", { name: "Change website folder" }));
+  await user.click(await screen.findByRole("combobox", { name: "Website to show" }));
+  const choice = await screen.findByRole("option", { name: target.name });
+  expect(screen.queryByRole("option", { name: parked.name })).not.toBeInTheDocument();
+  await user.click(choice);
+  await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Save" }));
+  expect(apiMocks.follow).toHaveBeenCalledWith(parked.id, target.id);
+  expect(apiMocks.updateDocumentRoot).not.toHaveBeenCalled();
+
+  await user.click(await screen.findByRole("button", { name: "Change website folder" }));
+  fireEvent.click(screen.getByText("second domain"));
+  await waitFor(() => expect(apiMocks.domainsGet).toHaveBeenCalledWith(target.id));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
 });
