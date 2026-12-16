@@ -70,6 +70,24 @@ function formatAddress(value: unknown): string {
   return String(value);
 }
 
+// A display name alone can look like an address. Preserve the mailbox
+// count and require an address field before formatting structured From.
+function pgpSender(value: unknown): string {
+  const sender = Array.isArray(value) && value.length === 1 ? value[0] : value;
+  // IMAP has already removed quoting. Leading spaces in a bare mailbox
+  // can belong to its local part, so never trim them into another address.
+  if (typeof sender === "string") {
+    return sender.includes("<") || sender === sender.trim() ? sender : "";
+  }
+  if (!sender || typeof sender !== "object" || Array.isArray(sender)) return "";
+  const { email, address } = sender as { email?: unknown; address?: unknown };
+  const mailbox = typeof email === "string" ? email : address;
+  if (typeof mailbox !== "string" || !mailbox || /[\s<>]/.test(mailbox)) {
+    return "";
+  }
+  return formatAddress(sender);
+}
+
 // formatRecipients renders the To line from any of: a string, an array
 // of strings, or an array of address objects. The TS type claims
 // string[], but the server returns a comma-joined string on the live
@@ -103,6 +121,7 @@ export function MessageView({ message, allowRemoteImages }: Props) {
   const receivedAt = message.received_at ?? message.date ?? "";
   const mailboxID = message.mailbox_id ?? message.mailbox;
   const from = formatAddress(message.from);
+  const sender = pgpSender(message.from);
   const to = formatRecipients(message.to);
   const subject = message.subject || "(no subject)";
 
@@ -138,7 +157,7 @@ export function MessageView({ message, allowRemoteImages }: Props) {
                   uid={message.uid}
                 />
               )}
-            <OpenpgpTrustBadge senderEmail={from} />
+            <OpenpgpTrustBadge senderEmail={sender} />
           </p>
         </div>
       </header>
@@ -156,7 +175,7 @@ export function MessageView({ message, allowRemoteImages }: Props) {
           />
         ) : (
           <div className="wm-text-body wm-body-wrap min-w-0">
-            <PgpBody text={message.body_text ?? ""} />
+            <PgpBody text={message.body_text ?? ""} senderEmail={sender} />
           </div>
         )}
         <AttachmentList items={message.attachments ?? []} />

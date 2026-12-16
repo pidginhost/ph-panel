@@ -28,8 +28,9 @@
 //   - 5 second total timeout, 5 MiB response cap, no redirects
 //     followed (any 3xx is treated as failure: a redirect could be the
 //     attacker's escape hatch around the address-block list).
-//   - The response Content-Type must start with "image/"; anything
-//     else (text/html, application/*, application/json) is rejected.
+//   - If present, Content-Type must declare a single concrete image
+//     type. Without it, the bytes must identify an image. The response
+//     carries a sandbox CSP and never echoes the raw upstream header.
 //   - Cache-Control: private, max-age=86400 so the browser caches the
 //     proxied image per-user for a day; a longer TTL would risk
 //     showing one user another user's image if a CDN sat in front.
@@ -41,6 +42,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/netip"
@@ -243,28 +245,36 @@ func (p *ImgProxy) Handle(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("upstream returned status %d", resp.StatusCode))
 		return
 	}
+	// Header.Get hides repeated fields and treats an empty field as
+	// absent. Only a genuinely absent declaration can rely on sniffing.
+	declared := ""
+	if values := resp.Header.Values("Content-Type"); len(values) > 0 {
+		mt, _, err := mime.ParseMediaType(values[0])
+		if len(values) != 1 || err != nil || !proxyImageMIMEAllowed(mt) {
+			writeProblem(w, http.StatusUnsupportedMediaType, problemImgNotImage, "not an image",
+				"upstream must declare a single supported image type")
+			return
+		}
+		declared = mt
+	}
 	prefix, body, err := sniffPrefix(io.LimitReader(resp.Body, MaxImageBytes))
 	if err != nil {
 		writeProblem(w, http.StatusBadGateway, problemImgUpstream, "fetch failed", "could not read upstream image")
 		return
 	}
-	declared := canonicalMIME(resp.Header.Get("Content-Type"))
-	sniffed := sniffedMIME(prefix)
-	effectiveType := declared
-	if effectiveType == "" {
-		effectiveType = sniffed
+	// Only unrecognized binary data can fall back to the parsed type.
+	contentType := sniffedMIME(prefix)
+	if contentType == defaultUploadMIME {
+		contentType = declared
 	}
-	if !proxyImageMIMEAllowed(effectiveType, sniffed) {
+	if !proxyImageMIMEAllowed(contentType) {
 		writeProblem(w, http.StatusUnsupportedMediaType, problemImgNotImage, "not an image",
-			fmt.Sprintf("upstream returned %q, sniffed as %q, not a safe image", declared, sniffed))
+			"upstream body is not a supported image")
 		return
 	}
 
-	contentType := resp.Header.Get("Content-Type")
-	if contentType == "" {
-		contentType = effectiveType
-	}
 	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Security-Policy", attachmentCSP)
 	w.Header().Set("Cache-Control", imgProxyCacheControl)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
@@ -358,27 +368,10 @@ func firstDialableIP(ips []net.IP, network string) (net.IP, bool) {
 	return nil, false
 }
 
-func proxyImageMIMEAllowed(declared, sniffed string) bool {
-	declared = canonicalMIME(declared)
-	sniffed = canonicalMIME(sniffed)
-	if !strings.HasPrefix(declared, "image/") || activeImageMIME(declared) {
-		return false
-	}
-	if sniffed == "" {
-		return false
-	}
-	if activeImageMIME(sniffed) {
-		return false
-	}
-	if sniffed != defaultUploadMIME && !strings.HasPrefix(sniffed, "image/") {
-		return false
-	}
-	return true
-}
-
-func activeImageMIME(ct string) bool {
-	ct = canonicalMIME(ct)
-	return ct == "image/svg+xml" || strings.HasSuffix(ct, "+xml")
+// The parsed type is lowercase and has no parameters. MIME permits
+// braces that HTTP tokens exclude, and wildcard subtypes are not formats.
+func proxyImageMIMEAllowed(ct string) bool {
+	return strings.HasPrefix(ct, "image/") && !strings.ContainsAny(ct, "*{}") && !strings.HasSuffix(ct, "+xml")
 }
 
 // isPrivateOrLocal is the host-level predicate used by the handler-

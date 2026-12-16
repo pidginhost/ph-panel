@@ -11,6 +11,9 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"testing/iotest"
+
+	"github.com/stretchr/testify/require"
 )
 
 // --- isBlockedIP -----------------------------------------------------
@@ -404,9 +407,7 @@ func TestImgProxyRejectsRedirect(t *testing.T) {
 	}
 }
 
-// TestImgProxyHappyPath streams a small PNG-shaped body and verifies
-// the response carries the upstream Content-Type, the private cache
-// header, and nosniff.
+// TestImgProxyHappyPath checks the detected type and caching headers.
 func TestImgProxyHappyPath(t *testing.T) {
 	body := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
 	p := newImgProxyResponse(nethttp.StatusOK, "image/png", body, nil)
@@ -429,6 +430,128 @@ func TestImgProxyHappyPath(t *testing.T) {
 	}
 	if !strings.HasPrefix(w.Body.String(), "\x89PNG") {
 		t.Errorf("body mismatch")
+	}
+}
+
+// TestImgProxyRefusesTypeList verifies an upstream cannot smuggle a
+// second media type after the image one: browsers take the last type
+// of a comma list, so "image/png, text/html" would render as HTML.
+func TestImgProxyRefusesTypeList(t *testing.T) {
+	for _, ct := range []string{"image/png, text/html", "image/png,text/javascript", "image/png;a=b, text/html"} {
+		p := newImgProxyResponse(nethttp.StatusOK, ct, []byte("GIF89a<script>alert(1)</script>"), nil)
+		req := httptest.NewRequest(nethttp.MethodGet, "/api/img-proxy?u="+url.QueryEscape("https://example.com/a.png"), nil)
+		req = withSession(req, newTestSession())
+		w := httptest.NewRecorder()
+		p.Handle(w, req)
+		if w.Code != nethttp.StatusUnsupportedMediaType {
+			t.Fatalf("%q: status=%d Content-Type=%q", ct, w.Code, w.Header().Get("Content-Type"))
+		}
+	}
+}
+
+func TestImgProxyContentTypeFields(t *testing.T) {
+	body := []byte("GIF89a\x01\x00\x01\x00")
+	for _, tc := range []struct {
+		name   string
+		fields []string
+		status int
+	}{
+		{"absent", nil, nethttp.StatusOK},
+		{"quoted comma", []string{`image/gif; name="one,two.gif"`}, nethttp.StatusOK},
+		{"empty", []string{""}, nethttp.StatusUnsupportedMediaType},
+		{"repeated", []string{"image/gif", "image/gif"}, nethttp.StatusUnsupportedMediaType},
+		{"conflicting", []string{"image/gif", "text/plain"}, nethttp.StatusUnsupportedMediaType},
+		{"empty first", []string{"", "image/gif"}, nethttp.StatusUnsupportedMediaType},
+		{"wildcard", []string{"image/*"}, nethttp.StatusUnsupportedMediaType},
+		{"wildcard with suffix", []string{"image/*+zip"}, nethttp.StatusUnsupportedMediaType},
+		{"invalid HTTP subtype", []string{"image/{gif}"}, nethttp.StatusUnsupportedMediaType},
+		{"malformed parameter", []string{"image/gif; name"}, nethttp.StatusUnsupportedMediaType},
+		{"non-image", []string{"text/plain"}, nethttp.StatusUnsupportedMediaType},
+		{"XML image", []string{"image/svg+xml"}, nethttp.StatusUnsupportedMediaType},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			headers := nethttp.Header{"Content-Type": tc.fields}
+			p := newImgProxyStream(nethttp.StatusOK, headers, bytes.NewReader(body))
+			req := httptest.NewRequest(nethttp.MethodGet, "/api/img-proxy?u=https://example.com/a.gif", nil)
+			w := httptest.NewRecorder()
+			p.Handle(w, withSession(req, newTestSession()))
+			require.Equal(t, tc.status, w.Code)
+			if tc.status == nethttp.StatusOK {
+				require.Equal(t, "image/gif", w.Header().Get("Content-Type"))
+				require.Equal(t, body, w.Body.Bytes())
+			} else {
+				require.Equal(t, "application/problem+json", w.Header().Get("Content-Type"))
+				require.Contains(t, w.Body.String(), problemImgNotImage)
+			}
+		})
+	}
+}
+
+func TestImgProxyContentTypeBeforeBodyRead(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		fields []string
+		status int
+	}{
+		{"non-image", []string{"text/plain"}, nethttp.StatusUnsupportedMediaType},
+		{"XML image", []string{"image/svg+xml"}, nethttp.StatusUnsupportedMediaType},
+		{"repeated", []string{"image/png", "image/png"}, nethttp.StatusUnsupportedMediaType},
+		{"image", []string{"image/png"}, nethttp.StatusBadGateway},
+		{"absent", nil, nethttp.StatusBadGateway},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			headers := nethttp.Header{"Content-Type": tc.fields}
+			p := newImgProxyStream(nethttp.StatusOK, headers, iotest.ErrReader(errors.New("read failed")))
+			req := httptest.NewRequest(nethttp.MethodGet, "/api/img-proxy?u=https://example.com/a.png", nil)
+			w := httptest.NewRecorder()
+			p.Handle(w, withSession(req, newTestSession()))
+			require.Equal(t, tc.status, w.Code)
+			require.Equal(t, "application/problem+json", w.Header().Get("Content-Type"))
+		})
+	}
+}
+
+func TestImgProxyUnknownBinaryNeedsContentType(t *testing.T) {
+	p := newImgProxyResponse(nethttp.StatusOK, "", []byte{0, 1, 2, 3}, nil)
+	req := httptest.NewRequest(nethttp.MethodGet, "/api/img-proxy?u=https://example.com/a.bin", nil)
+	w := httptest.NewRecorder()
+	p.Handle(w, withSession(req, newTestSession()))
+	require.Equal(t, nethttp.StatusUnsupportedMediaType, w.Code)
+	require.Contains(t, w.Body.String(), problemImgNotImage)
+}
+
+// TestImgProxyServesSniffedType verifies the response type comes from
+// the bytes, never from the upstream header text.
+func TestImgProxyServesSniffedType(t *testing.T) {
+	p := newImgProxyResponse(nethttp.StatusOK, "image/png; x=y", []byte("GIF89a\x01\x00\x01\x00"), nil)
+	req := httptest.NewRequest(nethttp.MethodGet, "/api/img-proxy?u="+url.QueryEscape("https://example.com/a.png"), nil)
+	req = withSession(req, newTestSession())
+	w := httptest.NewRecorder()
+	p.Handle(w, req)
+	if w.Code != nethttp.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if got := w.Header().Get("Content-Type"); got != "image/gif" {
+		t.Errorf("Content-Type=%q, want image/gif", got)
+	}
+	if got := w.Header().Get("Content-Security-Policy"); got != attachmentCSP {
+		t.Errorf("Content-Security-Policy=%q, want %q", got, attachmentCSP)
+	}
+}
+
+// TestImgProxyUnsniffableImageKeepsParsedType verifies an image format
+// the sniffer does not know is served as the single parsed media type.
+func TestImgProxyUnsniffableImageKeepsParsedType(t *testing.T) {
+	p := newImgProxyResponse(nethttp.StatusOK, "Image/HEIC; q=1", []byte{0, 0, 0, 0x18, 'f', 't', 'y', 'p', 'h', 'e', 'i', 'c'}, nil)
+	req := httptest.NewRequest(nethttp.MethodGet, "/api/img-proxy?u="+url.QueryEscape("https://example.com/a.heic"), nil)
+	req = withSession(req, newTestSession())
+	w := httptest.NewRecorder()
+	p.Handle(w, req)
+	if w.Code != nethttp.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if got := w.Header().Get("Content-Type"); got != "image/heic" {
+		t.Errorf("Content-Type=%q, want image/heic", got)
 	}
 }
 
@@ -462,6 +585,17 @@ func (f roundTripFunc) RoundTrip(req *nethttp.Request) (*nethttp.Response, error
 // response. These tests cover response handling without depending on a
 // local TCP listener, which is not available in every test sandbox.
 func newImgProxyResponse(status int, contentType string, body []byte, extraHeaders map[string]string) *ImgProxy {
+	header := nethttp.Header{}
+	if contentType != "" {
+		header.Set("Content-Type", contentType)
+	}
+	for k, v := range extraHeaders {
+		header.Set(k, v)
+	}
+	return newImgProxyStream(status, header, bytes.NewReader(body))
+}
+
+func newImgProxyStream(status int, header nethttp.Header, body io.Reader) *ImgProxy {
 	resolver := &stubResolver{
 		table: map[string][]net.IP{
 			"example.com": {net.ParseIP("8.8.8.8")},
@@ -472,17 +606,10 @@ func newImgProxyResponse(status int, contentType string, body []byte, extraHeade
 	}), "", nil)
 	p.client = &nethttp.Client{
 		Transport: roundTripFunc(func(req *nethttp.Request) (*nethttp.Response, error) {
-			header := nethttp.Header{}
-			if contentType != "" {
-				header.Set("Content-Type", contentType)
-			}
-			for k, v := range extraHeaders {
-				header.Set(k, v)
-			}
 			return &nethttp.Response{
 				StatusCode: status,
 				Header:     header,
-				Body:       io.NopCloser(bytes.NewReader(body)),
+				Body:       io.NopCloser(body),
 				Request:    req,
 			}, nil
 		}),
