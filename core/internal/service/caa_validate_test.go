@@ -27,6 +27,8 @@ func TestValidateCAA(t *testing.T) {
 		`0 issue "ca.example.net; account=123"`,
 		`0 issue "quote\"inside"`,
 		`0 issue x\"y`,
+		`0 issue a\;b\(c\)\ d`,
+		`0 issue "a\qb"`,
 		`0 issue "caf\195\169.example"`,
 		`0 issue "café.example"`,
 		"0 issue \"tab\tinside\"",

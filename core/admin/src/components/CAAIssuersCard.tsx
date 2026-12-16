@@ -79,6 +79,7 @@ export function CAAIssuersCard() {
               <Textarea
                 id="caa-issuers"
                 value={text}
+                disabled={saving}
                 onChange={(e) => { setText(e.target.value); setFieldError(""); }}
                 placeholder="ca.example.net"
                 rows={3}

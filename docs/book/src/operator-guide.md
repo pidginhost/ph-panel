@@ -1189,8 +1189,8 @@ no nameserver section.
 
 ## Certificate authority (CAA) records
 
-Every zone the panel creates gets CAA records at its apex that allow only
-the certificate authorities the agents order from:
+By default the panel adds these apex records to each zone, including zones
+created from the DNS tab.
 
 ```
 @ 3600 CAA 0 issue "letsencrypt.org"
@@ -1209,8 +1209,10 @@ removes its own rows, and a customer who edits one takes it over. When the
 zone has a CAA record of the customer's own at the apex, the panel publishes
 none, since its issuers would loosen the customer's policy. Adding, editing or
 removing a CAA record re-applies this: a customer's own apex record removes the
-panel's rows, and they come back once the customer has none. A panel row the
-customer deletes stays deleted until the setting is turned off and on again.
+panel's rows, and they come back once the customer has none. Adding or
+importing a matching issuer also transfers ownership to the customer. A
+panel row the customer deletes stays deleted until the setting is turned
+off and on again.
 Importing a zone file removes the panel's rows with the other records and
 then applies the setting again, so they come back unless the imported zone has
 its own apex CAA. A cPanel migration that brings an apex CAA
@@ -1227,8 +1229,9 @@ certificate from another CA.
 The DNS tab checks CAA data the way the node reads it and refuses a record
 the node would reject with `422 invalid_caa_record`, naming the problem: flags
 0 to 255, a tag of 1 to 15 letters and digits, and a value that is quoted or a
-single word, with `\"`, `\\` and `\DDD` escapes and no unquoted `;` or
-parenthesis, line break or control character. A zone import and a cPanel
+single word. Use `\DDD` for a decimal byte or a backslash before a printable
+non-digit. Quoted values may contain tabs and spaces. Quote or escape
+semicolons and parentheses. Line breaks are invalid. A zone import and a cPanel
 migration skip such records and list them. Records stored before this check are left as they are.
 
 ### Extra CAA issuers
@@ -1245,10 +1248,14 @@ removing the ones taken off the list, and pushes each changed zone.
 
 ### Upgrading
 
-On the first start after upgrading, the panel adds the rows to every existing
-domain once, skipping domains with their own apex CAA, and pushes each changed
-zone to its node. If that pass fails for a zone it is logged and retried on
-the next start.
+Agents before 1.3.0 reject CAA records. The panel waits for a heartbeat
+reporting a compatible version before sending CAA. Other records still sync.
+An unassigned domain can have CAA records before it has an address.
+
+At startup and after issuer changes the panel checks existing zones. It
+retries failed updates every minute and resumes unfinished work on restart.
+HTTP-only panels update local records and leave delivery pending for a
+panel with agent TLS.
 
 ## DNS transfer identity
 

@@ -1,7 +1,6 @@
 package admin_test
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -50,9 +49,8 @@ func TestAdminDNSCAAIssuers(t *testing.T) {
 	// that a save starts it, so other tests' zones stay as they are.
 	reconciled := make(chan struct{}, 4)
 	router, db, ownerID, _, audit := setupTestRouterWith(t, func(h *admin.Handler) {
-		h.WithCAAReconcile(func(context.Context) error {
+		h.WithCAAReconcile(func() {
 			reconciled <- struct{}{}
-			return nil
 		})
 	})
 	token := ownerToken(t, ownerID)
@@ -66,7 +64,7 @@ func TestAdminDNSCAAIssuers(t *testing.T) {
 	assert.NotNil(t, view.Data.Issuers, "an empty list, not null")
 	assert.Equal(t, []string{"letsencrypt.org", "sectigo.com"}, view.Data.Defaults)
 
-	for _, body := range []string{`{"issuers":["not a domain"]}`, `{"issuers":["https://ca.example.net"]}`, `nope`} {
+	for _, body := range []string{`{}`, `null`, `{"issuers":null}`, `{"issuers":["not a domain"]}`, `{"issuers":["https://ca.example.net"]}`, `nope`} {
 		rec = nodeTypeRequest(t, router, token, "PUT", "/dns/caa", body)
 		require.Equalf(t, http.StatusBadRequest, rec.Code, "%s: %s", body, rec.Body.String())
 	}

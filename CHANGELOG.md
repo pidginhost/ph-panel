@@ -10,12 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Each GitHub release now includes its release notes, deploy bundle and checksum, and release candidates are marked as prereleases.
-- New and existing domains publish CAA records, so only Let's Encrypt and ZeroSSL can issue certificates for them.
+- New and existing domains allow Let's Encrypt and ZeroSSL by default when the DNS agent supports CAA.
 - Operators can add the certificate authority of a custom ACME setup to the CAA records of every domain.
 - A domain switch turns the CAA records off before you order a certificate from another certificate authority.
 
 ### Fixed
 
+- DNS updates continue on older agents, and interrupted issuer changes resume automatically.
+- Customers keep their own CAA policy when an imported or added issuer matches a default.
 - A mistyped CAA record is now refused with the reason in the DNS tab and skipped in cPanel migrations, instead of stopping the domain's DNS updates.
 - A crafted link to a remote image can no longer run scripts in a signed-in webmail session.
 - Webmail skips remote images when the sender's server reports an empty, repeated or wildcard image type.

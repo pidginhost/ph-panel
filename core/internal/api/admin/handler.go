@@ -98,9 +98,9 @@ type Handler struct {
 	redis           *redis_store.Store // optional; nil disables impersonation handoff
 	// cpanelMigrations serves the owner half of the cPanel import API.
 	cpanelMigrations *cpanelmig.Handler
-	// caaReconcile republishes every zone's CAA records after an issuer
+	// caaReconcile wakes the publication worker after an issuer
 	// change; tests replace it so the shared database's zones stay put.
-	caaReconcile func(ctx context.Context) error
+	caaReconcile func()
 	// dnsClusterContributors add later DNS cluster sections to a node's
 	// DNS cluster status; empty until those stores exist.
 	dnsClusterContributors []dnsClusterStatusContributor
@@ -235,7 +235,7 @@ func NewHandler(db *sql.DB, cfg *config.Config, audit *service.AuditLogger, even
 	}
 	h.fleetNS = service.NewFleetNameserverService(h.settings, h.nodes, nil).WithEvents(events).WithCapacityCheck(db).WithStaging()
 	h.caa = service.NewCAAService(db, events)
-	h.caaReconcile = h.caa.ReconcileAll
+	h.caaReconcile = service.RequestCAAPublication
 	h.clusterCapacity = service.NewClusterSnapshotBuilder(nil)
 	h.clusterGuard = &service.DNSClusterGuard{}
 	// The handler only starts, cancels and reads jobs; the runner in main ticks them.

@@ -22,7 +22,7 @@ type EventWiring struct {
 	Push    *AgentPushHooks
 	DNS     *DNSHooks
 	MailDNS *MailDNSAutoConfig
-	// CAA owns the panel's CAA records; main runs its one-time backfill.
+	// CAA owns the panel's CAA records; main runs its publication worker.
 	CAA *CAAService
 	// Repair re-sends an account's current state; failed background
 	// pushes and the orphan scan schedule it.

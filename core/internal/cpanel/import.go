@@ -813,7 +813,25 @@ func (im *Importer) importDNS(ctx context.Context, plan *MigrationPlan, accountI
 				res.record("dns", label, "skip", reason)
 				continue
 			}
-			if idx, ok := matchingDNSRecord(existing, rec); ok {
+			idx, exists := matchingDNSRecord(existing, rec)
+			if strings.EqualFold(rec.Type, "CAA") && (!exists || existing[idx].Managed) {
+				// An earlier apex record may have removed the matching panel row.
+				// Claim it if still present, or insert the tenant's copy.
+				row := models.DnsRecord{ZoneID: zone.ID, Type: "CAA", Name: rec.Name, Content: rec.Content, TTL: rec.TTL, Priority: rec.Priority}
+				if err := im.caa.CreateTenantRecord(ctx, &row); err != nil {
+					res.record("dns", label, "error", err.Error())
+					continue
+				}
+				if exists {
+					existing[idx] = row
+				} else {
+					existing = append(existing, row)
+				}
+				changed = true
+				res.record("dns", label, "create", rec.Content)
+				continue
+			}
+			if exists {
 				if existing[idx].TTL == rec.TTL {
 					res.record("dns", label, "skip", "already exists")
 					continue
@@ -838,14 +856,13 @@ func (im *Importer) importDNS(ctx context.Context, plan *MigrationPlan, accountI
 			changed = true
 			res.record("dns", label, "create", rec.Content)
 		}
-		if !changed && im.credentials == nil {
+		_, caaChanged, err := im.caa.Reconcile(ctx, zone.ID)
+		if err != nil {
+			res.record("dns_zone", zoneName, "error", err.Error())
 			continue
 		}
-		if changed {
-			// A tenant apex CAA from cPanel replaces the panel's CAA rows.
-			if _, _, err := im.caa.Reconcile(ctx, zone.ID); err != nil {
-				res.warn("apply CAA records for " + zoneName + ": " + err.Error())
-			}
+		if !changed && !caaChanged && im.credentials == nil {
+			continue
 		}
 		if err := im.dnsZones.IncrementSerial(ctx, zone.ID); err != nil {
 			res.warn("increment DNS serial for " + zoneName + ": " + err.Error())

@@ -1,8 +1,6 @@
 package admin
 
 import (
-	"context"
-
 	"github.com/pidginhost/ph-panel/core/internal/repo"
 	"github.com/pidginhost/ph-panel/core/internal/service"
 )
@@ -27,7 +25,7 @@ func (h *Handler) WithNameserverLookup(lookup nameserverLookup) *Handler {
 
 // WithCAAReconcile replaces the pass that republishes every zone's CAA
 // records after an issuer change.
-func (h *Handler) WithCAAReconcile(fn func(ctx context.Context) error) *Handler {
+func (h *Handler) WithCAAReconcile(fn func()) *Handler {
 	h.caaReconcile = fn
 	return h
 }

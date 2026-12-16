@@ -1,7 +1,6 @@
 package account
 
 import (
-	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -42,24 +41,18 @@ func (h *Handler) SetDomainCAA(w http.ResponseWriter, r *http.Request) {
 		httputil.RespondError(w, http.StatusBadRequest, "invalid_request_body")
 		return
 	}
-	if domain.CAAEnabled != *req.Enabled {
-		if err := h.domains.SetCAAEnabled(r.Context(), domain.ID, *req.Enabled); err != nil {
-			httputil.RespondError(w, http.StatusInternalServerError, "caa_update_failed")
-			return
-		}
-		domain.CAAEnabled = *req.Enabled
-		h.audit.Log(r, models.AuditUpdate, "domain", domain.ID.String(), map[string]any{
-			"field":       "caa_enabled",
-			"caa_enabled": domain.CAAEnabled,
-		})
-	}
-	// Reconciled even when the setting did not change, so repeating a
-	// request whose reconcile failed applies it.
-	_, changed, err := h.caa.ReconcileDomain(r.Context(), domain.ID)
+	settingChanged, changed, err := h.caa.SetEnabled(r.Context(), domain, *req.Enabled)
 	if err != nil {
 		slog.Error("caa: zone reconcile failed", "domain_id", domain.ID, "error", err)
 		httputil.RespondError(w, http.StatusInternalServerError, "caa_update_failed")
 		return
+	}
+	domain.CAAEnabled = *req.Enabled
+	if settingChanged {
+		h.audit.Log(r, models.AuditUpdate, "domain", domain.ID.String(), map[string]any{
+			"field":       "caa_enabled",
+			"caa_enabled": domain.CAAEnabled,
+		})
 	}
 	if changed {
 		h.emitDnsChanged(r.Context(), domain)
@@ -78,17 +71,4 @@ func validateCAARecord(w http.ResponseWriter, recType, content string) bool {
 		return false
 	}
 	return true
-}
-
-// reconcileCAA re-applies the panel's CAA rule after a tenant changed a
-// CAA record: a tenant apex CAA replaces the panel's rows, and they come
-// back once the tenant has none. The record change is already saved, so a
-// failure is logged and the next reconcile catches up.
-func (h *Handler) reconcileCAA(ctx context.Context, zoneID uuid.UUID) {
-	if h.caa == nil {
-		return
-	}
-	if _, _, err := h.caa.Reconcile(ctx, zoneID); err != nil {
-		slog.Error("caa: zone reconcile after a record change failed", "zone_id", zoneID, "error", err)
-	}
 }

@@ -471,6 +471,15 @@ func TestImporter_ImportDNSTenantApexCAA(t *testing.T) {
 	require.Equal(t, 0, count(`managed`), "the tenant's apex CAA replaces the panel's rows")
 	require.Equal(t, 0, count(`name='blog'`), "an invalid CAA record is not imported")
 	require.Equal(t, 1, res2.Summary["skip"])
+	_, err = db.Exec(`DELETE FROM dns_records WHERE zone_id=$1 AND type='CAA'`, zone.ID)
+	require.NoError(t, err)
+	_, _, err = im.caa.Reconcile(ctx, zone.ID)
+	require.NoError(t, err)
+	im.importDNS(ctx, &MigrationPlan{DNSRecords: []DNSRecordEntry{
+		{Zone: "example.com", Name: "@", Type: "CAA", Content: `0 issue "letsencrypt.org"`, TTL: 3600},
+	}}, accountID, res2, domainIDs)
+	require.Equal(t, 1, count(`name='@' AND NOT managed AND content='0 issue "letsencrypt.org"'`))
+	require.Zero(t, count("managed"))
 }
 
 func TestSkipImportedDNSRecordKeepsCustomMailAndApexTXT(t *testing.T) {

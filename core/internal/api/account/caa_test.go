@@ -106,10 +106,26 @@ func TestSetDomainCAA(t *testing.T) {
 	requireStatus(t, f.do(t, "PATCH", "/caa", `{}`), http.StatusBadRequest)
 	requireStatus(t, f.do(t, "PATCH", "/caa", `not json`), http.StatusBadRequest)
 
+	// Each audit write runs independently. Wait for it before issuing the
+	// next toggle so a delayed write cannot stand in for a later change.
+	requireAudit := func(count int, value string) {
+		t.Helper()
+		require.Eventually(t, func() bool {
+			var total int
+			var audited string
+			err := f.db.QueryRowContext(t.Context(),
+				`SELECT count(*) OVER (), details->>'caa_enabled' FROM audit_logs
+				 WHERE resource_id=$1 AND resource_type='domain' AND details->>'field'='caa_enabled'
+				 ORDER BY created_at DESC LIMIT 1`, f.domainID).Scan(&total, &audited)
+			return err == nil && total == count && audited == value
+		}, 5*time.Second, 20*time.Millisecond, "audit entry %d should record %s", count, value)
+	}
+
 	got := f.setCAA(t, false)
 	assert.False(t, got.CAAEnabled)
 	panel, _ := f.caa(t)
 	assert.Empty(t, panel)
+	requireAudit(1, "false")
 
 	pushes := f.pushCount()
 	got = f.setCAA(t, true)
@@ -117,21 +133,14 @@ func TestSetDomainCAA(t *testing.T) {
 	panel, _ = f.caa(t)
 	assert.Subset(t, panel, panelCAARows)
 	assert.Equal(t, pushes+1, f.pushCount(), "turning it on pushes the zone")
+	requireAudit(2, "true")
 
 	got = f.setCAA(t, false)
 	assert.False(t, got.CAAEnabled)
 	panel, _ = f.caa(t)
 	assert.Empty(t, panel, "turning it off removes the rows")
 	assert.Equal(t, pushes+2, f.pushCount(), "turning it off pushes the zone")
-
-	var audited string
-	require.Eventually(t, func() bool {
-		return f.db.QueryRowContext(t.Context(),
-			`SELECT details->>'caa_enabled' FROM audit_logs
-			 WHERE resource_id=$1 AND resource_type='domain' AND details->>'field'='caa_enabled'
-			 ORDER BY created_at DESC LIMIT 1`, f.domainID).Scan(&audited) == nil
-	}, 5*time.Second, 20*time.Millisecond, "the change is audited")
-	assert.Equal(t, "false", audited)
+	requireAudit(3, "false")
 }
 
 func TestSetDomainCAARefusesForeignDomain(t *testing.T) {
@@ -217,6 +226,14 @@ func TestTenantApexCAAReplacesPanelRows(t *testing.T) {
 	panel, _ = f.caa(t)
 	assert.NotContains(t, panel, `@ 0 issue "letsencrypt.org"`, "a deleted panel row stays deleted")
 	assert.Contains(t, panel, `@ 0 issue "sectigo.com"`)
+	child := f.createRecord(t, "CAA", "shop", `0 issue "ca.example"`)
+	requireStatus(t, f.do(t, "DELETE", "/dns/records/"+child, ""), http.StatusNoContent)
+	panel, _ = f.caa(t)
+	assert.NotContains(t, panel, panelCAARows[0], "editing a child does not restore a deleted issuer")
+	f.setCAA(t, false)
+	f.setCAA(t, true)
+	panel, _ = f.caa(t)
+	assert.Subset(t, panel, panelCAARows)
 
 	// Editing a panel row hands it to the tenant, which then owns the apex
 	// policy alone.
@@ -292,4 +309,51 @@ func TestImportDNSZoneKeepsCAASetting(t *testing.T) {
 	importZone("www 3600 IN A 192.0.2.10\n")
 	panel, _ = f.caa(t)
 	assert.Empty(t, panel, "an import does not turn the setting back on")
+}
+
+func TestLazyZoneCAA(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newCAAFixture(t)
+	panel, _ := f.caa(t)
+	require.Subset(t, panel, panelCAARows)
+	pending, err := repo.NewDnsZoneRepo(f.db).PendingCAA(t.Context(), service.CAAIssuersKey, true)
+	require.NoError(t, err)
+	assert.Contains(t, pending, f.zone.ID, "a worker can still publish the zone after the HTTP process exits")
+	f.createRecord(t, "CAA", "@", `0 issue "letsencrypt.org"`)
+	panel, tenant := f.caa(t)
+	assert.Empty(t, panel)
+	assert.Equal(t, []string{panelCAARows[0]}, tenant)
+}
+
+func TestImportCAAPreservesValue(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newCAAFixture(t)
+	data := "0 issue \"ca.example  ; account=one\ttwo\""
+	body, err := json.Marshal(map[string]string{"bind_data": "@ 300 IN CAA " + data + " ; comment\n"})
+	require.NoError(t, err)
+	requireStatus(t, f.do(t, "POST", "/dns/import", string(body)), http.StatusOK)
+	panel, tenant := f.caa(t)
+	assert.Empty(t, panel)
+	assert.Equal(t, []string{"@ " + data}, tenant)
+}
+
+func TestSetDomainCAARollsBackOnSerialFailure(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newCAAFixture(t)
+	_, err := f.db.Exec("UPDATE dns_zones SET serial=9223372036854775807 WHERE id=$1", f.zone.ID)
+	require.NoError(t, err)
+	before := f.pushCount()
+	requireStatus(t, f.do(t, "PATCH", "/caa", `{"enabled":false}`), http.StatusInternalServerError)
+	var enabled bool
+	require.NoError(t, f.db.QueryRow("SELECT caa_enabled FROM domains WHERE id=$1", f.domainID).Scan(&enabled))
+	assert.True(t, enabled)
+	panel, _ := f.caa(t)
+	assert.Subset(t, panel, panelCAARows)
+	assert.Equal(t, before, f.pushCount())
 }

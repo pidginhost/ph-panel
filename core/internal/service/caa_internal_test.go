@@ -3,13 +3,15 @@ package service
 import (
 	"context"
 	"database/sql"
+	"slices"
 	"sort"
-	"sync"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	agentv1 "github.com/pidginhost/ph-panel-agent/gen/proto/agent/v1"
 
 	"github.com/pidginhost/ph-panel/core/internal/models"
 	"github.com/pidginhost/ph-panel/core/internal/repo"
@@ -66,26 +68,6 @@ func TestPlanCAARecords(t *testing.T) {
 	})
 }
 
-// memSettings is an in-memory system_settings, so these tests never touch
-// the installation-wide keys other packages' tests read.
-type memSettings struct {
-	mu sync.Mutex
-	m  map[string]string
-}
-
-func (s *memSettings) Get(_ context.Context, key string) (string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.m[key], nil
-}
-
-func (s *memSettings) Set(_ context.Context, key, value string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.m[key] = value
-	return nil
-}
-
 type caaTestEnv struct {
 	db     *sql.DB
 	svc    *CAAService
@@ -102,9 +84,22 @@ func newCAATestEnv(t *testing.T) *caaTestEnv {
 	events := NewEventDispatcher()
 	events.On(EventDomainDnsChanged, func(_ context.Context, e Event) { env.pushed[e.Domain.ID]++ })
 	env.svc = NewCAAService(db, events)
-	env.svc.settings = &memSettings{m: map[string]string{}}
-	env.svc.listZones = func(context.Context) ([]uuid.UUID, error) { return env.zones, nil }
+	env.svc.key = "dns.caa.test." + uuid.NewString()
+	t.Cleanup(func() {
+		_, err := db.Exec("DELETE FROM system_settings WHERE key=$1", env.svc.key)
+		require.NoError(t, err)
+	})
+	env.limitZones(env.svc)
 	return env
+}
+
+func (env *caaTestEnv) limitZones(s *CAAService) {
+	s.key = env.svc.key
+	list := s.listZones
+	s.listZones = func(ctx context.Context) ([]uuid.UUID, error) {
+		ids, err := list(ctx)
+		return slices.DeleteFunc(ids, func(id uuid.UUID) bool { return !slices.Contains(env.zones, id) }), err
+	}
 }
 
 // domain adds an unplaced account with one domain and its zone.
@@ -169,7 +164,7 @@ func TestCAABackfillOnce(t *testing.T) {
 	}))
 	before := env.serial(t, plainZone)
 
-	require.NoError(t, env.svc.BackfillOnce(t.Context()))
+	require.NoError(t, env.svc.ReconcileAll(t.Context()))
 	assert.Equal(t, panelCAA, env.caa(t, plainZone))
 	assert.Equal(t, []string{`tenant @ 0 issue "digicert.com"`}, env.caa(t, ownZone))
 	assert.Greater(t, env.serial(t, plainZone), before)
@@ -179,7 +174,7 @@ func TestCAABackfillOnce(t *testing.T) {
 	// Once done, a later start does nothing, even for a zone that lost its rows.
 	_, err := env.db.Exec(`DELETE FROM dns_records WHERE zone_id = $1 AND type = 'CAA'`, plainZone)
 	require.NoError(t, err)
-	require.NoError(t, env.svc.BackfillOnce(t.Context()))
+	require.NoError(t, env.svc.ReconcileAll(t.Context()))
 	assert.Empty(t, env.caa(t, plainZone))
 	assert.Equal(t, 1, env.pushed[plain])
 }
@@ -223,4 +218,93 @@ func TestNormalizeCAAIssuersRefusesNonDomains(t *testing.T) {
 	}
 	_, err := NormalizeCAAIssuers(many)
 	assert.ErrorIs(t, err, ErrInvalidCAAIssuers)
+}
+
+func TestCAARetryAfterPushFailure(t *testing.T) {
+	env := newCAATestEnv(t)
+	node := seedClusterNode(t, env.db, clusterNodeSeed{ipv4: "192.0.2.1"})
+	domain, zone := env.domain(t)
+	_, err := env.db.Exec("UPDATE accounts SET node_id=$1 WHERE id=(SELECT account_id FROM domains WHERE id=$2)", node, domain)
+	require.NoError(t, err)
+	env.svc.events.On(EventDomainDnsChanged, func(ctx context.Context, e Event) {
+		if env.pushed[e.Domain.ID] == 1 {
+			recordPushError(ctx, ErrAgentPush)
+		}
+	})
+	require.Error(t, env.svc.ReconcileAll(t.Context()))
+	assert.Equal(t, panelCAA, env.caa(t, zone))
+	restarted := NewCAAService(env.db, env.svc.events)
+	env.limitZones(restarted)
+	require.NoError(t, restarted.ReconcileAll(t.Context()))
+	assert.Equal(t, 2, env.pushed[domain])
+	require.NoError(t, restarted.ReconcileAll(t.Context()))
+	assert.Equal(t, 2, env.pushed[domain])
+}
+
+func TestCAAAgentPayload(t *testing.T) {
+	for _, version := range []string{"v1.2.9", "1.3.0-rc.2", "", "1.3.0", "v1.10.0+build"} {
+		domain := &agentv1.Domain{DnsRecords: []*agentv1.DNSRecord{{Type: "CAA"}, {Type: "A"}}}
+		for _, req := range []*agentv1.ChangeRequest{
+			{Change: &agentv1.ChangeRequest_Domain{Domain: domain}},
+			{Change: &agentv1.ChangeRequest_Tenant{Tenant: &agentv1.Tenant{Domains: []*agentv1.Domain{domain}}}},
+		} {
+			out, err := caaForAgent(req, func() (string, error) { return version, nil })
+			require.NoError(t, err)
+			got := out.GetDomain()
+			if got == nil {
+				got = out.GetTenant().Domains[0]
+			}
+			if version == "1.3.0" || version == "v1.10.0+build" {
+				assert.Len(t, got.DnsRecords, 2)
+			} else {
+				require.Len(t, got.DnsRecords, 1)
+				assert.Equal(t, "A", got.DnsRecords[0].Type)
+			}
+			assert.Len(t, domain.DnsRecords, 2)
+		}
+	}
+}
+
+func TestCAADeferredPublication(t *testing.T) {
+	env := newCAATestEnv(t)
+	ctx := t.Context()
+	node := seedClusterNode(t, env.db, clusterNodeSeed{ipv4: "192.0.2.2"})
+	domain, zone := env.domain(t)
+	_, err := env.db.Exec("UPDATE accounts SET node_id=$1 WHERE id=(SELECT account_id FROM domains WHERE id=$2)", node, domain)
+	require.NoError(t, err)
+	_, err = env.db.Exec("INSERT INTO node_health(node_id,received_at,agent_version) VALUES ($1,now(),'v1.2.9')", node)
+	require.NoError(t, err)
+	require.NoError(t, env.svc.ReconcileAll(ctx))
+	assert.Empty(t, env.caa(t, zone))
+	assert.Zero(t, env.pushed[domain])
+	_, err = env.db.Exec("UPDATE node_health SET agent_version='v1.3.0' WHERE node_id=$1", node)
+	require.NoError(t, err)
+	_, err = env.svc.SetExtraIssuers(ctx, []string{"ca.example.net"})
+	require.NoError(t, err)
+	local := NewCAAService(env.db, nil)
+	env.limitZones(local)
+	require.NoError(t, local.ReconcileAll(ctx))
+	pending, err := local.listZones(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, pending, "HTTP-only workers should not repeatedly lock zones waiting for delivery")
+	assert.Equal(t, append([]string{`panel @ 0 issue "ca.example.net"`}, panelCAA...), env.caa(t, zone))
+	assert.Zero(t, env.pushed[domain])
+	require.NoError(t, env.svc.ReconcileAll(ctx))
+	assert.Equal(t, 1, env.pushed[domain])
+	require.NoError(t, env.svc.ReconcileAll(ctx))
+	assert.Equal(t, 1, env.pushed[domain])
+}
+
+func TestCAAAgentOwnerMatchesPolicy(t *testing.T) {
+	domain := &agentv1.Domain{Name: "example.com", DnsRecords: []*agentv1.DNSRecord{
+		{Type: "CAA", Name: "EXAMPLE.com.", Data: `0 issue "ca.example"`},
+		{Type: "CAA", Name: "shop.example.com.", Data: `0 issue "shop.example"`},
+	}}
+	req := &agentv1.ChangeRequest{Change: &agentv1.ChangeRequest_Domain{Domain: domain}}
+	out, err := caaForAgent(req, func() (string, error) { return "1.3.0", nil })
+	require.NoError(t, err)
+	require.Len(t, out.GetDomain().DnsRecords, 2)
+	assert.Equal(t, "@", out.GetDomain().DnsRecords[0].Name)
+	assert.Equal(t, "shop", out.GetDomain().DnsRecords[1].Name)
+	assert.Equal(t, "EXAMPLE.com.", domain.DnsRecords[0].Name)
 }

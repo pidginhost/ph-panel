@@ -143,3 +143,25 @@ func mustZone(t *testing.T, f *apexFixture) *models.DnsZone {
 	require.NoError(t, err)
 	return zone
 }
+
+func TestCAAWaitsForAgentUpgrade(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newApexFixture(t)
+	ctx := t.Context()
+	caa := service.NewCAAService(f.db, f.events)
+	for _, version := range []string{"v1.2.99", "1.3.0-rc.1", "v1.3.0", "1.10.0"} {
+		_, err := f.db.Exec(`INSERT INTO node_health(node_id, received_at, agent_version) VALUES ($1, now(), $2)
+			ON CONFLICT (node_id) DO UPDATE SET agent_version=EXCLUDED.agent_version`, f.oldNodeID, version)
+		require.NoError(t, err)
+		_, _, err = caa.Reconcile(ctx, f.zone.ID)
+		require.NoError(t, err)
+		managed, _ := panelCAARows(t, f.records, f.zone.ID)
+		if version == "v1.2.99" || version == "1.3.0-rc.1" {
+			assert.Empty(t, managed, version)
+		} else {
+			assert.Subset(t, managed, defaultCAARows, version)
+		}
+	}
+}

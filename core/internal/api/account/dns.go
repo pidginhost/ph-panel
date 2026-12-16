@@ -308,15 +308,19 @@ func (h *Handler) CreateDNSRecord(w http.ResponseWriter, r *http.Request) {
 		Priority: req.Priority,
 		Comment:  req.Comment,
 	}
-	if err := h.dnsRecords.Create(r.Context(), rec); err != nil {
+	var err error
+	if rec.Type == "CAA" {
+		err = h.caa.CreateTenantRecord(r.Context(), rec)
+	} else {
+		err = h.dnsRecords.Create(r.Context(), rec)
+		if err == nil {
+			h.bumpSerial(r.Context(), zone.ID)
+		}
+	}
+	if err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "record_create_failed")
 		return
 	}
-	if rec.Type == "CAA" {
-		h.reconcileCAA(r.Context(), zone.ID)
-	}
-
-	h.bumpSerial(r.Context(), zone.ID)
 	h.audit.Log(r, models.AuditCreate, "dns_record", rec.ID.String(), nil)
 	h.emitDnsChanged(r.Context(), domain)
 
@@ -376,15 +380,20 @@ func (h *Handler) UpdateDNSRecord(w http.ResponseWriter, r *http.Request) {
 	wasCAA := strings.EqualFold(rec.Type, "CAA")
 	rec = &next
 
-	if err := h.dnsRecords.Update(r.Context(), rec); err != nil {
+	if wasCAA || strings.EqualFold(rec.Type, "CAA") {
+		err = h.caa.Mutate(r.Context(), zone.ID, func(records *repo.DnsRecordRepo) error {
+			return records.Update(r.Context(), rec)
+		})
+	} else {
+		err = h.dnsRecords.Update(r.Context(), rec)
+		if err == nil {
+			h.bumpSerial(r.Context(), zone.ID)
+		}
+	}
+	if err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "record_update_failed")
 		return
 	}
-	if wasCAA || strings.EqualFold(rec.Type, "CAA") {
-		h.reconcileCAA(r.Context(), zone.ID)
-	}
-
-	h.bumpSerial(r.Context(), zone.ID)
 	h.audit.Log(r, models.AuditUpdate, "dns_record", rec.ID.String(), nil)
 	h.emitDnsChanged(r.Context(), domain)
 
@@ -423,17 +432,23 @@ func (h *Handler) DeleteDNSRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.dnsRecords.Delete(r.Context(), recordID); err != nil {
+	if strings.EqualFold(rec.Type, "CAA") {
+		err = h.caa.Mutate(r.Context(), zone.ID, func(records *repo.DnsRecordRepo) error {
+			if err := records.OmitManagedCAA(r.Context(), recordID); err != nil {
+				return err
+			}
+			return records.Delete(r.Context(), recordID)
+		})
+	} else {
+		err = h.dnsRecords.Delete(r.Context(), recordID)
+		if err == nil {
+			h.bumpSerial(r.Context(), zone.ID)
+		}
+	}
+	if err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "record_delete_failed")
 		return
 	}
-	// Removing a tenant CAA can bring the panel's rows back. A deleted
-	// panel row stays deleted until the setting is turned off and on.
-	if strings.EqualFold(rec.Type, "CAA") && !rec.Managed {
-		h.reconcileCAA(r.Context(), zone.ID)
-	}
-
-	h.bumpSerial(r.Context(), zone.ID)
 	h.audit.Log(r, models.AuditDelete, "dns_record", recordID.String(), nil)
 	h.emitDnsChanged(r.Context(), domain)
 
@@ -536,7 +551,7 @@ func (h *Handler) ImportDNSZone(w http.ResponseWriter, r *http.Request) {
 	// The import replaces every customer record in one transaction; the
 	// panel-managed apex NS and SOA rows stay as they are.
 	var imported []models.DnsRecord
-	err = h.dnsRecords.WithZoneLock(r.Context(), zone.ID, func(records *repo.DnsRecordRepo) error {
+	err = h.caa.Mutate(r.Context(), zone.ID, func(records *repo.DnsRecordRepo) error {
 		existing, err := records.ListByZone(r.Context(), zone.ID)
 		if err != nil {
 			return fmt.Errorf("listing records: %w", err)
@@ -570,11 +585,6 @@ func (h *Handler) ImportDNSZone(w http.ResponseWriter, r *http.Request) {
 		httputil.RespondError(w, http.StatusInternalServerError, "zone_import_failed")
 		return
 	}
-	// The import removed the panel's CAA rows with the rest; the setting
-	// still holds, unless the imported zone has its own apex CAA.
-	h.reconcileCAA(r.Context(), zone.ID)
-
-	h.bumpSerial(r.Context(), zone.ID)
 	h.audit.Log(r, models.AuditCreate, "dns_import", domain.ID.String(), nil)
 	h.emitDnsChanged(r.Context(), domain)
 
@@ -667,6 +677,17 @@ func (h *Handler) getOrCreateZone(w http.ResponseWriter, r *http.Request, domain
 		httputil.RespondError(w, http.StatusInternalServerError, "zone_get_failed")
 		return nil, false
 	}
+	if h.caa != nil && r.Method == http.MethodGet {
+		changed, err := h.caa.SeedZone(r.Context(), zone.ID)
+		if err != nil {
+			slog.Error("seed zone CAA records", "zone_id", zone.ID, "error", err)
+			httputil.RespondError(w, http.StatusInternalServerError, "zone_get_failed")
+			return nil, false
+		}
+		if changed {
+			zone.Serial++
+		}
+	}
 	return zone, true
 }
 
@@ -712,7 +733,7 @@ type parsedRecord struct {
 func parseBINDRecords(bindData string) ([]parsedRecord, error) {
 	var records []parsedRecord
 	for _, line := range strings.Split(bindData, "\n") {
-		line = strings.TrimSpace(line)
+		line = strings.TrimLeft(strings.TrimSuffix(line, "\r"), " \t")
 		if line == "" || strings.HasPrefix(line, ";") || strings.HasPrefix(line, "$") {
 			continue
 		}
@@ -726,9 +747,7 @@ func parseBINDRecords(bindData string) ([]parsedRecord, error) {
 }
 
 func parseBINDLine(line string) (parsedRecord, error) {
-	if idx := strings.Index(line, " ;"); idx >= 0 {
-		line = line[:idx]
-	}
+	line = stripBINDComment(line)
 	fields := strings.Fields(line)
 	if len(fields) < 3 {
 		return parsedRecord{}, fmt.Errorf("too few fields")
@@ -772,7 +791,14 @@ func parseBINDLine(line string) (parsedRecord, error) {
 	}
 
 	content := strings.Join(fields[idx:], " ")
-	if recType == "TXT" {
+	switch recType {
+	case "CAA":
+		// Only split the header. Spaces and tabs in CAA values are data.
+		for _, field := range fields[:idx] {
+			_, line, _ = strings.Cut(line, field)
+		}
+		content = strings.TrimLeft(line, " \t")
+	case "TXT":
 		content = strings.Trim(content, "\"")
 	}
 	if ttl == 0 {
@@ -786,4 +812,23 @@ func parseBINDLine(line string) (parsedRecord, error) {
 		TTL:      ttl,
 		Priority: priority,
 	}, nil
+}
+
+// A comment starts outside quotes after a blank. Keep adjacent unquoted
+// semicolons in the data so CAA validation reports ambiguous input.
+func stripBINDComment(line string) string {
+	quoted := false
+	for i := 0; i < len(line); i++ {
+		switch line[i] {
+		case '\\':
+			i++
+		case '"':
+			quoted = !quoted
+		case ';':
+			if !quoted && i > 0 && (line[i-1] == ' ' || line[i-1] == '\t') {
+				return line[:i-1]
+			}
+		}
+	}
+	return line
 }

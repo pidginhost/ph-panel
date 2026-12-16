@@ -58,3 +58,19 @@ it("offers a retry when the list cannot be read", async () => {
   await user.click(await screen.findByRole("button", { name: /retry/i }));
   expect(await screen.findByRole("textbox", { name: "Extra certificate issuers" })).toBeInTheDocument();
 });
+
+it("protects the submitted list while the save is pending", async () => {
+  api.caaIssuers.mockResolvedValue({ data: { issuers: [], defaults } });
+  let finish!: () => void;
+  api.saveCAAIssuers.mockReturnValue(new Promise((resolve) => {
+    finish = () => resolve({ data: { issuers: ["ca.example.net"], defaults } });
+  }));
+  const user = userEvent.setup();
+  render(<CAAIssuersCard />);
+  const field = await screen.findByRole("textbox", { name: "Extra certificate issuers" });
+  await user.type(field, "ca.example.net");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(field).toBeDisabled();
+  finish();
+  await waitFor(() => expect(field).toBeEnabled());
+});
