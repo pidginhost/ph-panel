@@ -59,6 +59,19 @@ type StaticSite struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
+// StaticActivation is a version that a customer asked to make live: still
+// running, or failed with an error.
+type StaticActivation struct {
+	DomainID uuid.UUID
+	Release  uuid.UUID
+	// Holder names the attempt; only the one that holds it writes for it.
+	Holder       uuid.UUID
+	Running      bool
+	ErrorCode    string
+	ErrorMessage string
+	ErrorLine    int
+}
+
 // TicketHash is the SHA-256 of a deploy ticket. Printing, logging or
 // encoding it shows nothing of it, so a deploy row can be logged whole.
 type TicketHash []byte

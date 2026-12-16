@@ -60,6 +60,9 @@ type Release struct {
 	Note      string    `json:"note"`
 	Live      bool      `json:"live"`
 	Previous  bool      `json:"previous"`
+	// Activation is set on the version that is being made live, or that
+	// could not be made the site's first one.
+	Activation *Activation `json:"activation,omitempty"`
 }
 
 // Publish records release, a version the node already made live, as the
@@ -231,6 +234,9 @@ func (s *Service) switchRoots(ctx context.Context, domainID, release uuid.UUID, 
 		}
 		if account.Status != models.StatusActive {
 			return ErrAccountSuspended
+		}
+		if err := sites.MarkAccount(ctx, account.ID); err != nil {
+			return err
 		}
 		if domain, err = domains.FindByIDForUpdate(ctx, domainID); err != nil {
 			return err
@@ -448,11 +454,11 @@ func (s *Service) leftStatic(ctx context.Context, back *takenBack) error {
 	return nil
 }
 
-// FinishAbandoned finishes the switches whose panel died: of a Publish no
-// deploy brings back, or of an undoing the node did not follow. A version
-// that was being published is published again, and taken back if the node
-// still does not confirm it. When ctx ends, what is not finished is left to
-// the next panel.
+// FinishAbandoned finishes the switches whose panel died: of an Activate
+// (see finishActivation), of a Publish no deploy brings back, or of an
+// undoing the node did not follow. A version that was being published is
+// published again, and taken back if the node still does not confirm it.
+// When ctx ends, what is not finished is left to the next panel.
 func (s *Service) FinishAbandoned(ctx context.Context) error {
 	sites, err := repo.NewStaticSiteRepo(s.db).ListAbandoned(ctx, abandonedSwitchTime)
 	if err != nil {
@@ -463,6 +469,17 @@ func (s *Service) FinishAbandoned(ctx context.Context) error {
 		failures []error
 		running  sync.WaitGroup
 	)
+	lost, err := repo.NewStaticActivationRepo(s.db).ListLost(ctx)
+	if err != nil {
+		failures = append(failures, err) // the sites do not wait for it
+	}
+	running.Go(func() {
+		if err := s.finishActivations(ctx, lost); err != nil {
+			mu.Lock()
+			defer mu.Unlock()
+			failures = append(failures, err)
+		}
+	})
 	places := make(chan struct{}, maxAbandonedAtOnce)
 	for _, site := range sites {
 		places <- struct{}{}
@@ -637,16 +654,20 @@ func (s *Service) describeReleases(ctx context.Context, d *models.Domain, onNode
 	}
 	out := []Release{}
 	for _, r := range onNode {
-		rel := Release{
-			ID: r.GetId(), Files: r.GetFiles(), Bytes: r.GetBytes(), Note: notes[r.GetId()],
-			Live: published && r.GetLive(), Previous: r.GetPrevious(),
-		}
-		if r.GetCreatedAt() != nil {
-			rel.CreatedAt = r.GetCreatedAt().AsTime()
-		}
-		out = append(out, rel)
+		out = append(out, newRelease(r, notes[r.GetId()], published))
 	}
 	return out, nil
+}
+
+func newRelease(r *agentv1.SiteRelease, note string, published bool) Release {
+	rel := Release{
+		ID: r.GetId(), Files: r.GetFiles(), Bytes: r.GetBytes(), Note: note,
+		Live: published && r.GetLive(), Previous: r.GetPrevious(),
+	}
+	if r.GetCreatedAt() != nil {
+		rel.CreatedAt = r.GetCreatedAt().AsTime()
+	}
+	return rel
 }
 
 // listReleases asks the node for the versions of domain, within

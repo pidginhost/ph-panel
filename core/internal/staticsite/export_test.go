@@ -20,3 +20,10 @@ func (s *Service) WithClearTime(d time.Duration) *Service {
 	s.clearTime = d
 	return s
 }
+
+// WithAnswerTime sets how long Activate waits before it answers that the
+// version is still being made live, and how long the node has to switch.
+func (s *Service) WithAnswerTime(answer, node time.Duration) *Service {
+	s.answerTime, s.switchTime = answer, node
+	return s
+}

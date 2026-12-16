@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/lib/pq"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -399,8 +400,8 @@ func TestRunnerDatabaseAwayForAWhile(t *testing.T) {
 	}
 }
 
-// Turning on and off, finishing, changing a parked domain's target and
-// removing domains while two panels apply deploys: no transaction is the
+// Turning on and off, finishing, making a version live, deleting one,
+// changing a parked domain's target and removing domains while two panels apply deploys: no transaction is the
 // victim of a deadlock, and every site ends whole.
 func TestRunnerDoesNotDeadlockWithTheHandlers(t *testing.T) {
 	f := setupSites(t)
@@ -463,6 +464,20 @@ func TestRunnerDoesNotDeadlockWithTheHandlers(t *testing.T) {
 				deadlocked(domains.SetSSLEnabled(ctx, site.ID, false))
 				_, err := f.svc.Sync(ctx, site)
 				deadlocked(err)
+			}
+		})
+		work.Go(func() {
+			for range 20 {
+				time.Sleep(10 * time.Millisecond)
+				for i, id := range f.node.releasesOf(site.Name) {
+					release := uuid.MustParse(id)
+					if i == 0 {
+						_, err := f.svc.Activate(ctx, site, release)
+						deadlocked(err)
+						continue
+					}
+					deadlocked(f.svc.DeleteRelease(ctx, site, release))
+				}
 			}
 		})
 	}

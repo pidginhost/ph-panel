@@ -131,6 +131,8 @@ CREATE TABLE accounts (
     override_max_email_accounts INT,
     override_max_databases      INT,
 
+    had_static_site BOOLEAN NOT NULL DEFAULT FALSE,              -- a static site was switched once (000196); never cleared
+
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -230,7 +232,7 @@ domains that follow it from the static folder, ends the domain's pending,
 uploading and applying deploys as `failed` with `error_code`
 `site_removed`, and makes its `active` deploy `kept`. Locks are taken in
 this order: the `static_sites` row, the account row, domain rows, deploy
-rows.
+rows, the `static_activations` row.
 
 The first version of a site switches it: one transaction stores the old root
 in `previous_document_root` and the version in `active_release`, and moves
@@ -241,11 +243,50 @@ one transaction. `previous_document_root` is cleared only when the node
 accepted the restored roots and has no static vhost loaded for the domain and
 those parked domains. So a row that is not confirmed and has a previous root is a
 switch or an undoing that is not finished. One that stays unchanged for ten
-minutes, with no applying deploy on the domain, lost its panel process or did
-not reach the node, and a runner finishes it. The runner takes it up in a
+minutes, with no applying deploy or unfinished activation on the domain, lost
+its panel process or did not reach the node, and a runner finishes it. The runner takes it up in a
 transaction that locks the row, requires it to be as it was listed and stores it
 again; the new `updated_at` keeps other panels away and puts off the next try
 by ten minutes. On a confirmed site a new version only changes `active_release`.
+
+The switch also sets `accounts.had_static_site`. A version made over SFTP has
+no deploy row, and after a turning off whose push was lost this mark is what
+makes a full push of the account send its domains in the order for static
+sites.
+
+### static_activations
+
+The version a customer asked to make live (000196), at most one per site.
+Turning the site off deletes it.
+
+```sql
+CREATE TABLE static_activations (
+    domain_id     UUID PRIMARY KEY REFERENCES static_sites(domain_id) ON DELETE CASCADE,
+    release_id    UUID NOT NULL,                                -- no foreign key: a version made over SFTP has no deploy
+    holder        UUID NOT NULL,                                -- one per attempt; only it may write for the activation
+    running_until TIMESTAMPTZ,                                  -- past it, whoever worked on it is gone; NULL once failed
+    error_code    TEXT NOT NULL DEFAULT '',                     -- set exactly when running_until is NULL
+    error_message TEXT NOT NULL DEFAULT '',
+    error_line    INTEGER NOT NULL DEFAULT 0
+);
+```
+
+Every write is made with the domain's `static_sites` row locked. Under that
+lock an activation starts only while no deploy of the domain is applying or
+still held by a runner, and while no other activation runs. A deploy finished
+later waits: no deploy of a domain is claimed while its activation runs. So
+one caller at a time changes what the node serves. An activation runs for 90
+seconds, and for ten minutes from the moment it switches the roots of a site
+without a live version.
+
+The row is deleted in the transaction that records the version as live. When
+the version does not go live, the row of a confirmed site is deleted, as the
+site goes on with what it has, and that of any other site stays with the error
+until the next activation; the list of versions shows it while no version is
+live. An activation past its time belongs to a panel that died, and a runner
+takes it up: for a confirmed site it reads the versions from the node and
+deletes the row, and for any other it carries the activation out again. When a
+deploy is applying or the domain is gone it only deletes the row.
 
 ### static_deploys
 
@@ -326,6 +367,8 @@ runner sets are `node_unsupported`, `vhost_not_confirmed`, `limit_exceeded`
 first attempt only, as the node may have the version after it) and
 `deploy_refused` (a refusal without a code). The runner also marks unfinished
 deploys past `ticket_expires_at` as `expired`.
+
+A version deleted through the panel keeps its deploy, as `removed`.
 
 Finishing an upload locks the
 domain's `static_sites` row before taking `finish_seq`, so the numbers commit

@@ -288,3 +288,144 @@ func respondStaticDeployError(w http.ResponseWriter, r *http.Request, domain *mo
 		httputil.RespondError(w, http.StatusInternalServerError, "internal_error")
 	}
 }
+
+// ListStaticReleases lists the versions of a static site that are on the
+// node, newest first. A version that is being made live, or could not
+// become the site's first one, has an activation with its state and error.
+// @Summary List the versions of a static site
+// @Tags Account
+// @Security BearerAuth
+// @Param domainID path string true "Domain ID"
+// @Success 200 {object} httputil.JSONResponse
+// @Router /account/domains/{domainID}/static-site/releases [get]
+func (h *Handler) ListStaticReleases(w http.ResponseWriter, r *http.Request) {
+	domain, ok := h.staticSiteDomain(w, r)
+	if !ok {
+		return
+	}
+	releases, err := h.staticSites.Releases(r.Context(), domain)
+	if err != nil {
+		respondStaticReleaseError(w, r, domain, err, "static_site_lookup_failed")
+		return
+	}
+	httputil.RespondJSON(w, http.StatusOK, releases)
+}
+
+// ActivateStaticRelease makes a version that is on the node the live one.
+// It answers the version the node serves in the end, or, when a site's
+// first version takes longer than a request may, 202 and the version with a
+// running activation; the list of versions tells the outcome.
+// @Summary Make a version of a static site live
+// @Tags Account
+// @Security BearerAuth
+// @Param domainID path string true "Domain ID"
+// @Param id path string true "Version ID"
+// @Success 200 {object} httputil.JSONResponse
+// @Success 202 {object} httputil.JSONResponse
+// @Router /account/domains/{domainID}/static-site/releases/{id}/activate [post]
+func (h *Handler) ActivateStaticRelease(w http.ResponseWriter, r *http.Request) {
+	domain, release, ok := h.staticRelease(w, r)
+	if !ok {
+		return
+	}
+	out, err := h.staticSites.Activate(r.Context(), domain, release)
+	if err != nil {
+		respondStaticReleaseError(w, r, domain, err, "static_site_update_failed")
+		return
+	}
+	h.audit.Log(r, models.AuditActivate, "static_release", release.String(), map[string]string{"domain": domain.Name})
+	respondActivated(w, out)
+}
+
+func respondActivated(w http.ResponseWriter, out *staticsite.Activated) {
+	status := http.StatusOK
+	if out.Running {
+		status = http.StatusAccepted
+	}
+	httputil.RespondJSON(w, status, out)
+}
+
+// DeleteStaticRelease deletes a version that is not live from the node.
+// @Summary Delete a version of a static site
+// @Tags Account
+// @Security BearerAuth
+// @Param domainID path string true "Domain ID"
+// @Param id path string true "Version ID"
+// @Success 204
+// @Router /account/domains/{domainID}/static-site/releases/{id} [delete]
+func (h *Handler) DeleteStaticRelease(w http.ResponseWriter, r *http.Request) {
+	domain, release, ok := h.staticRelease(w, r)
+	if !ok {
+		return
+	}
+	if err := h.staticSites.DeleteRelease(r.Context(), domain, release); err != nil {
+		respondStaticReleaseError(w, r, domain, err, "static_site_update_failed")
+		return
+	}
+	h.audit.Log(r, models.AuditDelete, "static_release", release.String(), map[string]string{"domain": domain.Name})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// staticRelease loads the domain and the version id of the URL.
+func (h *Handler) staticRelease(w http.ResponseWriter, r *http.Request) (*models.Domain, uuid.UUID, bool) {
+	domain, ok := h.staticSiteDomain(w, r)
+	if !ok {
+		return nil, uuid.Nil, false
+	}
+	release, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		httputil.RespondError(w, http.StatusNotFound, "release_missing")
+		return nil, uuid.Nil, false
+	}
+	return domain, release, true
+}
+
+// respondStaticReleaseError answers a failure of a call about versions;
+// internal is the code of one that is the panel's own.
+func respondStaticReleaseError(w http.ResponseWriter, r *http.Request, domain *models.Domain, err error, internal string) {
+	var refused *staticsite.RefusedError
+	switch {
+	case errors.As(err, &refused):
+		respondRefusedRelease(w, refused.Why)
+	case errors.Is(err, staticsite.ErrReleaseMissing):
+		httputil.RespondError(w, http.StatusNotFound, "release_missing")
+	case errors.Is(err, staticsite.ErrReleaseLive):
+		httputil.RespondError(w, http.StatusConflict, "release_live")
+	case errors.Is(err, staticsite.ErrDeployRunning):
+		httputil.RespondError(w, http.StatusConflict, "deploy_running")
+	case errors.Is(err, staticsite.ErrActivationRunning), errors.Is(err, staticsite.ErrSuperseded):
+		httputil.RespondError(w, http.StatusConflict, "activation_running")
+	case errors.Is(err, staticsite.ErrStaticSiteOff):
+		httputil.RespondError(w, http.StatusConflict, "static_site_disabled")
+	case errors.Is(err, staticsite.ErrAccountSuspended):
+		httputil.RespondError(w, http.StatusForbidden, "account_suspended")
+	case errors.Is(err, staticsite.ErrVhostNotConfirmed):
+		httputil.RespondError(w, http.StatusBadGateway, "vhost_not_confirmed")
+	case errors.Is(err, staticsite.ErrNotEligible), errors.Is(err, staticsite.ErrNodeUnsupported),
+		errors.Is(err, staticsite.ErrNodeUnavailable), errors.Is(err, staticsite.ErrDomainGone):
+		respondStaticSiteError(w, r, domain, err)
+	default:
+		slog.ErrorContext(r.Context(), "static site versions failed", "domain", domain.Name, "error", err)
+		httputil.RespondError(w, http.StatusInternalServerError, internal)
+	}
+}
+
+// respondRefusedRelease tells the customer what the node found wrong with
+// their version, and where.
+func respondRefusedRelease(w http.ResponseWriter, why staticsite.DeployError) {
+	data := map[string]any{"message": why.Message, "line": why.Line}
+	const status = http.StatusUnprocessableEntity
+	// Literal codes, so that the check of the translations finds them.
+	switch why.Code {
+	case "config_invalid":
+		httputil.RespondErrorData(w, status, "config_invalid", data)
+	case "rules_rejected":
+		httputil.RespondErrorData(w, status, "rules_rejected", data)
+	case "quota_exceeded":
+		httputil.RespondErrorData(w, status, "quota_exceeded", data)
+	case "path_conflict":
+		httputil.RespondErrorData(w, status, "path_conflict", data)
+	default:
+		httputil.RespondErrorData(w, status, "deploy_refused", data)
+	}
+}

@@ -330,9 +330,9 @@ func (r *StaticDeployRepo) WithUpload(ctx context.Context, id uuid.UUID, fn func
 // or returns nil when none is ready. A deploy is ready when its retry is
 // due, StaticDeployRetryTime has not passed since its finish, its account
 // is active, it is the first finished of its domain still applying, its own
-// lease is free or has passed, and no other deploy of its domain is under a
-// live lease. So at most one runner holds a site, and a site's deploys run
-// in the order of finish.
+// lease is free or has passed, no other deploy of its domain is under a live
+// lease, and no version of its domain is being activated. So at most one
+// runner holds a site, and a site's deploys run in the order of finish.
 //
 // FOR UPDATE SKIP LOCKED is what makes runners on several connections safe:
 // a deploy another transaction is claiming is passed over, not waited on.
@@ -372,6 +372,8 @@ func (r *StaticDeployRepo) claim(ctx context.Context, claimant, due string) (*mo
 		       AND NOT EXISTS (SELECT 1 FROM static_deploys h
 		                        WHERE h.domain_id = s.domain_id AND h.id <> s.id
 		                          AND h.claimed_at >= NOW() - $2::interval)
+		       AND NOT EXISTS (SELECT 1 FROM static_activations v
+		                        WHERE v.domain_id = s.domain_id AND v.running_until > NOW())
 		     ORDER BY s.finish_seq
 		     FOR UPDATE OF s SKIP LOCKED
 		     LIMIT 1
@@ -481,6 +483,31 @@ func (r *StaticDeployRepo) MarkRemoved(ctx context.Context, domainID uuid.UUID, 
 		return fmt.Errorf("mark static deploys of %s removed: %w", domainID, err)
 	}
 	return nil
+}
+
+// MarkDeleted records that the node deleted the version id of the domain: a
+// kept deploy becomes removed, and so does an active one, as the node does
+// not delete the version it serves. A failed one keeps its error.
+func (r *StaticDeployRepo) MarkDeleted(ctx context.Context, domainID, id uuid.UUID) error {
+	if _, err := r.db.ExecContext(ctx, `UPDATE static_deploys SET state='removed', updated_at=NOW()
+		WHERE domain_id=$1 AND id=$2 AND state IN ('kept', 'active')`, domainID, id); err != nil {
+		return fmt.Errorf("mark static deploy %s deleted: %w", id, err)
+	}
+	return nil
+}
+
+// SiteBusy reports whether a deploy of the domain is applying, or failed
+// with its runner still holding it: turning the site off ends a deploy
+// whose runner may be in a call to the node. Ask with the domain's
+// static_sites row locked, which keeps a deploy from starting to apply.
+func (r *StaticDeployRepo) SiteBusy(ctx context.Context, domainID uuid.UUID) (bool, error) {
+	var busy bool
+	if err := r.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM static_deploys WHERE domain_id=$1
+		AND (state='applying' OR (state='failed' AND claimed_at >= NOW() - $2::interval)))`,
+		domainID, intervalArg(StaticDeployLease)).Scan(&busy); err != nil {
+		return false, fmt.Errorf("look for a deploy at work on %s: %w", domainID, err)
+	}
+	return busy, nil
 }
 
 func scanStaticDeploy(row rowScanner) (*models.StaticDeploy, error) {

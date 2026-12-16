@@ -47,6 +47,7 @@ type deployNode struct {
 	pushed   map[string]*agentv1.Domain
 	releases map[string][]string
 	live     map[string]string
+	previous map[string]string
 	// keep is how many versions of a site the node keeps.
 	keep int
 	// neverLoads keeps the vhost from loading, as a web server that
@@ -86,12 +87,17 @@ type deployNode struct {
 	// activateIdle makes it answer without making the version live.
 	activateAs   string
 	activateIdle bool
-	requests     []*agentv1.DeploySiteRequest
+	// onActivate runs before Activate changes anything; an answer or an
+	// error is Activate's.
+	onActivate func(context.Context, *agentv1.ActivateSiteRequest) (*agentv1.ActivateSiteResponse, error)
+	// siteErr fails GetSite.
+	siteErr  error
+	requests []*agentv1.DeploySiteRequest
 }
 
 func newDeployNode() *deployNode {
 	return &deployNode{
-		pushed: map[string]*agentv1.Domain{}, releases: map[string][]string{}, live: map[string]string{}, keep: 2,
+		pushed: map[string]*agentv1.Domain{}, releases: map[string][]string{}, live: map[string]string{}, previous: map[string]string{}, keep: 2,
 		locks: map[string]*sync.RWMutex{},
 	}
 }
@@ -264,14 +270,22 @@ func (n *deployNode) releasesOf(site string) []string {
 }
 
 func (n *deployNode) release(site, id string) *agentv1.SiteRelease {
-	return &agentv1.SiteRelease{Id: id, Files: 3, Bytes: 4096, Live: n.live[site] == id}
+	return &agentv1.SiteRelease{Id: id, Files: 3, Bytes: 4096, Live: n.live[site] == id, Previous: n.previous[site] == id}
 }
 
-func (n *deployNode) Activate(_ context.Context, req *agentv1.ActivateSiteRequest) (*agentv1.ActivateSiteResponse, error) {
+func (n *deployNode) Activate(ctx context.Context, req *agentv1.ActivateSiteRequest) (*agentv1.ActivateSiteResponse, error) {
+	site, id := req.GetDomain(), req.GetReleaseId()
+	n.mu.Lock()
+	n.calls = append(n.calls, "Activate "+site)
+	hook := n.onActivate
+	n.mu.Unlock()
+	if hook != nil {
+		if resp, err := hook(ctx, req); resp != nil || err != nil {
+			return resp, err
+		}
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	site, id := req.GetDomain(), req.GetReleaseId()
-	n.calls = append(n.calls, "Activate "+site)
 	if !slices.Contains(n.releases[site], id) {
 		return &agentv1.ActivateSiteResponse{Error: &agentv1.SiteError{Code: "release_missing", Message: "No such version."}}, nil
 	}
@@ -279,9 +293,16 @@ func (n *deployNode) Activate(_ context.Context, req *agentv1.ActivateSiteReques
 		return &agentv1.ActivateSiteResponse{Release: &agentv1.SiteRelease{Id: n.activateAs, Live: true}}, nil
 	}
 	if !n.activateIdle {
-		n.live[site] = id
+		n.makeLive(site, id)
 	}
-	return &agentv1.ActivateSiteResponse{Release: n.release(site, id)}, nil
+	return &agentv1.ActivateSiteResponse{Release: n.release(site, id), Notices: []string{"a single HTML file"}}, nil
+}
+
+// makeLive moves the site's links as the node does. The caller holds n.mu.
+func (n *deployNode) makeLive(site, id string) {
+	if n.live[site] != id {
+		n.previous[site], n.live[site] = n.live[site], id
+	}
 }
 
 func (n *deployNode) ListReleases(_ context.Context, req *agentv1.ListSiteReleasesRequest) (*agentv1.ListSiteReleasesResponse, error) {
@@ -304,6 +325,9 @@ func (n *deployNode) ListReleases(_ context.Context, req *agentv1.ListSiteReleas
 func (n *deployNode) GetSite(_ context.Context, req *agentv1.GetSiteRequest) (*agentv1.GetSiteResponse, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if n.siteErr != nil {
+		return nil, n.siteErr
+	}
 	site := req.GetDomain()
 	resp := &agentv1.GetSiteResponse{VhostLoaded: n.staysLoaded == site || n.pushed[site].GetStaticSite() != nil && !n.neverLoads}
 	if id := n.live[site]; id != "" {

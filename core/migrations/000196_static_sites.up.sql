@@ -60,6 +60,27 @@ CREATE TABLE static_sites (
     updated_at             TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- A version on the node that a customer asked to make live: at most one per
+-- site, and no deploy of the site is applied meanwhile. The row goes when the
+-- version is live, and stays with the error when a site's first one is not.
+CREATE TABLE static_activations (
+    domain_id     UUID PRIMARY KEY REFERENCES static_sites(domain_id) ON DELETE CASCADE,
+    -- No foreign key: a version made over SFTP has no deploy row.
+    release_id    UUID NOT NULL,
+    -- One per attempt. Only its holder may write for it.
+    holder        UUID NOT NULL,
+    -- Past this time whoever worked on it is gone. NULL once it failed.
+    running_until TIMESTAMPTZ,
+    error_code    TEXT NOT NULL DEFAULT '',
+    error_message TEXT NOT NULL DEFAULT '',
+    error_line    INTEGER NOT NULL DEFAULT 0 CHECK (error_line >= 0),
+    CONSTRAINT static_activations_end CHECK ((running_until IS NULL) = (error_code <> ''))
+);
+
+-- Set with the first static site of an account that is switched, and never
+-- cleared: the node may hold the site after the panel forgot it.
+ALTER TABLE accounts ADD COLUMN had_static_site BOOLEAN NOT NULL DEFAULT FALSE;
+
 -- One upload of a version; its id is also the release id on the node.
 CREATE TABLE static_deploys (
     id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),

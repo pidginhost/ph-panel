@@ -106,11 +106,13 @@ const abandonedStaticSites = `
 		JOIN accounts a ON a.id = d.account_id
 		WHERE NOT s.confirmed AND s.previous_document_root IS NOT NULL
 		  AND d.status <> 'deleted' AND a.status <> 'deleted'
-		  AND NOT EXISTS (SELECT 1 FROM static_deploys p WHERE p.domain_id = s.domain_id AND p.state = 'applying')`
+		  AND NOT EXISTS (SELECT 1 FROM static_deploys p WHERE p.domain_id = s.domain_id AND p.state = 'applying')
+		  AND NOT EXISTS (SELECT 1 FROM static_activations v WHERE v.domain_id = s.domain_id AND v.running_until IS NOT NULL)`
 
 // ListAbandoned returns the sites whose switch, or its undoing, was left
 // unfinished: not confirmed, with a previous document root, unchanged for
-// age, and with no applying deploy whose runner would finish it.
+// age, and with no applying deploy or unfinished activation, which finishes
+// it.
 func (r *StaticSiteRepo) ListAbandoned(ctx context.Context, age time.Duration) ([]models.StaticSite, error) {
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT s.domain_id, s.spa_mode, s.previous_document_root, s.active_release, s.confirmed, s.created_at, s.updated_at`+
@@ -136,7 +138,7 @@ func (r *StaticSiteRepo) ListAbandoned(ctx context.Context, age time.Duration) (
 }
 
 // StillAbandoned reports whether listed, as ListAbandoned returned it, was
-// not changed since and got no applying deploy. The caller holds the
+// not changed since and got no applying deploy or activation. The caller holds the
 // site's row, and with it every finish of a deploy of the site.
 func (r *StaticSiteRepo) StillAbandoned(ctx context.Context, listed models.StaticSite) (bool, error) {
 	var still bool
@@ -149,13 +151,24 @@ func (r *StaticSiteRepo) StillAbandoned(ctx context.Context, listed models.Stati
 	return still, nil
 }
 
+// MarkAccount records, for good, that a site of accountID was switched. A
+// version made over SFTP leaves no deploy behind that would tell.
+func (r *StaticSiteRepo) MarkAccount(ctx context.Context, accountID uuid.UUID) error {
+	if _, err := r.db.ExecContext(ctx,
+		`UPDATE accounts SET had_static_site=TRUE WHERE id=$1 AND NOT had_static_site`, accountID); err != nil {
+		return fmt.Errorf("mark account %s as having a static site: %w", accountID, err)
+	}
+	return nil
+}
+
 // AccountHasAny reports whether any domain of accountID has static hosting
-// turned on, or ever had a deploy.
+// turned on, or ever had a deploy or a live version.
 func (r *StaticSiteRepo) AccountHasAny(ctx context.Context, accountID uuid.UUID) (bool, error) {
 	var found bool
 	err := r.db.QueryRowContext(ctx, `
 		SELECT EXISTS (SELECT 1 FROM static_sites s JOIN domains d ON d.id = s.domain_id WHERE d.account_id = $1)
-		    OR EXISTS (SELECT 1 FROM static_deploys WHERE account_id = $1)`, accountID).Scan(&found)
+		    OR EXISTS (SELECT 1 FROM static_deploys WHERE account_id = $1)
+		    OR EXISTS (SELECT 1 FROM accounts WHERE id = $1 AND had_static_site)`, accountID).Scan(&found)
 	if err != nil {
 		return false, fmt.Errorf("look up static sites of account %s: %w", accountID, err)
 	}

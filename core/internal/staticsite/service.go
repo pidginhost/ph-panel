@@ -111,7 +111,12 @@ type Service struct {
 	// clearTime is how long a Runner tries to remove a version whose site
 	// was turned off.
 	clearTime time.Duration
-	now       func() time.Time
+	// answerTime is how long Activate waits for the outcome before it
+	// answers without one, and switchTime how long the node has to switch to
+	// a version or to delete one within a request.
+	answerTime time.Duration
+	switchTime time.Duration
+	now        func() time.Time
 }
 
 // NewService builds the service. A nil dialer reads as a node that does not
@@ -129,6 +134,8 @@ func NewService(db *sql.DB, events *service.EventDispatcher, limits *service.Lim
 		confirmTime: defaultConfirmTime,
 		confirmPoll: defaultConfirmPoll,
 		clearTime:   defaultClearTime,
+		answerTime:  defaultAnswerTime,
+		switchTime:  defaultSwitchTime,
 		now:         time.Now,
 	}
 }

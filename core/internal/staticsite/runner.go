@@ -638,16 +638,20 @@ func refusal(e *agentv1.SiteError) repo.StaticDeployFailure {
 }
 
 func result(resp *agentv1.DeploySiteResponse) repo.StaticDeployResult {
-	notices := []string{}
-	for _, notice := range resp.GetNotices()[:min(len(resp.GetNotices()), maxNotices)] {
-		notices = append(notices, cleanText(notice, maxNoticeBytes))
-	}
 	return repo.StaticDeployResult{
 		Files:   clampInt32(resp.GetRelease().GetFiles()),
 		Bytes:   int64(min(resp.GetRelease().GetBytes(), math.MaxInt64)), // #nosec G115 -- bounded by min
 		Skipped: clampInt32(resp.GetSkipped()),
-		Notices: notices,
+		Notices: cleanNotices(resp.GetNotices()),
 	}
+}
+
+func cleanNotices(notices []string) []string {
+	out := []string{}
+	for _, notice := range notices[:min(len(notices), maxNotices)] {
+		out = append(out, cleanText(notice, maxNoticeBytes))
+	}
+	return out
 }
 
 // clampInt32 fits a count of the node into a PostgreSQL INTEGER.

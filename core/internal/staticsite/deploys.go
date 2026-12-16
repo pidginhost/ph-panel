@@ -88,6 +88,13 @@ const (
 	DeployRefusedCode = "deploy_refused"
 )
 
+// Error codes of an activation, besides those of a deploy.
+const (
+	NodeUnavailableCode = "node_unavailable"
+	ReleaseMissingCode  = "release_missing"
+	InternalErrorCode   = "internal_error"
+)
+
 // slicePlaces holds a place for each slice read into memory. It is shared
 // by every Deploys of the process, as the panel serves the ticket routes
 // on more than one listener; each panel process has its own.
@@ -729,6 +736,9 @@ var endMessages = map[string]string{
 	AccountSuspendedCode:  "The account was suspended.",
 	LimitExceededCode:     "The archive is larger than the limit.",
 	DeployRefusedCode:     "The server refused the version.",
+
+	NodeUnavailableCode: "The server did not answer. Try again.",
+	ReleaseMissingCode:  "The version no longer exists on the server.",
 }
 
 // siteRemoved reports whether the domain is gone or no longer has static

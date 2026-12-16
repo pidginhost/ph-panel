@@ -25,6 +25,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	agentv1 "github.com/pidginhost/ph-panel-agent/gen/proto/agent/v1"
@@ -68,6 +69,11 @@ type staticSiteAgent struct {
 	onPush    func(call string)
 	// uninstalled lists the document roots UninstallApp was asked to clear.
 	uninstalled []string
+	// releases holds the site's versions, newest first. releaseErr fails
+	// every call about them, and refusal is the node's answer to a change.
+	releases   []*agentv1.SiteRelease
+	releaseErr error
+	refusal    *agentv1.SiteError
 }
 
 func newStaticSiteAgent() *staticSiteAgent {
@@ -170,6 +176,65 @@ func (a *staticSiteAgent) GetSite(context.Context, *agentv1.GetSiteRequest) (*ag
 		return &agentv1.GetSiteResponse{Settings: &agentv1.SiteSettings{SpaSource: "auto"}}, nil
 	}
 	return a.getSite, nil
+}
+
+func (a *staticSiteAgent) ListReleases(context.Context, *agentv1.ListSiteReleasesRequest) (*agentv1.ListSiteReleasesResponse, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.releaseErr != nil {
+		return nil, a.releaseErr
+	}
+	resp := &agentv1.ListSiteReleasesResponse{}
+	for _, r := range a.releases {
+		resp.Releases = append(resp.Releases, proto.CloneOf(r))
+	}
+	return resp, nil
+}
+
+func (a *staticSiteAgent) Activate(_ context.Context, req *agentv1.ActivateSiteRequest) (*agentv1.ActivateSiteResponse, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.releaseErr != nil {
+		return nil, a.releaseErr
+	}
+	if a.refusal != nil {
+		return &agentv1.ActivateSiteResponse{Error: a.refusal}, nil
+	}
+	var found *agentv1.SiteRelease
+	for _, r := range a.releases {
+		if r.GetId() == req.GetReleaseId() {
+			found = r
+		}
+	}
+	if found == nil {
+		return &agentv1.ActivateSiteResponse{Error: &agentv1.SiteError{Code: "release_missing", Message: "no such version"}}, nil
+	}
+	if !found.Live {
+		for _, r := range a.releases {
+			r.Previous, r.Live = r.Live, false
+		}
+		found.Live = true
+	}
+	return &agentv1.ActivateSiteResponse{Release: proto.CloneOf(found), Notices: []string{"a notice"}}, nil
+}
+
+func (a *staticSiteAgent) DeleteRelease(_ context.Context, req *agentv1.DeleteSiteReleaseRequest) (*agentv1.DeleteSiteReleaseResponse, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.releaseErr != nil {
+		return nil, a.releaseErr
+	}
+	for i, r := range a.releases {
+		if r.GetId() != req.GetReleaseId() {
+			continue
+		}
+		if r.GetLive() {
+			return &agentv1.DeleteSiteReleaseResponse{Error: &agentv1.SiteError{Code: "release_live", Message: "live"}}, nil
+		}
+		a.releases = append(a.releases[:i:i], a.releases[i+1:]...)
+		break
+	}
+	return &agentv1.DeleteSiteReleaseResponse{}, nil
 }
 
 func (a *staticSiteAgent) RemoveSite(_ context.Context, req *agentv1.RemoveSiteRequest) (*agentv1.RemoveSiteResponse, error) {
