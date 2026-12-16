@@ -82,9 +82,10 @@ func (p *DomainNamePolicy) Validate(ctx context.Context, raw string) (string, er
 	case err != nil:
 		return "", fmt.Errorf("%w: %v", ErrDomainNameInvalid, err)
 	}
-	// Every registrant under a public suffix such as co.uk shares it:
-	// one account holding it would block all other names below it.
-	if suffix, icann := publicsuffix.PublicSuffix(name); icann && suffix == name {
+	// Every registrant under a public suffix such as co.uk or github.io
+	// shares it: one account holding it would block all names below it.
+	// Unlisted TLDs fall to a one-label suffix, never a whole name.
+	if suffix, _ := publicsuffix.PublicSuffix(name); suffix == name {
 		return "", fmt.Errorf("%w: %s is a public suffix", ErrDomainNameReserved, name)
 	}
 	if err := p.checkPanelHosts(ctx, name); err != nil {

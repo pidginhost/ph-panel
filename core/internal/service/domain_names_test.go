@@ -151,6 +151,10 @@ func TestDomainNamePolicyRefusesNames(t *testing.T) {
 		{"co.uk", service.ErrDomainNameReserved},
 		{"COM.RO.", service.ErrDomainNameReserved},
 		{"foo.ck", service.ErrDomainNameReserved},
+		// Private-section suffixes too: an account holding one would
+		// block every other account's names under it the same way.
+		{"github.io", service.ErrDomainNameReserved},
+		{"blogspot.com", service.ErrDomainNameReserved},
 	}
 	for _, tc := range cases {
 		_, err := f.policy.CheckNewDomain(t.Context(), f.owner, tc.name)
