@@ -992,14 +992,17 @@ func TestRenderAgentInstaller_RejectsUnsafeACMEEmail(t *testing.T) {
 	}
 }
 
-// agentPackagedUnit reads a systemd unit the agent package ships. go.work
-// already requires the agent repo beside this one, and CI clones it there.
+// Read the unit from the same agent checkout as the compiled protocol.
+// A workspace can pair two feature branches beside a main checkout.
 func agentPackagedUnit(t *testing.T, name string) string {
 	t.Helper()
-	path := filepath.Join("..", "..", "..", "..", "phpanel-server-agent", "deployments", "systemd", name)
+	dir, err := exec.CommandContext(t.Context(), "go", "list", "-m", "-f", "{{.Dir}}", "github.com/pidginhost/ph-panel-agent").Output()
+	require.NoError(t, err)
+	require.NotEmpty(t, strings.TrimSpace(string(dir)))
+	path := filepath.Join(strings.TrimSpace(string(dir)), "deployments", "systemd", name)
 	data, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("read the agent's packaged %s (sibling phpanel-server-agent checkout): %v", name, err)
+		t.Fatalf("read the agent's packaged %s: %v", name, err)
 	}
 	return string(data)
 }

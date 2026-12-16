@@ -99,6 +99,14 @@ The node does not know that a site was turned off, so it cannot refuse a `Deploy
 
 Full tenant CREATE / UPDATE pushes that cover plan-change propagation are tracked in `ROADMAP.md` #1 PR 3b. DNS records still flow via `Domain` UPDATE rather than a dedicated oneof branch — see `ROADMAP.md` #1a.
 
+## Agent rollback
+
+The installer writes the same rollback unit as the agent package. Before
+restoring the previous binary, the unit runs `phpanel-agent-tool check-rollback`.
+If the check refuses the downgrade, inspect both the node profile and the
+DNS cluster state. Keep the current binary until the target version can
+read the node's state.
+
 ## CSM HTTP surface
 
 The generated install script enables the agent's CSM provisioner when the panel has an `ENCRYPTION_KEY`. The panel creates two per-node CSM HMAC secrets (finding webhook and verdict callback), stores their hashes plus AES-256-GCM ciphertext, and renders the plaintext into `agent.yaml`. CSM then uses `/api/csm/agents/{node_id}/findings` for signed finding ingest and `/api/csm/agents/{node_id}/verdict` for advisory block callbacks.
