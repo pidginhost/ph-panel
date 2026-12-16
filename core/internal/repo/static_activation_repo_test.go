@@ -221,3 +221,36 @@ func TestStaticDeployMarkDeleted(t *testing.T) {
 		require.Equal(t, want, got.State)
 	}
 }
+
+// A panel that stops leaves its activation to the next one at once.
+func TestStaticActivationGiveBack(t *testing.T) {
+	f := newStaticFixture(t, models.StatusActive)
+	activations := repo.NewStaticActivationRepo(f.db)
+	site, holder := f.site(t), uuid.New()
+	require.NoError(t, activations.Start(t.Context(), site, uuid.New(), holder, time.Minute))
+	require.NoError(t, activations.GiveBack(t.Context(), site, uuid.New()))
+	require.NoError(t, activations.Held(t.Context(), site, holder), "another holder changes nothing")
+	require.NoError(t, activations.GiveBack(t.Context(), site, holder))
+	require.ErrorIs(t, activations.Held(t.Context(), site, holder), repo.ErrStaticActivationLost)
+	require.NoError(t, activations.TakeOver(t.Context(), site, holder, uuid.New(), time.Minute))
+	require.NoError(t, activations.GiveBack(t.Context(), uuid.New(), holder), "none is no error")
+}
+
+// A removal holds the site like an activation, and a later activation is
+// not taken for one.
+func TestStaticActivationRemoval(t *testing.T) {
+	f := newStaticFixture(t, models.StatusActive)
+	activations := repo.NewStaticActivationRepo(f.db)
+	site, holder := f.site(t), uuid.New()
+	require.NoError(t, activations.StartRemoval(t.Context(), site, uuid.New(), holder, time.Minute))
+	require.ErrorIs(t, activations.Start(t.Context(), site, uuid.New(), uuid.New(), time.Minute), repo.ErrStaticActivationRunning)
+	found, err := activations.Find(t.Context(), site)
+	require.NoError(t, err)
+	require.True(t, found.Running)
+	require.True(t, found.Removing)
+	f.expire(t, site)
+	require.NoError(t, activations.Start(t.Context(), site, uuid.New(), holder, time.Minute))
+	found, err = activations.Find(t.Context(), site)
+	require.NoError(t, err)
+	require.False(t, found.Removing)
+}

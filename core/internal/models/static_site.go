@@ -65,8 +65,10 @@ type StaticActivation struct {
 	DomainID uuid.UUID
 	Release  uuid.UUID
 	// Holder names the attempt; only the one that holds it writes for it.
-	Holder       uuid.UUID
-	Running      bool
+	Holder  uuid.UUID
+	Running bool
+	// Removing is set when the version is being removed, not made live.
+	Removing     bool
 	ErrorCode    string
 	ErrorMessage string
 	ErrorLine    int

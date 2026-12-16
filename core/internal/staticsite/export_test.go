@@ -27,3 +27,10 @@ func (s *Service) WithAnswerTime(answer, node time.Duration) *Service {
 	s.answerTime, s.switchTime = answer, node
 	return s
 }
+
+// WithLookTime sets how long the last reading of the versions takes before
+// Activate answers that the work goes on.
+func (s *Service) WithLookTime(d time.Duration) *Service {
+	s.lookTime = d
+	return s
+}

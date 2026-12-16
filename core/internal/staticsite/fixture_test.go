@@ -90,6 +90,10 @@ type deployNode struct {
 	// onActivate runs before Activate changes anything; an answer or an
 	// error is Activate's.
 	onActivate func(context.Context, *agentv1.ActivateSiteRequest) (*agentv1.ActivateSiteResponse, error)
+	// onRemove runs before RemoveSite does anything, and onDelete once
+	// DeleteRelease is done; an error is the call's.
+	onRemove func(context.Context) error
+	onDelete func() error
 	// siteErr fails GetSite.
 	siteErr  error
 	requests []*agentv1.DeploySiteRequest
@@ -237,11 +241,24 @@ func (n *deployNode) DeleteRelease(_ context.Context, req *agentv1.DeleteSiteRel
 		return &agentv1.DeleteSiteReleaseResponse{Error: &agentv1.SiteError{Code: "release_live", Message: "The version is live."}}, nil
 	}
 	n.releases[site] = slices.DeleteFunc(n.releases[site], func(r string) bool { return r == id })
+	if n.onDelete != nil {
+		if err := n.onDelete(); err != nil {
+			return nil, err
+		}
+	}
 	return &agentv1.DeleteSiteReleaseResponse{}, nil
 }
 
 func (n *deployNode) RemoveSite(ctx context.Context, req *agentv1.RemoveSiteRequest) (*agentv1.RemoveSiteResponse, error) {
 	site := req.GetDomain()
+	n.mu.Lock()
+	hook := n.onRemove
+	n.mu.Unlock()
+	if hook != nil {
+		if err := hook(ctx); err != nil {
+			return nil, err
+		}
+	}
 	lock := n.lockOf(site)
 	if !lock.TryLock() {
 		return nil, status.Error(codes.Unavailable, "the site is busy")

@@ -115,8 +115,11 @@ type Service struct {
 	// answers without one, and switchTime how long the node has to switch to
 	// a version or to delete one within a request.
 	answerTime time.Duration
+	// lookTime bounds the reading of the versions after answerTime.
+	lookTime   time.Duration
 	switchTime time.Duration
 	now        func() time.Time
+	work       work
 }
 
 // NewService builds the service. A nil dialer reads as a node that does not
@@ -135,8 +138,10 @@ func NewService(db *sql.DB, events *service.EventDispatcher, limits *service.Lim
 		confirmPoll: defaultConfirmPoll,
 		clearTime:   defaultClearTime,
 		answerTime:  defaultAnswerTime,
+		lookTime:    defaultLookTime,
 		switchTime:  defaultSwitchTime,
 		now:         time.Now,
+		work:        newWork(),
 	}
 }
 
@@ -237,7 +242,8 @@ func (s *Service) Status(ctx context.Context, d *models.Domain) (*Status, error)
 		return st, nil
 	}
 	st.Warning = resp.GetWarning()
-	if live := resp.GetLive(); live != nil {
+	// The node's link names a version also while the site serves none.
+	if live := resp.GetLive(); live != nil && site.Confirmed {
 		if st.Live, err = s.liveRelease(ctx, d, live); err != nil {
 			return nil, err
 		}

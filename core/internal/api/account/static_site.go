@@ -149,6 +149,20 @@ func (h *Handler) DeleteStaticSite(w http.ResponseWriter, r *http.Request) {
 	httputil.RespondJSON(w, http.StatusOK, map[string]bool{"releases_deleted": deleted})
 }
 
+// shutdownTime is how long Shutdown waits. What it ends gives up at once and
+// needs only its last writes.
+const shutdownTime = 15 * time.Second
+
+// Shutdown ends the work on static sites that goes on without its request,
+// before the database closes. The next panel takes it up.
+func (h *Handler) Shutdown() {
+	ctx, cancel := context.WithTimeout(context.Background(), shutdownTime)
+	defer cancel()
+	if err := h.staticSites.Stop(ctx); err != nil {
+		slog.WarnContext(ctx, "static site: work goes on at shutdown", "error", err)
+	}
+}
+
 func respondStaticSiteError(w http.ResponseWriter, r *http.Request, domain *models.Domain, err error) {
 	switch {
 	case errors.Is(err, staticsite.ErrInvalidSPAMode):
@@ -160,6 +174,7 @@ func respondStaticSiteError(w http.ResponseWriter, r *http.Request, domain *mode
 	case errors.Is(err, staticsite.ErrDomainHasApp):
 		httputil.RespondError(w, http.StatusConflict, "domain_has_app")
 	case errors.Is(err, staticsite.ErrNodeUnavailable):
+		slog.WarnContext(r.Context(), "static site: the node is unavailable", "domain", domain.Name, "error", err)
 		httputil.RespondError(w, http.StatusServiceUnavailable, "node_unavailable")
 	case errors.Is(err, staticsite.ErrDomainGone):
 		httputil.RespondError(w, http.StatusNotFound, "domain_not_found")
@@ -328,12 +343,13 @@ func (h *Handler) ActivateStaticRelease(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	out, err := h.staticSites.Activate(r.Context(), domain, release)
+	out, err := h.staticSites.Activate(r.Context(), domain, release, func() {
+		h.audit.Log(r, models.AuditActivate, "static_release", release.String(), map[string]string{"domain": domain.Name})
+	})
 	if err != nil {
 		respondStaticReleaseError(w, r, domain, err, "static_site_update_failed")
 		return
 	}
-	h.audit.Log(r, models.AuditActivate, "static_release", release.String(), map[string]string{"domain": domain.Name})
 	respondActivated(w, out)
 }
 
@@ -346,6 +362,8 @@ func respondActivated(w http.ResponseWriter, out *staticsite.Activated) {
 }
 
 // DeleteStaticRelease deletes a version that is not live from the node.
+// On a site without a live version, the one that was live last is deleted
+// only after the others.
 // @Summary Delete a version of a static site
 // @Tags Account
 // @Security BearerAuth
@@ -358,11 +376,13 @@ func (h *Handler) DeleteStaticRelease(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := h.staticSites.DeleteRelease(r.Context(), domain, release); err != nil {
+	err := h.staticSites.DeleteRelease(r.Context(), domain, release, func() {
+		h.audit.Log(r, models.AuditDelete, "static_release", release.String(), map[string]string{"domain": domain.Name})
+	})
+	if err != nil {
 		respondStaticReleaseError(w, r, domain, err, "static_site_update_failed")
 		return
 	}
-	h.audit.Log(r, models.AuditDelete, "static_release", release.String(), map[string]string{"domain": domain.Name})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -391,6 +411,8 @@ func respondStaticReleaseError(w http.ResponseWriter, r *http.Request, domain *m
 		httputil.RespondError(w, http.StatusNotFound, "release_missing")
 	case errors.Is(err, staticsite.ErrReleaseLive):
 		httputil.RespondError(w, http.StatusConflict, "release_live")
+	case errors.Is(err, staticsite.ErrReleaseLinked):
+		httputil.RespondError(w, http.StatusConflict, "release_linked")
 	case errors.Is(err, staticsite.ErrDeployRunning):
 		httputil.RespondError(w, http.StatusConflict, "deploy_running")
 	case errors.Is(err, staticsite.ErrActivationRunning), errors.Is(err, staticsite.ErrSuperseded):

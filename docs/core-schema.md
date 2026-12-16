@@ -267,6 +267,7 @@ CREATE TABLE static_activations (
     release_id    UUID NOT NULL,                                -- no foreign key: a version made over SFTP has no deploy
     holder        UUID NOT NULL,                                -- one per attempt; only it may write for the activation
     running_until TIMESTAMPTZ,                                  -- past it, whoever worked on it is gone; NULL once failed
+    removing      BOOLEAN NOT NULL DEFAULT FALSE,               -- no activation: the last version is being removed from the node
     error_code    TEXT NOT NULL DEFAULT '',                     -- set exactly when running_until is NULL
     error_message TEXT NOT NULL DEFAULT '',
     error_line    INTEGER NOT NULL DEFAULT 0
@@ -279,7 +280,19 @@ still held by a runner, and while no other activation runs. A deploy finished
 later waits: no deploy of a domain is claimed while its activation runs. So
 one caller at a time changes what the node serves. An activation runs for 90
 seconds, and for ten minutes from the moment it switches the roots of a site
-without a live version.
+without a live version. A panel that stops sets `running_until` to now, and a
+runner goes on at once. The activation of a suspended account waits for the
+account, like its deploys.
+
+The node's link still names a version when the site was turned off and on again
+or its first switch was undone, and the node deletes that version only with the
+whole site. When it is the only one, the panel holds the site with a `removing`
+row for up to a minute while the node removes it. The row goes away with the
+answer; without an answer it stays for its time, and a runner then drops it.
+`static_sites` keeps its row, so the site stays on.
+
+Who deletes an account locks the `static_sites` rows of its domains before the
+account row, in the order above.
 
 The row is deleted in the transaction that records the version as live. When
 the version does not go live, the row of a confirmed site is deleted, as the

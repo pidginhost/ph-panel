@@ -554,6 +554,9 @@ func NewRouter(deps Deps) *chi.Mux {
 				WithRedis(deps.Redis).
 				WithDelegation(deps.Delegation)
 			accountHandler.Routes(r)
+			if deps.OnShutdown != nil {
+				deps.OnShutdown.Add(accountHandler.Shutdown)
+			}
 		})
 
 		// Internal service-to-service endpoints, guarded by the shared

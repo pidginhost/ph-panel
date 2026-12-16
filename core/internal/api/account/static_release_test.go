@@ -1,7 +1,9 @@
 package account_test
 
 import (
+	"bytes"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -113,7 +115,7 @@ func TestStaticSiteReleaseActivate(t *testing.T) {
 	requireDeployError(t, f.activate(t, live.String()), http.StatusServiceUnavailable, "node_unavailable")
 	f.agent.set(func(a *staticSiteAgent) { a.releaseErr = nil })
 	assert.Equal(t, older, *f.staticRow(t, f.site.ID).ActiveRelease)
-	f.requireAudited(t, models.AuditActivate, live, 0)
+	f.requireAudited(t, models.AuditActivate, live, 6) // whatever became of them
 }
 
 // A site with kept versions and none live is published.
@@ -212,8 +214,8 @@ func TestStaticSiteReleaseDelete(t *testing.T) {
 	dep, err := repo.NewStaticDeployRepo(f.db).FindByID(t.Context(), older)
 	require.NoError(t, err)
 	assert.Equal(t, models.StaticDeployRemoved, dep.State)
-	f.requireAudited(t, models.AuditDelete, older, 1)
-	f.requireAudited(t, models.AuditDelete, live, 0)
+	f.requireAudited(t, models.AuditDelete, older, 2) // the first one's answer was lost
+	f.requireAudited(t, models.AuditDelete, live, 1)
 
 	rec = f.do(t, http.MethodGet, staticReleasesPath(f.site.ID), "")
 	var env struct {
@@ -224,4 +226,50 @@ func TestStaticSiteReleaseDelete(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &env))
 	require.Len(t, env.Data, 1)
 	assert.Equal(t, live, env.Data[0].ID)
+}
+
+// The version the node's link names although none is live.
+func TestStaticSiteReleaseDeleteTheLinked(t *testing.T) {
+	f := setupStaticSite(t)
+	f.turnOn(t)
+	linked, other := uuid.NewString(), uuid.NewString()
+	f.agent.set(func(a *staticSiteAgent) {
+		a.linked = linked
+		a.releases = []*agentv1.SiteRelease{{Id: linked, CreatedAt: timestamppb.Now()}, {Id: other, CreatedAt: timestamppb.Now()}}
+	})
+	requireDeployError(t, f.deleteRelease(t, linked), http.StatusConflict, "release_linked")
+	require.Equal(t, http.StatusNoContent, f.deleteRelease(t, other).Code)
+	assert.Empty(t, f.agent.takeCalls())
+	rec := f.deleteRelease(t, linked)
+	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+	assert.Equal(t, []string{"RemoveSite " + f.site.Name}, f.agent.takeCalls())
+	require.NotNil(t, f.staticRow(t, f.site.ID), "the site stays on")
+	require.JSONEq(t, `{"data":[]}`, f.do(t, http.MethodGet, staticReleasesPath(f.site.ID), "").Body.String())
+}
+
+// The customer is told only that the node did not answer; the operator
+// finds the reason in the log.
+func TestStaticSiteNodeUnavailableIsLogged(t *testing.T) {
+	f := setupStaticSite(t)
+	_, older := f.servedSite(t)
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	f.agent.set(func(a *staticSiteAgent) { a.releaseErr = status.Error(codes.Unavailable, "the disk is full") })
+	rec := f.deleteRelease(t, older.String())
+	requireDeployError(t, rec, http.StatusServiceUnavailable, "node_unavailable")
+	assert.NotContains(t, rec.Body.String(), "the disk is full")
+	assert.Contains(t, logs.String(), "the disk is full")
+	assert.Contains(t, logs.String(), f.site.Name)
+}
+
+func TestStaticSiteReleaseAfterShutdown(t *testing.T) {
+	f := setupStaticSite(t)
+	live, older := f.servedSite(t)
+	f.handler.Shutdown()
+	requireDeployError(t, f.activate(t, older.String()), http.StatusInternalServerError, "static_site_update_failed")
+	requireDeployError(t, f.deleteRelease(t, older.String()), http.StatusInternalServerError, "static_site_update_failed")
+	assert.Equal(t, live, *f.staticRow(t, f.site.ID).ActiveRelease)
+	f.requireAudited(t, models.AuditActivate, older, 0)
 }
