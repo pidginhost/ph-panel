@@ -432,6 +432,57 @@ func TestImgProxyHappyPath(t *testing.T) {
 	}
 }
 
+// TestImgProxyRefusesTypeList verifies an upstream cannot smuggle a
+// second media type after the image one: browsers take the last type
+// of a comma list, so "image/png, text/html" would render as HTML.
+func TestImgProxyRefusesTypeList(t *testing.T) {
+	for _, ct := range []string{"image/png, text/html", "image/png,text/javascript", "image/png;a=b, text/html"} {
+		p := newImgProxyResponse(nethttp.StatusOK, ct, []byte("GIF89a<script>alert(1)</script>"), nil)
+		req := httptest.NewRequest(nethttp.MethodGet, "/api/img-proxy?u="+url.QueryEscape("https://example.com/a.png"), nil)
+		req = withSession(req, newTestSession())
+		w := httptest.NewRecorder()
+		p.Handle(w, req)
+		if w.Code != nethttp.StatusUnsupportedMediaType {
+			t.Fatalf("%q: status=%d Content-Type=%q", ct, w.Code, w.Header().Get("Content-Type"))
+		}
+	}
+}
+
+// TestImgProxyServesSniffedType verifies the response type comes from
+// the bytes, never from the upstream header text.
+func TestImgProxyServesSniffedType(t *testing.T) {
+	p := newImgProxyResponse(nethttp.StatusOK, "image/png; x=y", []byte("GIF89a\x01\x00\x01\x00"), nil)
+	req := httptest.NewRequest(nethttp.MethodGet, "/api/img-proxy?u="+url.QueryEscape("https://example.com/a.png"), nil)
+	req = withSession(req, newTestSession())
+	w := httptest.NewRecorder()
+	p.Handle(w, req)
+	if w.Code != nethttp.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if got := w.Header().Get("Content-Type"); got != "image/gif" {
+		t.Errorf("Content-Type=%q, want image/gif", got)
+	}
+	if got := w.Header().Get("Content-Security-Policy"); got != attachmentCSP {
+		t.Errorf("Content-Security-Policy=%q, want %q", got, attachmentCSP)
+	}
+}
+
+// TestImgProxyUnsniffableImageKeepsParsedType verifies an image format
+// the sniffer does not know is served as the single parsed media type.
+func TestImgProxyUnsniffableImageKeepsParsedType(t *testing.T) {
+	p := newImgProxyResponse(nethttp.StatusOK, "Image/HEIC; q=1", []byte{0, 0, 0, 0x18, 'f', 't', 'y', 'p', 'h', 'e', 'i', 'c'}, nil)
+	req := httptest.NewRequest(nethttp.MethodGet, "/api/img-proxy?u="+url.QueryEscape("https://example.com/a.heic"), nil)
+	req = withSession(req, newTestSession())
+	w := httptest.NewRecorder()
+	p.Handle(w, req)
+	if w.Code != nethttp.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if got := w.Header().Get("Content-Type"); got != "image/heic" {
+		t.Errorf("Content-Type=%q, want image/heic", got)
+	}
+}
+
 // TestImgProxyResolveError verifies a DNS failure surfaces 502 (we
 // distinguish "could not resolve" from "blocked address" only in the
 // problem detail, not the status — both should be opaque from the

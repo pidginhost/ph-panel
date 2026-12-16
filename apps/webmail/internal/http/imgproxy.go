@@ -28,8 +28,10 @@
 //   - 5 second total timeout, 5 MiB response cap, no redirects
 //     followed (any 3xx is treated as failure: a redirect could be the
 //     attacker's escape hatch around the address-block list).
-//   - The response Content-Type must start with "image/"; anything
-//     else (text/html, application/*, application/json) is rejected.
+//   - The upstream Content-Type must be exactly one "image/" type;
+//     anything else (text/html, application/*, a list of types) is
+//     rejected. The response carries the sniffed type and a sandbox
+//     CSP, never the upstream header text.
 //   - Cache-Control: private, max-age=86400 so the browser caches the
 //     proxied image per-user for a day; a longer TTL would risk
 //     showing one user another user's image if a CDN sat in front.
@@ -41,6 +43,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/netip"
@@ -248,7 +251,19 @@ func (p *ImgProxy) Handle(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusBadGateway, problemImgUpstream, "fetch failed", "could not read upstream image")
 		return
 	}
-	declared := canonicalMIME(resp.Header.Get("Content-Type"))
+	// The upstream header is never echoed: browsers take the last type
+	// of a list such as "image/png, text/html", so anything that is not
+	// exactly one media type is refused.
+	declared := ""
+	if raw := resp.Header.Get("Content-Type"); raw != "" {
+		mt, _, err := mime.ParseMediaType(raw)
+		if err != nil {
+			writeProblem(w, http.StatusUnsupportedMediaType, problemImgNotImage, "not an image",
+				"upstream returned a malformed Content-Type")
+			return
+		}
+		declared = mt
+	}
 	sniffed := sniffedMIME(prefix)
 	effectiveType := declared
 	if effectiveType == "" {
@@ -260,11 +275,14 @@ func (p *ImgProxy) Handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	contentType := resp.Header.Get("Content-Type")
-	if contentType == "" {
+	// Serve the type the bytes show; only a format the sniffer does not
+	// know keeps the single parsed upstream type.
+	contentType := sniffed
+	if !strings.HasPrefix(sniffed, "image/") {
 		contentType = effectiveType
 	}
 	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Security-Policy", attachmentCSP)
 	w.Header().Set("Cache-Control", imgProxyCacheControl)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
