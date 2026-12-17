@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/pidginhost/ph-panel/core/internal/auth"
+	"github.com/pidginhost/ph-panel/core/internal/crypto"
 	"github.com/pidginhost/ph-panel/core/internal/dbident"
 	"github.com/pidginhost/ph-panel/core/internal/domainname"
 	"github.com/pidginhost/ph-panel/core/internal/models"
@@ -48,6 +49,7 @@ type Importer struct {
 	dnsZones   *repo.DnsZoneRepo
 	dnsRecords *repo.DnsRecordRepo
 	db         *sql.DB
+	keyring    *crypto.Keyring
 	// zoneCreator is the only path that creates zones.
 	zoneCreator *service.ZoneCreator
 	accountSvc  *service.AccountService

@@ -123,3 +123,12 @@ func TestSiteRulesRenderedLimits(t *testing.T) {
 	assert.Equal(t, "redirect_loops", CheckRuleRedirect("/old", "/new/../old", false))
 	assert.Equal(t, "redirect_loops", CheckRuleRedirect("/old/*", "/new/%2e%2e/old/:splat", false))
 }
+
+func TestSiteRuleNormalizationBeforeValidation(t *testing.T) {
+	for _, folder := range []string{"//", "/blog//", "/blog///"} {
+		assert.Equal(t, "site_rule_invalid_path", CheckFrontController(NormalizeFrontControllerPath(folder), "/index.php"), folder)
+	}
+	for _, target := range []string{"/old/../new", "/old/%2e%2e/new/:splat", "/old/../new?x=1"} {
+		assert.Equal(t, "redirect_loops", CheckRuleRedirect("/old/*", target, false), target)
+	}
+}

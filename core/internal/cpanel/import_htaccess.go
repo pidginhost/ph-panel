@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/netip"
 	"strings"
 
 	"github.com/google/uuid"
@@ -134,7 +135,16 @@ func (im *Importer) applyHtaccessRule(ctx context.Context, accountID, id uuid.UU
 	if domainKey(d.Name) != key || (d.Type != models.DomainTypeMain && d.Type != models.DomainTypeAddon) {
 		return nil, "skip", "not a main or addon domain"
 	}
-	status, detail := createHtaccessRule(ctx, tx, d, rule)
+	// On resume the customer may already have turned on static hosting.
+	// Leave its routing alone just as the file transfer leaves its root alone.
+	site, err := repo.NewStaticSiteRepo(tx).Find(ctx, d.ID)
+	if err != nil {
+		return nil, "error", err.Error()
+	}
+	if site != nil {
+		return nil, "skip", "static hosting is enabled"
+	}
+	status, detail := im.createHtaccessRule(ctx, tx, d, rule)
 	if status == "create" {
 		if err := tx.Commit(); err != nil {
 			return nil, "error", err.Error()
@@ -143,7 +153,7 @@ func (im *Importer) applyHtaccessRule(ctx context.Context, accountID, id uuid.UU
 	return d, status, detail
 }
 
-func createHtaccessRule(ctx context.Context, tx *sql.Tx, domain *models.Domain, rule *HtaccessRule) (string, string) {
+func (im *Importer) createHtaccessRule(ctx context.Context, tx *sql.Tx, domain *models.Domain, rule *HtaccessRule) (string, string) {
 	switch rule.Kind {
 	case HtaccessRuleRedirect:
 		return createHtaccessRedirect(ctx, tx, domain, rule)
@@ -152,13 +162,13 @@ func createHtaccessRule(ctx context.Context, tx *sql.Tx, domain *models.Domain, 
 	case HtaccessRuleHeader, HtaccessRuleFrontController:
 		return createHtaccessSiteRule(ctx, tx, domain, rule)
 	case HtaccessRuleCanonicalName:
-		return setHtaccessCanonicalName(ctx, tx, domain, rule)
+		return im.setHtaccessCanonicalName(ctx, tx, domain, rule)
 	}
 	return "error", "unknown rule " + rule.Kind
 }
 
 func createHtaccessRedirect(ctx context.Context, tx *sql.Tx, domain *models.Domain, rule *HtaccessRule) (string, string) {
-	if status, _ := redirectStatus(rule.Status, rule.Path, rule.Value); status != HtaccessEquivalent {
+	if status, _ := redirectStatus(domain.Name, rule.Status, rule.Path, rule.Value); status != HtaccessEquivalent {
 		return "error", "invalid fixed redirect"
 	}
 	redirects := repo.NewDomainRedirectRepo(tx)
@@ -171,6 +181,16 @@ func createHtaccessRedirect(ctx context.Context, tx *sql.Tx, domain *models.Doma
 			return "skip", "already exists"
 		}
 	}
+	// Each protected folder already owns its exact nginx location.
+	dirs, err := repo.NewProtectedDirectoryRepo(tx).ListPathsByDomain(ctx, domain.AccountID, domain.ID)
+	if err != nil {
+		return "error", err.Error()
+	}
+	for _, dir := range dirs {
+		if strings.TrimRight(dir.Path, "/") == rule.Path {
+			return "skip", "path is a protected directory"
+		}
+	}
 	redirect := &models.DomainRedirect{
 		AccountID: domain.AccountID, DomainID: domain.ID,
 		SourcePath: rule.Path, TargetURL: rule.Value, StatusCode: rule.Status,
@@ -178,7 +198,20 @@ func createHtaccessRedirect(ctx context.Context, tx *sql.Tx, domain *models.Doma
 	if err := redirects.Create(ctx, redirect); err != nil {
 		return "error", err.Error()
 	}
-	return "create", fmt.Sprintf("%d %s", rule.Status, rule.Value)
+	address, _, _ := strings.Cut(rule.Value, "?")
+	return "create", fmt.Sprintf("%d %s", rule.Status, address)
+}
+
+func addressRange(s string) (netip.Prefix, error) {
+	if strings.Contains(s, "/") {
+		prefix, err := netip.ParsePrefix(s)
+		return prefix.Masked(), err
+	}
+	ip, err := netip.ParseAddr(s)
+	if err != nil {
+		return netip.Prefix{}, err
+	}
+	return ip.Prefix(ip.BitLen())
 }
 
 func createHtaccessIPRules(ctx context.Context, tx *sql.Tx, domain *models.Domain, rule *HtaccessRule) (string, string) {
@@ -187,30 +220,44 @@ func createHtaccessIPRules(ctx context.Context, tx *sql.Tx, domain *models.Domai
 	if err != nil {
 		return "error", err.Error()
 	}
-	have := map[string]string{}
+	have := map[netip.Prefix]bool{}
+	var allowed []netip.Prefix
 	for _, e := range existing {
-		have[e.CIDR] = e.Action
+		block, err := addressRange(e.CIDR)
+		if err != nil {
+			return "error", "invalid existing IP rule"
+		}
+		if e.Action == models.DomainIPRuleActionAllow {
+			allowed = append(allowed, block)
+		} else {
+			have[block] = true
+		}
 	}
 	var added []string
 	for _, host := range rule.Hosts {
 		cidr := models.NormalizeIPOrCIDR(host)
-		if !models.ValidIPOrCIDR(cidr) {
+		block, err := addressRange(cidr)
+		if err != nil || !models.ValidIPOrCIDR(cidr) {
 			return "error", "invalid address " + host
 		}
-		if action := have[cidr]; action != "" {
-			if action != models.DomainIPRuleActionDeny {
+		// nginx stops at the first matching address. An earlier allow
+		// can shadow even part of the range we are about to deny.
+		for _, allow := range allowed {
+			if allow.Overlaps(block) {
 				return "skip", "address already allowed"
 			}
+		}
+		if have[block] {
 			continue
 		}
-		if len(have) >= models.DomainMaxIPRules {
+		if len(existing)+len(added) >= models.DomainMaxIPRules {
 			return "error", "the domain has reached its IP rule limit"
 		}
 		row := &models.DomainIPRule{AccountID: domain.AccountID, DomainID: domain.ID, CIDR: cidr, Action: models.DomainIPRuleActionDeny}
 		if err := ipRules.Create(ctx, row); err != nil {
 			return "error", err.Error()
 		}
-		have[cidr] = models.DomainIPRuleActionDeny
+		have[block] = true
 		added = append(added, cidr)
 	}
 	if len(added) == 0 {
@@ -265,8 +312,8 @@ func createHtaccessSiteRule(ctx context.Context, tx *sql.Tx, domain *models.Doma
 }
 
 // setHtaccessCanonicalName sets the preferred name when the www name is
-// free and the domain has no uploaded certificate to cover it.
-func setHtaccessCanonicalName(ctx context.Context, tx *sql.Tx, domain *models.Domain, rule *HtaccessRule) (string, string) {
+// free and any uploaded certificate covers both names.
+func (im *Importer) setHtaccessCanonicalName(ctx context.Context, tx *sql.Tx, domain *models.Domain, rule *HtaccessRule) (string, string) {
 	if rule.Value != models.CanonicalWWW && rule.Value != models.CanonicalApex {
 		return "error", "site_rule_invalid_canonical_name"
 	}
@@ -283,14 +330,21 @@ func setHtaccessCanonicalName(ctx context.Context, tx *sql.Tx, domain *models.Do
 			return "skip", "already set to " + e.Value
 		}
 	}
-	if err := repo.NewDomainRepo(tx).CheckNameAvailable(ctx, domain.AccountID, "www."+domain.Name); err != nil {
+	domains := repo.NewDomainRepo(tx)
+	if err := domains.CheckNameAvailable(ctx, domain.AccountID, "www."+domain.Name); err != nil {
 		if errors.Is(err, service.ErrDomainNameTaken) || errors.Is(err, service.ErrDomainNameForeignParent) {
 			return "skip", "site_rule_www_name_taken"
 		}
 		return "error", err.Error()
 	}
 	if domain.SSLMode == "custom" {
-		return "skip", "cert_does_not_cover_www"
+		covers, err := service.CustomSSLCoversWWW(ctx, domains, domain, im.keyring)
+		if err != nil {
+			return "error", "custom_ssl_load_failed"
+		}
+		if !covers {
+			return "skip", "cert_does_not_cover_www"
+		}
 	}
 	if err := siteRules.SetSetting(ctx, domain.AccountID, domain.ID, models.SiteRuleCanonicalName, rule.Value); err != nil {
 		return "error", err.Error()

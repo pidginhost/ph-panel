@@ -179,7 +179,7 @@ func (h *Handler) DeleteDomainSiteRule(w http.ResponseWriter, r *http.Request) {
 		httputil.RespondError(w, http.StatusInternalServerError, "site_rule_lookup_failed")
 		return
 	}
-	if rule == nil || rule.AccountID != accountID {
+	if rule == nil || rule.AccountID != accountID || rule.Kind == models.SiteRuleCanonicalName || rule.Kind == models.SiteRuleAssetCache {
 		httputil.RespondError(w, http.StatusNotFound, "site_rule_not_found")
 		return
 	}
@@ -192,11 +192,20 @@ func (h *Handler) DeleteDomainSiteRule(w http.ResponseWriter, r *http.Request) {
 		httputil.RespondError(w, http.StatusNotFound, "domain_not_found")
 		return
 	}
-	if err := h.siteRules.Delete(r.Context(), ruleID); err != nil {
+	tx := h.beginSiteWrite(w, r, domain, false)
+	if tx == nil {
+		return
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if err := repo.NewDomainSiteRuleRepo(tx).Delete(r.Context(), ruleID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			httputil.RespondError(w, http.StatusNotFound, "site_rule_not_found")
 			return
 		}
+		httputil.RespondError(w, http.StatusInternalServerError, "site_rule_delete_failed")
+		return
+	}
+	if err := tx.Commit(); err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "site_rule_delete_failed")
 		return
 	}
@@ -294,16 +303,11 @@ func (h *Handler) checkCanonicalName(r *http.Request, domains *repo.DomainRepo, 
 	}
 	// The node serves both names with the domain's certificate.
 	if domain.SSLMode == "custom" {
-		certEnc, _, err := domains.LoadCustomSSL(r.Context(), domain.ID)
+		covers, err := service.CustomSSLCoversWWW(r.Context(), domains, domain, h.encKeyring)
 		if err != nil {
 			return http.StatusInternalServerError, "custom_ssl_load_failed"
 		}
-		certPEM, err := h.encKeyring.Decrypt(certEnc)
-		if err != nil {
-			return http.StatusInternalServerError, "custom_ssl_load_failed"
-		}
-		leaf, err := parseLeafCert(certPEM)
-		if err != nil || !certCoversName(leaf, www) {
+		if !covers {
 			return http.StatusUnprocessableEntity, "cert_does_not_cover_www"
 		}
 	}

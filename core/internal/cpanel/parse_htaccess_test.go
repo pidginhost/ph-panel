@@ -182,3 +182,18 @@ func TestHtaccessOnlyReadsAgentPathsAsRules(t *testing.T) {
 	require.Len(t, plan.Htaccess, 1)
 	assert.Equal(t, HtaccessCovered, plan.Htaccess[0].Status)
 }
+
+func TestParseHtaccessImportsParentHeadersFirst(t *testing.T) {
+	archive := buildPAXArchive(t, []paxEntry{
+		{name: "cp/bob", body: "DNS=example.com\n"},
+		{name: "homedir/public_html/blog/.htaccess", body: "Header always set X-Example child"},
+		{name: "homedir/public_html/.htaccess", body: "Header always set X-Example parent"},
+	})
+	plan, err := Parse(bytes.NewReader(archive))
+	require.NoError(t, err)
+	require.Len(t, plan.Htaccess, 2)
+	require.NotNil(t, plan.Htaccess[0].Rule)
+	require.NotNil(t, plan.Htaccess[1].Rule)
+	assert.Equal(t, "/*", plan.Htaccess[0].Rule.Path)
+	assert.Equal(t, "/blog/*", plan.Htaccess[1].Rule.Path)
+}

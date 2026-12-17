@@ -3,7 +3,13 @@ package cpanel
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
+	"math/big"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -140,4 +146,97 @@ func TestImporter_HtaccessResumeAndAtomicIPList(t *testing.T) {
 	rows, err := repo.NewDomainIPRuleRepo(db).ListByDomain(t.Context(), d.ID)
 	require.NoError(t, err)
 	assert.Len(t, rows, 2)
+}
+
+func TestImporter_HtaccessExistingSiteSettings(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	db := openImportTestDB(t)
+	t.Cleanup(func() { db.Close() }) //nolint:errcheck
+	cleanupJdoe(t, db)
+	ownerID, nodeID, cleanup := seedImportOwnerAndNode(t, db)
+	t.Cleanup(cleanup)
+	events := service.NewEventDispatcher()
+	im := NewImporter(db, events, service.NewDomainNamePolicy(db, nil))
+	plan := htaccessRulesPlan(t)
+	plan.Htaccess = nil
+	res, err := im.Import(t.Context(), plan, ImportOptions{ResellerID: ownerID, NodeID: &nodeID, Apply: true})
+	require.NoError(t, err)
+	d, err := repo.NewDomainRepo(db).FindActiveByName(t.Context(), "example.com")
+	require.NoError(t, err)
+	require.NotNil(t, d)
+	ids := map[string]uuid.UUID{d.Name: d.ID}
+	var updates int
+	events.On(service.EventDomainUpdated, func(_ context.Context, e service.Event) { updates++ })
+	apply := func(rule HtaccessRule) Action {
+		t.Helper()
+		plan.Htaccess = []HtaccessFinding{{Domain: d.Name, Status: HtaccessEquivalent, Rule: &rule}}
+		result := &ImportResult{Summary: map[string]int{}}
+		im.importHtaccessRules(t.Context(), plan, *res.AccountID, result, ids)
+		require.Len(t, result.Actions, 1)
+		return result.Actions[0]
+	}
+	assert.Equal(t, "error", apply(HtaccessRule{Kind: HtaccessRuleRedirect, Path: "/old", Status: 301, Value: "https://example.com/old"}).Status)
+	require.NoError(t, repo.NewProtectedDirectoryRepo(db).Create(t.Context(), &models.ProtectedDirectory{
+		AccountID: d.AccountID, DomainID: d.ID, Path: "/members", Realm: "Members",
+	}, nil))
+	assert.Equal(t, "skip", apply(HtaccessRule{Kind: HtaccessRuleRedirect, Path: "/members", Status: 301, Value: "https://example.net/new"}).Status)
+	require.NoError(t, repo.NewDomainIPRuleRepo(db).Create(t.Context(), &models.DomainIPRule{
+		AccountID: d.AccountID, DomainID: d.ID, Action: models.DomainIPRuleActionAllow, CIDR: "192.0.2.0/24",
+	}))
+	assert.Equal(t, "skip", apply(HtaccessRule{Kind: HtaccessRuleIPDeny, Hosts: []string{"192.0.2.10"}}).Status)
+	require.NoError(t, repo.NewDomainIPRuleRepo(db).Create(t.Context(), &models.DomainIPRule{
+		AccountID: d.AccountID, DomainID: d.ID, Action: models.DomainIPRuleActionDeny, CIDR: "2001:db8::1",
+	}))
+	assert.Equal(t, "skip", apply(HtaccessRule{Kind: HtaccessRuleIPDeny, Hosts: []string{"2001:db8:0::1/128"}}).Status)
+	require.NoError(t, repo.NewStaticSiteRepo(db).Upsert(t.Context(), &models.StaticSite{DomainID: d.ID, SPAMode: "auto"}))
+	assert.Equal(t, "skip", apply(HtaccessRule{Kind: HtaccessRuleRedirect, Path: "/old", Status: 301, Value: "https://example.net/new"}).Status)
+	assert.Zero(t, updates)
+	redirects, err := repo.NewDomainRedirectRepo(db).ListByDomain(t.Context(), d.ID)
+	require.NoError(t, err)
+	assert.Empty(t, redirects)
+
+	require.NoError(t, repo.NewStaticSiteRepo(db).Delete(t.Context(), d.ID))
+	keyring := testKeyring(t)
+	im = NewMigrationRunnerService(db, keyring, nil, events, service.NewDomainNamePolicy(db, nil)).importer
+	setCertificate := func(names ...string) {
+		t.Helper()
+		pub, priv, err := ed25519.GenerateKey(rand.Reader)
+		require.NoError(t, err)
+		leaf := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: names, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+		der, err := x509.CreateCertificate(rand.Reader, leaf, leaf, pub, priv)
+		require.NoError(t, err)
+		sealed, err := keyring.Encrypt(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+		require.NoError(t, err)
+		key, err := keyring.Encrypt(priv)
+		require.NoError(t, err)
+		require.NoError(t, repo.NewDomainRepo(db).SetCustomSSL(t.Context(), d.ID, sealed, key, leaf.NotAfter, "", ""))
+	}
+	preferred := HtaccessRule{Kind: HtaccessRuleCanonicalName, Value: models.CanonicalApex}
+	setCertificate(d.Name)
+	assert.Equal(t, "skip", apply(preferred).Status)
+	setCertificate(d.Name, "www."+d.Name)
+	assert.Equal(t, "create", apply(preferred).Status)
+	assert.Equal(t, 1, updates)
+	action := apply(HtaccessRule{Kind: HtaccessRuleRedirect, Path: "/old", Status: 301, Value: "https://example.net/new?a=b"})
+	assert.Equal(t, "create", action.Status)
+	assert.Equal(t, "301 https://example.net/new", action.Detail)
+	assert.Equal(t, 2, updates)
+
+	addon, err := repo.NewDomainRepo(db).FindActiveByName(t.Context(), "blog.example.net")
+	require.NoError(t, err)
+	require.NotNil(t, addon)
+	ids[addon.Name] = addon.ID
+	plan.Htaccess = nil
+	for _, name := range []string{addon.Name, d.Name, addon.Name, d.Name} {
+		plan.Htaccess = append(plan.Htaccess, HtaccessFinding{Domain: name, Status: HtaccessEquivalent,
+			Rule: &HtaccessRule{Kind: HtaccessRuleHeader, Path: "/*", Name: "X-Example", Value: "ok"}})
+	}
+	var pushed []uuid.UUID
+	events.On(service.EventDomainUpdated, func(_ context.Context, e service.Event) { pushed = append(pushed, e.Domain.ID) })
+	for range 2 {
+		im.importHtaccessRules(t.Context(), plan, *res.AccountID, &ImportResult{Summary: map[string]int{}}, ids)
+	}
+	assert.Equal(t, []uuid.UUID{addon.ID, d.ID}, pushed)
 }

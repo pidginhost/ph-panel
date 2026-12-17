@@ -210,13 +210,22 @@ func redirectLeadsBack(from, to string) bool {
 	if decoded, err := url.PathUnescape(target); err == nil {
 		target = decoded
 	}
+	// The agent checks the decoded path before a browser resolves dots.
+	if redirectMatchesTarget(from, target) {
+		return true
+	}
 	if strings.Contains(target, "/.") {
 		trailing := strings.HasSuffix(target, "/") || strings.HasSuffix(target, "/.") || strings.HasSuffix(target, "/..")
 		target = path.Clean(target)
 		if trailing && target != "/" {
 			target += "/"
 		}
+		return redirectMatchesTarget(from, target)
 	}
+	return false
+}
+
+func redirectMatchesTarget(from, target string) bool {
 	prefix, wild := strings.CutSuffix(from, "/*")
 	if !wild {
 		return target == from
@@ -334,7 +343,8 @@ func FrontControllerInsideProtected(path string, protected []ProtectedDirectory)
 // NormalizeFrontControllerPath drops a folder's final slash.
 func NormalizeFrontControllerPath(p string) string {
 	p = strings.TrimSpace(p)
-	if p != "/" {
+	// Keep empty segments visible to validation, including a final //.
+	if p != "/" && !strings.HasSuffix(p, "//") {
 		p = strings.TrimSuffix(p, "/")
 	}
 	return p

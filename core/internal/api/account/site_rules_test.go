@@ -152,6 +152,18 @@ func TestDomainSiteRules(t *testing.T) {
 	assert.Equal(t, "www", data["canonical_name"])
 	assert.Len(t, data["rules"], 3)
 
+	// Settings are managed as a pair through PUT, never as individual rules.
+	rows, err := repo.NewDomainSiteRuleRepo(db).ListByDomain(t.Context(), domain.ID)
+	require.NoError(t, err)
+	require.Len(t, rows, 5)
+	for _, row := range rows {
+		if row.Kind == models.SiteRuleCanonicalName || row.Kind == models.SiteRuleAssetCache {
+			code, out = call("DELETE", "/site-rules/"+row.ID.String(), "")
+			require.Equal(t, 404, code, out)
+			assert.Equal(t, "site_rule_not_found", errorCode(out))
+		}
+	}
+
 	_, otherDB, otherUser, _ := setupAccountRouter(t)
 	defer otherDB.Close() //nolint:errcheck
 	savedToken := token

@@ -442,3 +442,35 @@ func TestHtaccessInexactRulesHaveNoPayload(t *testing.T) {
 	require.Len(t, f, 1)
 	assert.Nil(t, f[0].Rule)
 }
+
+func TestHtaccessConditionalAndOrderedRules(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+	}{
+		{"earlier index exception", "RewriteRule ^index\\.php$ - [L]\nRewriteRule ^index\\.php$ https://example.net/ [R,L,QSD]"},
+		{"file exception", "RewriteCond %{REQUEST_FILENAME} -f [OR]\nRewriteCond %{REQUEST_FILENAME} -d\nRewriteRule ^ - [L]\nRewriteRule ^old$ https://example.net/ [R,L,QSD]"},
+		{"conditional pass through", "<IfDefine DEBUG>\nRewriteCond %{REQUEST_FILENAME} -f [OR]\nRewriteCond %{REQUEST_FILENAME} -d\nRewriteRule ^ - [L]\n</IfDefine>\nRewriteRule . index.php [L]"},
+		{"conditional engine", "RewriteEngine Off\n<IfDefine DEBUG>\nRewriteEngine On\n</IfDefine>\nRewriteRule ^old$ https://example.net/ [R,L,QSD]"},
+		{"invalid condition", "RewriteCond \"unclosed\nRewriteRule ^old$ https://example.net/ [R,L,QSD]"},
+		{"conditional access", "Order Allow,Deny\n<IfDefine DEBUG>\nAllow from all\n</IfDefine>\nDeny from 192.0.2.1"},
+		{"conditional header override", "Header always set X-Example one\n<Files index.php>\nHeader always unset X-Example\n</Files>"},
+		{"conditional Require override", "<RequireAll>\nRequire all granted\nRequire not ip 192.0.2.1\n</RequireAll>\n<IfModule mod_rewrite.c>\nRequire all granted\n</IfModule>"},
+		{"conflicting names", "RewriteCond %{HTTP_HOST} ^www\\.(.*)$\nRewriteRule ^(.*)$ https://%1/$1 [R=301,L]\nRewriteCond %{HTTP_HOST} !^www\\.\nRewriteRule ^(.*)$ https://www.%{HTTP_HOST}/$1 [R=301,L]"},
+		{"earlier header pass", "RewriteRule ^ - [E=HTTP_ACCEPT:%{HTTP:Accept},L]\nRewriteRule ^old$ https://example.net/ [R,L,QSD]"},
+		{"oversized target", "RewriteRule ^old$ https://example.net/" + strings.Repeat("x", 4100) + " [R,L,QSD]"},
+		{"same address", "RewriteRule ^old$ https://example.com/old [R,L,QSD]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			site := htaccessSite{Domain: "example.com"}
+			if tc.name == "conditional pass through" {
+				site.Dir = "blog"
+			}
+			findings := classifyHtaccess(site, []byte(tc.body))
+			require.NotEmpty(t, findings)
+			for _, f := range findings {
+				assert.NotEqual(t, HtaccessEquivalent, f.Status)
+				assert.Nil(t, f.Rule)
+			}
+		})
+	}
+}

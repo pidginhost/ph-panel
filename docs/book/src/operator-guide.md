@@ -883,23 +883,27 @@ redirect with preserve-path enabled acts as a whole-domain redirect; other
 entries with an absolute `http`/`https` target are exact path redirects unless
 preserve-path is enabled. A source ending in `/*` redirects a whole folder, and
 `:splat` in its target carries the rest of the path; a target may also be a
-path on the same site. These rule redirects keep the query string and run
-before the full-URL redirects. The panel refuses `:splat` without a `/*`
-source, preserve-path on a `/*` source, and a target inside its own source.
+path on the same site. Folder and same-site redirects keep the query string
+unless the target supplies one. Exact redirects take priority over folders.
+Turn off preserve-path for folders and same-site targets. The panel refuses
+`:splat` without a `/*` source and path targets that lead back into the source.
 
 The Site rules tab holds the domain's own rules, stored as rows in
 `domain_site_rules` and sent on every domain push:
 
 - Headers: a name and value sent on every answer under a path. A path ending
   in `/*` covers a folder and everything in it. Headers the server owns, such
-  as `Set-Cookie`, `Content-Type` or `Location`, are refused.
+  as `Set-Cookie`, `Content-Type` or `Location`, are refused. The server
+  omits `Cache-Control` on errors.
 - Blocked paths: answered with 403. The whole site cannot be blocked here.
 - PHP app folders: a folder whose missing files go to its own PHP file, such
   as `/blog` to `/blog/index.php`. They apply to PHP sites only. The panel
   refuses one at or inside a password-protected folder, and one on a folder
-  with a folder listing rule, in both orders.
+  with a folder listing rule or a matching preserve-path redirect, in both
+  orders. Empty path segments are invalid.
 - Browser caching: one switch that lets browsers keep images, styles, scripts
-  and fonts for 30 days.
+  and fonts for 30 days. The server disables this default when the domain
+  has IP access rules.
 - Preferred name: `www` or the bare name, on a main or addon domain. The node
   serves both names and redirects the other one to it. The panel refuses it
   while `www.<domain>` exists as a domain or subdomain, refuses such a name
@@ -910,7 +914,8 @@ Static sites take headers and blocked paths from `pidgin.toml`; panel
 redirects and the preferred name still apply to them. The routes are
 `GET`/`POST /api/account/domains/{domainID}/site-rules`,
 `DELETE /api/account/site-rules/{ruleID}` and
-`PUT /api/account/domains/{domainID}/site-settings`.
+`PUT /api/account/domains/{domainID}/site-settings`. Only listed rules can
+be deleted by ID. Use PUT to replace both settings together.
 
 Tenants can also set custom error pages for HTTP 403, 404, and 500 on a domain.
 Each override is stored as a tenant-owned row holding the raw HTML (one per

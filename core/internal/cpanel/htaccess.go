@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode"
@@ -189,6 +190,11 @@ func (c *collector) reportHtaccess(p *MigrationPlan) {
 	if len(c.htaccess) == 0 && c.htaccessSkipped == 0 {
 		return
 	}
+	// Later matching headers win on the node. Apply parent settings
+	// before child overrides, independent of archive member order.
+	sort.SliceStable(c.htaccess, func(i, j int) bool {
+		return strings.Count(c.htaccess[i].dir, "/") < strings.Count(c.htaccess[j].dir, "/")
+	})
 	roots := make([]string, len(p.Domains))
 	owners := make([]string, len(c.htaccess))
 	for i, d := range p.Domains {
@@ -311,19 +317,23 @@ type htaccessClassifier struct {
 	base    string
 	// passThrough: an earlier rule serves existing files as they are, so a
 	// later rule without file conditions is a front controller.
-	passThrough    bool
-	auth           bool
-	mixedAccess    bool
-	allowAll       bool
-	allowFirst     bool
-	ipCount        int
-	overflow       bool
-	syntax         bool
-	rewriteOff     bool
-	requireAll     bool
-	otherRequire   bool
-	headerWrites   map[string]int
-	rewriteBlocked bool
+	passThrough        bool
+	auth               bool
+	mixedAccess        bool
+	allowAll           bool
+	allowFirst         bool
+	ipCount            int
+	overflow           bool
+	syntax             bool
+	rewriteOff         bool
+	requireAll         bool
+	otherRequire       bool
+	headerWrites       map[string]int
+	rewriteBlocked     bool
+	conditionalRewrite bool
+	indexException     bool
+	fixedRedirect      bool
+	canonicalRules     int
 	// rule is the payload of the finding the next add records.
 	rule *HtaccessRule
 }
@@ -371,6 +381,10 @@ func classifyHtaccess(site htaccessSite, body []byte) []HtaccessFinding {
 		f := &c.findings[i]
 		if c.rewriteOff && strings.EqualFold(f.Directive, "RewriteRule") {
 			f.Status, f.Feature = HtaccessUnsupported, "rewrite"
+		}
+		if f.Status == HtaccessEquivalent && strings.EqualFold(f.Directive, "RewriteRule") &&
+			(c.conditionalRewrite || (f.Feature == "canonical_name" && c.canonicalRules > 1)) {
+			f.Status = HtaccessManual
 		}
 		if f.Status == HtaccessEquivalent && (uncertain || (mixed && f.Feature == "ip_rules")) {
 			f.Status = HtaccessManual
@@ -532,6 +546,10 @@ func (c *htaccessClassifier) line(l htaccessLine) {
 		return
 	}
 	if c.skipped > 0 {
+		// A conditional write still changes the result of an outer Header.
+		if args := splitArgs(l.text); len(args) > 0 && strings.EqualFold(args[0], "header") {
+			c.countHeaderWrite(args[1:])
+		}
 		if c.skipped == 1 {
 			s := &c.stack[len(c.stack)-1]
 			switch strings.ToLower(strings.Join(strings.Fields(l.text), " ")) {
@@ -667,6 +685,7 @@ var phpHandler = regexp.MustCompile(`(?i)^application/x-httpd-(?:ea-|alt-)?php\d
 func (c *htaccessClassifier) directive(l htaccessLine) {
 	args := splitArgs(l.text)
 	if len(args) == 0 {
+		c.syntax = true
 		c.add(l.n, "", "", HtaccessUnsupported, "unknown")
 		return
 	}
@@ -678,19 +697,28 @@ func (c *htaccessClassifier) directive(l htaccessLine) {
 	}
 	switch lower {
 	case "rewriteengine":
+		if !c.loadedModulesOnly() {
+			c.conditionalRewrite = true
+		}
 		c.rewriteOff = len(args) != 2 || !strings.EqualFold(args[1], "on")
 	case "order":
+		if !c.loadedModulesOnly() {
+			c.mixedAccess = true
+		}
 		c.allowFirst = len(args) == 2 && strings.EqualFold(args[1], "allow,deny")
 		if len(args) != 2 || (!c.allowFirst && !strings.EqualFold(args[1], "deny,allow")) {
 			c.mixedAccess = true
 			add(HtaccessUnsupported, "ip_rules")
 		}
 	case "rewritebase":
+		if !c.loadedModulesOnly() {
+			c.conditionalRewrite = true
+		}
 		if len(args) > 1 {
 			c.base = args[1]
 		}
 	case "rewritecond":
-		if cond, ok := parseRewriteCond(args); ok {
+		if cond, ok := parseRewriteCond(args); ok && c.loadedModulesOnly() {
 			c.conds = append(c.conds, cond)
 		} else {
 			c.conds = append(c.conds, rewriteCond{invalid: true})
@@ -699,6 +727,12 @@ func (c *htaccessClassifier) directive(l htaccessLine) {
 		conds := c.conds
 		c.conds = nil
 		status, feature := c.rewriteRule(args, conds)
+		if feature == "canonical_name" {
+			c.canonicalRules++
+		}
+		if status == HtaccessEquivalent && feature == "redirect" {
+			c.fixedRedirect = true
+		}
 		// An earlier rewrite may stop processing or change the address
 		// before this one runs. nginx applies the imported rule directly.
 		if status == HtaccessEquivalent && c.rewriteBlocked {
@@ -726,11 +760,14 @@ func (c *htaccessClassifier) directive(l htaccessLine) {
 		c.auth = true
 		add(HtaccessManual, "protected_directory")
 	case "require":
-		if len(c.stack) == 0 {
+		if len(c.stack) != 1 || !strings.EqualFold(c.stack[0].name, "RequireAll") {
 			c.otherRequire = true
 		}
 		c.require(l, args[1:])
 	case "allow", "deny":
+		if !c.loadedModulesOnly() {
+			c.mixedAccess = true
+		}
 		c.allowDeny(l, lower, args[1:])
 	case "php_value", "php_flag", "php_admin_value", "php_admin_flag":
 		add(HtaccessManual, "user_ini")
@@ -741,13 +778,7 @@ func (c *htaccessClassifier) directive(l htaccessLine) {
 			add(HtaccessUnsupported, "handler")
 		}
 	case "header":
-		action := args[1:]
-		if len(action) > 0 && (strings.EqualFold(action[0], "always") || strings.EqualFold(action[0], "onsuccess")) {
-			action = action[1:]
-		}
-		if len(action) > 1 {
-			c.headerWrites[strings.ToLower(strings.TrimSuffix(action[1], ":"))]++
-		}
+		c.countHeaderWrite(args[1:])
 		add(c.header(args[1:]))
 	case "requestheader":
 		add(HtaccessUnsupported, "headers")
@@ -847,6 +878,15 @@ func (c *htaccessClassifier) ipRule(l htaccessLine, name string, hosts []string,
 		c.rule = &HtaccessRule{Kind: HtaccessRuleIPDeny, Hosts: append([]string(nil), hosts...)}
 	}
 	c.add(l.n, name, l.text, status, "ip_rules")
+}
+
+func (c *htaccessClassifier) countHeaderWrite(action []string) {
+	if len(action) > 0 && (strings.EqualFold(action[0], "always") || strings.EqualFold(action[0], "onsuccess")) {
+		action = action[1:]
+	}
+	if len(action) > 1 {
+		c.headerWrites[strings.ToLower(strings.TrimSuffix(action[1], ":"))]++
+	}
 }
 
 // header classifies a Header directive. "always set" is sent on every
@@ -1098,9 +1138,15 @@ func (c *htaccessClassifier) passRule(pattern string, conds []rewriteCond, flags
 				return HtaccessUnsupported, "environment"
 			}
 		}
+		// Header forwarding is automatic, but a last rule also stops
+		// later rewrites from running for these requests.
+		if flags.last {
+			c.rewriteBlocked = true
+		}
 		return HtaccessCovered, "request_headers"
 	}
 	if flags.last && len(conds) == 0 && pattern == `^index\.php$` {
+		c.indexException = true
 		return "", ""
 	}
 	if flags.last && catchAll(pattern) && len(conds) > 0 {
@@ -1112,7 +1158,7 @@ func (c *htaccessClassifier) passRule(pattern string, conds []rewriteCond, flags
 			file = file || cond.pattern == "-f"
 			dir = dir || cond.pattern == "-d"
 		}
-		if file && dir {
+		if file && dir && c.loadedModulesOnly() {
 			c.passThrough = true
 			return "", ""
 		}
@@ -1201,7 +1247,10 @@ func (c *htaccessClassifier) redirectRule(pattern, subst string, conds []rewrite
 	if catchAll(pattern) {
 		if status, feature, ok := c.wholeSiteRedirect(pattern, subst, conds); ok {
 			// The node sends the whole address on with 301.
-			if pattern == "." || strings.Contains(pattern, ".+") || flags.redirect != 301 || !flags.last || flags.discardQuery || c.site.Inherited || c.site.Dir != "" {
+			// A preferred name runs before every path rule on the node.
+			partial := pattern == "." || strings.Contains(pattern, ".+") || c.site.Inherited || c.site.Dir != ""
+			if partial || flags.redirect != 301 || !flags.last || flags.discardQuery ||
+				c.passThrough || c.indexException || c.fixedRedirect {
 				c.rule = nil
 				if status == HtaccessCovered {
 					return HtaccessUnsupported, "rewrite"
@@ -1229,17 +1278,17 @@ func (c *htaccessClassifier) redirectRule(pattern, subst string, conds []rewrite
 	if strings.HasPrefix(literal, "/") {
 		return HtaccessUnsupported, "rewrite"
 	}
+	if c.passThrough || (c.indexException && literal == "index.php") {
+		return HtaccessManual, "redirect"
+	}
 	// An exact nginx location returns a constant URL. It cannot depend on
 	// the incoming host, scheme, query string or further rewrite processing.
 	if len(conds) > 0 || !flags.last || flags.nocase || flags.noEscape || flags.appendQuery || (!flags.discardQuery && !strings.Contains(subst, "?")) {
 		return HtaccessManual, "redirect"
 	}
 	from := c.resolveSource(literal)
-	status, feature := redirectStatus(flags.redirect, from, subst)
+	status, feature := redirectStatus(c.site.Domain, flags.redirect, from, subst)
 	if status == HtaccessEquivalent {
-		if privateHeader.MatchString(subst) || strings.Contains(subst, "@") {
-			return HtaccessManual, feature
-		}
 		c.rule = &HtaccessRule{Kind: HtaccessRuleRedirect, Path: from, Value: subst, Status: flags.redirect}
 	}
 	return status, feature
@@ -1269,17 +1318,24 @@ func (c *htaccessClassifier) resolveSource(literal string) string {
 // redirectStatus says whether a fixed-path redirect is an exact equivalent
 // of a redirect row: a path and target without captures, and a status the
 // panel offers.
-func redirectStatus(code int, from, to string) (string, string) {
+func redirectStatus(domain string, code int, from, to string) (string, string) {
 	switch code {
 	case 301, 302, 307, 308:
 	default:
 		return HtaccessManual, "redirect"
 	}
-	if models.CheckSiteRulePath(from) != "" || models.IsRuleRedirect(from, to) || !fixedRedirectPath.MatchString(from) || path.Clean(from) != from {
+	if !fixedRedirectPath.MatchString(from) || path.Clean(from) != from ||
+		models.IsRuleRedirect(from, to) || models.CheckRuleRedirect(from, to, false) != "" {
 		return HtaccessManual, "redirect"
 	}
 	u, err := url.Parse(to)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.ForceQuery || strings.ContainsAny(to, "$;{}\\#'\"%") || strings.IndexFunc(to, unicode.IsSpace) >= 0 {
+	if err != nil || u.Hostname() == "" || u.User != nil || u.ForceQuery ||
+		strings.ContainsAny(to, ";#'%@") || privateHeader.MatchString(to) {
+		return HtaccessManual, "redirect"
+	}
+	// A fixed target discards the original query, so changing only the
+	// query cannot get the request out of the same exact location.
+	if domainKey(u.Hostname()) == domainKey(domain) && !strings.HasSuffix(u.Path, "/") && path.Clean(u.Path) == from {
 		return HtaccessManual, "redirect"
 	}
 	return HtaccessEquivalent, "redirect"

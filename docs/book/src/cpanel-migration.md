@@ -444,9 +444,8 @@ Sites below its folder inherit it. A missing root defaults to `public_html`.
   a `Header always set` header (or `Header set Cache-Control`), a subfolder
   application such as WordPress in `/blog`, and a 301 to HTTPS on the www or
   bare name. Rules inside `<IfModule>` for `mod_rewrite`, `mod_headers` or
-  `mod_alias` count, since cPanel always loads them. A rule that already
-  exists, a preferred name whose www name is taken, and a subfolder
-  application in a protected folder are skipped.
+  `mod_alias` count, since cPanel always loads them. Folder headers apply
+  after their parent settings regardless of archive order.
 - **Set up by hand** means you need to choose how to handle the rule.
   Check redirects that depend on the host, preserve query strings, use
   relative targets or match a path prefix, and headers sent only on
@@ -457,8 +456,16 @@ Sites below its folder inherit it. A missing root defaults to `public_html`.
 - **Unsupported**: there is no equivalent. Each domain with unsupported rules
   gets a line under `warnings`.
 
-Inherited rules never count as exact equivalents. The report groups caching
-plugin blocks into one finding each. It shortens long previews and hides
+The import skips existing entries and domains with static hosting enabled.
+It skips redirects that conflict with protected folders, PHP apps inside
+protected folders and address blocks that overlap an existing allow entry.
+A preferred name requires a free www name. Any uploaded certificate must
+cover both names.
+
+Inherited rules never count as exact equivalents. Review conditional changes,
+competing header values and redirects affected by earlier exceptions by hand.
+The report groups caching plugin blocks into one finding each. It shortens
+long previews and hides
 environment values, PHP settings, private headers and redirect queries.
 Check the source file for the full text.
 
