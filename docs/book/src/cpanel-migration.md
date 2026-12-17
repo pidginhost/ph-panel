@@ -425,8 +425,10 @@ whmapi1 dumpzone domain=example.com > example.com.zone
 ## .htaccess rules
 
 PH Panel serves sites with nginx. The importer reports `.htaccess` rules
-without running or applying them. The review step and `phpanelctl import-cpanel`
-show the report. Use `--json` to read the `htaccess` list.
+without running them. The review step and `phpanelctl import-cpanel` show the
+report. Use `--json` to read the `htaccess` list. An applied import creates
+the panel rows of exact equivalents on main and addon domains and lists each
+one in its result; a dry run lists what it would create.
 
 Each file belongs to the sites with the closest enclosing document root.
 Sites below its folder inherit it. A missing root defaults to `public_html`.
@@ -436,13 +438,19 @@ Sites below its folder inherit it. A missing root defaults to `public_html`.
   passing the `Authorization` header to PHP, HTTP to HTTPS redirects once the
   certificate is ready, `Options -Indexes`, `DirectoryIndex index.php
   index.html`, and blocking dot files.
-- **Exact equivalent** means you can recreate the behavior with a domain
-  setting. Examples include a site-wide list of blocked addresses and a
-  fixed path that always redirects to the same absolute URL, regardless
-  of the incoming query string.
+- **Exact equivalent** means a domain setting does the same, and the import
+  creates it: a site-wide list of blocked addresses, a fixed path that always
+  redirects to the same absolute URL regardless of the incoming query string,
+  a `Header always set` header (or `Header set Cache-Control`), a subfolder
+  application such as WordPress in `/blog`, and a 301 to HTTPS on the www or
+  bare name. Rules inside `<IfModule>` for `mod_rewrite`, `mod_headers` or
+  `mod_alias` count, since cPanel always loads them. A rule that already
+  exists, a preferred name whose www name is taken, and a subfolder
+  application in a protected folder are skipped.
 - **Set up by hand** means you need to choose how to handle the rule.
   Check redirects that depend on the host, preserve query strings, use
-  relative targets or match a path prefix. Error pages need their content
+  relative targets or match a path prefix, and headers sent only on
+  successful answers. Error pages need their content
   and protected directories need new passwords. `AddHandler` for a cPanel PHP version
   becomes the domain's PHP version, and `php_value`/`php_flag` move to a
   `.user.ini` file in the same folder, which PHP-FPM reads.
@@ -461,7 +469,10 @@ the limit. The report reads up to 10,000 lines per file and shows up to
 appears if the report exceeds 5,000 findings across all sites.
 
 Redirects are recreated under Account -> Domains -> Redirects: source path,
-absolute `http`/`https` target, status code, and whether to preserve the path.
+target, status code, and whether to preserve the path. A source ending in `/*`
+covers a folder, with `:splat` in the target for the rest of the path. Headers,
+blocked paths, subfolder applications, browser caching and the preferred www
+or bare name are under the domain's Site rules tab.
 The panel stores them as tenant-owned rows and pushes them to the agent, which
 renders the matching nginx rules. Custom 403/404/500 error pages migrate the
 same way under the domain's Error pages tab.

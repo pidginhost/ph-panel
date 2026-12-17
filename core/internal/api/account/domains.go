@@ -537,7 +537,21 @@ func (h *Handler) CreateDomainRedirect(w http.ResponseWriter, r *http.Request) {
 		httputil.RespondError(w, http.StatusUnprocessableEntity, errCode)
 		return
 	}
-	target, errCode := normalizeRedirectTargetURL(req.TargetURL, req.PreservePath)
+	var target string
+	if models.IsRuleRedirect(source, strings.TrimSpace(req.TargetURL)) {
+		// A folder with everything under it, or a target on this domain.
+		target = strings.TrimSpace(req.TargetURL)
+		errCode = models.CheckRuleRedirect(source, target, req.PreservePath)
+		if errCode == "" {
+			errCode = h.ruleRedirectLimit(r, domainID)
+		}
+	} else {
+		target, errCode = normalizeRedirectTargetURL(req.TargetURL, req.PreservePath)
+	}
+	if errCode == "redirects_list_failed" {
+		httputil.RespondError(w, http.StatusInternalServerError, errCode)
+		return
+	}
 	if errCode != "" {
 		httputil.RespondError(w, http.StatusUnprocessableEntity, errCode)
 		return
@@ -611,6 +625,25 @@ func (h *Handler) DeleteDomainRedirect(w http.ResponseWriter, r *http.Request) {
 		"source_path": redirect.SourcePath,
 	})
 	httputil.RespondJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+// ruleRedirectLimit refuses a redirect in the rule form past the node's
+// limit for the domain.
+func (h *Handler) ruleRedirectLimit(r *http.Request, domainID uuid.UUID) string {
+	existing, err := h.redirects.ListByDomain(r.Context(), domainID)
+	if err != nil {
+		return "redirects_list_failed"
+	}
+	n := 0
+	for _, e := range existing {
+		if models.IsRuleRedirect(e.SourcePath, e.TargetURL) {
+			n++
+		}
+	}
+	if n >= models.DomainMaxRuleRedirects {
+		return "redirects_limit_reached"
+	}
+	return ""
 }
 
 func normalizeRedirectSourcePath(input string) (string, string) {

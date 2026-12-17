@@ -333,6 +333,34 @@ export const directoryIndexRules = {
   delete: (id: string) => apiDelete(`/api/account/directory-index-rules/${id}`),
 };
 
+export type SiteRuleKind = "header" | "deny" | "front_controller";
+export type CanonicalName = "" | "www" | "apex";
+
+export interface DomainSiteRule {
+  id: string;
+  domain_id: string;
+  kind: SiteRuleKind;
+  path: string;
+  name?: string;
+  value?: string;
+  created_at?: string;
+}
+
+export interface DomainSiteRules {
+  rules: DomainSiteRule[];
+  asset_cache: boolean;
+  canonical_name: CanonicalName;
+}
+
+export const siteRules = {
+  list: (domainId: string) => apiGet<DomainSiteRules>(`/api/account/domains/${domainId}/site-rules`),
+  create: (domainId: string, data: { kind: SiteRuleKind; path: string; name?: string; value?: string }) =>
+    apiPost<DomainSiteRule>(`/api/account/domains/${domainId}/site-rules`, data),
+  delete: (id: string) => apiDelete(`/api/account/site-rules/${id}`),
+  setSettings: (domainId: string, data: { asset_cache: boolean; canonical_name: CanonicalName }) =>
+    apiPut<{ asset_cache: boolean; canonical_name: CanonicalName }>(`/api/account/domains/${domainId}/site-settings`, data),
+};
+
 export interface AccessStatCount {
   key: string;
   count: number;

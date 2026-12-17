@@ -366,6 +366,18 @@ func (h *Handler) CreateDomainDirectoryIndexRule(w http.ResponseWriter, r *http.
 		httputil.RespondError(w, http.StatusConflict, "directory_index_rule_overlaps_protected_directory")
 		return
 	}
+	// The node renders both as a location on the same folder.
+	siteRules, err := h.siteRules.ListByDomain(r.Context(), domain.ID)
+	if err != nil {
+		httputil.RespondError(w, http.StatusInternalServerError, "directory_index_rule_save_failed")
+		return
+	}
+	for _, rule := range siteRules {
+		if rule.Kind == models.SiteRuleFrontController && rule.Path == cleanPath {
+			httputil.RespondError(w, http.StatusConflict, "directory_index_rule_overlaps_front_controller")
+			return
+		}
+	}
 
 	count, err := h.dirIndexRules.CountByDomain(r.Context(), domain.ID)
 	if err != nil {

@@ -39,6 +39,7 @@ type AgentPushHooks struct {
 	accounts      *repo.AccountRepo
 	domains       *repo.DomainRepo
 	redirects     *repo.DomainRedirectRepo
+	siteRules     *repo.DomainSiteRuleRepo
 	protected     *repo.ProtectedDirectoryRepo
 	errorPages    *repo.DomainErrorPageRepo
 	hotlink       *repo.DomainHotlinkRepo
@@ -116,6 +117,7 @@ func NewAgentPushHooks(pusher *ApplyChangePusher, db *sql.DB, keyring *crypto.Ke
 		accounts:      repo.NewAccountRepo(db),
 		domains:       repo.NewDomainRepo(db),
 		redirects:     repo.NewDomainRedirectRepo(db),
+		siteRules:     repo.NewDomainSiteRuleRepo(db),
 		protected:     repo.NewProtectedDirectoryRepo(db),
 		errorPages:    repo.NewDomainErrorPageRepo(db),
 		hotlink:       repo.NewDomainHotlinkRepo(db),
@@ -760,6 +762,14 @@ func (h *AgentPushHooks) loadDomainProto(ctx context.Context, d *models.Domain) 
 	if err != nil {
 		return nil, err
 	}
+	siteRules, canonical, err := h.loadSiteRulesForDomain(ctx, d)
+	if err != nil {
+		return nil, err
+	}
+	var aliases []string
+	if canonical != "" {
+		aliases = []string{"www." + d.Name}
+	}
 	return &agentv1.Domain{
 		Name:                 d.Name,
 		DocumentRoot:         d.DocumentRoot,
@@ -779,7 +789,49 @@ func (h *AgentPushHooks) loadDomainProto(ctx context.Context, d *models.Domain) 
 		Ssl:                  ssl,
 		SoaMname:             soaMname,
 		StaticSite:           staticSite,
+		SiteRules:            siteRules,
+		CanonicalName:        canonical,
+		Aliases:              aliases,
 	}, nil
+}
+
+// loadSiteRulesForDomain gives the domain's own rules and the name its
+// other name redirects to: www.<domain> or the domain itself, or "".
+// Header rules keep the order they were added in, grouped by path.
+func (h *AgentPushHooks) loadSiteRulesForDomain(ctx context.Context, d *models.Domain) (*agentv1.SiteRules, string, error) {
+	rules, err := h.siteRules.ListByDomain(ctx, d.ID)
+	if err != nil {
+		return nil, "", fmt.Errorf("list site rules: %w", err)
+	}
+	out := &agentv1.SiteRules{}
+	canonical := ""
+	headers := map[string]*agentv1.SiteHeaderRule{}
+	for _, rule := range rules {
+		switch rule.Kind {
+		case models.SiteRuleHeader:
+			hr := headers[rule.Path]
+			if hr == nil {
+				hr = &agentv1.SiteHeaderRule{Path: rule.Path}
+				headers[rule.Path] = hr
+				out.Headers = append(out.Headers, hr)
+			}
+			hr.Values = append(hr.Values, &agentv1.SiteHeader{Name: rule.Name, Value: rule.Value})
+		case models.SiteRuleDeny:
+			out.DenyPaths = append(out.DenyPaths, rule.Path)
+		case models.SiteRuleFrontController:
+			out.FrontControllers = append(out.FrontControllers, &agentv1.FrontController{Path: rule.Path, Script: rule.Value})
+		case models.SiteRuleAssetCache:
+			out.AssetCache = true
+		case models.SiteRuleCanonicalName:
+			switch rule.Value {
+			case models.CanonicalWWW:
+				canonical = "www." + d.Name
+			case models.CanonicalApex:
+				canonical = d.Name
+			}
+		}
+	}
+	return out, canonical, nil
 }
 
 // loadStaticSite gives the static site d serves: its own once a version is

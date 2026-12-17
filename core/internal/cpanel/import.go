@@ -47,6 +47,12 @@ type Importer struct {
 	forwarders *repo.EmailForwarderRepo
 	dnsZones   *repo.DnsZoneRepo
 	dnsRecords *repo.DnsRecordRepo
+	// The rows equivalent .htaccess rules become.
+	redirects     *repo.DomainRedirectRepo
+	ipRules       *repo.DomainIPRuleRepo
+	siteRules     *repo.DomainSiteRuleRepo
+	protected     *repo.ProtectedDirectoryRepo
+	dirIndexRules *repo.DomainDirectoryIndexRuleRepo
 	// zoneCreator is the only path that creates zones.
 	zoneCreator *service.ZoneCreator
 	accountSvc  *service.AccountService
@@ -65,22 +71,27 @@ type Importer struct {
 // admits the backup's domains by the same rules as the domain API.
 func NewImporter(db *sql.DB, events *service.EventDispatcher, names *service.DomainNamePolicy) *Importer {
 	return &Importer{
-		accounts:    repo.NewAccountRepo(db),
-		users:       repo.NewUserRepo(db),
-		domains:     repo.NewDomainRepo(db),
-		subdomains:  repo.NewSubdomainRepo(db),
-		databases:   repo.NewDatabaseRepo(db),
-		dbUsers:     repo.NewDatabaseUserRepo(db),
-		emails:      repo.NewEmailAccountRepo(db),
-		forwarders:  repo.NewEmailForwarderRepo(db),
-		dnsZones:    repo.NewDnsZoneRepo(db),
-		dnsRecords:  repo.NewDnsRecordRepo(db),
-		zoneCreator: service.NewZoneCreator(db),
-		accountSvc:  service.NewAccountService(db, service.NewNodeProvisionService(db), events),
-		events:      events,
-		names:       names,
-		limits:      service.NewLimitChecker(db),
-		genPassword: generatePassword,
+		accounts:      repo.NewAccountRepo(db),
+		users:         repo.NewUserRepo(db),
+		domains:       repo.NewDomainRepo(db),
+		subdomains:    repo.NewSubdomainRepo(db),
+		databases:     repo.NewDatabaseRepo(db),
+		dbUsers:       repo.NewDatabaseUserRepo(db),
+		emails:        repo.NewEmailAccountRepo(db),
+		forwarders:    repo.NewEmailForwarderRepo(db),
+		dnsZones:      repo.NewDnsZoneRepo(db),
+		dnsRecords:    repo.NewDnsRecordRepo(db),
+		redirects:     repo.NewDomainRedirectRepo(db),
+		ipRules:       repo.NewDomainIPRuleRepo(db),
+		siteRules:     repo.NewDomainSiteRuleRepo(db),
+		protected:     repo.NewProtectedDirectoryRepo(db),
+		dirIndexRules: repo.NewDomainDirectoryIndexRuleRepo(db),
+		zoneCreator:   service.NewZoneCreator(db),
+		accountSvc:    service.NewAccountService(db, service.NewNodeProvisionService(db), events),
+		events:        events,
+		names:         names,
+		limits:        service.NewLimitChecker(db),
+		genPassword:   generatePassword,
 	}
 }
 
@@ -226,6 +237,7 @@ func (im *Importer) Import(ctx context.Context, plan *MigrationPlan, opts Import
 		im.importMailboxes(ctx, plan, accountID, res, domainIDs)
 		im.importForwarders(ctx, plan, accountID, res, domainIDs)
 		im.importDNS(ctx, plan, accountID, res, domainIDs)
+		im.importHtaccessRules(ctx, plan, accountID, res, domainIDs)
 	} else {
 		im.planResources(plan, res)
 	}
@@ -998,6 +1010,7 @@ func (im *Importer) planResources(plan *MigrationPlan, res *ImportResult) {
 		}
 		res.record("dns", rec.Type+" "+rec.Name, "create", rec.Content)
 	}
+	planHtaccessRules(plan, res)
 }
 
 func importedGrantDatabases(user DatabaseUserEntry, dbNames map[string]bool, res *ImportResult) []string {

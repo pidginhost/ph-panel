@@ -39,6 +39,30 @@ type HtaccessFinding struct {
 	Text      string `json:"text"`
 	Status    string `json:"status"`
 	Feature   string `json:"feature"`
+	// Rule is what an applied import creates for an equivalent finding.
+	Rule *HtaccessRule `json:"rule,omitempty"`
+}
+
+// Kinds of HtaccessRule.
+const (
+	HtaccessRuleRedirect        = "redirect"
+	HtaccessRuleIPDeny          = "ip_deny"
+	HtaccessRuleHeader          = "header"
+	HtaccessRuleFrontController = "front_controller"
+	HtaccessRuleCanonicalName   = "canonical_name"
+)
+
+// HtaccessRule is the panel row an equivalent finding stands for. Redirect:
+// Path to Value with Status. IP deny: Hosts. Header: Name and Value under
+// Path. Front controller: Path to the script in Value. Canonical name:
+// Value is models.CanonicalWWW or models.CanonicalApex.
+type HtaccessRule struct {
+	Kind   string   `json:"kind"`
+	Path   string   `json:"path,omitempty"`
+	Name   string   `json:"name,omitempty"`
+	Value  string   `json:"value,omitempty"`
+	Status int      `json:"status,omitempty"`
+	Hosts  []string `json:"hosts,omitempty"`
 }
 
 // htaccessFeatureText describes each Feature for the command line; the web
@@ -298,6 +322,8 @@ type htaccessClassifier struct {
 	rewriteOff   bool
 	requireAll   bool
 	otherRequire bool
+	// rule is the payload of the finding the next add records.
+	rule *HtaccessRule
 }
 
 // classifyHtaccess reports the rules of one .htaccess file as they apply to
@@ -347,6 +373,9 @@ func classifyHtaccess(site htaccessSite, body []byte) []HtaccessFinding {
 		if f.Status == HtaccessEquivalent && (uncertain || (mixed && f.Feature == "ip_rules")) {
 			f.Status = HtaccessManual
 		}
+		if f.Status != HtaccessEquivalent {
+			f.Rule = nil
+		}
 	}
 	return c.findings
 }
@@ -379,6 +408,8 @@ func htaccessLines(body []byte) ([]htaccessLine, bool) {
 }
 
 func (c *htaccessClassifier) add(line int, directive, text, status, feature string) {
+	rule := c.rule
+	c.rule = nil
 	if len(c.findings) >= htaccessMaxFindingsPerFile {
 		c.overflow = true
 		c.findings[len(c.findings)-1] = HtaccessFinding{Status: HtaccessUnsupported, Feature: "not_checked"}
@@ -388,7 +419,7 @@ func (c *htaccessClassifier) add(line int, directive, text, status, feature stri
 		c.syntax = true
 	}
 	inRequireAll := feature == "ip_rules" && len(c.stack) == 1 && strings.EqualFold(c.stack[0].name, "RequireAll")
-	if status == HtaccessEquivalent && len(c.stack) > 0 && !inRequireAll {
+	if status == HtaccessEquivalent && !inRequireAll && !c.loadedModulesOnly() {
 		status = HtaccessManual
 	}
 	c.findings = append(c.findings, HtaccessFinding{
@@ -397,7 +428,27 @@ func (c *htaccessClassifier) add(line int, directive, text, status, feature stri
 		Text:      clipText(htaccessPreview(directive, text, feature), htaccessMaxText),
 		Status:    status,
 		Feature:   feature,
+		Rule:      rule,
 	})
+}
+
+// loadedModules are the modules every cPanel Apache loads, so a rule inside
+// <IfModule> for one of them always applies.
+var loadedModules = map[string]bool{
+	"mod_rewrite.c": true, "rewrite_module": true,
+	"mod_headers.c": true, "headers_module": true,
+	"mod_alias.c": true, "alias_module": true,
+}
+
+// loadedModulesOnly reports that every open section is an <IfModule> for a
+// module that is always loaded.
+func (c *htaccessClassifier) loadedModulesOnly() bool {
+	for _, s := range c.stack {
+		if !strings.EqualFold(s.name, "IfModule") || len(s.args) != 1 || !loadedModules[strings.ToLower(s.args[0])] {
+			return false
+		}
+	}
+	return true
 }
 
 // The plan persists beyond review. Decide which values to omit independently
@@ -614,6 +665,7 @@ func (c *htaccessClassifier) directive(l htaccessLine) {
 	}
 	name := args[0]
 	lower := strings.ToLower(name)
+	c.rule = nil
 	add := func(status, feature string) {
 		c.add(l.n, name, l.text, status, feature)
 	}
@@ -673,7 +725,9 @@ func (c *htaccessClassifier) directive(l htaccessLine) {
 		} else {
 			add(HtaccessUnsupported, "handler")
 		}
-	case "header", "requestheader":
+	case "header":
+		add(c.header(args[1:]))
+	case "requestheader":
 		add(HtaccessUnsupported, "headers")
 	case "expiresbytype", "expiresdefault":
 		add(HtaccessUnsupported, "asset_cache")
@@ -767,7 +821,41 @@ func (c *htaccessClassifier) ipRule(l htaccessLine, name string, hosts []string,
 			status = HtaccessManual
 		}
 	}
+	if status == HtaccessEquivalent {
+		c.rule = &HtaccessRule{Kind: HtaccessRuleIPDeny, Hosts: append([]string(nil), hosts...)}
+	}
 	c.add(l.n, name, l.text, status, "ip_rules")
+}
+
+// header classifies a Header directive. "always set" is sent on every
+// answer, as the domain's header rules are; Cache-Control is sent on
+// successful answers only, as plain "set" does.
+func (c *htaccessClassifier) header(args []string) (string, string) {
+	var name, value string
+	switch {
+	case len(args) == 4 && strings.EqualFold(args[0], "always") && strings.EqualFold(args[1], "set") && !strings.EqualFold(args[2], "Cache-Control"):
+		name, value = args[2], args[3]
+	case len(args) == 3 && strings.EqualFold(args[0], "set") && strings.EqualFold(args[1], "Cache-Control"):
+		name, value = args[1], args[2]
+	case len(args) > 0 && (strings.EqualFold(args[0], "set") || strings.EqualFold(args[0], "always")):
+		return HtaccessManual, "headers"
+	default:
+		return HtaccessUnsupported, "headers"
+	}
+	if models.CheckSiteHeader(name, value) == "site_rule_header_not_allowed" {
+		return HtaccessUnsupported, "headers"
+	}
+	path := "/*"
+	if c.site.Dir != "" {
+		path = "/" + c.site.Dir + "/*"
+	}
+	// A value with a format specifier, a private header or a path the
+	// panel refuses needs the operator.
+	if strings.Contains(value, "%") || privateHeader.MatchString(name) || models.CheckSiteHeader(name, value) != "" || models.CheckSiteRulePath(path) != "" {
+		return HtaccessManual, "headers"
+	}
+	c.rule = &HtaccessRule{Kind: HtaccessRuleHeader, Path: path, Name: name, Value: value}
+	return HtaccessEquivalent, "headers"
 }
 
 func htaccessOptions(args []string) (string, string) {
@@ -1061,10 +1149,22 @@ func (c *htaccessClassifier) resolve(subst string) string {
 }
 
 func (c *htaccessClassifier) frontControllerStatus(script string) (string, string) {
-	if script == "/index.php" && !c.site.Inherited {
-		return HtaccessCovered, "front_controller"
+	if c.site.Inherited {
+		return HtaccessUnsupported, "front_controller"
 	}
-	return HtaccessUnsupported, "front_controller"
+	if c.site.Dir == "" {
+		if script == "/index.php" {
+			return HtaccessCovered, "front_controller"
+		}
+		return HtaccessUnsupported, "front_controller"
+	}
+	// A subfolder's application is a PHP app folder on the domain.
+	dir := "/" + c.site.Dir
+	if !strings.HasPrefix(script, dir+"/") || models.CheckFrontController(dir, script) != "" {
+		return HtaccessManual, "front_controller"
+	}
+	c.rule = &HtaccessRule{Kind: HtaccessRuleFrontController, Path: dir, Value: script}
+	return HtaccessEquivalent, "front_controller"
 }
 
 var hostVariables = []string{"%{HTTP_HOST}", "%{SERVER_NAME}"}
@@ -1074,8 +1174,13 @@ func (c *htaccessClassifier) redirectRule(pattern, subst string, conds []rewrite
 	subst = unescapeRewrite(subst)
 	if catchAll(pattern) {
 		if status, feature, ok := c.wholeSiteRedirect(pattern, subst, conds); ok {
-			if status == HtaccessCovered && (flags.redirect != 301 || !flags.last || flags.discardQuery || c.site.Inherited || c.site.Dir != "") {
-				return HtaccessUnsupported, "rewrite"
+			// The node sends the whole address on with 301.
+			if flags.redirect != 301 || !flags.last || flags.discardQuery || c.site.Inherited || c.site.Dir != "" {
+				c.rule = nil
+				if status == HtaccessCovered {
+					return HtaccessUnsupported, "rewrite"
+				}
+				return HtaccessManual, feature
 			}
 			return status, feature
 		}
@@ -1103,7 +1208,15 @@ func (c *htaccessClassifier) redirectRule(pattern, subst string, conds []rewrite
 	if len(conds) > 0 || !flags.last || flags.nocase || flags.noEscape || flags.appendQuery || (!flags.discardQuery && !strings.Contains(subst, "?")) {
 		return HtaccessManual, "redirect"
 	}
-	return redirectStatus(flags.redirect, c.resolveSource(literal), subst)
+	from := c.resolveSource(literal)
+	status, feature := redirectStatus(flags.redirect, from, subst)
+	if status == HtaccessEquivalent {
+		if privateHeader.MatchString(subst) {
+			return HtaccessManual, feature
+		}
+		c.rule = &HtaccessRule{Kind: HtaccessRuleRedirect, Path: from, Value: subst, Status: flags.redirect}
+	}
+	return status, feature
 }
 
 // wildcardPattern reads ^folder/?(.*)$ or ^folder/(.*)$, as cPanel's
@@ -1195,14 +1308,25 @@ func (c *htaccessClassifier) wholeSiteRedirect(pattern, subst string, conds []re
 	}
 	apexHost := strings.EqualFold(host, c.site.Domain)
 	wwwHost := strings.EqualFold(host, "www."+c.site.Domain)
+	// The node redirects to HTTPS on the preferred name.
+	exact := scheme == "https" && !https && len(conds) == 1 && !conds[0].or
 	switch {
 	case scheme == "https" && https && len(conds) == 1 && !conds[0].or && sameHost:
 		// HTTP to HTTPS on the same name.
 		return HtaccessCovered, "https", true
 	case www && !apex && (host == "%1" || apexHost):
-		return HtaccessUnsupported, "canonical_name", true
+		captured := conds[0].pattern == `^www\.(.*)$` || conds[0].pattern == `^www\.(.+)$`
+		if exact && (apexHost || captured) {
+			c.rule = &HtaccessRule{Kind: HtaccessRuleCanonicalName, Value: models.CanonicalApex}
+			return HtaccessEquivalent, "canonical_name", true
+		}
+		return HtaccessManual, "canonical_name", true
 	case apex && !www && (host == "www.%{HTTP_HOST}" || wwwHost):
-		return HtaccessUnsupported, "canonical_name", true
+		if exact {
+			c.rule = &HtaccessRule{Kind: HtaccessRuleCanonicalName, Value: models.CanonicalWWW}
+			return HtaccessEquivalent, "canonical_name", true
+		}
+		return HtaccessManual, "canonical_name", true
 	}
 	return "", "", false
 }

@@ -17,7 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Moves check the destination can serve live static sites, restores follow the version in the backup, and cPanel imports leave static sites alone. Removing a domain deletes its uploaded versions unless its files are shared or kept.
 - The static site guide includes a CI upload example, routing rules and help for failed deploys.
 - The domain page now publishes static sites from ZIP and tar.gz archives and manages versions. Customers can limit a deploy token to one site, and owners can lower upload limits in Fleet settings.
-- The cPanel import review lists each site's .htaccess rules and says which ones PH Panel covers, which match a domain feature, and which need attention.
+- The cPanel import lists each site's .htaccess rules, recreates those a domain feature matches exactly, and says which PH Panel covers and which need attention.
+- Domains get a Site rules tab for headers, blocked paths, PHP app folders, browser caching and a preferred www or bare name, and redirects can cover whole folders.
 
 ### Changed
 

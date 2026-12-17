@@ -68,10 +68,10 @@ func TestParseReportsHtaccessPerSite(t *testing.T) {
 		// The main site's file sits above the addon's root: Apache applies it
 		// there too, but not as an exact equivalent.
 		{"shop.example", "public_html/.htaccess", 1, HtaccessManual, "redirect"},
-		{"shop.example", "public_html/shop/.htaccess", 1, HtaccessUnsupported, "headers"},
+		{"shop.example", "public_html/shop/.htaccess", 1, HtaccessManual, "headers"},
 		{"shop.example", "public_html/shop/img/.htaccess", 0, HtaccessUnsupported, "not_checked"},
 	}, findings, "a folder no site serves is left out")
-	assert.Contains(t, plan.Warnings, "shop.example: 2 .htaccess rules have no PH Panel equivalent; see the .htaccess report")
+	assert.Contains(t, plan.Warnings, "shop.example: 1 .htaccess rule has no PH Panel equivalent; see the .htaccess report")
 	for _, w := range plan.Warnings {
 		assert.NotContains(t, w, "example.com:")
 	}

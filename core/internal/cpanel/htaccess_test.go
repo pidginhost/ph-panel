@@ -46,7 +46,7 @@ func TestClassifyHtaccessFixtures(t *testing.T) {
 			{12, "RewriteRule", HtaccessCovered, "front_controller"},
 		}},
 		{"wordpress-subfolder.htaccess", htaccessSite{Domain: "example.com", Dir: "blog"}, []got{
-			{8, "RewriteRule", HtaccessUnsupported, "front_controller"},
+			{8, "RewriteRule", HtaccessEquivalent, "front_controller"},
 		}},
 		{"wordpress-multisite.htaccess", root, []got{
 			{2, "RewriteRule", HtaccessCovered, "request_headers"},
@@ -72,7 +72,7 @@ func TestClassifyHtaccessFixtures(t *testing.T) {
 		}},
 		{"https-www.htaccess", root, []got{
 			{3, "RewriteRule", HtaccessCovered, "https"},
-			{6, "RewriteRule", HtaccessUnsupported, "canonical_name"},
+			{6, "RewriteRule", HtaccessEquivalent, "canonical_name"},
 		}},
 		{"access.htaccess", root, []got{
 			{1, "Options", HtaccessCovered, "directory_listing"},
@@ -83,7 +83,7 @@ func TestClassifyHtaccessFixtures(t *testing.T) {
 			{11, "<FilesMatch>", HtaccessUnsupported, "deny_path"},
 			{17, "Deny", HtaccessEquivalent, "ip_rules"},
 			{18, "Deny", HtaccessEquivalent, "ip_rules"},
-			{21, "Header", HtaccessUnsupported, "headers"},
+			{21, "Header", HtaccessEquivalent, "headers"},
 			{22, "Header", HtaccessUnsupported, "headers"},
 			{27, "ExpiresByType", HtaccessUnsupported, "asset_cache"},
 			{30, "php_value", HtaccessManual, "user_ini"},
@@ -347,6 +347,72 @@ func TestHtaccessUncertainRules(t *testing.T) {
 			for _, r := range f {
 				assert.Contains(t, []string{HtaccessUnsupported, HtaccessManual}, r.Status)
 			}
+		})
+	}
+}
+
+func TestHtaccessEquivalentsCarryTheirRow(t *testing.T) {
+	root := htaccessSite{Domain: "example.com"}
+	blog := htaccessSite{Domain: "example.com", Dir: "blog"}
+	for _, tt := range []struct {
+		name string
+		site htaccessSite
+		body string
+		want *HtaccessRule
+	}{
+		{"redirect", blog, "RewriteRule ^old\\.html$ https://example.net/new [R=302,L,QSD]",
+			&HtaccessRule{Kind: HtaccessRuleRedirect, Path: "/blog/old.html", Value: "https://example.net/new", Status: 302}},
+		{"ip deny", root, "Deny from 192.0.2.1 2001:db8::/32",
+			&HtaccessRule{Kind: HtaccessRuleIPDeny, Hosts: []string{"192.0.2.1", "2001:db8::/32"}}},
+		{"header always set", root, "<IfModule mod_headers.c>\nHeader always set X-Frame-Options \"SAMEORIGIN\"\n</IfModule>",
+			&HtaccessRule{Kind: HtaccessRuleHeader, Path: "/*", Name: "X-Frame-Options", Value: "SAMEORIGIN"}},
+		{"cache control in a folder", blog, "Header set Cache-Control \"max-age=60\"",
+			&HtaccessRule{Kind: HtaccessRuleHeader, Path: "/blog/*", Name: "Cache-Control", Value: "max-age=60"}},
+		{"subfolder front controller", blog, "RewriteCond %{REQUEST_FILENAME} !-f\nRewriteCond %{REQUEST_FILENAME} !-d\nRewriteRule . index.php [L]",
+			&HtaccessRule{Kind: HtaccessRuleFrontController, Path: "/blog", Value: "/blog/index.php"}},
+		{"www to bare", root, "RewriteCond %{HTTP_HOST} ^www\\.(.*)$ [NC]\nRewriteRule ^(.*)$ https://%1/$1 [R=301,L]",
+			&HtaccessRule{Kind: HtaccessRuleCanonicalName, Value: "apex"}},
+		{"bare to www", root, "RewriteCond %{HTTP_HOST} !^www\\.\nRewriteRule ^(.*)$ https://www.%{HTTP_HOST}/$1 [R=301,L]",
+			&HtaccessRule{Kind: HtaccessRuleCanonicalName, Value: "www"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := classifyHtaccess(tt.site, []byte(tt.body))
+			require.Len(t, f, 1)
+			assert.Equal(t, HtaccessEquivalent, f[0].Status)
+			assert.Equal(t, tt.want, f[0].Rule)
+		})
+	}
+}
+
+func TestHtaccessNearEquivalentsNeedTheOperator(t *testing.T) {
+	root := htaccessSite{Domain: "example.com"}
+	blog := htaccessSite{Domain: "example.com", Dir: "blog"}
+	for _, tt := range []struct {
+		name string
+		site htaccessSite
+		body string
+		want string
+	}{
+		{"header only on success", root, "Header set X-Frame-Options DENY", HtaccessManual},
+		{"header with a condition", root, "Header always set X-A b env=FOO", HtaccessManual},
+		{"header with a format", root, "Header always set X-Time \"%t\"", HtaccessManual},
+		{"private header", root, "Header always set X-Api-Key abc", HtaccessManual},
+		{"header the server owns", root, "Header always set Set-Cookie a=b", HtaccessUnsupported},
+		{"header removed", root, "Header unset ETag", HtaccessUnsupported},
+		{"cache control on errors too", root, "Header always set Cache-Control no-store", HtaccessManual},
+		{"header in an optional module", root, "<IfModule mod_foo.c>\nHeader always set X-A b\n</IfModule>", HtaccessManual},
+		{"www over http", root, "RewriteCond %{HTTP_HOST} ^www\\.(.*)$\nRewriteRule ^(.*)$ http://%1/$1 [R=301,L]", HtaccessManual},
+		{"www with a temporary redirect", root, "RewriteCond %{HTTP_HOST} ^www\\.(.*)$\nRewriteRule ^(.*)$ https://%1/$1 [R=302,L]", HtaccessManual},
+		{"www in a folder", blog, "RewriteCond %{HTTP_HOST} ^www\\.(.*)$\nRewriteRule ^(.*)$ https://%1/$1 [R=301,L]", HtaccessManual},
+		{"www without a capture", root, "RewriteCond %{HTTP_HOST} ^www\\.\nRewriteRule ^(.*)$ https://%1/$1 [R=301,L]", HtaccessManual},
+		{"front controller outside its folder", blog, "RewriteCond %{REQUEST_FILENAME} !-f\nRewriteCond %{REQUEST_FILENAME} !-d\nRewriteRule . /index.php [L]", HtaccessManual},
+		{"redirect with a private query", root, "RewriteRule ^old$ https://example.net/new?token=abc [R=302,L]", HtaccessManual},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := classifyHtaccess(tt.site, []byte(tt.body))
+			require.Len(t, f, 1)
+			assert.Equal(t, tt.want, f[0].Status)
+			assert.Nil(t, f[0].Rule)
 		})
 	}
 }

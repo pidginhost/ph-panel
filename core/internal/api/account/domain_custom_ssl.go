@@ -62,6 +62,17 @@ func (h *Handler) UploadCustomSSL(w http.ResponseWriter, r *http.Request) {
 		httputil.RespondError(w, http.StatusUnprocessableEntity, "cert_does_not_cover_domain")
 		return
 	}
+	// A preferred name makes the node serve www.<domain> with this
+	// certificate too.
+	siteRules, err := h.siteRules.ListByDomain(r.Context(), domain.ID)
+	if err != nil {
+		httputil.RespondError(w, http.StatusInternalServerError, "site_rules_list_failed")
+		return
+	}
+	if splitSiteRules(siteRules).CanonicalName != "" && !certCoversName(leaf, "www."+domain.Name) {
+		httputil.RespondError(w, http.StatusUnprocessableEntity, "cert_does_not_cover_www")
+		return
+	}
 	// Reject expired / not-yet-valid up-front for an actionable 422.
 	now := time.Now()
 	if now.After(leaf.NotAfter) {

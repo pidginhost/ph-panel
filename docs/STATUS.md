@@ -91,6 +91,7 @@ Status legend: SHIPPED (in `main`), PARTIAL (some sub-work remains), N/A.
 | Error pages (custom 403/404/500, 64 KiB cap) | yes | yes | SHIPPED |
 | Protected directories (HTTP Basic auth per directory) | yes | yes | SHIPPED |
 | Site controls: hotlink protection, IP allow/deny, directory index (whole-site + per-directory rules) | yes | yes | SHIPPED |
+| Site rules: folder and same-site redirects, headers, blocked paths, PHP app folders, browser caching, preferred www or bare name | yes | yes | SHIPPED |
 | Git version control: init, HTTPS-only clone/pull, deploy, delete; legacy clone notices describe history, not current remote state (runs as tenant) | yes | yes | SHIPPED |
 | Visitor analytics (access-log stats: visitors, bandwidth, pages, referrers) | yes | yes | SHIPPED |
 | Email deliverability checker (per-domain SPF/DKIM/DMARC/MX/MTA-STS published-DNS status) | yes | n/a | SHIPPED |

@@ -59,6 +59,10 @@ const apiMocks = vi.hoisted(() => ({
   directoryIndexRulesList: vi.fn(),
   directoryIndexRulesCreate: vi.fn(),
   directoryIndexRulesDelete: vi.fn(),
+  siteRulesList: vi.fn(),
+  siteRulesCreate: vi.fn(),
+  siteRulesDelete: vi.fn(),
+  siteRulesSetSettings: vi.fn(),
   analyticsGet: vi.fn(),
   deliverabilityGet: vi.fn(),
   usageGet: vi.fn(),
@@ -153,6 +157,12 @@ vi.mock("../../lib/api/account", () => ({
     list: apiMocks.directoryIndexRulesList,
     create: apiMocks.directoryIndexRulesCreate,
     delete: apiMocks.directoryIndexRulesDelete,
+  },
+  siteRules: {
+    list: apiMocks.siteRulesList,
+    create: apiMocks.siteRulesCreate,
+    delete: apiMocks.siteRulesDelete,
+    setSettings: apiMocks.siteRulesSetSettings,
   },
   analytics: {
     get: apiMocks.analyticsGet,
@@ -282,6 +292,7 @@ function mockDomainDetail() {
   apiMocks.domainWafGet.mockResolvedValue({ data: { waf_mode: "off" , available: true } });
   apiMocks.domainWafSet.mockResolvedValue({ data: { waf_mode: "detect" } });
   apiMocks.directoryIndexRulesList.mockResolvedValue({ data: [] });
+  apiMocks.siteRulesList.mockResolvedValue({ data: { rules: [], asset_cache: false, canonical_name: "" } });
   apiMocks.analyticsGet.mockResolvedValue({ data: mockAccessStats({ log_present: false }) });
   apiMocks.nameserversList.mockResolvedValue({ data: { configured: false, nameservers: [], domains: [] } });
   apiMocks.deliverabilityGet.mockResolvedValue({
@@ -2553,7 +2564,7 @@ describe("DomainDetailPage in Romanian", () => {
   // English wording of this page that must not show once the panel is in Romanian.
   const untranslated = new Set(
     Object.keys(english)
-      .filter((key) => /^(domainDetail|wpInstall|domains|nameservers|common)\./.test(key) && romanian[key] !== english[key])
+      .filter((key) => /^(domainDetail|wpInstall|domains|nameservers|common|siteRules)\./.test(key) && romanian[key] !== english[key])
       .map((key) => english[key]),
   );
   const RAW_KEY = /^[a-z]+[A-Za-z]*\.[A-Za-z0-9_.]+$/;
@@ -2623,6 +2634,17 @@ describe("DomainDetailPage in Romanian", () => {
     apiMocks.ipRulesList.mockResolvedValue({ data: [{ id: "rule-1", cidr: "203.0.113.7", action: "deny" }] });
     apiMocks.directoryIndexRulesList.mockResolvedValue({
       data: [{ id: "dir-rule-1", path: "/descarcari", mode: "enabled" }, { id: "dir-rule-2", path: "/intern", mode: "disabled" }],
+    });
+    apiMocks.siteRulesList.mockResolvedValue({
+      data: {
+        rules: [
+          { id: "site-rule-1", domain_id: "domain-1", kind: "header", path: "/*", name: "X-Frame-Options", value: "DENY" },
+          { id: "site-rule-2", domain_id: "domain-1", kind: "deny", path: "/privat/*" },
+          { id: "site-rule-3", domain_id: "domain-1", kind: "front_controller", path: "/blog", value: "/blog/index.php" },
+        ],
+        asset_cache: true,
+        canonical_name: "www",
+      },
     });
     apiMocks.domainWafGet.mockResolvedValue({ data: { waf_mode: "off", available: false } });
     apiMocks.domainLogsErrors.mockResolvedValue({ data: { domain: "exemplu.ro", lines: ["PHP Fatal error"] } });

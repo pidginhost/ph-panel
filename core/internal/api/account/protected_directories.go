@@ -224,6 +224,20 @@ func (h *Handler) directoryIndexRulesAllowProtectedDirectory(w http.ResponseWrit
 		httputil.RespondError(w, http.StatusConflict, "protected_directory_overlaps_directory_index_rule")
 		return false
 	}
+	// A front controller at or inside the folder would serve it without
+	// the password.
+	siteRules, err := h.siteRules.ListByDomain(r.Context(), domain.ID)
+	if err != nil {
+		httputil.RespondError(w, http.StatusInternalServerError, "site_rules_list_failed")
+		return false
+	}
+	protected := []models.ProtectedDirectory{{Path: pathValue}}
+	for _, rule := range siteRules {
+		if rule.Kind == models.SiteRuleFrontController && models.FrontControllerInsideProtected(rule.Path, protected) {
+			httputil.RespondError(w, http.StatusConflict, "protected_directory_overlaps_front_controller")
+			return false
+		}
+	}
 	return true
 }
 
