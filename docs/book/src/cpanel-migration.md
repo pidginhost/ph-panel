@@ -465,9 +465,8 @@ cover both names.
 Inherited rules never count as exact equivalents. Review conditional changes,
 competing header values and redirects affected by earlier exceptions by hand.
 The report groups caching plugin blocks into one finding each. It shortens
-long previews and hides
-environment values, PHP settings, private headers and redirect queries.
-Check the source file for the full text.
+long previews and hides environment values, PHP settings, private headers
+and redirect queries. Check the source file for the full text.
 
 The node sends up to 256 KiB per file for the first 2,000 files. Larger
 files and binary files appear as unchecked. A warning counts files past
