@@ -281,8 +281,13 @@ func (h *Handler) InstallWordPress(w http.ResponseWriter, r *http.Request) {
 		Engine:       "mariadb",
 		Username:     dbUser,
 	}
-	if err := h.limits.AddDatabase(r.Context(), dbRow); err != nil {
+	// Refused, under the account lock, on a domain with static hosting on.
+	if err := h.limits.AddSiteDatabase(r.Context(), dbRow); err != nil {
 		if respondLimitError(w, err) {
+			return
+		}
+		if errors.Is(err, service.ErrStaticSiteEnabled) {
+			respondInstallTargetError(w, err)
 			return
 		}
 		httputil.RespondError(w, http.StatusInternalServerError, "db_record_create_failed")
@@ -584,17 +589,6 @@ func (h *Handler) UpdateWordPress(w http.ResponseWriter, r *http.Request) {
 // The database is dropped when the node removed the files, now or on an
 // earlier try, when the install failed or wrote nothing, or when the
 // customer chose to keep the files. See removeWordPressFiles.
-//
-// @Summary Uninstall WordPress
-// @Tags Account
-// @Security BearerAuth
-// @Param domainID path string true "Domain ID"
-// @Param keep_files query bool false "Leave all files in place and remove only the database and the record. For a WordPress the panel can remove itself it is accepted only after app_folder_unknown, app_folder_shared, wordpress_files_not_found, wordpress_files_unreadable or wordpress_uninstall_failed_on_agent"
-// @Success 200 {object} httputil.JSONResponse "files is wiped; kept when no file was deleted: always for an install that failed or found a WordPress already there; or partial when an earlier try may have deleted some"
-// @Failure 404 {string} string "wordpress_install_not_found: the panel has no record of a WordPress at this path; nothing was deleted"
-// @Failure 409 {string} string "This request deleted nothing, except for wordpress_database_in_use with data.files wiped. app_folder_unknown: the folder of the install is not known; app_folder_shared: the removal would, or may, take files of another site or app, and data.blocked_by names the first one; wordpress_files_not_found: no WordPress with the database of this install is in the folder; wordpress_files_unreadable: the wp-config.php there does not tell its database; app_install_in_progress: the install may still be running; wordpress_managed_as_app: the install belongs to the list of installed apps; wordpress_database_in_use: an app uses the database, data.blocked_by names it, and data.files is wiped when the files of the WordPress are already deleted; app_keep_files_not_needed: keep_files=true for a WordPress the panel can remove"
-// @Failure 502 {string} string "The node did not confirm the removal; the record is kept for a retry. app_install_state_unknown: the panel has no answer to the install and the node could not be asked, so nothing was changed"
-// @Router /account/domains/{domainID}/install/wordpress [delete]
 func (h *Handler) UninstallWordPress(w http.ResponseWriter, r *http.Request) {
 	if h.applyPusher == nil {
 		httputil.RespondError(w, http.StatusServiceUnavailable, "agent_dialer_not_configured")
@@ -1238,8 +1232,6 @@ type wordPressExtension struct {
 // intersection of (panel DB row exists) and (wp-config.php exists
 // on disk under the install's docroot): both are required so a
 // half-rolled-back install doesn't keep showing as "installed".
-//
-// @Router /account/domains/{domainID}/install/wordpress [get]
 func (h *Handler) WordPressStatus(w http.ResponseWriter, r *http.Request) {
 	accountID := mw.AccountIDFromCtx(r.Context())
 	domainID, err := uuid.Parse(chi.URLParam(r, "domainID"))

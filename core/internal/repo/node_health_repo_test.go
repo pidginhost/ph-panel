@@ -274,7 +274,7 @@ func TestNodeHealthRepo_LastHeartbeats(t *testing.T) {
 
 	r := repo.NewNodeHealthRepo(db)
 	received := time.Date(2026, 4, 28, 10, 0, 0, 0, time.UTC)
-	if err := r.Upsert(t.Context(), &models.NodeHealth{NodeID: seen, ReceivedAt: received}); err != nil {
+	if err := r.Upsert(t.Context(), &models.NodeHealth{NodeID: seen, ReceivedAt: received, Capabilities: []string{models.StaticProfileCapability}}); err != nil {
 		t.Fatalf("upsert: %v", err)
 	}
 
@@ -282,8 +282,9 @@ func TestNodeHealthRepo_LastHeartbeats(t *testing.T) {
 	if err != nil {
 		t.Fatalf("last heartbeats: %v", err)
 	}
-	if !got[seen].Equal(received) {
-		t.Errorf("last heartbeat = %s, want %s", got[seen], received)
+	require.True(t, got[seen].StaticProfile)
+	if !got[seen].ReceivedAt.Equal(received) {
+		t.Errorf("last heartbeat = %s, want %s", got[seen].ReceivedAt, received)
 	}
 	if _, ok := got[silent]; ok {
 		t.Error("a node that never sent a heartbeat must have no entry")

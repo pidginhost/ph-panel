@@ -70,7 +70,7 @@ func TestNodePushService_ReadFailureSendsNothing(t *testing.T) {
 	for _, broken := range []string{
 		"accounts", "users", "plans", "domains", "subdomains", "forwarders", "emails", "cron jobs",
 		"dns zones", "dns records", "redirects", "protected directories", "error pages",
-		"hotlink protection", "ip rules", "directory index rules",
+		"hotlink protection", "ip rules", "directory index rules", "static sites",
 	} {
 		t.Run(broken, func(t *testing.T) {
 			got, err := run(t, func(s *service.NodePushService) { s.UseReaderDB(broken, closedDB(t)) })

@@ -12,8 +12,8 @@ import (
 )
 
 const (
-	wordPressFolderMigrationUp   = "../../migrations/000197_databases_wordpress_folder.up.sql"
-	wordPressFolderMigrationDown = "../../migrations/000197_databases_wordpress_folder.down.sql"
+	wordPressFolderMigrationUp   = "../../migrations/000203_databases_wordpress_folder.up.sql"
+	wordPressFolderMigrationDown = "../../migrations/000203_databases_wordpress_folder.down.sql"
 )
 
 // The migration fills the folder of an existing WordPress only where the

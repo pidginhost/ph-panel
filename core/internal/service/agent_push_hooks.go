@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,6 +44,7 @@ type AgentPushHooks struct {
 	hotlink       *repo.DomainHotlinkRepo
 	ipRules       *repo.DomainIPRuleRepo
 	dirIndexRules *repo.DomainDirectoryIndexRuleRepo
+	staticSites   *repo.StaticSiteRepo
 	plans         *repo.PlanRepo
 	dnsZones      *repo.DnsZoneRepo
 	dnsRecords    *repo.DnsRecordRepo
@@ -119,6 +121,7 @@ func NewAgentPushHooks(pusher *ApplyChangePusher, db *sql.DB, keyring *crypto.Ke
 		hotlink:       repo.NewDomainHotlinkRepo(db),
 		ipRules:       repo.NewDomainIPRuleRepo(db),
 		dirIndexRules: repo.NewDomainDirectoryIndexRuleRepo(db),
+		staticSites:   repo.NewStaticSiteRepo(db),
 		plans:         repo.NewPlanRepo(db),
 		dnsZones:      repo.NewDnsZoneRepo(db),
 		dnsRecords:    repo.NewDnsRecordRepo(db),
@@ -207,13 +210,13 @@ func (h *AgentPushHooks) WithDBClusters(r *repo.DbClusterRepo) { h.dbClusters = 
 // Pair with NewAgentPushHooks at startup.
 func RegisterAgentPushHooks(d *EventDispatcher, h *AgentPushHooks) {
 	h.resourceTurns = d.resourceTurns
-	d.On(EventDomainCreated, h.onDomainCreated)
+	d.On(EventDomainCreated, h.orderedSiteHandler(h.onDomainCreated))
 	d.On(EventDomainDeleted, h.resourceHandler(h.onDomainDeleted))
-	d.On(EventDomainUpdated, h.onDomainSSLChanged)
+	d.On(EventDomainUpdated, h.orderedSiteHandler(h.onDomainSSLChanged))
 	// A mail-policy (MTA-STS mode) change pushes the same domain
 	// UPDATE so the agent re-renders the policy host + manifest.
-	d.On(EventDomainMailPolicyChanged, h.onDomainSSLChanged)
-	d.On(EventDomainSSLChanged, h.onDomainSSLChanged)
+	d.On(EventDomainMailPolicyChanged, h.orderedSiteHandler(h.onDomainSSLChanged))
+	d.On(EventDomainSSLChanged, h.orderedSiteHandler(h.onDomainSSLChanged))
 	d.On(EventEmailCreated, h.resourceHandler(h.onEmailCreated))
 	d.On(EventEmailUpdated, h.resourceHandler(h.onEmailUpdated))
 	d.On(EventEmailDeleted, h.resourceHandler(h.onEmailDeleted))
@@ -225,7 +228,7 @@ func RegisterAgentPushHooks(d *EventDispatcher, h *AgentPushHooks) {
 	d.On(EventTenantStatusChanged, h.resourceHandler(h.onTenantStatusChanged))
 	d.On(EventTenantDeleted, h.onTenantDeleted)
 	d.On(EventAccountUpdated, h.resourceHandler(h.onAccountUpdated))
-	d.On(EventAccountCreated, h.onAccountCreated)
+	d.On(EventAccountCreated, h.orderedSiteHandler(h.onAccountCreated))
 	d.On(EventDomainDnsChanged, h.onDomainDnsChanged)
 	d.On(EventDatabaseCreated, h.onDatabaseCreated)
 	d.On(EventDatabaseUpdated, h.onDatabaseUpdated)
@@ -537,6 +540,9 @@ func buildRuntimeConfig(acct *models.Account) *agentv1.RuntimeConfig {
 	if acct == nil {
 		return &agentv1.RuntimeConfig{Runtime: DefaultRuntime, Version: DefaultRuntimeVersion}
 	}
+	if acct.Kind == models.KindStatic {
+		return &agentv1.RuntimeConfig{Runtime: "static"}
+	}
 	name := acct.RuntimeName
 	if name == "" {
 		name = DefaultRuntime
@@ -636,12 +642,39 @@ func (h *AgentPushHooks) TenantCreateRequest(ctx context.Context, accountID uuid
 			return nil, err
 		}
 		tenant.Domains = []*agentv1.Domain{dom}
+		if domain.Type == models.DomainTypeParked && dom.GetStaticSite() != nil {
+			// The node accepts a parked domain that names a site only when
+			// the account holds that site, and this message may create the
+			// account, so the site comes first in it. A node that holds the
+			// account keeps its own copy of the site.
+			site, err := h.siteOfParked(ctx, domain)
+			if err != nil {
+				return nil, err
+			}
+			if site.GetStaticSite() == nil {
+				// The site stopped being static between the two reads.
+				dom.StaticSite = nil
+			}
+			tenant.Domains = []*agentv1.Domain{site, dom}
+		}
 	}
 	return &agentv1.ChangeRequest{
 		TenantId: accountID.String(),
 		Type:     agentv1.ChangeType_CREATE,
 		Change:   &agentv1.ChangeRequest_Tenant{Tenant: tenant},
 	}, nil
+}
+
+// siteOfParked loads the message of the site a parked domain names.
+func (h *AgentPushHooks) siteOfParked(ctx context.Context, parked *models.Domain) (*agentv1.Domain, error) {
+	site, err := h.domains.FindByID(ctx, *parked.AliasTargetDomainID)
+	if err != nil {
+		return nil, fmt.Errorf("look up the site of %s: %w", parked.Name, err)
+	}
+	if site == nil {
+		return nil, fmt.Errorf("the site of %s was not found", parked.Name)
+	}
+	return h.loadDomainProto(ctx, site)
 }
 
 // onDomainCreated fires an ApplyChange(CREATE Domain) at the node
@@ -726,7 +759,17 @@ func (h *AgentPushHooks) loadDomainProto(ctx context.Context, d *models.Domain) 
 	if err != nil {
 		return nil, err
 	}
+	live, err := h.loadStaticSite(ctx, d)
+	if err != nil {
+		return nil, err
+	}
+	staticSite := staticSiteProto(d, live)
+	var aliases []string
+	if staticSite != nil && len(live.Aliases) > 0 {
+		aliases = live.Aliases
+	}
 	return &agentv1.Domain{
+		Aliases:              aliases,
 		Name:                 d.Name,
 		DocumentRoot:         d.DocumentRoot,
 		MailRouting:          domainMailRoutingProto(d.MailRouting),
@@ -744,7 +787,68 @@ func (h *AgentPushHooks) loadDomainProto(ctx context.Context, d *models.Domain) 
 		WafMode:              d.WAFMode,
 		Ssl:                  ssl,
 		SoaMname:             soaMname,
+		StaticSite:           staticSite,
 	}, nil
+}
+
+// loadStaticSite gives the static site d serves: its own once a version is
+// live, or for a parked domain that of its target. Without it the node would
+// turn a live static site back into an ordinary domain, so a failed read
+// fails the push like any other.
+func (h *AgentPushHooks) loadStaticSite(ctx context.Context, d *models.Domain) (*models.LiveStaticSite, error) {
+	siteID := d.ID
+	if d.Type == models.DomainTypeParked {
+		if d.AliasTargetDomainID == nil {
+			return nil, nil
+		}
+		siteID = *d.AliasTargetDomainID
+	}
+	// A static domain's root is always a site's current link, so other
+	// domains, nearly all of a resync, cost no query.
+	if !mayServeStaticSite(d.DocumentRoot) {
+		return nil, nil
+	}
+	site, err := h.staticSites.FindLive(ctx, d.AccountID, siteID)
+	if err != nil {
+		return nil, err
+	}
+	return site, nil
+}
+
+// mayServeStaticSite reports whether root ends in sites/<name>/current.
+func mayServeStaticSite(root string) bool {
+	folder := models.SiteFolder("", root)
+	return path.Base(folder) == "current" && path.Base(path.Dir(path.Dir(folder))) == "sites"
+}
+
+// staticSiteProto names site to the node for d, or gives nil when the node
+// would refuse it. The node refuses the account's whole message when a
+// static domain's root is not its site's current link, or when the site it
+// names is not itself served from that link, so both roots must be the
+// site's link; they are compared as the panel stores them, relative or
+// absolute in the home. A parked domain shows only a main or addon domain.
+func staticSiteProto(d *models.Domain, site *models.LiveStaticSite) *agentv1.StaticSite {
+	if site == nil {
+		return nil
+	}
+	if d.Type == models.DomainTypeParked && site.Type != models.DomainTypeMain && site.Type != models.DomainTypeAddon {
+		return nil
+	}
+	root := models.StaticDocumentRoot(site.Name)
+	if models.SiteFolder(site.HomeDir, d.DocumentRoot) != root || models.SiteFolder(site.HomeDir, site.DocumentRoot) != root {
+		return nil
+	}
+	release := site.ActiveRelease.String()
+	if site.Placeholder {
+		release = ""
+	}
+	return &agentv1.StaticSite{
+		CanonicalName: site.CanonicalName,
+		Placeholder:   site.Placeholder,
+		SpaMode:       site.SPAMode,
+		ReleaseId:     release,
+		Site:          site.Name,
+	}
 }
 
 // loadRecordsForDomain resolves a domain's current DNS records and SOA

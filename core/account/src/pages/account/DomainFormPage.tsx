@@ -1,3 +1,4 @@
+import { useAccountKind } from "@phpanel/core-shared/lib/account-kind";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
@@ -27,6 +28,7 @@ export function DomainFormPage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [name, setName] = useState("");
+  const kind = useAccountKind();
   const [parked, setParked] = useState(false);
   const [documentRoot, setDocumentRoot] = useState("");
   const [documentRootEdited, setDocumentRootEdited] = useState(false);
@@ -44,11 +46,12 @@ export function DomainFormPage() {
   const quotaBlocked = domainsAtLimit || (parked && parkedAtLimit);
 
   const loadExistingDomains = useCallback(() => {
+    if (kind === "static") return;
     setAliasLoadFailed(false);
     domainsApi.list()
       .then((r) => setExistingDomains((r.data as Domain[]) || []))
       .catch(() => setAliasLoadFailed(true));
-  }, []);
+  }, [kind]);
 
   useEffect(loadExistingDomains, [loadExistingDomains]);
 
@@ -81,7 +84,7 @@ export function DomainFormPage() {
       await domainsApi.add({
         name,
         type: parked ? "parked" : "addon",
-        document_root: (!parked || !aliasTargetDomainId) && documentRootValue ? documentRootValue : undefined,
+        document_root: kind === "hosting" && (!parked || !aliasTargetDomainId) && documentRootValue ? documentRootValue : undefined,
         alias_target_domain_id: parked && aliasTargetDomainId ? aliasTargetDomainId : undefined,
         ssl_enabled: sslEnabled,
       });
@@ -124,41 +127,43 @@ export function DomainFormPage() {
               <Label htmlFor="name">{t("domainForm.domainName")}</Label>
               <Input id="name" value={name} onChange={(e) => setName(e.target.value)} placeholder="example.com" required />
             </div>
-            <div className="flex items-center gap-2">
-              <Switch id="parked" checked={parked} onCheckedChange={setParked} />
-              <Label htmlFor="parked">{t("domainForm.parked")}</Label>
-            </div>
-            {parked && aliasLoadFailed ? (
-              <ErrorBanner message={t("domainForm.aliasLoadFailed")} onRetry={loadExistingDomains} />
-            ) : parked && aliasTargets.length > 0 ? (
-              <div className="space-y-1.5">
-                <Label htmlFor="aliasTarget">{t("domainForm.aliasTarget")}</Label>
-                <Select value={aliasTargetDomainId} onValueChange={setAliasTargetDomainId}>
-                  <SelectTrigger id="aliasTarget">
-                    <SelectValue placeholder={t("domainForm.aliasTargetPlaceholder")} />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {aliasTargets.map((domain) => (
-                      <SelectItem key={domain.id} value={domain.id}>
-                        {domain.name} ({domain.document_root || "public_html"})
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+            {kind === "hosting" && <>
+              <div className="flex items-center gap-2">
+                <Switch id="parked" checked={parked} onCheckedChange={setParked} />
+                <Label htmlFor="parked">{t("domainForm.parked")}</Label>
               </div>
-            ) : (
-              <div className="space-y-1.5">
-                <Label htmlFor="documentRoot">{t("domainForm.documentRoot")}</Label>
-                <Input
-                  id="documentRoot"
-                  value={documentRootEdited ? documentRoot : defaultDocumentRoot}
-                  onChange={(e) => { setDocumentRootEdited(true); setDocumentRoot(e.target.value); }}
-                  placeholder={parked ? "public_html" : "public_html/example.com"}
-                  aria-describedby="documentRootHint"
-                />
-                <p id="documentRootHint" className="text-xs text-muted-foreground">{t("domainForm.documentRootHint")}</p>
-              </div>
-            )}
+              {parked && aliasLoadFailed ? (
+                <ErrorBanner message={t("domainForm.aliasLoadFailed")} onRetry={loadExistingDomains} />
+              ) : parked && aliasTargets.length > 0 ? (
+                <div className="space-y-1.5">
+                  <Label htmlFor="aliasTarget">{t("domainForm.aliasTarget")}</Label>
+                  <Select value={aliasTargetDomainId} onValueChange={setAliasTargetDomainId}>
+                    <SelectTrigger id="aliasTarget">
+                      <SelectValue placeholder={t("domainForm.aliasTargetPlaceholder")} />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {aliasTargets.map((domain) => (
+                        <SelectItem key={domain.id} value={domain.id}>
+                          {domain.name} ({domain.document_root || "public_html"})
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <Label htmlFor="documentRoot">{t("domainForm.documentRoot")}</Label>
+                  <Input
+                    id="documentRoot"
+                    value={documentRootEdited ? documentRoot : defaultDocumentRoot}
+                    onChange={(e) => { setDocumentRootEdited(true); setDocumentRoot(e.target.value); }}
+                    placeholder={parked ? "public_html" : "public_html/example.com"}
+                    aria-describedby="documentRootHint"
+                  />
+                  <p id="documentRootHint" className="text-xs text-muted-foreground">{t("domainForm.documentRootHint")}</p>
+                </div>
+              )}
+            </>}
             <div className="flex items-start gap-2">
               <Switch id="sslEnabled" checked={sslEnabled} onCheckedChange={setSslEnabled} className="mt-0.5" />
               <div>

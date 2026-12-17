@@ -1,3 +1,5 @@
+import { useAccountKind } from "@phpanel/core-shared/lib/account-kind";
+import { StaticNames } from "./StaticNames";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import { useTranslation } from "react-i18next";
@@ -28,6 +30,8 @@ import { Textarea } from "@phpanel/ui/components/textarea";
 import { toast } from "sonner";
 import { apiErrorCode } from "@phpanel/core-shared/lib/api/client";
 import { DomainEmailSummary } from "../../components/email/DomainEmailSummary";
+import { DomainCAASwitch } from "../../components/DomainCAASwitch";
+import { ApiError } from "@phpanel/core-shared/lib/api/client";
 import { Button } from "@phpanel/ui/components/button";
 import { IconButton } from "@phpanel/core-shared/components/ui/icon-button";
 import { ErrorBanner } from "@phpanel/core-shared/components/ui/error-banner";
@@ -63,6 +67,8 @@ import { ArrowLeft, Plus, Trash2, AlertTriangle, Download, Pencil, RefreshCw, Lo
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@phpanel/ui/components/select";
+import { StaticSiteTab } from "./StaticSiteTab";
+import { staticSites, type SiteStatus } from "../../lib/api/static-sites";
 import { useQuota } from "../../hooks/useQuota";
 
 export const ERROR_PAGE_MAX_CONTENT_BYTES = 64 * 1024;
@@ -112,7 +118,23 @@ const deleteDescriptionKeys: Record<string, string> = {
 function uninstallFilesKey(status?: string, wroteNothing?: boolean): string {
   if (wroteNothing) return "domainDetail.uninstallAppNothing";
   if (status === "ready") return "domainDetail.uninstallAppReady";
+  if (status === "unconfirmed") return "domainDetail.uninstallAppUnconfirmed";
   return status === "installing" ? "domainDetail.uninstallAppInstalling" : "domainDetail.uninstallAppFailed";
+}
+
+// What else it removes. A site whose install is not confirmed may work, and stops without its database.
+function uninstallRemovesKey(status?: string, databaseOwned?: boolean): string {
+  if (!databaseOwned) return "domainDetail.appKeepFilesRemovesNoDatabase";
+  return status === "installing" || status === "unconfirmed" ? "domainDetail.uninstallAppRemovesDatabase" : "domainDetail.appKeepFilesRemoves";
+}
+
+// The address of an install: the server's, or, as an unconfirmed install has
+// none, the site's. Empty when its subdomain is gone.
+function installURL(install: InstalledAppEntry, domain: Domain, subs: Subdomain[]): string {
+  if (install.url || install.status !== "unconfirmed") return install.url;
+  const prefix = subs.find((sub) => sub.id === install.subdomain_id)?.prefix;
+  if (install.subdomain_id && !prefix) return "";
+  return `${domain.ssl_enabled ? "https" : "http"}://${prefix ? `${prefix}.` : ""}${domain.name}${install.install_path ?? ""}`;
 }
 
 function sortDirectoryIndexRules(rules: DomainDirectoryIndexRule[]): DomainDirectoryIndexRule[] {
@@ -152,6 +174,12 @@ type DomainWAFState =
 
 function isDomainWAFMode(mode: unknown): mode is DomainWAFMode {
   return mode === "off" || mode === "on" || mode === "detect";
+}
+
+function dnsContentPlaceholder(type: string) {
+  if (type === "A") return "1.2.3.4";
+  if (type === "CAA") return '0 issue "letsencrypt.org"';
+  return "";
 }
 
 export function DomainDetailPage() {
@@ -197,7 +225,8 @@ export function DomainDetailPage() {
   const [analyticsLoading, setAnalyticsLoading] = useState(false);
   const [analyticsLoadedFor, setAnalyticsLoadedFor] = useState<string | null>(null);
   const [analyticsError, setAnalyticsError] = useState(false);
-  const [activeTab, setActiveTab] = useState("subdomains");
+  const staticAccount = useAccountKind() === "static";
+  const [activeTab, setActiveTab] = useState(staticAccount ? "static" : "subdomains");
   const [errorLogLines, setErrorLogLines] = useState<string[]>([]);
   const [dnsRecords, setDnsRecords] = useState<DnsRecord[]>([]);
   const [dnsSupported, setDnsSupported] = useState(true);
@@ -238,6 +267,8 @@ export function DomainDetailPage() {
     };
   }, [keepFilesReason]);
   useEffect(() => setDeleteTarget(null), [id]);
+  const [aliasTargets, setAliasTargets] = useState<Domain[]>([]);
+  const [aliasTarget, setAliasTarget] = useState("");
   const [docRootOpen, setDocRootOpen] = useState(false);
   const [docRootValue, setDocRootValue] = useState("");
   const [savingDocRoot, setSavingDocRoot] = useState(false);
@@ -248,6 +279,25 @@ export function DomainDetailPage() {
   const [savingPhpVersionDomains, setSavingPhpVersionDomains] = useState<ReadonlySet<string>>(() => new Set());
   const currentDomainIDRef = useRef<string | undefined>(id);
   currentDomainIDRef.current = id;
+  const [site, setSite] = useState<{ domainID: string; status: SiteStatus }>();
+  const staticStatus = site && site.domainID === id ? site.status : undefined;
+  const siteRequest = useRef(0);
+  const refreshSite = useCallback(() => {
+    if (!id) return;
+    const seq = ++siteRequest.current;
+    staticSites.status(id).then(({ data }) => {
+      if (!data || id !== currentDomainIDRef.current || seq !== siteRequest.current) return;
+      setSectionError("staticSite");
+      setSite({ domainID: id, status: data });
+      setDomain(d => d?.id === id && data.document_root ? { ...d, document_root: data.document_root } : d);
+    }).catch(() => {
+      if (id === currentDomainIDRef.current && seq === siteRequest.current) {
+        setSectionErrors(errors => ({ ...errors, staticSite: t("errors.static_site_lookup_failed") }));
+      }
+    });
+  }, [id, t]);
+  const eligible = domain?.id === id && (domain?.type === "main" || domain?.type === "addon");
+  useEffect(() => { if (eligible) refreshSite(); }, [eligible, refreshSite]);
   const wafRequestRef = useRef(0);
   const phpInfoRequestRef = useRef(0);
   const hotlinkRequestRef = useRef(0);
@@ -283,6 +333,8 @@ export function DomainDetailPage() {
   const [dnsType, setDnsType] = useState("A");
   const [dnsName, setDnsName] = useState("");
   const [dnsContent, setDnsContent] = useState("");
+  // A record the server refused for its content, shown under that field.
+  const [dnsContentError, setDnsContentError] = useState("");
   const [dnsTTL, setDnsTTL] = useState(3600);
   const [dnsPriority, setDnsPriority] = useState(10);
   // WordPress installer state (update/uninstall actions still use legacy path per Spec 2)
@@ -390,6 +442,9 @@ export function DomainDetailPage() {
     if (errorPagesDomainRef.current !== domainID) {
       errorPagesDomainRef.current = domainID;
       loadedSectionsRef.current = new Set();
+      setDocRootOpen(false);
+      setAliasTarget("");
+      setSite(undefined);
       setSectionErrors({});
       setErrorPagesList([]);
       setErrorPageContent("");
@@ -412,7 +467,6 @@ export function DomainDetailPage() {
       setLoadError(err instanceof Error && err.message ? err.message : t("domainDetail.loadFailed"));
       setLoading(false);
     });
-    void loadSection("dns", dnsApi.listRecords(id), (r) => setDnsRecords(r.data || []));
     void loadSection("protectedDirs", protectedDirectoriesApi.list(id), (r) => setProtectedDirs(r.data || []));
     void loadSection("errorPages", errorPagesApi.list(id), (r) => {
       if (errorPagesDomainRef.current === domainID) {
@@ -420,8 +474,11 @@ export function DomainDetailPage() {
       }
     });
     void loadSection("ipRules", ipRulesApi.list(id), (r) => setIpRulesList(r.data || []));
-    void loadSection("directoryIndex", directoryIndexApi.get(id), (r) => setDirectoryIndexMode(r.data?.mode || "default"));
     loadWAFMode(domainID);
+    loadErrorLog();
+    if (staticAccount) return;
+    void loadSection("dns", dnsApi.listRecords(id), (r) => setDnsRecords(r.data || []));
+    void loadSection("directoryIndex", directoryIndexApi.get(id), (r) => setDirectoryIndexMode(r.data?.mode || "default"));
     const phpInfoRequest = ++phpInfoRequestRef.current;
     domainPhpVersionApi.get(id).then((r) => {
       if (phpInfoRequestRef.current !== phpInfoRequest || currentDomainIDRef.current !== domainID) return;
@@ -434,7 +491,6 @@ export function DomainDetailPage() {
       if (!loadedSectionsRef.current.has("phpVersion")) setSectionError("phpVersion", err);
     });
     void loadSection("directoryIndexRules", directoryIndexRulesApi.list(id), (r) => setDirectoryIndexRulesList(sortDirectoryIndexRules(r.data || [])));
-    loadErrorLog();
     // Pull WP install state so the Apps tab shows the post-install
     // panel (links to admin / site) when a previous install exists.
     void loadSection("wordpress", apps_installer.wordPressStatus(id), (r) => setWpInstalls(r.data?.installs || []));
@@ -479,10 +535,10 @@ export function DomainDetailPage() {
   }, []);
 
   useEffect(() => {
-    if (activeTab === "analytics" && id && analyticsLoadedFor !== id && !analyticsLoading) {
+    if ((activeTab === "analytics" || (staticAccount && activeTab === "logs")) && id && analyticsLoadedFor !== id && !analyticsLoading) {
       loadAnalytics(id);
     }
-  }, [activeTab, analyticsLoadedFor, analyticsLoading, id, loadAnalytics]);
+  }, [staticAccount, activeTab, analyticsLoadedFor, analyticsLoading, id, loadAnalytics]);
 
   useEffect(() => {
     if (errorPageDirty) return;
@@ -509,6 +565,13 @@ export function DomainDetailPage() {
 
   function openDocRootEditor() {
     setDocRootValue(domain?.document_root || "public_html");
+    setAliasTarget(domain?.alias_target_domain_id || "");
+    setAliasTargets([]);
+    if (domain?.type === "parked") {
+      domainsApi.list().then(({ data }) => {
+        if (domain.id === currentDomainIDRef.current) setAliasTargets((data ?? []).filter(d => d.type !== "parked"));
+      }).catch(() => toast.error(t("errors.domains_list_failed")));
+    }
     setDocRootOpen(true);
   }
 
@@ -516,7 +579,10 @@ export function DomainDetailPage() {
     if (!id) return;
     setSavingDocRoot(true);
     try {
-      const r = await domainsApi.updateDocumentRoot(id, docRootValue);
+      const r = domain?.type === "parked" && aliasTarget
+        ? await domainsApi.follow(id, aliasTarget)
+        : await domainsApi.updateDocumentRoot(id, docRootValue);
+      if (id !== currentDomainIDRef.current) return;
       if (r.data) setDomain(r.data);
       toast.success(t("domainDetail.documentRootSaved"));
       setDocRootOpen(false);
@@ -638,6 +704,7 @@ export function DomainDetailPage() {
     e.preventDefault();
     if (!id || !dnsName || !dnsContent || submittingForm) return;
     setSubmittingForm("dns");
+    setDnsContentError("");
     try {
       const payload: { type: string; name: string; content: string; ttl: number; priority?: number } = {
         type: dnsType, name: dnsName, content: dnsContent, ttl: dnsTTL,
@@ -650,6 +717,10 @@ export function DomainDetailPage() {
       setDnsPriority(10);
       fetchData();
     } catch (err) {
+      if (err instanceof ApiError && err.code === "invalid_caa_record") {
+        setDnsContentError(err.message);
+        return;
+      }
       toast.error(err instanceof Error ? err.message : t("domainDetail.dnsRecordAddFailed"));
     } finally {
       setSubmittingForm(null);
@@ -972,11 +1043,197 @@ export function DomainDetailPage() {
     );
   }
 
+  const privacyContent = (
+    <>
+      <form onSubmit={addProtectedDirectory} className="flex items-end flex-wrap gap-2 mb-4">
+        <div className="space-y-1">
+          <Label htmlFor="privacy-path" className="text-xs">{t("domainDetail.path")}</Label>
+          <Input id="privacy-path" value={privacyPath} onChange={(e) => setPrivacyPath(e.target.value)} placeholder="/private" className="w-40" />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="privacy-realm" className="text-xs">{t("domainDetail.privacyRealm")}</Label>
+          <Input id="privacy-realm" value={privacyRealm} onChange={(e) => setPrivacyRealm(e.target.value)} className="w-44" />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="privacy-username" className="text-xs">{t("common.username")}</Label>
+          <Input id="privacy-username" value={privacyUsername} onChange={(e) => setPrivacyUsername(e.target.value)} className="w-36" />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="privacy-password" className="text-xs">{t("common.password")}</Label>
+          <Input id="privacy-password" type="password" autoComplete="new-password" value={privacyPassword} onChange={(e) => setPrivacyPassword(e.target.value)} className="w-36" />
+        </div>
+        <Button size="sm" type="submit" disabled={!privacyPath || !privacyUsername || !privacyPassword || submittingForm !== null}>
+          <Lock className="h-3.5 w-3.5 mr-1" />{submittingForm === "privacy" ? t("common.saving") : t("domainDetail.privacyProtect")}
+        </Button>
+      </form>
+      {sectionError("protectedDirs") ?? (
+      <Table>
+        <TableHeader><TableRow><TableHead>{t("domainDetail.path")}</TableHead><TableHead>{t("domainDetail.privacyRealm")}</TableHead><TableHead>{t("domainDetail.privacyUsers")}</TableHead><TableHead className="w-16">{t("common.actions")}</TableHead></TableRow></TableHeader>
+        <TableBody>
+          {protectedDirs.map((row) => (
+            <TableRow key={row.id}>
+              <TableCell className="font-mono text-xs">{row.path}</TableCell>
+              <TableCell>{row.realm}</TableCell>
+              <TableCell>{row.users?.map((u) => u.username).join(", ") || NO_VALUE}</TableCell>
+              <TableCell>
+                <IconButton tooltip={t("common.delete")} onClick={() => setDeleteTarget({ type: "protected_dir", id: row.id, label: row.path })}>
+                  <Trash2 className="h-3.5 w-3.5" />
+                </IconButton>
+              </TableCell>
+            </TableRow>
+          ))}
+          {protectedDirs.length === 0 && <TableRow><TableCell colSpan={4} className="text-center text-muted-foreground">{t("domainDetail.noProtectedDirs")}</TableCell></TableRow>}
+        </TableBody>
+      </Table>
+      )}
+    </>
+  );
+
+  const errorPagesContent = (
+    <>
+      <p className="text-xs text-muted-foreground mb-3">{t("domainDetail.errorPageHint")}</p>
+      <form onSubmit={saveErrorPage} className="flex items-end flex-wrap gap-2 mb-4">
+        <div className="space-y-1">
+          <Label htmlFor="error-page-code" className="text-xs">{t("domainDetail.errorPageCode")}</Label>
+          <Select value={errorPageCode} onValueChange={selectErrorPageCode}>
+            <SelectTrigger id="error-page-code" className="w-24"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="403">403</SelectItem>
+              <SelectItem value="404">404</SelectItem>
+              <SelectItem value="500">500</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="space-y-1 flex-1 min-w-72">
+          <Label htmlFor="error-page-content" className="text-xs">{t("domainDetail.errorPageContent")}</Label>
+          <Textarea
+            id="error-page-content"
+            value={errorPageContent}
+            onChange={(e) => updateErrorPageContent(e.target.value)}
+            placeholder={t("domainDetail.errorPagePlaceholder")}
+            className="font-mono text-xs min-h-24"
+            maxLength={ERROR_PAGE_MAX_CONTENT_BYTES}
+            aria-describedby="error-page-size"
+          />
+          <p id="error-page-size" className={`text-xs ${errorPageAtLimit ? "text-destructive" : "text-muted-foreground"}`}>
+            {t("domainDetail.errorPageSize", { used: formatBytes(errorPageBytes), max: formatBytes(ERROR_PAGE_MAX_CONTENT_BYTES) })}
+            {errorPageAtLimit && ` ${t("domainDetail.errorPageLimitReached")}`}
+          </p>
+        </div>
+        <Button size="sm" type="submit" disabled={!errorPageContent.trim() || savingErrorPage}>
+          <FileText className="h-3.5 w-3.5 mr-1" />{t("common.save")}
+        </Button>
+      </form>
+      {sectionError("errorPages") ?? (
+      <Table>
+        <TableHeader><TableRow><TableHead className="w-24">{t("domainDetail.errorPageCode")}</TableHead><TableHead>{t("domainDetail.errorPageContent")}</TableHead><TableHead className="w-16">{t("domainDetail.actions")}</TableHead></TableRow></TableHeader>
+        <TableBody>
+          {errorPagesList.map((page) => (
+            <TableRow key={page.id}>
+              <TableCell>{page.status_code}</TableCell>
+              <TableCell className="font-mono text-xs text-muted-foreground truncate max-w-md">{page.content_html.slice(0, 120)}</TableCell>
+              <TableCell>
+                <IconButton tooltip={t("common.delete")} onClick={() => setDeleteTarget({ type: "error_page", id: String(page.status_code), label: t("domainDetail.errorPageDeleteLabel", { code: page.status_code }) })}>
+                  <Trash2 className="h-3.5 w-3.5" />
+                </IconButton>
+              </TableCell>
+            </TableRow>
+          ))}
+          {errorPagesList.length === 0 && <TableRow><TableCell colSpan={3} className="text-center text-muted-foreground">{t("domainDetail.noErrorPages")}</TableCell></TableRow>}
+        </TableBody>
+      </Table>
+      )}
+    </>
+  );
+
+  const analyticsContent = (
+    <>
+      <div className="flex items-center justify-between">
+        <p className="text-xs text-muted-foreground">
+          {t("domainDetail.analyticsHint")}
+          {analytics?.truncated && ` ${t("domainDetail.analyticsTruncated")}`}
+        </p>
+        <Button size="sm" variant="outline" disabled={analyticsLoading || !id} onClick={() => { if (id) loadAnalytics(id); }}>
+          <RefreshCw className="h-3.5 w-3.5 mr-1" />{t("common.refresh")}
+        </Button>
+      </div>
+      {analyticsLoading && <PageLoader />}
+      {!analyticsLoading && analyticsError && id && (
+        <ErrorBanner message={t("domainDetail.sectionLoadFailed")} onRetry={() => loadAnalytics(id)} />
+      )}
+      {!analyticsLoading && analytics && !analytics.log_present && (
+        <p className="text-sm text-muted-foreground">{t("domainDetail.analyticsNoLog")}</p>
+      )}
+      {!analyticsLoading && analytics && analytics.log_present && (
+        <>
+          <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+            <Card><CardContent className="pt-4"><div className="text-2xl font-semibold">{formatCount(analytics.unique_visitors)}</div><div className="text-xs text-muted-foreground">{t("domainDetail.analyticsVisitors")}</div></CardContent></Card>
+            <Card><CardContent className="pt-4"><div className="text-2xl font-semibold">{formatCount(analytics.total_requests)}</div><div className="text-xs text-muted-foreground">{t("domainDetail.analyticsRequests")}</div></CardContent></Card>
+            <Card><CardContent className="pt-4"><div className="text-2xl font-semibold">{formatBytes(analytics.total_bytes)}</div><div className="text-xs text-muted-foreground">{t("domainDetail.analyticsBandwidth")}</div></CardContent></Card>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div>
+              <h3 className="text-sm font-medium mb-2">{t("domainDetail.analyticsTopPages")}</h3>
+              <Table>
+                <TableHeader><TableRow><TableHead>{t("domainDetail.path")}</TableHead><TableHead className="w-24 text-right">{t("domainDetail.analyticsRequests")}</TableHead></TableRow></TableHeader>
+                <TableBody>
+                  {analytics.top_paths.map((p) => (
+                    <TableRow key={p.key}><TableCell className="font-mono text-xs break-all">{p.key}</TableCell><TableCell className="text-right">{formatCount(p.count)}</TableCell></TableRow>
+                  ))}
+                  {analytics.top_paths.length === 0 && <TableRow><TableCell colSpan={2} className="text-center text-muted-foreground">{t("domainDetail.analyticsNoData")}</TableCell></TableRow>}
+                </TableBody>
+              </Table>
+            </div>
+            <div>
+              <h3 className="text-sm font-medium mb-2">{t("domainDetail.analyticsTopReferrers")}</h3>
+              <Table>
+                <TableHeader><TableRow><TableHead>{t("domainDetail.analyticsReferrer")}</TableHead><TableHead className="w-24 text-right">{t("domainDetail.analyticsRequests")}</TableHead></TableRow></TableHeader>
+                <TableBody>
+                  {analytics.top_referrers.map((r) => (
+                    <TableRow key={r.key}><TableCell className="font-mono text-xs break-all">{r.key}</TableCell><TableCell className="text-right">{formatCount(r.count)}</TableCell></TableRow>
+                  ))}
+                  {analytics.top_referrers.length === 0 && <TableRow><TableCell colSpan={2} className="text-center text-muted-foreground">{t("domainDetail.analyticsNoData")}</TableCell></TableRow>}
+                </TableBody>
+              </Table>
+            </div>
+          </div>
+
+          <div>
+            <h3 className="text-sm font-medium mb-2">{t("domainDetail.analyticsStatus")}</h3>
+            <div className="flex flex-wrap gap-2">
+              {analytics.status_classes.map((c) => (
+                <Badge key={c.key} variant={c.key === "2xx" ? "secondary" : c.key === "5xx" ? "destructive" : "outline"}>
+                  {c.key}: {formatCount(c.count)}
+                </Badge>
+              ))}
+              {analytics.status_classes.length === 0 && <span className="text-sm text-muted-foreground">{t("domainDetail.analyticsNoData")}</span>}
+            </div>
+          </div>
+
+          {analytics.per_day.length > 0 && (
+            <div>
+              <h3 className="text-sm font-medium mb-2">{t("domainDetail.analyticsByDay")}</h3>
+              <Table>
+                <TableHeader><TableRow><TableHead>{t("domainDetail.analyticsDay")}</TableHead><TableHead className="w-28 text-right">{t("domainDetail.analyticsRequests")}</TableHead><TableHead className="w-32 text-right">{t("domainDetail.analyticsBandwidth")}</TableHead></TableRow></TableHeader>
+                <TableBody>
+                  {analytics.per_day.map((d) => (
+                    <TableRow key={d.day}><TableCell className="text-xs">{formatDay(d.day)}</TableCell><TableCell className="text-right">{formatCount(d.requests)}</TableCell><TableCell className="text-right">{formatBytes(d.bytes)}</TableCell></TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+        </>
+      )}
+    </>
+  );
+
   return (
     <div>
       <div className="flex items-center gap-2 mb-4">
         {backButton}
-        <h2 className="text-2xl font-bold">{domain.name}</h2>
+        <h2 className="text-2xl font-bold break-all">{domain.name}</h2>
         <StatusBadge status={domain.status} />
       </div>
 
@@ -986,10 +1243,10 @@ export function DomainDetailPage() {
           <div><span className="text-muted-foreground w-28 inline-block">{t("domainDetail.type")}</span> {domainTypeLabel(domain.type)}</div>
           <div className="flex items-center gap-2">
             <span className="text-muted-foreground w-28 inline-block">{t("domainDetail.documentRoot")}</span>
-            <span>{domain.document_root || NO_VALUE}</span>
-            <IconButton tooltip={t("domainDetail.editDocumentRoot")} onClick={openDocRootEditor}>
+            <span className="min-w-0 break-all">{domain.document_root || NO_VALUE}</span>
+            {!staticAccount && !staticStatus?.enabled && <IconButton tooltip={t("domainDetail.editDocumentRoot")} onClick={openDocRootEditor}>
               <Pencil className="h-3.5 w-3.5" />
-            </IconButton>
+            </IconButton>}
           </div>
           {domain.id === id && phpInfo?.runtime_name === "php" && (
             <div className="flex items-center gap-2">
@@ -1023,29 +1280,50 @@ export function DomainDetailPage() {
           {domain.ssl_enabled && domain.ssl_fingerprint && (
             <div><span className="text-muted-foreground w-28 inline-block">{t("domainDetail.sslFingerprint")}</span> <span className="font-mono text-xs">{domain.ssl_fingerprint}</span></div>
           )}
+          {!staticAccount && <DomainCAASwitch domain={domain} records={dnsRecords} onChanged={fetchData} />}
         </CardContent>
       </Card>
 
-      <DomainEmailSummary domain={domain} mailboxCount={emails.length} forwarderCount={forwarders.length} />
+      {!staticAccount && <>
+        <DomainEmailSummary domain={domain} mailboxCount={emails.length} forwarderCount={forwarders.length} />
+        <CustomSSLCard domain={domain} onUpdated={setDomain} />
+      </>}
 
-      <CustomSSLCard
-        domain={domain}
-        onUpdated={(d) => setDomain(d)}
-      />
-
-      <Tabs value={activeTab} onValueChange={setActiveTab}>
-        <TabsList className="h-auto flex-wrap justify-start">
-          <TabsTrigger value="subdomains">{t("domainDetail.subdomains")} ({subs.length})</TabsTrigger>
-          <TabsTrigger value="redirects">{t("domainDetail.redirects")} ({redirects.length})</TabsTrigger>
-          <TabsTrigger value="error-pages">{t("domainDetail.errorPages")}{tabCount("errorPages", errorPagesList.length)}</TabsTrigger>
-          <TabsTrigger value="dns">{t("domainDetail.dns")}{tabCount("dns", dnsRecords.length)}</TabsTrigger>
-          <TabsTrigger value="privacy">{t("domainDetail.privacy")}{tabCount("protectedDirs", protectedDirs.length)}</TabsTrigger>
-          <TabsTrigger value="site-controls">{t("domainDetail.siteControls")}</TabsTrigger>
-          <TabsTrigger value="analytics">{t("domainDetail.analytics")}</TabsTrigger>
-          <TabsTrigger value="logs">{t("domainDetail.logs")}</TabsTrigger>
-          <TabsTrigger value="apps">{t("domainDetail.apps")}</TabsTrigger>
+      {sectionError("staticSite", refreshSite)}
+      <Tabs value={!staticAccount && activeTab === "static" && !staticStatus?.available ? "subdomains" : activeTab} onValueChange={setActiveTab}>
+        <TabsList className="h-auto group-data-[orientation=horizontal]/tabs:h-auto flex-wrap justify-start">
+          {staticAccount ? <>
+            <TabsTrigger value="static">{t("static.siteTab")}</TabsTrigger>
+            <TabsTrigger value="names">{t("static.names")}</TabsTrigger>
+            <TabsTrigger value="ssl">{t("static.sslTab")}</TabsTrigger>
+            <TabsTrigger value="redirects">{t("domainDetail.redirects")}</TabsTrigger>
+            <TabsTrigger value="site-controls">{t("static.protection")}</TabsTrigger>
+            <TabsTrigger value="logs">{t("domainDetail.logs")}</TabsTrigger>
+          </> : <>
+            <TabsTrigger value="subdomains">{t("domainDetail.subdomains")} ({subs.length})</TabsTrigger>
+            <TabsTrigger value="redirects">{t("domainDetail.redirects")} ({redirects.length})</TabsTrigger>
+            <TabsTrigger value="error-pages">{t("domainDetail.errorPages")}{tabCount("errorPages", errorPagesList.length)}</TabsTrigger>
+            <TabsTrigger value="dns">{t("domainDetail.dns")}{tabCount("dns", dnsRecords.length)}</TabsTrigger>
+            <TabsTrigger value="privacy">{t("domainDetail.privacy")}{tabCount("protectedDirs", protectedDirs.length)}</TabsTrigger>
+            <TabsTrigger value="site-controls">{t("domainDetail.siteControls")}</TabsTrigger>
+            <TabsTrigger value="analytics">{t("domainDetail.analytics")}</TabsTrigger>
+            <TabsTrigger value="logs">{t("domainDetail.logs")}</TabsTrigger>
+            {staticStatus?.available && <TabsTrigger value="static">{t("static.title")}</TabsTrigger>}
+            <TabsTrigger value="apps">{t("domainDetail.apps")}</TabsTrigger>
+          </>}
         </TabsList>
 
+        {staticAccount && <>
+          <StaticNames key={domain.id} id={domain.id} domain={domain.name} showDNS={activeTab === "static" || activeTab === "names"} />
+          <TabsContent value="ssl" className="mt-4">
+            <CustomSSLCard domain={domain} onUpdated={setDomain} />
+          </TabsContent>
+          {!staticStatus?.available && !sectionErrors.staticSite && (
+            <TabsContent value="static" className="mt-4">
+              {!staticStatus ? <PageLoader /> : <ErrorBanner message={t("static.unavailable")} onRetry={refreshSite} />}
+            </TabsContent>
+          )}
+        </>}
         <TabsContent value="subdomains" className="mt-4">
           <div className="mb-4">
             <form onSubmit={addSubdomain} className="flex items-end flex-wrap gap-2">
@@ -1098,7 +1376,7 @@ export function DomainDetailPage() {
           <form onSubmit={addDnsRecord} className="flex items-end flex-wrap gap-2 mb-4">
             <div className="space-y-1">
               <Label htmlFor="dns-type" className="text-xs">{t("domainDetail.dnsType")}</Label>
-              <Select value={dnsType} onValueChange={setDnsType}>
+              <Select value={dnsType} onValueChange={(value) => { setDnsType(value); setDnsContentError(""); }}>
                 <SelectTrigger id="dns-type" className="w-24"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   {["A","AAAA","CNAME","MX","TXT","NS","SRV","CAA"].map((tp) => (
@@ -1113,7 +1391,16 @@ export function DomainDetailPage() {
             </div>
             <div className="space-y-1">
               <Label htmlFor="dns-content" className="text-xs">{t("domainDetail.dnsContent")}</Label>
-              <Input id="dns-content" value={dnsContent} onChange={(e) => setDnsContent(e.target.value)} placeholder={dnsType === "A" ? "1.2.3.4" : ""} className="w-56" />
+              <Input
+                id="dns-content"
+                value={dnsContent}
+                onChange={(e) => { setDnsContent(e.target.value); setDnsContentError(""); }}
+                placeholder={dnsContentPlaceholder(dnsType)}
+                aria-invalid={dnsContentError ? true : undefined}
+                aria-describedby={dnsContentError ? "dns-content-error" : undefined}
+                className="w-56"
+              />
+              {dnsContentError && <p id="dns-content-error" className="w-56 text-xs text-destructive">{dnsContentError}</p>}
             </div>
             <div className="space-y-1">
               <Label htmlFor="dns-ttl" className="text-xs">{t("domainDetail.dnsTTL")}</Label>
@@ -1211,105 +1498,10 @@ export function DomainDetailPage() {
           </Table>
         </TabsContent>
 
-        <TabsContent value="error-pages" className="mt-4">
-          <p className="text-xs text-muted-foreground mb-3">{t("domainDetail.errorPageHint")}</p>
-          <form onSubmit={saveErrorPage} className="flex items-end flex-wrap gap-2 mb-4">
-            <div className="space-y-1">
-              <Label htmlFor="error-page-code" className="text-xs">{t("domainDetail.errorPageCode")}</Label>
-              <Select value={errorPageCode} onValueChange={selectErrorPageCode}>
-                <SelectTrigger id="error-page-code" className="w-24"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="403">403</SelectItem>
-                  <SelectItem value="404">404</SelectItem>
-                  <SelectItem value="500">500</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-1 flex-1 min-w-72">
-              <Label htmlFor="error-page-content" className="text-xs">{t("domainDetail.errorPageContent")}</Label>
-              <Textarea
-                id="error-page-content"
-                value={errorPageContent}
-                onChange={(e) => updateErrorPageContent(e.target.value)}
-                placeholder={t("domainDetail.errorPagePlaceholder")}
-                className="font-mono text-xs min-h-24"
-                maxLength={ERROR_PAGE_MAX_CONTENT_BYTES}
-                aria-describedby="error-page-size"
-              />
-              <p id="error-page-size" className={`text-xs ${errorPageAtLimit ? "text-destructive" : "text-muted-foreground"}`}>
-                {t("domainDetail.errorPageSize", { used: formatBytes(errorPageBytes), max: formatBytes(ERROR_PAGE_MAX_CONTENT_BYTES) })}
-                {errorPageAtLimit && ` ${t("domainDetail.errorPageLimitReached")}`}
-              </p>
-            </div>
-            <Button size="sm" type="submit" disabled={!errorPageContent.trim() || savingErrorPage}>
-              <FileText className="h-3.5 w-3.5 mr-1" />{t("common.save")}
-            </Button>
-          </form>
-          {sectionError("errorPages") ?? (
-          <Table>
-            <TableHeader><TableRow><TableHead className="w-24">{t("domainDetail.errorPageCode")}</TableHead><TableHead>{t("domainDetail.errorPageContent")}</TableHead><TableHead className="w-16">{t("domainDetail.actions")}</TableHead></TableRow></TableHeader>
-            <TableBody>
-              {errorPagesList.map((page) => (
-                <TableRow key={page.id}>
-                  <TableCell>{page.status_code}</TableCell>
-                  <TableCell className="font-mono text-xs text-muted-foreground truncate max-w-md">{page.content_html.slice(0, 120)}</TableCell>
-                  <TableCell>
-                    <IconButton tooltip={t("common.delete")} onClick={() => setDeleteTarget({ type: "error_page", id: String(page.status_code), label: t("domainDetail.errorPageDeleteLabel", { code: page.status_code }) })}>
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </IconButton>
-                  </TableCell>
-                </TableRow>
-              ))}
-              {errorPagesList.length === 0 && <TableRow><TableCell colSpan={3} className="text-center text-muted-foreground">{t("domainDetail.noErrorPages")}</TableCell></TableRow>}
-            </TableBody>
-          </Table>
-          )}
-        </TabsContent>
 
-        <TabsContent value="privacy" className="mt-4">
-          <form onSubmit={addProtectedDirectory} className="flex items-end flex-wrap gap-2 mb-4">
-            <div className="space-y-1">
-              <Label htmlFor="privacy-path" className="text-xs">{t("domainDetail.path")}</Label>
-              <Input id="privacy-path" value={privacyPath} onChange={(e) => setPrivacyPath(e.target.value)} placeholder="/private" className="w-40" />
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor="privacy-realm" className="text-xs">{t("domainDetail.privacyRealm")}</Label>
-              <Input id="privacy-realm" value={privacyRealm} onChange={(e) => setPrivacyRealm(e.target.value)} className="w-44" />
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor="privacy-username" className="text-xs">{t("common.username")}</Label>
-              <Input id="privacy-username" value={privacyUsername} onChange={(e) => setPrivacyUsername(e.target.value)} className="w-36" />
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor="privacy-password" className="text-xs">{t("common.password")}</Label>
-              <Input id="privacy-password" type="password" autoComplete="new-password" value={privacyPassword} onChange={(e) => setPrivacyPassword(e.target.value)} className="w-36" />
-            </div>
-            <Button size="sm" type="submit" disabled={!privacyPath || !privacyUsername || !privacyPassword || submittingForm !== null}>
-              <Lock className="h-3.5 w-3.5 mr-1" />{submittingForm === "privacy" ? t("common.saving") : t("domainDetail.privacyProtect")}
-            </Button>
-          </form>
-          {sectionError("protectedDirs") ?? (
-          <Table>
-            <TableHeader><TableRow><TableHead>{t("domainDetail.path")}</TableHead><TableHead>{t("domainDetail.privacyRealm")}</TableHead><TableHead>{t("domainDetail.privacyUsers")}</TableHead><TableHead className="w-16">{t("common.actions")}</TableHead></TableRow></TableHeader>
-            <TableBody>
-              {protectedDirs.map((row) => (
-                <TableRow key={row.id}>
-                  <TableCell className="font-mono text-xs">{row.path}</TableCell>
-                  <TableCell>{row.realm}</TableCell>
-                  <TableCell>{row.users?.map((u) => u.username).join(", ") || NO_VALUE}</TableCell>
-                  <TableCell>
-                    <IconButton tooltip={t("common.delete")} onClick={() => setDeleteTarget({ type: "protected_dir", id: row.id, label: row.path })}>
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </IconButton>
-                  </TableCell>
-                </TableRow>
-              ))}
-              {protectedDirs.length === 0 && <TableRow><TableCell colSpan={4} className="text-center text-muted-foreground">{t("domainDetail.noProtectedDirs")}</TableCell></TableRow>}
-            </TableBody>
-          </Table>
-          )}
-        </TabsContent>
 
+        {!staticAccount && <TabsContent value="privacy" className="mt-4">{privacyContent}</TabsContent>}
+        {!staticAccount && <TabsContent value="error-pages" className="mt-4">{errorPagesContent}</TabsContent>}
         <TabsContent value="site-controls" className="mt-4 space-y-6">
           <Card>
             <CardHeader><CardTitle className="text-base">{t("domainDetail.hotlinkTitle")}</CardTitle></CardHeader>
@@ -1389,7 +1581,7 @@ export function DomainDetailPage() {
             </CardContent>
           </Card>
 
-          <Card>
+          {!staticAccount && <Card>
             <CardHeader><CardTitle className="text-base">{t("domainDetail.directoryIndexTitle")}</CardTitle></CardHeader>
             <CardContent className="space-y-4">
               {sectionError("directoryIndex") ?? (
@@ -1445,7 +1637,7 @@ export function DomainDetailPage() {
                 )}
               </div>
             </CardContent>
-          </Card>
+          </Card>}
 
           <Card>
             <CardHeader><CardTitle className="text-base">{t("domainDetail.wafTitle")}</CardTitle></CardHeader>
@@ -1483,89 +1675,20 @@ export function DomainDetailPage() {
               <p className="text-xs text-muted-foreground">{t("domainDetail.wafHint")}</p>
             </CardContent>
           </Card>
+          {staticAccount && <>
+            <section>
+              <h3 className="mb-3 font-medium">{t("domainDetail.privacy")}</h3>
+              {privacyContent}
+            </section>
+            <section>
+              <h3 className="mb-3 font-medium">{t("domainDetail.errorPages")}</h3>
+              {errorPagesContent}
+            </section>
+          </>}
         </TabsContent>
 
-        <TabsContent value="analytics" className="mt-4 space-y-4">
-          <div className="flex items-center justify-between">
-            <p className="text-xs text-muted-foreground">
-              {t("domainDetail.analyticsHint")}
-              {analytics?.truncated && ` ${t("domainDetail.analyticsTruncated")}`}
-            </p>
-            <Button size="sm" variant="outline" disabled={analyticsLoading || !id} onClick={() => { if (id) loadAnalytics(id); }}>
-              <RefreshCw className="h-3.5 w-3.5 mr-1" />{t("common.refresh")}
-            </Button>
-          </div>
-          {analyticsLoading && <PageLoader />}
-          {!analyticsLoading && analyticsError && id && (
-            <ErrorBanner message={t("domainDetail.sectionLoadFailed")} onRetry={() => loadAnalytics(id)} />
-          )}
-          {!analyticsLoading && analytics && !analytics.log_present && (
-            <p className="text-sm text-muted-foreground">{t("domainDetail.analyticsNoLog")}</p>
-          )}
-          {!analyticsLoading && analytics && analytics.log_present && (
-            <>
-              <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
-                <Card><CardContent className="pt-4"><div className="text-2xl font-semibold">{formatCount(analytics.unique_visitors)}</div><div className="text-xs text-muted-foreground">{t("domainDetail.analyticsVisitors")}</div></CardContent></Card>
-                <Card><CardContent className="pt-4"><div className="text-2xl font-semibold">{formatCount(analytics.total_requests)}</div><div className="text-xs text-muted-foreground">{t("domainDetail.analyticsRequests")}</div></CardContent></Card>
-                <Card><CardContent className="pt-4"><div className="text-2xl font-semibold">{formatBytes(analytics.total_bytes)}</div><div className="text-xs text-muted-foreground">{t("domainDetail.analyticsBandwidth")}</div></CardContent></Card>
-              </div>
 
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                <div>
-                  <h3 className="text-sm font-medium mb-2">{t("domainDetail.analyticsTopPages")}</h3>
-                  <Table>
-                    <TableHeader><TableRow><TableHead>{t("domainDetail.path")}</TableHead><TableHead className="w-24 text-right">{t("domainDetail.analyticsRequests")}</TableHead></TableRow></TableHeader>
-                    <TableBody>
-                      {analytics.top_paths.map((p) => (
-                        <TableRow key={p.key}><TableCell className="font-mono text-xs break-all">{p.key}</TableCell><TableCell className="text-right">{formatCount(p.count)}</TableCell></TableRow>
-                      ))}
-                      {analytics.top_paths.length === 0 && <TableRow><TableCell colSpan={2} className="text-center text-muted-foreground">{t("domainDetail.analyticsNoData")}</TableCell></TableRow>}
-                    </TableBody>
-                  </Table>
-                </div>
-                <div>
-                  <h3 className="text-sm font-medium mb-2">{t("domainDetail.analyticsTopReferrers")}</h3>
-                  <Table>
-                    <TableHeader><TableRow><TableHead>{t("domainDetail.analyticsReferrer")}</TableHead><TableHead className="w-24 text-right">{t("domainDetail.analyticsRequests")}</TableHead></TableRow></TableHeader>
-                    <TableBody>
-                      {analytics.top_referrers.map((r) => (
-                        <TableRow key={r.key}><TableCell className="font-mono text-xs break-all">{r.key}</TableCell><TableCell className="text-right">{formatCount(r.count)}</TableCell></TableRow>
-                      ))}
-                      {analytics.top_referrers.length === 0 && <TableRow><TableCell colSpan={2} className="text-center text-muted-foreground">{t("domainDetail.analyticsNoData")}</TableCell></TableRow>}
-                    </TableBody>
-                  </Table>
-                </div>
-              </div>
-
-              <div>
-                <h3 className="text-sm font-medium mb-2">{t("domainDetail.analyticsStatus")}</h3>
-                <div className="flex flex-wrap gap-2">
-                  {analytics.status_classes.map((c) => (
-                    <Badge key={c.key} variant={c.key === "2xx" ? "secondary" : c.key === "5xx" ? "destructive" : "outline"}>
-                      {c.key}: {formatCount(c.count)}
-                    </Badge>
-                  ))}
-                  {analytics.status_classes.length === 0 && <span className="text-sm text-muted-foreground">{t("domainDetail.analyticsNoData")}</span>}
-                </div>
-              </div>
-
-              {analytics.per_day.length > 0 && (
-                <div>
-                  <h3 className="text-sm font-medium mb-2">{t("domainDetail.analyticsByDay")}</h3>
-                  <Table>
-                    <TableHeader><TableRow><TableHead>{t("domainDetail.analyticsDay")}</TableHead><TableHead className="w-28 text-right">{t("domainDetail.analyticsRequests")}</TableHead><TableHead className="w-32 text-right">{t("domainDetail.analyticsBandwidth")}</TableHead></TableRow></TableHeader>
-                    <TableBody>
-                      {analytics.per_day.map((d) => (
-                        <TableRow key={d.day}><TableCell className="text-xs">{formatDay(d.day)}</TableCell><TableCell className="text-right">{formatCount(d.requests)}</TableCell><TableCell className="text-right">{formatBytes(d.bytes)}</TableCell></TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </div>
-              )}
-            </>
-          )}
-        </TabsContent>
-
+        {!staticAccount && <TabsContent value="analytics" className="mt-4 space-y-4">{analyticsContent}</TabsContent>}
         <TabsContent value="logs" className="mt-4 space-y-4">
           <div className="flex items-center gap-2">
             <Button size="sm" variant="outline" onClick={() => void downloadAccessLog()}>
@@ -1585,7 +1708,15 @@ export function DomainDetailPage() {
               <pre className="max-h-96 overflow-auto whitespace-pre-wrap text-xs">{errorLogLines.join("\n")}</pre>
             ))}
           </div>
+          {staticAccount && <>
+            <h3 className="font-medium">{t("domainDetail.analytics")}</h3>
+            {analyticsContent}
+          </>}
         </TabsContent>
+
+        {staticStatus?.available && <TabsContent value="static" className="mt-4">
+          <StaticSiteTab key={domain.id} id={domain.id} status={staticStatus} onChange={refreshSite} />
+        </TabsContent>}
 
         <TabsContent value="apps" className="mt-4 space-y-4">
           {sectionError("wordpress") ?? sectionError("installedApps")}
@@ -1705,7 +1836,7 @@ export function DomainDetailPage() {
                 <CardTitle>{t("domainDetail.appsInstalledTitle")}</CardTitle>
               </CardHeader>
               <CardContent className="space-y-3">
-                {installedApps.map((install) => (
+                {installedApps.map((install) => ({ install, url: installURL(install, domain, subs) })).map(({ install, url }) => (
                   <div key={install.id} className="rounded-md border p-3 text-sm space-y-1">
                     <div className="flex items-center justify-between gap-2">
                       <div>
@@ -1733,15 +1864,18 @@ export function DomainDetailPage() {
                         <Trash2 className={`h-3.5 w-3.5 ${uninstallingAppID === install.id ? "animate-spin" : ""}`} />
                       </IconButton>
                     </div>
-                    {install.url && (
+                    {url && (
                       <div>
-                        <a className="text-primary underline break-all text-xs" href={install.url} target="_blank" rel="noopener noreferrer">
-                          {install.url}
+                        <a className="text-primary underline break-all text-xs" href={url} target="_blank" rel="noopener noreferrer">
+                          {url}
                         </a>
                       </div>
                     )}
                     {install.status && install.status !== "ready" && (
                       <div className="text-xs text-muted-foreground">{appStatusLabel(install.status)}</div>
+                    )}
+                    {install.status === "unconfirmed" && (
+                      <div className="text-xs text-muted-foreground">{t("domainDetail.appUnconfirmedHint")}</div>
                     )}
                   </div>
                 ))}
@@ -1808,10 +1942,20 @@ export function DomainDetailPage() {
           <DialogHeader>
             <DialogTitle>{t("domainDetail.editDocumentRoot")}</DialogTitle>
           </DialogHeader>
-          <div className="space-y-2">
+          {domain.type === "parked" && <div className="space-y-2">
+            <Label htmlFor="alias-target">{t("domainForm.aliasTarget")}</Label>
+            <Select value={aliasTarget || "custom"} onValueChange={value => setAliasTarget(value === "custom" ? "" : value)}>
+              <SelectTrigger id="alias-target"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="custom">{t("static.custom")}</SelectItem>
+                {aliasTargets.map(d => <SelectItem key={d.id} value={d.id}>{d.name}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>}
+          {!aliasTarget && <div className="space-y-2">
             <Label htmlFor="document-root">{t("domainDetail.documentRoot")}</Label>
             <Input id="document-root" value={docRootValue} onChange={(e) => setDocRootValue(e.target.value)} />
-          </div>
+          </div>}
           <DialogFooter>
             <Button variant="outline" onClick={() => setDocRootOpen(false)}>
               {t("common.cancel")}
@@ -1845,7 +1989,7 @@ export function DomainDetailPage() {
                 {deleteTarget && (deleteTarget.type === "app_install" || deleteTarget.wroteNothing || deleteTarget.status === "failed") ? (
                   <AlertDialogDescription>
                     <span className="block">{t(uninstallFilesKey(deleteTarget.status, deleteTarget.wroteNothing))}</span>
-                    <span className="mt-2 block">{t(deleteTarget.databaseOwned ? "domainDetail.appKeepFilesRemoves" : "domainDetail.appKeepFilesRemovesNoDatabase")}</span>
+                    <span className="mt-2 block">{t(uninstallRemovesKey(deleteTarget.status, deleteTarget.databaseOwned))}</span>
                   </AlertDialogDescription>
                 ) : (
                   <AlertDialogDescription>{t(deleteDescriptionKeys[deleteTarget?.type ?? ""] ?? "domainDetail.deleteDescription")}</AlertDialogDescription>

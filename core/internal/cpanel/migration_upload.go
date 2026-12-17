@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
+	"strconv"
 
 	agentv1 "github.com/pidginhost/ph-panel-agent/gen/proto/agent/v1"
 
@@ -30,6 +32,34 @@ type ArchiveRange struct {
 	Start int64
 	End   int64
 	Total int64
+}
+
+// contentRange matches the one form an archive upload accepts. A wildcard
+// total ("bytes 0-99/*") is deliberately refused: the node needs the
+// finished size up front to size the slot, and a range with no total cannot
+// supply it.
+var contentRange = regexp.MustCompile(`^bytes (\d+)-(\d+)/(\d+)$`)
+
+// ParseContentRange reads an RFC 9110 Content-Range into a half-open range.
+// The header's end is inclusive; every offset inside the panel is exclusive.
+func ParseContentRange(header string) (ArchiveRange, error) {
+	match := contentRange.FindStringSubmatch(header)
+	if match == nil {
+		return ArchiveRange{}, fmt.Errorf("content-range %q is not \"bytes start-end/total\"", header)
+	}
+	start, err := strconv.ParseInt(match[1], 10, 64)
+	if err != nil {
+		return ArchiveRange{}, err
+	}
+	last, err := strconv.ParseInt(match[2], 10, 64)
+	if err != nil {
+		return ArchiveRange{}, err
+	}
+	total, err := strconv.ParseInt(match[3], 10, 64)
+	if err != nil {
+		return ArchiveRange{}, err
+	}
+	return ArchiveRange{Start: start, End: last + 1, Total: total}, nil
 }
 
 // Validate reports whether the range describes a slice that can exist. The

@@ -17,6 +17,7 @@ import (
 	"github.com/pidginhost/ph-panel/core/internal/config"
 	"github.com/pidginhost/ph-panel/core/internal/models"
 	"github.com/pidginhost/ph-panel/core/internal/repo"
+	"github.com/pidginhost/ph-panel/core/internal/staticsite"
 )
 
 type routerPKIRepo struct {
@@ -201,6 +202,7 @@ func TestAPITokensAreRefusedOutsideAccountRoutes(t *testing.T) {
 		"/api/auth/2fa/status",
 		"/api/whitelabel/effective",
 		"/api/apps/ping",
+		"/api/static-deploys/" + uuid.NewString(),
 	} {
 		t.Run(path, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, path, nil)
@@ -211,6 +213,19 @@ func TestAPITokensAreRefusedOutsideAccountRoutes(t *testing.T) {
 			if rec.Code != http.StatusUnauthorized {
 				t.Fatalf("expected status 401, got %d: %s", rec.Code, rec.Body.String())
 			}
+		})
+	}
+
+	// A deploy ticket is a credential for its own deploy only: the account
+	// routes refuse it like any unknown bearer value.
+	ticket := staticsite.TicketPrefix + strings.Repeat("A", 43)
+	for _, path := range []string{"/api/account/domains", "/api/account/profile", "/api/auth/me"} {
+		t.Run("ticket "+path, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			req.Header.Set("Authorization", "Bearer "+ticket)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			require.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
 		})
 	}
 }
@@ -343,5 +358,24 @@ func writeTestFile(t *testing.T, dir, name, content string) {
 	}
 	if err := os.WriteFile(target, []byte(content), 0o644); err != nil {
 		t.Fatalf("write failed: %v", err)
+	}
+}
+
+// The panel serves no Swagger UI: its CSP blocks the UI's inline script
+// and no spec was ever generated. The API reference lives in the book.
+func TestRouterServesNoSwaggerUI(t *testing.T) {
+	staticDir := t.TempDir()
+	writeTestFile(t, staticDir, "index.html", "<html>core</html>")
+	for name, router := range map[string]http.Handler{
+		"api only": NewRouter(testDeps("")),
+		"with spa": NewMux(testDeps(staticDir), staticDir),
+	} {
+		for _, target := range []string{"/swagger/index.html", "/swagger/doc.json"} {
+			req := httptest.NewRequest(http.MethodGet, target, nil)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			require.NotEqual(t, http.StatusInternalServerError, rec.Code, "%s %s", name, target)
+			require.NotContains(t, strings.ToLower(rec.Body.String()), "swagger", "%s %s", name, target)
+		}
 	}
 }

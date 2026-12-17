@@ -3,9 +3,11 @@ package repo_test
 import (
 	"database/sql"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	_ "github.com/lib/pq"
+	"github.com/stretchr/testify/require"
 
 	"github.com/pidginhost/ph-panel/core/internal/models"
 	"github.com/pidginhost/ph-panel/core/internal/repo"
@@ -202,14 +204,13 @@ func TestDeleteInstalledApp(t *testing.T) {
 }
 
 // The folder of an install is stored as given, read back by every finder,
-// and kept by Update. A row without one reads back as nil.
+// and kept when the outcome is stored. A row without one reads back as nil.
 func TestInstalledAppDocumentRoot(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test")
 	}
 	db := openTestDB(t)
 	defer db.Close() //nolint:errcheck
-
 	accountID, domainID, cleanup := seedInstalledAppAccount(t, db)
 	defer cleanup()
 
@@ -222,10 +223,8 @@ func TestInstalledAppDocumentRoot(t *testing.T) {
 	if err := r.Create(t.Context(), app); err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	app.Status = "failed"
-	app.WroteNothing = true
-	if err := r.Update(t.Context(), app); err != nil {
-		t.Fatalf("update: %v", err)
+	if ok, err := r.MarkEnded(t.Context(), app.ID, "failed", true); err != nil || !ok {
+		t.Fatalf("mark ended: %v %v", ok, err)
 	}
 	byID, err := r.FindByID(t.Context(), app.ID)
 	if err != nil || byID == nil {
@@ -262,4 +261,119 @@ func TestInstalledAppDocumentRoot(t *testing.T) {
 	if got.DocumentRoot != nil || got.WroteNothing {
 		t.Errorf("document root = %v, wrote_nothing = %v, want nil and false", got.DocumentRoot, got.WroteNothing)
 	}
+}
+
+// MarkEnded stores an outcome once: a row that is no longer installing keeps
+// the one it has. Only a failure replaces unconfirmed, as it is certain.
+func TestInstalledAppRepoMarkEnded(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	db := openTestDB(t)
+	defer db.Close() //nolint:errcheck
+	accountID, domainID, cleanup := seedInstalledAppAccount(t, db)
+	defer cleanup()
+	r := repo.NewInstalledAppRepo(db)
+	app := &models.InstalledApp{
+		AccountID: accountID, DomainID: domainID, AppSlug: "wordpress", AppVersion: "6.5.0",
+		InstallPath: "/ended", Status: "installing",
+	}
+	if err := r.Create(t.Context(), app); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	for _, step := range []struct {
+		from, status, want string
+	}{
+		{"installing", "failed", "failed"},
+		{"installing", "unconfirmed", "unconfirmed"},
+		{"unconfirmed", "failed", "failed"},
+		{"unconfirmed", "unconfirmed", "unconfirmed"},
+		{"failed", "failed", "failed"},
+		{"failed", "unconfirmed", "failed"},
+		{"ready", "failed", "ready"},
+		{"ready", "unconfirmed", "ready"},
+	} {
+		if _, err := db.ExecContext(t.Context(), `UPDATE installed_apps SET status = $2, wrote_nothing = false WHERE id = $1`, app.ID, step.from); err != nil {
+			t.Fatalf("set %s: %v", step.from, err)
+		}
+		stored := step.from == "installing" || (step.from == "unconfirmed" && step.status == "failed")
+		ok, err := r.MarkEnded(t.Context(), app.ID, step.status, true)
+		if err != nil || ok != stored {
+			t.Fatalf("%s to %s: %v %v, want %v", step.from, step.status, ok, err, stored)
+		}
+		got, err := r.FindByID(t.Context(), app.ID)
+		if err != nil || got == nil || got.Status != step.want || got.WroteNothing != stored {
+			t.Fatalf("%s to %s: %+v %v", step.from, step.status, got, err)
+		}
+	}
+}
+
+// An install row without a job id ends as unconfirmed only once the node's own
+// limit on an install has passed. A row with a job id, or a younger one,
+// is left as it is; only the row asked for is ended.
+func TestInstalledAppEndAbandoned(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	db := openTestDB(t)
+	defer db.Close() //nolint:errcheck
+	accountID, domainID, cleanup := seedInstalledAppAccount(t, db)
+	defer cleanup()
+	r := repo.NewInstalledAppRepo(db)
+
+	create := func(path, job string, age time.Duration) *models.InstalledApp {
+		a := &models.InstalledApp{AccountID: accountID, DomainID: domainID, AppSlug: "blog", AppVersion: "1",
+			InstallPath: path, Status: "installing", AgentJobID: job}
+		require.NoError(t, r.Create(t.Context(), a))
+		_, err := db.Exec(`UPDATE installed_apps SET created_at = NOW() - make_interval(secs => $2) WHERE id = $1`,
+			a.ID, age.Seconds())
+		require.NoError(t, err)
+		return a
+	}
+	abandoned := create("/a", "", models.InstallStartTimeout+time.Minute)
+	other := create("/b", "", models.InstallStartTimeout+time.Minute)
+	// Inside the node's own limit on an install, which is 15 minutes.
+	starting := create("/c", "", 14*time.Minute)
+	running := create("/d", "job-1", 24*time.Hour)
+
+	ended, err := r.EndAbandoned(t.Context(), abandoned.ID)
+	require.NoError(t, err)
+	require.True(t, ended)
+	ended, err = r.EndAbandoned(t.Context(), abandoned.ID)
+	require.NoError(t, err)
+	require.False(t, ended, "already ended")
+	for _, a := range []*models.InstalledApp{starting, running} {
+		ended, err := r.EndAbandoned(t.Context(), a.ID)
+		require.NoError(t, err)
+		require.False(t, ended, a.InstallPath)
+	}
+
+	for id, want := range map[uuid.UUID]string{abandoned.ID: "unconfirmed", other.ID: "installing", starting.ID: "installing", running.ID: "installing"} {
+		got, err := r.FindByID(t.Context(), id)
+		require.NoError(t, err)
+		require.Equal(t, want, got.Status)
+	}
+}
+
+// The job id is stored only on a row still installing.
+func TestInstalledAppSetJobID(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	db := openTestDB(t)
+	defer db.Close() //nolint:errcheck
+	accountID, domainID, cleanup := seedInstalledAppAccount(t, db)
+	defer cleanup()
+	r := repo.NewInstalledAppRepo(db)
+	a := &models.InstalledApp{AccountID: accountID, DomainID: domainID, AppSlug: "blog", AppVersion: "1", Status: "installing"}
+	require.NoError(t, r.Create(t.Context(), a))
+
+	require.NoError(t, r.SetJobID(t.Context(), a.ID, "job-7"))
+	got, err := r.FindByID(t.Context(), a.ID)
+	require.NoError(t, err)
+	require.Equal(t, "job-7", got.AgentJobID)
+
+	_, err = r.MarkEnded(t.Context(), a.ID, "failed", false)
+	require.NoError(t, err)
+	require.ErrorIs(t, r.SetJobID(t.Context(), a.ID, "job-8"), sql.ErrNoRows)
 }

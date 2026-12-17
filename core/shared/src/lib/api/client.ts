@@ -29,7 +29,7 @@ export class ApiError extends Error {
 }
 
 /** retryAfterSeconds reads Retry-After in either form RFC 9110 allows. */
-function retryAfterSeconds(header: string | null): number | undefined {
+export function retryAfterSeconds(header: string | null): number | undefined {
   if (header === null) return undefined;
   if (/^\d+$/.test(header.trim())) return Number(header.trim());
   const at = Date.parse(header);
@@ -57,7 +57,7 @@ export function apiErrorCode(err: unknown): string | undefined {
 // i18next would otherwise read as a namespace and cut off.
 const literalKey = { nsSeparator: false, keySeparator: false } as const;
 
-function translateError(code: string): string {
+export function translateError(code: string): string {
   const key = `errors.${code}`;
   const translated = i18n.t(key, literalKey);
   if (translated !== key) return translated;

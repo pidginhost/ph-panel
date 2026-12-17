@@ -21,7 +21,7 @@ func NewAccountRepo(db DBTX) *AccountRepo {
 	return &AccountRepo{db: db}
 }
 
-const accountColumns = `id, user_id, reseller_id, plan_id, node_id, main_domain, home_dir, status,
+const accountColumns = `id, user_id, reseller_id, plan_id, node_id, main_domain, home_dir, status, kind,
 	suspension_reason, disk_used_mb, bandwidth_used_mb,
 	cpu_pct_5min, concurrent_procs, error_count_5min,
 	memory_used_mb, memory_limit_mb,
@@ -42,7 +42,7 @@ func scanAccount(row interface {
 	a := &models.Account{}
 	var phpOverrides []byte
 	err := row.Scan(
-		&a.ID, &a.UserID, &a.ResellerID, &a.PlanID, &a.NodeID, &a.MainDomain, &a.HomeDir, &a.Status,
+		&a.ID, &a.UserID, &a.ResellerID, &a.PlanID, &a.NodeID, &a.MainDomain, &a.HomeDir, &a.Status, &a.Kind,
 		&a.SuspensionReason, &a.DiskUsedMB, &a.BandwidthUsedMB,
 		&a.CPUPct5Min, &a.ConcurrentProcs, &a.ErrorCount5Min,
 		&a.MemoryUsedMB, &a.MemoryLimitMB,
@@ -198,20 +198,40 @@ func (r *AccountRepo) FindByUserID(ctx context.Context, userID uuid.UUID) (*mode
 // sets it -- the cPanel import does, because a node's staging slot is labelled
 // with the destination tenant id before the account exists and the node
 // refuses to apply the archive to any other tenant. Everyone else leaves it
-// zero and the database generates one. The runtime comes from the column
-// default and is read back, so the account-created push carries the stored
-// runtime.
+// zero and the database generates one. Read back the runtime so the
+// account-created push carries exactly what the first insert stored.
 func (r *AccountRepo) Create(ctx context.Context, a *models.Account) error {
 	var id any
 	if a.ID != uuid.Nil {
 		id = a.ID
 	}
-	return r.db.QueryRowContext(ctx,
-		`INSERT INTO accounts (id, user_id, reseller_id, plan_id, node_id, main_domain, home_dir, status, db_cluster_id)
-		 VALUES (COALESCE($1::uuid, gen_random_uuid()), $2, $3, $4, $5, $6, $7, $8, $9)
-		 RETURNING id, created_at, updated_at, runtime_name, runtime_version`,
-		id, a.UserID, a.ResellerID, a.PlanID, a.NodeID, a.MainDomain, a.HomeDir, a.Status, a.DbClusterID,
-	).Scan(&a.ID, &a.CreatedAt, &a.UpdatedAt, &a.RuntimeName, &a.RuntimeVersion)
+	if a.Kind == "" {
+		a.Kind = models.KindHosting
+	}
+	const insert = `INSERT INTO accounts (id, user_id, reseller_id, plan_id, node_id, main_domain, home_dir, status, db_cluster_id, kind, runtime_name, runtime_version)
+		VALUES (COALESCE($1::uuid, gen_random_uuid()), $2, $3, $4, $5, $6, $7, $8, $9, $10, `
+	const returning = `) RETURNING id, created_at, updated_at, runtime_name, runtime_version`
+	query := insert + "DEFAULT, DEFAULT" + returning
+	if a.Kind == models.KindStatic {
+		query = insert + "'static', ''" + returning
+	}
+	return AccountPlacementError(r.db.QueryRowContext(ctx, query,
+		id, a.UserID, a.ResellerID, a.PlanID, a.NodeID, a.MainDomain, a.HomeDir, a.Status, a.DbClusterID, a.Kind,
+	).Scan(&a.ID, &a.CreatedAt, &a.UpdatedAt, &a.RuntimeName, &a.RuntimeVersion))
+}
+
+// AccountPlacementError handles a plan or node that changed after preflight.
+func AccountPlacementError(err error) error {
+	var pg *pq.Error
+	if errors.As(err, &pg) && pg.Code == "23514" {
+		switch pg.Constraint {
+		case "accounts_node_kind":
+			return models.ErrNodeKindMismatch
+		case "accounts_plan_kind":
+			return models.ErrPlanKindMismatch
+		}
+	}
+	return err
 }
 
 // Update writes the account's editable fields. A status change drops the
@@ -242,7 +262,7 @@ func (r *AccountRepo) Update(ctx context.Context, a *models.Account) error {
 		a.RuntimeName, a.RuntimeVersion, overrides,
 		a.SpamFilterMode, a.SpamSubjectPrefix, a.SuspensionReason,
 	).Scan(&a.SuspensionReason)
-	return err
+	return AccountPlacementError(err)
 }
 
 // SetDbCluster points an account's databases at a Patroni HA cluster (or
@@ -412,6 +432,11 @@ func (r *AccountRepo) HardDelete(ctx context.Context, id uuid.UUID) error {
 		// The DNS fleet lock comes before the account row lock; a caller
 		// that locked the account already holds it.
 		if err := LockDNSFleetActivation(ctx, db); err != nil {
+			return err
+		}
+		// The cascade reaches the static sites, whose rows come before the
+		// account's everywhere.
+		if err := NewStaticSiteRepo(db).LockOfAccount(ctx, id); err != nil {
 			return err
 		}
 		// Block new FK-backed catalog inserts before taking the cleanup

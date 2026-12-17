@@ -5,6 +5,9 @@ import (
 	"database/sql"
 	"fmt"
 	"net/netip"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/pidginhost/ph-panel/core/internal/repo"
 )
@@ -33,6 +36,8 @@ func (h *AgentPushHooks) UseReaderDB(name string, db *sql.DB) {
 		h.ipRules = repo.NewDomainIPRuleRepo(db)
 	case "directory index rules":
 		h.dirIndexRules = repo.NewDomainDirectoryIndexRuleRepo(db)
+	case "static sites":
+		h.staticSites = repo.NewStaticSiteRepo(db)
 	default:
 		panic(fmt.Sprintf("unknown reader %q", name))
 	}
@@ -58,6 +63,9 @@ func (s *NodePushService) UseReaderDB(name string, db *sql.DB) {
 		s.emails = repo.NewEmailAccountRepo(db)
 	case "cron jobs":
 		s.cronJobs = repo.NewCronJobRepo(db)
+	case "static sites":
+		s.statics = repo.NewStaticSiteRepo(db)
+		s.builders.UseReaderDB(name, db)
 	default:
 		s.builders.UseReaderDB(name, db)
 	}
@@ -70,4 +78,15 @@ func (s *NodePushService) LimitAccounts(n int) { s.accountLimit = n }
 func (s *NSApplyService) WithProbe(probe func(context.Context, netip.AddrPort, string) (string, []string, error)) *NSApplyService {
 	s.probe = probe
 	return s
+}
+
+// RunAtOnce makes r attempt every repair as soon as it is due, without the
+// production delays.
+func (r *AccountRepairer) RunAtOnce() {
+	r.afterFunc = func(_ time.Duration, f func()) { go f() }
+}
+
+// PushNow runs one repair of accountID and returns its result.
+func (r *AccountRepairer) PushNow(ctx context.Context, accountID uuid.UUID) error {
+	return r.push(ctx, accountID)
 }

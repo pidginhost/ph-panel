@@ -73,7 +73,12 @@ const (
 	EventBackupFailed        EventType = "backup.failed"
 	EventBackupRestored      EventType = "backup.restored"
 	EventSecurityFinding     EventType = "security.finding_received"
-	EventAccountCreated      EventType = "account.created"
+	// EventStaticSiteDeployed and EventStaticSiteDeployFailed report the
+	// end of a static site deploy whose finish was accepted. They are for
+	// webhooks: the node did its part before, or was never reached.
+	EventStaticSiteDeployed     EventType = "static_site.deployed"
+	EventStaticSiteDeployFailed EventType = "static_site.deploy_failed"
+	EventAccountCreated         EventType = "account.created"
 	// EventAccountUpdated fires when an account's underlying plan or
 	// status is mutated outside of the dedicated Suspend / Activate
 	// service methods. Event.Account carries the post-update state.
@@ -126,6 +131,8 @@ type Event struct {
 	CronJob           *models.CronJob
 	Account           *models.Account
 	User              *models.User
+	// StaticDeploy is set only on the static site deploy events.
+	StaticDeploy *models.StaticDeploy
 
 	// DatabasePassword is the transient credential the panel hands the
 	// agent on database CREATE/UPDATE. Panel does NOT persist it; only

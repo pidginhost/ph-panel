@@ -27,6 +27,7 @@ const { mockList, mockCreate, mockRotate, mockDelete } = vi.hoisted(() => ({
   mockDelete: vi.fn(),
 }));
 vi.mock("../../lib/api/account", () => ({
+  domains: { staticList: vi.fn(async () => ({data:[{id:"site",name:"example.org"}]})) },
   apiTokens: {
     list: mockList,
     create: mockCreate,
@@ -563,4 +564,20 @@ describe("APITokensPage wording", () => {
       await i18n.changeLanguage("en");
     }
   });
+});
+
+it("issues a deploy token limited to the selected static site", async () => {
+  mockList.mockResolvedValue({data:[]});
+  mockCreate.mockResolvedValue({data:{}});
+  const user = userEvent.setup();
+  renderPage();
+  await user.click(await screen.findByRole("button",{name:/new token/i}));
+  await user.type(screen.getByLabelText(/^name$/i),"build");
+  expect(screen.getByLabelText("Read static sites")).toBeVisible();
+  await user.click(screen.getByLabelText("Deploy static sites"));
+  await user.click(screen.getByLabelText("Only one site"));
+  await user.click(await screen.findByRole("combobox",{name:"Static site"}));
+  await user.click(await screen.findByRole("option",{name:"example.org"}));
+  await user.click(screen.getByRole("button",{name:/^create token$/i}));
+  expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({scopes:["sites:domain:site"]}));
 });

@@ -14,12 +14,12 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
-	httpSwagger "github.com/swaggo/http-swagger/v2"
 
 	accountAPI "github.com/pidginhost/ph-panel/core/internal/api/account"
 	"github.com/pidginhost/ph-panel/core/internal/api/admin"
 	csmAPI "github.com/pidginhost/ph-panel/core/internal/api/csm"
 	resellerAPI "github.com/pidginhost/ph-panel/core/internal/api/reseller"
+	"github.com/pidginhost/ph-panel/core/internal/api/staticdeploy"
 	"github.com/pidginhost/ph-panel/core/internal/ca"
 	"github.com/pidginhost/ph-panel/core/internal/config"
 	"github.com/pidginhost/ph-panel/core/internal/httputil"
@@ -29,6 +29,7 @@ import (
 	"github.com/pidginhost/ph-panel/core/internal/redis_store"
 	"github.com/pidginhost/ph-panel/core/internal/repo"
 	"github.com/pidginhost/ph-panel/core/internal/service"
+	"github.com/pidginhost/ph-panel/core/internal/staticsite"
 	"github.com/pidginhost/ph-panel/pkg/agentclient"
 	"github.com/pidginhost/ph-panel/pkg/metrics"
 )
@@ -98,6 +99,10 @@ type Deps struct {
 	// one worker pool serves both muxes and shutdown closes it. Nil
 	// disables those endpoints (503).
 	Delegation *service.DelegationService
+
+	// WakeStaticDeploys starts the static deploy runner on a deploy that
+	// was just finished. Nil leaves it to the runner's next tick.
+	WakeStaticDeploys func()
 }
 
 // ShutdownHooks is a tiny registry of cleanup callbacks. Goroutine-
@@ -159,6 +164,13 @@ func NewRouter(deps Deps) *chi.Mux {
 	// and let an attacker forge their source IP, bypassing per-API-token
 	// IP allowlists.
 	r.Use(mw.TrustedRealIP(deps.Config.TrustedProxies))
+	// Before the rate limit, so a page of a listed origin can read the
+	// limit's 429 and its Retry-After. Acts on the ticket routes only.
+	uploadOrigins, err := deps.Config.AllowedUploadOrigins()
+	if err != nil {
+		panic("router: " + err.Error())
+	}
+	r.Use(staticdeploy.CrossOrigin(uploadOrigins))
 	r.Use(mw.PerIPRateLimit(deps.Config.IPRateLimitPerMinute, time.Minute))
 	r.Use(mw.RequestLogger(log.New(os.Stdout, "", log.LstdFlags)))
 	r.Use(middleware.Recoverer)
@@ -304,7 +316,17 @@ func NewRouter(deps Deps) *chi.Mux {
 				// its downloads and refuse a corrupt or unexpected agent.
 				binSHA := make(map[string]string, len(agentBinaries))
 				for _, bin := range agentBinaries {
-					sum, err := service.FileSHA256(bin.path)
+					var sum string
+					var err error
+					if bin.name == "phpanel-agent" && node.NodeType == models.NodeTypeStatic {
+						sum, err = service.StaticAgentSHA256(bin.path)
+						if err != nil {
+							http.Error(w, "agent_too_old", http.StatusConflict)
+							return
+						}
+					} else {
+						sum, err = service.FileSHA256(bin.path)
+					}
 					if err != nil {
 						slog.ErrorContext(r.Context(), "agent installer: checksum binary", "binary", bin.name, "error", err)
 						http.Error(w, "agent binary unavailable: "+bin.name, http.StatusServiceUnavailable)
@@ -357,6 +379,15 @@ func NewRouter(deps Deps) *chi.Mux {
 			systemSettingsHandler = systemSettingsHandler.WithFleetPusher(deps.FleetPusher)
 		}
 		r.Get("/branding", systemSettingsHandler.HandleGetBranding)
+
+		// Static site deploy tickets. The ticket is the credential, so
+		// the group sits outside every session group; it has its own
+		// per-address limit and no mutation limit, as an archive is many
+		// slices.
+		staticDeploys := staticsite.NewDeploys(deps.DB,
+			service.NewApplyChangePusher(deps.DB, nil, agentDialTLS).SitesClient, deps.Config.HeartbeatStaleAfter).
+			WithWake(deps.WakeStaticDeploys)
+		r.Route("/static-deploys", staticdeploy.NewHandler(staticDeploys, audit).Routes)
 
 		var csmStore csmAPI.Store
 		if deps.Config.EncryptionKey != "" {
@@ -464,6 +495,7 @@ func NewRouter(deps Deps) *chi.Mux {
 			r.Use(authenticate)
 			r.Use(mw.RequireRole(models.RoleOwner))
 			adminHandler := admin.NewHandler(deps.DB, deps.Config, audit, events, deps.CA, deps.Providers).
+				WithAgentBinary(deps.AgentBinaryPath).
 				WithMirrors(deps.MirrorApt, deps.MirrorRPM).
 				WithBackups(deps.BackupConfigs, deps.Backups, deps.BackupService, deps.BackupScheduler).
 				WithJobs(deps.Jobs).
@@ -532,6 +564,9 @@ func NewRouter(deps Deps) *chi.Mux {
 				WithRedis(deps.Redis).
 				WithDelegation(deps.Delegation)
 			accountHandler.Routes(r)
+			if deps.OnShutdown != nil {
+				deps.OnShutdown.Add(accountHandler.Shutdown)
+			}
 		})
 
 		// Internal service-to-service endpoints, guarded by the shared
@@ -558,11 +593,6 @@ func NewRouter(deps Deps) *chi.Mux {
 			// bootstrap/preference callbacks here were superseded by it.
 		})
 	})
-
-	// Swagger UI at /swagger/*
-	r.Get("/swagger/*", httpSwagger.Handler(
-		httpSwagger.URL("/swagger/doc.json"),
-	))
 
 	return r
 }

@@ -92,13 +92,12 @@ function AccountForm() {
     ]).then(async ([plans, resellers, nodes, account]) => {
       if (controller.signal.aborted) return;
       const a = account?.data;
-      const runtimes = id ? await runtimesApi.list(a?.node_id) : null;
+      const runtimes = id && a?.kind !== "static" ? await runtimesApi.list(a?.node_id) : null;
       if (controller.signal.aborted) return;
       setPlansList(plans);
       setResellersList(resellers);
-      // DNS-only nodes never host accounts; the server refuses them.
-      const hostingNodes = nodes.filter((n) => n.node_type !== "dns_only");
-      setNodesList(hostingNodes);
+      const hostingNodes = nodes.filter((n) => (n.node_type ?? "hosting") === "hosting");
+      setNodesList(nodes);
       setRuntimeChoices(buildRuntimeChoices(runtimes?.data || []));
       setNodeId(a?.node_id || (!id && hostingNodes.length === 1 ? hostingNodes[0].id : ""));
       if (a) {
@@ -122,6 +121,18 @@ function AccountForm() {
     return () => { controller.abort(); };
   }, [id, attempt]);
 
+  const kind = account?.kind ?? plansList.find((p) => p.id === planId)?.kind ?? "hosting";
+  const eligibleNodes = nodesList.filter(n => (n.node_type ?? "hosting") === kind);
+
+  function choosePlan(value: string) {
+    const nextKind = plansList.find(p => p.id === value)?.kind ?? "hosting";
+    if (kind !== nextKind) {
+      const nodes = nodesList.filter(n => (n.node_type ?? "hosting") === nextKind);
+      setNodeId(nodes.length === 1 ? nodes[0].id : "");
+    }
+    setPlanId(value);
+  }
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError("");
@@ -136,15 +147,17 @@ function AccountForm() {
           email: email || undefined,
           display_name: displayName || undefined,
           plan_id: planId || undefined,
-          runtime_name: runtimeName,
-          runtime_version: runtimeVersion,
           override_disk_space_mb: overridePayload(overrideDiskSpaceMb),
           override_bandwidth_mb: overridePayload(overrideBandwidthMb),
           override_max_domains: overridePayload(overrideMaxDomains),
-          override_max_subdomains: overridePayload(overrideMaxSubdomains),
-          override_max_email_accounts: overridePayload(overrideMaxEmailAccounts),
-          override_max_databases: overridePayload(overrideMaxDatabases),
-          override_redis_max_memory_mb: overridePayload(overrideRedisMaxMemoryMb),
+          ...(kind === "hosting" && {
+            runtime_name: runtimeName,
+            runtime_version: runtimeVersion,
+            override_max_subdomains: overridePayload(overrideMaxSubdomains),
+            override_max_email_accounts: overridePayload(overrideMaxEmailAccounts),
+            override_max_databases: overridePayload(overrideMaxDatabases),
+            override_redis_max_memory_mb: overridePayload(overrideRedisMaxMemoryMb),
+          }),
         });
         toast.success(t("accountForm.accountUpdated"));
       } else {
@@ -290,14 +303,14 @@ function AccountForm() {
             {/* Plan: required. System plans only, plus the plan the account already has. */}
             <div className="space-y-1.5">
               <Label htmlFor="planId">{t("accountForm.plan")} *</Label>
-              <Select value={planId} onValueChange={setPlanId} required>
+              <Select value={planId} onValueChange={choosePlan} required>
                 <SelectTrigger id="planId">
                   <SelectValue placeholder={t("accountForm.selectPlan")} />
                 </SelectTrigger>
                 <SelectContent>
-                  {plansList.filter((p) => !resellerIds.has(p.created_by ?? "") || p.id === account?.plan_id).map((p) => (
+                  {plansList.filter(p => !isEdit || (p.kind ?? "hosting") === kind).filter((p) => !resellerIds.has(p.created_by ?? "") || p.id === account?.plan_id).map((p) => (
                     <SelectItem key={p.id} value={p.id}>
-                      {p.name} ({formatMB(p.disk_space_mb)})
+                      {p.name}{p.kind === "static" && " (" + t("nodeForm.nodeTypeStatic") + ")"} ({formatMB(p.disk_space_mb)})
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -308,7 +321,7 @@ function AccountForm() {
               <div className="space-y-3 rounded-md border p-3">
                 <div>
                   <h3 className="text-sm font-medium">{t("accountForm.quotaOverrides")}</h3>
-                  <p className="text-xs text-muted-foreground">{t("accountForm.quotaOverrideHintAdmin")}</p>
+                  <p className="text-xs text-muted-foreground">{t(kind === "static" ? "accountForm.staticHint" : "accountForm.quotaOverrideHintAdmin")}</p>
                 </div>
                 <div className="grid grid-cols-2 gap-4">
                   <div className="space-y-1.5">
@@ -323,22 +336,24 @@ function AccountForm() {
                     <Label htmlFor="overrideMaxDomains">{t("accountForm.overrideMaxDomains")}</Label>
                     <Input id="overrideMaxDomains" type="number" min={0} value={overrideMaxDomains} placeholder={t("accountForm.inheritPlan")} onChange={(e) => setOverrideMaxDomains(e.target.value)} />
                   </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="overrideMaxSubdomains">{t("accountForm.overrideMaxSubdomains")}</Label>
-                    <Input id="overrideMaxSubdomains" type="number" min={0} value={overrideMaxSubdomains} placeholder={t("accountForm.inheritPlan")} onChange={(e) => setOverrideMaxSubdomains(e.target.value)} />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="overrideMaxEmailAccounts">{t("accountForm.overrideMaxEmailAccounts")}</Label>
-                    <Input id="overrideMaxEmailAccounts" type="number" min={0} value={overrideMaxEmailAccounts} placeholder={t("accountForm.inheritPlan")} onChange={(e) => setOverrideMaxEmailAccounts(e.target.value)} />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="overrideMaxDatabases">{t("accountForm.overrideMaxDatabases")}</Label>
-                    <Input id="overrideMaxDatabases" type="number" min={0} value={overrideMaxDatabases} placeholder={t("accountForm.inheritPlan")} onChange={(e) => setOverrideMaxDatabases(e.target.value)} />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="overrideRedisMaxMemoryMb">{t("accountForm.overrideRedisMaxMemoryMb")}</Label>
-                    <Input id="overrideRedisMaxMemoryMb" type="number" min={0} value={overrideRedisMaxMemoryMb} placeholder={t("accountForm.inheritPlan")} onChange={(e) => setOverrideRedisMaxMemoryMb(e.target.value)} />
-                  </div>
+                  {kind === "hosting" && <>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="overrideMaxSubdomains">{t("accountForm.overrideMaxSubdomains")}</Label>
+                      <Input id="overrideMaxSubdomains" type="number" min={0} value={overrideMaxSubdomains} placeholder={t("accountForm.inheritPlan")} onChange={(e) => setOverrideMaxSubdomains(e.target.value)} />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="overrideMaxEmailAccounts">{t("accountForm.overrideMaxEmailAccounts")}</Label>
+                      <Input id="overrideMaxEmailAccounts" type="number" min={0} value={overrideMaxEmailAccounts} placeholder={t("accountForm.inheritPlan")} onChange={(e) => setOverrideMaxEmailAccounts(e.target.value)} />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="overrideMaxDatabases">{t("accountForm.overrideMaxDatabases")}</Label>
+                      <Input id="overrideMaxDatabases" type="number" min={0} value={overrideMaxDatabases} placeholder={t("accountForm.inheritPlan")} onChange={(e) => setOverrideMaxDatabases(e.target.value)} />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="overrideRedisMaxMemoryMb">{t("accountForm.overrideRedisMaxMemoryMb")}</Label>
+                      <Input id="overrideRedisMaxMemoryMb" type="number" min={0} value={overrideRedisMaxMemoryMb} placeholder={t("accountForm.inheritPlan")} onChange={(e) => setOverrideRedisMaxMemoryMb(e.target.value)} />
+                    </div>
+                  </>}
                 </div>
               </div>
             )}
@@ -353,7 +368,7 @@ function AccountForm() {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="auto">{t("accountForm.autoNode")}</SelectItem>
-                    {nodesList.map((n) => (
+                    {eligibleNodes.map((n) => (
                       <SelectItem key={n.id} value={n.id}>
                         {n.name} ({n.hostname})
                       </SelectItem>
@@ -367,7 +382,7 @@ function AccountForm() {
                 php/8.5 so the form stays simple). Operator override
                 lives here; tenants can also self-serve at /runtime
                 in the account SPA. */}
-            {isEdit && (
+            {isEdit && kind === "hosting" && (
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-1.5">
                   <Label htmlFor="runtimeName">{t("accountForm.runtimeName")}</Label>

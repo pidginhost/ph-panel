@@ -14,6 +14,7 @@ import (
 // NodeProvisionService maps node service templates into app_connections when
 // an account is assigned to a node.
 type NodeProvisionService struct {
+	accounts     *repo.AccountRepo
 	nodeServices *repo.NodeServiceRepo
 	appConns     *repo.AppConnectionRepo
 	appRegistry  *repo.AppRegistryRepo
@@ -22,6 +23,7 @@ type NodeProvisionService struct {
 func NewNodeProvisionService(db *sql.DB) *NodeProvisionService {
 	return &NodeProvisionService{
 		nodeServices: repo.NewNodeServiceRepo(db),
+		accounts:     repo.NewAccountRepo(db),
 		appConns:     repo.NewAppConnectionRepo(db),
 		appRegistry:  repo.NewAppRegistryRepo(db),
 	}
@@ -41,7 +43,20 @@ func (s *NodeProvisionService) ProvisionAccountConnections(
 		return err
 	}
 
+	if len(defaults) == 0 {
+		return nil
+	}
+	acct, err := s.accounts.FindByID(ctx, accountID)
+	if err != nil {
+		return err
+	}
+	if acct == nil {
+		return ErrAccountNotFound
+	}
 	for _, svc := range defaults {
+		if acct.Kind == models.KindStatic && svc.ServiceType != models.ServiceTypeFileManager {
+			continue
+		}
 		appName, ok := models.ServiceTypeToApp[svc.ServiceType]
 		if !ok {
 			continue

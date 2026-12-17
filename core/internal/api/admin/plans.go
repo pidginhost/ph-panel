@@ -15,14 +15,6 @@ import (
 )
 
 // ListPlans returns a paginated list of plans.
-// @Summary List plans
-// @Tags Admin
-// @Security BearerAuth
-// @Produce json
-// @Param page query int false "Page number" default(1)
-// @Param per_page query int false "Items per page" default(25)
-// @Success 200 {object} api.jsonResponse
-// @Router /admin/plans [get]
 func (h *Handler) ListPlans(w http.ResponseWriter, r *http.Request) {
 	pg := httputil.ParsePagination(r)
 
@@ -51,6 +43,7 @@ func (h *Handler) ListPlans(w http.ResponseWriter, r *http.Request) {
 }
 
 type createPlanRequest struct {
+	Kind                string       `json:"kind"`
 	Name                string       `json:"name"`
 	Description         string       `json:"description"`
 	DiskSpaceMB         int64        `json:"disk_space_mb"`
@@ -143,15 +136,6 @@ func validatePlanLVEFields(errors httputil.FieldErrors, req createPlanRequest) {
 }
 
 // CreatePlan creates a new resource plan.
-// @Summary Create plan
-// @Tags Admin
-// @Security BearerAuth
-// @Accept json
-// @Produce json
-// @Param body body createPlanRequest true "Plan details"
-// @Success 201 {object} api.jsonResponse
-// @Failure 409 {object} map[string]string "plan_name_taken"
-// @Router /admin/plans [post]
 func (h *Handler) CreatePlan(w http.ResponseWriter, r *http.Request) {
 	var req createPlanRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -168,7 +152,11 @@ func (h *Handler) CreatePlan(w http.ResponseWriter, r *http.Request) {
 	}
 
 	userID := mw.UserIDFromCtx(r.Context())
-	plan := &models.Plan{
+	if req.Kind != "" && req.Kind != models.KindHosting && req.Kind != models.KindStatic {
+		httputil.RespondError(w, http.StatusBadRequest, "invalid_plan_kind")
+		return
+	}
+	plan := &models.Plan{Kind: models.AccountKind(req.Kind),
 		Name:                req.Name,
 		Description:         req.Description,
 		DiskSpaceMB:         req.DiskSpaceMB,
@@ -222,13 +210,6 @@ func (h *Handler) CreatePlan(w http.ResponseWriter, r *http.Request) {
 }
 
 // GetPlan returns a single plan by ID.
-// @Summary Get plan
-// @Tags Admin
-// @Security BearerAuth
-// @Produce json
-// @Param id path string true "Plan ID"
-// @Success 200 {object} api.jsonResponse
-// @Router /admin/plans/{id} [get]
 func (h *Handler) GetPlan(w http.ResponseWriter, r *http.Request) {
 	id, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
@@ -256,16 +237,6 @@ func (h *Handler) GetPlan(w http.ResponseWriter, r *http.Request) {
 }
 
 // UpdatePlan updates an existing plan.
-// @Summary Update plan
-// @Tags Admin
-// @Security BearerAuth
-// @Accept json
-// @Produce json
-// @Param id path string true "Plan ID"
-// @Param body body createPlanRequest true "Plan details"
-// @Success 200 {object} api.jsonResponse
-// @Failure 409 {object} map[string]string "plan_name_taken"
-// @Router /admin/plans/{id} [put]
 func (h *Handler) UpdatePlan(w http.ResponseWriter, r *http.Request) {
 	id, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
@@ -293,6 +264,10 @@ func (h *Handler) UpdatePlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.Kind != "" && req.Kind != string(existing.Kind) {
+		httputil.RespondError(w, http.StatusConflict, "plan_kind_mismatch")
+		return
+	}
 	existing.Name = req.Name
 	existing.Description = req.Description
 	existing.DiskSpaceMB = req.DiskSpaceMB
@@ -339,13 +314,6 @@ func (h *Handler) UpdatePlan(w http.ResponseWriter, r *http.Request) {
 }
 
 // DeletePlan removes a plan. Fails if accounts are using it.
-// @Summary Delete plan
-// @Tags Admin
-// @Security BearerAuth
-// @Param id path string true "Plan ID"
-// @Success 200 {object} api.jsonResponse
-// @Failure 409 {object} api.jsonResponse
-// @Router /admin/plans/{id} [delete]
 func (h *Handler) DeletePlan(w http.ResponseWriter, r *http.Request) {
 	id, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {

@@ -7,6 +7,8 @@
 - [Getting Started](getting-started.md)
 - [Architecture](architecture.md)
 - [Operator Guide](operator-guide.md)
+- [Static sites](static-sites.md)
+- [Developer access](developer-access.md)
 - [Webmail](webmail.md)
 - [Screenshots](screenshots.md)
 - [cPanel Migration Assistant](cpanel-migration.md)
@@ -19,6 +21,7 @@
 
 # Reference
 
+- [API Reference](api-reference.md)
 - [Panel ↔ Agent Contract](panel-agent-contract.md)
 - [phpanelctl CLI](phpanelctl.md)
 - [Release Process](release-process.md)
