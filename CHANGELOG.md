@@ -34,6 +34,7 @@ Paired with server agent 1.6.0. Customers can publish a static site from the dom
 
 ### Fixed
 
+- The panel and app container images now require a BusyBox version patched for CVE-2026-38754.
 - Uninstalling an app installed on a subdomain now clears the subdomain's folder instead of its parent domain's.
 - A crafted link to a remote image can no longer run scripts in a signed-in webmail session.
 - Webmail skips remote images when the sender's server reports an empty, repeated or wildcard image type.
