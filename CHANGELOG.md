@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Static sites keep redirecting visitors to the chosen name after the first publish.
 - A mistyped CAA record is now refused with the reason in the DNS tab and skipped in cPanel migrations, instead of stopping the domain's DNS updates.
 
 ## [1.6.0] - 2026-12-17
