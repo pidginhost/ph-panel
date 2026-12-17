@@ -28,7 +28,7 @@ var (
 
 const staticDeployColumns = `id, domain_id, account_id, state, ticket_hash, ticket_expires_at,
 	status_expires_at, staging_id, archive_sha256, total_bytes, received_bytes, files, bytes,
-	skipped, notices, note, source, created_by, api_token_id, error_code, error_message,
+	skipped, notices, note, source, created_by, api_token_id, service_credential_id, error_code, error_message,
 	error_line, finish_seq, finished_at, attempts, next_attempt_at, last_error, claimed_by, claimed_at,
 	created_at, updated_at`
 
@@ -70,11 +70,11 @@ func (r *StaticDeployRepo) Insert(ctx context.Context, d *models.StaticDeploy) e
 	err = r.db.QueryRowContext(ctx, `
 		INSERT INTO static_deploys
 		    (domain_id, account_id, state, ticket_hash, ticket_expires_at, status_expires_at,
-		     notices, note, source, created_by, api_token_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		     notices, note, source, created_by, api_token_id, service_credential_id, total_bytes, archive_sha256)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 		RETURNING id, created_at, updated_at`,
 		d.DomainID, d.AccountID, d.State, []byte(d.TicketHash), d.TicketExpiresAt, d.StatusExpiresAt,
-		notices, d.Note, d.Source, uuidOrNil(d.CreatedBy), uuidOrNil(d.APITokenID),
+		notices, d.Note, d.Source, uuidOrNil(d.CreatedBy), uuidOrNil(d.APITokenID), uuidOrNil(d.ServiceCredentialID), d.TotalBytes, d.ArchiveSHA256,
 	).Scan(&d.ID, &d.CreatedAt, &d.UpdatedAt)
 	if err != nil {
 		return fmt.Errorf("insert static deploy: %w", err)
@@ -351,7 +351,7 @@ func (r *StaticDeployRepo) WithUpload(ctx context.Context, id uuid.UUID, fn func
 // learns it from RefreshLease.
 func (r *StaticDeployRepo) ClaimNext(ctx context.Context, claimant string) (*models.StaticDeploy, error) {
 	return r.claim(ctx, claimant, `s.finished_at > NOW() - $3::interval
-		       AND EXISTS (SELECT 1 FROM accounts a WHERE a.id = s.account_id AND a.status = 'active')`)
+		       AND EXISTS (SELECT 1 FROM accounts a WHERE a.id = s.account_id AND a.status = 'active' AND NOT a.billing_hold)`)
 }
 
 // ClaimOverdue leases one applying deploy whose StaticDeployRetryTime has
@@ -528,7 +528,7 @@ func scanStaticDeploy(row rowScanner) (*models.StaticDeploy, error) {
 	)
 	err := row.Scan(&d.ID, &d.DomainID, &d.AccountID, &d.State, &hash, &d.TicketExpiresAt,
 		&d.StatusExpiresAt, &d.StagingID, &d.ArchiveSHA256, &d.TotalBytes, &d.ReceivedBytes, &d.Files, &d.Bytes,
-		&d.Skipped, &notices, &d.Note, &d.Source, &d.CreatedBy, &d.APITokenID, &d.ErrorCode, &d.ErrorMessage,
+		&d.Skipped, &notices, &d.Note, &d.Source, &d.CreatedBy, &d.APITokenID, &d.ServiceCredentialID, &d.ErrorCode, &d.ErrorMessage,
 		&d.ErrorLine, &d.FinishSeq, &d.FinishedAt, &d.Attempts, &d.NextAttemptAt, &d.LastError, &d.ClaimedBy,
 		&d.ClaimedAt, &d.CreatedAt, &d.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {

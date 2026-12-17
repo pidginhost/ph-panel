@@ -461,6 +461,12 @@ func (h *Handler) Routes(r chi.Router) {
 
 	// Audit logs
 	r.Get("/audit-logs", h.ListAuditLogs)
+	r.Get("/service-clients", h.ListServiceClients)
+	r.Post("/service-clients", h.CreateServiceClient)
+	r.Patch("/service-clients/{clientID}", h.UpdateServiceClient)
+	r.Delete("/service-clients/{clientID}", h.DeleteServiceClient)
+	r.Post("/service-clients/{clientID}/credentials", h.IssueServiceCredential)
+	r.Delete("/service-clients/{clientID}/credentials/{credentialID}", h.RevokeServiceCredential)
 
 	// Generic panel-event webhooks.
 	r.Get("/webhook-events", h.ListWebhookEvents)

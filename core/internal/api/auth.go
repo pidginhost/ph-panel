@@ -118,7 +118,7 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !auth.CheckPassword(user.PasswordHash, req.Password) {
+	if strings.HasSuffix(user.Email, "@service.invalid") || !auth.CheckPassword(user.PasswordHash, req.Password) {
 		_, _ = h.redis.RecordLoginFailure(r.Context(), ip, loginLockout)
 		httputil.RespondError(w, http.StatusUnauthorized, "invalid_credentials")
 		return
@@ -364,7 +364,7 @@ func (h *AuthHandler) HandleImpersonationHandoff(w http.ResponseWriter, r *http.
 			httputil.RespondError(w, http.StatusUnauthorized, "invalid_handoff_code")
 			return
 		}
-		if account.Status != models.StatusActive {
+		if account.EffectiveStatus() != models.StatusActive {
 			httputil.RespondError(w, http.StatusForbidden, "account_suspended")
 			return
 		}
@@ -416,19 +416,11 @@ func (h *AuthHandler) HandleImpersonationHandoff(w http.ResponseWriter, r *http.
 	})
 }
 
-// clientIP extracts the request's client IP, preferring
-// X-Forwarded-For when behind a trusted reverse proxy and
-// falling back to RemoteAddr. The session-tracking call uses
-// it for display only — never for auth decisions — so a
-// misconfigured proxy header is a UX issue, not a security one.
+// clientIP returns the address shown for a session. The TrustedRealIP
+// middleware has already put the client's address in RemoteAddr when the
+// request came through a trusted proxy; reading X-Forwarded-For here would
+// let anyone choose the address the account owner sees.
 func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		// First entry is the original client per the standard.
-		if idx := strings.Index(xff, ","); idx > 0 {
-			return strings.TrimSpace(xff[:idx])
-		}
-		return strings.TrimSpace(xff)
-	}
 	if r.RemoteAddr == "" {
 		return ""
 	}

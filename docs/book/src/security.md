@@ -373,6 +373,15 @@ Set the value to `0` to disable the process-local limiter, for example when an
 edge proxy or CDN already enforces a stricter policy. If the panel is behind a
 reverse proxy, set `PHPANEL_TRUSTED_PROXIES` to the proxy CIDRs so forwarded
 client IPs are trusted; otherwise the limiter keys by the direct peer address.
+The same address is used for API token IP allowlists, the login failure counter,
+the audit log and the session list.
+
+List only addresses of your own proxies, and every proxy in the chain. The panel
+reads `X-Forwarded-For` from the right, skips the proxies listed here and takes
+the first other address, so entries a client adds itself are ignored. A proxy
+must append to the header or replace it, as nginx does with
+`$proxy_add_x_forwarded_for`, and never pass it through unchanged.
+
 This limiter and the login failure counter count an IPv6 client by its /64,
 since one host often holds a whole /64.
 
@@ -490,3 +499,18 @@ deadline. A failed lookup or an incomplete fleet list prevents a connection.
 ## Reporting vulnerabilities
 
 See [`SECURITY.md`](https://github.com/pidginhost/ph-panel/blob/main/SECURITY.md) in the repo root for the reporting channel and disclosure timeline.
+
+## Billing credentials
+
+Use one [service client](service-api.md) per billing integration. A service
+credential is a random 256-bit bearer secret with a `phsv_` prefix. Only its
+SHA-256 digest and final four characters are stored. The service API checks
+the resolved peer address against the credential's allowlist on each request.
+Protect the proxy path and restrict access to the panel listeners.
+
+A client can manage only references it created. Use opaque identifiers.
+The optional `X-On-Behalf-Of` header is an audit label of up to 64 characters.
+It grants no privileges. Service-created accounts have a synthetic mailbox
+under `service.invalid` and no interactive login. A site token grants access
+only to its site's deployment operations. Never share the billing credential
+with a browser, a customer or a build job.
