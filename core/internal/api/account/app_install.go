@@ -29,11 +29,6 @@ import (
 
 // ListInstallableApps returns the enabled app catalog entries in their
 // tenant-safe projection (setup/fetch/env fields omitted).
-// @Summary List installable apps
-// @Tags Account
-// @Security BearerAuth
-// @Success 200 {string} string
-// @Router /account/installable-apps [get]
 func (h *Handler) ListInstallableApps(w http.ResponseWriter, r *http.Request) {
 	rows, err := h.appCatalog.ListEnabled(r.Context())
 	if err != nil {
@@ -49,12 +44,6 @@ func (h *Handler) ListInstallableApps(w http.ResponseWriter, r *http.Request) {
 
 // ListInstalledApps returns the apps installed on a domain owned by
 // the authenticated account.
-// @Summary List installed apps for a domain
-// @Tags Account
-// @Security BearerAuth
-// @Param domainID path string true "Domain ID"
-// @Success 200 {string} string
-// @Router /account/domains/{domainID}/apps [get]
 func (h *Handler) ListInstalledApps(w http.ResponseWriter, r *http.Request) {
 	accountID := mw.AccountIDFromCtx(r.Context())
 	domainID, err := uuid.Parse(chi.URLParam(r, "domainID"))
@@ -536,14 +525,6 @@ func (h *Handler) runAppInstall(
 // finalizes the panel row (ready+url+cron, or failed+db-rollback) on first
 // terminal state. Subsequent calls on a terminal row are idempotent — the
 // stored state is returned directly without re-contacting the agent.
-//
-// @Summary Get async install status
-// @Tags Account
-// @Security BearerAuth
-// @Param domainID path string true "Domain ID"
-// @Param installID path string true "Install ID"
-// @Success 200 {string} string
-// @Router /account/domains/{domainID}/apps/installs/{installID} [get]
 func (h *Handler) InstallStatus(w http.ResponseWriter, r *http.Request) {
 	accountID := mw.AccountIDFromCtx(r.Context())
 	installID, err := uuid.Parse(chi.URLParam(r, "installID"))
@@ -759,17 +740,6 @@ func renderCronCommand(cmd, docroot, siteURL string) string {
 //  5. Agent InstallApp RPC.
 //  6. Panel-side installed_apps row creation.
 //  7. Manifest cron entries provisioned as panel cron jobs (best-effort).
-//
-// @Summary Install an app on a domain
-// @Tags Account
-// @Security BearerAuth
-// @Accept json
-// @Produce json
-// @Param domainID path string true "Domain ID"
-// @Param slug path string true "App slug"
-// @Param body body installAppRequest true "Install request"
-// @Success 200 {string} string
-// @Router /account/domains/{domainID}/apps/{slug}/install [post]
 func (h *Handler) InstallApp(w http.ResponseWriter, r *http.Request) {
 	if h.applyPusher == nil {
 		httputil.RespondError(w, http.StatusServiceUnavailable, "agent_dialer_not_configured")
@@ -850,17 +820,6 @@ func (h *Handler) InstallApp(w http.ResponseWriter, r *http.Request) {
 
 // InstallAppOnSubdomain is the generic one-click installer scoped to a subdomain.
 // The app is installed at the subdomain's document root, served at <prefix>.<parent>.
-//
-// @Summary Install an app on a subdomain
-// @Tags Account
-// @Security BearerAuth
-// @Accept json
-// @Produce json
-// @Param subdomainID path string true "Subdomain ID"
-// @Param slug path string true "App slug"
-// @Param body body installSubdomainAppRequest true "Install request"
-// @Success 200 {string} string
-// @Router /account/subdomains/{subdomainID}/apps/{slug}/install [post]
 func (h *Handler) InstallAppOnSubdomain(w http.ResponseWriter, r *http.Request) {
 	if h.applyPusher == nil {
 		httputil.RespondError(w, http.StatusServiceUnavailable, "agent_dialer_not_configured")

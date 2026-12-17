@@ -14,12 +14,12 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
-	httpSwagger "github.com/swaggo/http-swagger/v2"
 
 	accountAPI "github.com/pidginhost/ph-panel/core/internal/api/account"
 	"github.com/pidginhost/ph-panel/core/internal/api/admin"
 	csmAPI "github.com/pidginhost/ph-panel/core/internal/api/csm"
 	resellerAPI "github.com/pidginhost/ph-panel/core/internal/api/reseller"
+	"github.com/pidginhost/ph-panel/core/internal/api/servicev1"
 	"github.com/pidginhost/ph-panel/core/internal/api/staticdeploy"
 	"github.com/pidginhost/ph-panel/core/internal/ca"
 	"github.com/pidginhost/ph-panel/core/internal/config"
@@ -40,9 +40,11 @@ var Version = "dev"
 
 // Deps holds all dependencies needed by the API layer.
 type Deps struct {
-	DB     *sql.DB
-	Redis  *redis_store.Store
-	Config *config.Config
+	// Shared by the two listeners, including the local fallback counters.
+	ServiceAuth func(http.Handler) http.Handler
+	DB          *sql.DB
+	Redis       *redis_store.Store
+	Config      *config.Config
 	// CA is optional. When nil, admin endpoints that require the CA
 	// (bootstrap / PKI) return 503. Set when Config.GRPCListen is
 	// non-empty and the CA loads successfully.
@@ -103,7 +105,8 @@ type Deps struct {
 
 	// WakeStaticDeploys starts the static deploy runner on a deploy that
 	// was just finished. Nil leaves it to the runner's next tick.
-	WakeStaticDeploys func()
+	WakeStaticDeploys   func()
+	WakeServiceAccounts func()
 }
 
 // ShutdownHooks is a tiny registry of cleanup callbacks. Goroutine-
@@ -172,7 +175,7 @@ func NewRouter(deps Deps) *chi.Mux {
 		panic("router: " + err.Error())
 	}
 	r.Use(staticdeploy.CrossOrigin(uploadOrigins))
-	r.Use(mw.PerIPRateLimit(deps.Config.IPRateLimitPerMinute, time.Minute))
+	r.Use(mw.PerIPRateLimit(deps.Config.IPRateLimitPerMinute, time.Minute, "/api/service/"))
 	r.Use(mw.RequestLogger(log.New(os.Stdout, "", log.LstdFlags)))
 	r.Use(middleware.Recoverer)
 	// Conservative security-header set on every panel response —
@@ -389,6 +392,18 @@ func NewRouter(deps Deps) *chi.Mux {
 			service.NewApplyChangePusher(deps.DB, nil, agentDialTLS).SitesClient, deps.Config.HeartbeatStaleAfter).
 			WithWake(deps.WakeStaticDeploys)
 		r.Route("/static-deploys", staticdeploy.NewHandler(staticDeploys, audit).Routes)
+		billing := servicev1.New(deps.DB, wiring, staticDeploys, deps.Config, audit, deps.WakeServiceAccounts)
+		if deps.OnShutdown != nil {
+			deps.OnShutdown.Add(billing.Shutdown)
+		}
+		r.Route("/service/v1", func(r chi.Router) {
+			auth := deps.ServiceAuth
+			if auth == nil {
+				auth = mw.ServiceClientAuth(repo.NewServiceClientRepo(deps.DB), deps.Redis)
+			}
+			r.Use(auth)
+			billing.Routes(r)
+		})
 
 		var csmStore csmAPI.Store
 		if deps.Config.EncryptionKey != "" {
@@ -594,11 +609,6 @@ func NewRouter(deps Deps) *chi.Mux {
 			// bootstrap/preference callbacks here were superseded by it.
 		})
 	})
-
-	// Swagger UI at /swagger/*
-	r.Get("/swagger/*", httpSwagger.Handler(
-		httpSwagger.URL("/swagger/doc.json"),
-	))
 
 	return r
 }

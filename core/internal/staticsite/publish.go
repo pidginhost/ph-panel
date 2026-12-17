@@ -314,7 +314,7 @@ func (s *Service) switchRoots(ctx context.Context, domainID, release uuid.UUID, 
 		if account == nil || account.Status == models.StatusDeleted {
 			return ErrDomainGone
 		}
-		if account.Status != models.StatusActive {
+		if account.EffectiveStatus() != models.StatusActive {
 			return ErrAccountSuspended
 		}
 		if err := sites.MarkAccount(ctx, account.ID); err != nil {

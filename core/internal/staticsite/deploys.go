@@ -27,6 +27,7 @@ import (
 	"github.com/pidginhost/ph-panel/core/internal/cpanel"
 	"github.com/pidginhost/ph-panel/core/internal/models"
 	"github.com/pidginhost/ph-panel/core/internal/repo"
+	"github.com/pidginhost/ph-panel/core/internal/service"
 )
 
 // TicketPrefix starts every deploy ticket, so a ticket is told apart from
@@ -232,12 +233,15 @@ func (d *Deploys) WithWake(wake func()) *Deploys {
 type OpenInput struct {
 	Domain *models.Domain
 	Note   string
-	// Source is models.StaticDeploySourceSession or ...APIToken.
+	// Source identifies a session, API token or service credential.
 	Source    string
 	CreatedBy uuid.UUID
 	// APITokenID is the token that opened the deploy; revoking it ends
 	// the deploy.
 	APITokenID *uuid.UUID
+	Issuer     *ServiceIssuer
+	Size       int64
+	SHA256     []byte
 }
 
 // DeployState is the state of one deploy as its ticket and its account
@@ -300,7 +304,7 @@ func (d *Deploys) Open(ctx context.Context, in OpenInput) (*models.StaticDeploy,
 	if err != nil {
 		return nil, "", err
 	}
-	if account.Status != models.StatusActive {
+	if account.EffectiveStatus() != models.StatusActive {
 		return nil, "", ErrAccountSuspended
 	}
 	now := d.now()
@@ -320,11 +324,23 @@ func (d *Deploys) Open(ctx context.Context, in OpenInput) (*models.StaticDeploy,
 		Note:            in.Note,
 		Source:          in.Source,
 		APITokenID:      in.APITokenID,
+		TotalBytes:      in.Size,
+		ArchiveSHA256:   in.SHA256,
 	}
 	if in.CreatedBy != uuid.Nil {
 		dep.CreatedBy = &in.CreatedBy
 	}
 	err = inTx(ctx, d.db, func(tx *sql.Tx) error {
+		if in.Source == models.StaticDeploySourceService {
+			if in.Issuer == nil {
+				return ErrInvalidIssuer
+			}
+			if err := in.Issuer.Lock(ctx, tx, in.Domain.AccountID); err != nil {
+				return err
+			}
+			dep.ServiceCredentialID = &in.Issuer.CredentialID
+		}
+
 		site, err := repo.NewStaticSiteRepo(tx).FindForUpdate(ctx, in.Domain.ID)
 		if err != nil {
 			return err
@@ -341,15 +357,24 @@ func (d *Deploys) Open(ctx context.Context, in OpenInput) (*models.StaticDeploy,
 		if locked == nil {
 			return ErrDomainGone
 		}
-		if locked.Status != models.StatusActive {
+		if locked.EffectiveStatus() != models.StatusActive {
 			return ErrAccountSuspended
 		}
 		domain, err := repo.NewDomainRepo(tx).FindByID(ctx, in.Domain.ID)
 		if err != nil {
 			return err
 		}
-		if domain == nil || domain.Status == models.DomainStatusDeleted {
+		if domain == nil || domain.AccountID != locked.ID || domain.Status == models.DomainStatusDeleted {
 			return ErrDomainGone
+		}
+		// A transfer can revoke a token between the middleware and this lock.
+		if in.Source == models.StaticDeploySourceAPIToken {
+			if err := lockDeployToken(ctx, tx, in.APITokenID, locked.UserID); err != nil {
+				return err
+			}
+		}
+		if err := service.CheckStaticDeployLimits(ctx, tx, locked); err != nil {
+			return err
 		}
 		deploys := repo.NewStaticDeployRepo(tx)
 		open, err := deploys.CountOpenTickets(ctx, in.Domain.AccountID, now)
@@ -408,7 +433,7 @@ func (d *Deploys) Authorize(ctx context.Context, id uuid.UUID, ticket string, wr
 	if account == nil {
 		return nil, ErrInvalidTicket
 	}
-	if account.Status != models.StatusActive {
+	if account.EffectiveStatus() != models.StatusActive {
 		return nil, ErrAccountSuspended
 	}
 	now := d.now()
@@ -856,6 +881,9 @@ func (d *Deploys) Finish(ctx context.Context, id uuid.UUID, sum []byte) (bool, e
 			removed = true
 			_, err := deploys.Fail(ctx, id, SiteRemovedCode, endMessages[SiteRemovedCode])
 			return err
+		}
+		if len(cur.ArchiveSHA256) != 0 && !bytes.Equal(cur.ArchiveSHA256, sum) {
+			return ErrInvalidSHA256
 		}
 		if cur.TotalBytes == 0 || cur.ReceivedBytes < cur.TotalBytes {
 			return ErrUploadIncomplete
