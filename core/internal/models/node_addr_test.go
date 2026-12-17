@@ -38,8 +38,8 @@ func TestValidateNodeIPv6(t *testing.T) {
 }
 
 func TestNodeTypeHostsAccounts(t *testing.T) {
-	assert.True(t, (&Node{NodeType: NodeTypeHosting}).HostsAccounts())
-	assert.False(t, (&Node{NodeType: NodeTypeDNSOnly}).HostsAccounts())
+	assert.True(t, (&Node{NodeType: NodeTypeHosting}).Hosts(KindHosting))
+	assert.False(t, (&Node{NodeType: NodeTypeDNSOnly}).Hosts(KindHosting))
 }
 
 func TestValidateNodeIPv4(t *testing.T) {

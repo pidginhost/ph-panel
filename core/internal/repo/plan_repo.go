@@ -28,7 +28,7 @@ func scanPlan(row interface {
 	// NULL description does not fail the whole scan (it surfaces as "").
 	var description sql.NullString
 	err := row.Scan(
-		&p.ID, &p.Name, &description,
+		&p.ID, &p.Name, &description, &p.Kind,
 		&p.DiskSpaceMB, &p.BandwidthMB, &p.MemoryMB, &p.CPUCores,
 		&p.MaxDomains, &p.MaxSubdomains, &p.MaxParkedDomains,
 		&p.MaxEmailAccounts, &p.MaxEmailForwarders, &p.MaxEmailLists, &p.EmailQuotaMB,
@@ -48,7 +48,7 @@ func scanPlan(row interface {
 	return p, nil
 }
 
-const planColumns = `id, name, description,
+const planColumns = `id, name, description, kind,
 	disk_space_mb, bandwidth_mb, memory_mb, cpu_cores,
 	max_domains, max_subdomains, max_parked_domains,
 	max_email_accounts, max_email_forwarders, max_email_lists, email_quota_mb,
@@ -147,6 +147,9 @@ func (r *PlanRepo) Create(ctx context.Context, p *models.Plan) error {
 	if apps == nil {
 		apps = []string{}
 	}
+	if p.Kind == "" {
+		p.Kind = models.KindHosting
+	}
 	return r.db.QueryRowContext(ctx,
 		`INSERT INTO plans (name, description,
 			disk_space_mb, bandwidth_mb, memory_mb, cpu_cores,
@@ -158,9 +161,9 @@ func (r *PlanRepo) Create(ctx context.Context, p *models.Plan) error {
 			cpu_limit, pmem_mb, vmem_mb,
 			max_entry_procs, nproc, io_limit, iops_limit,
 			inodes_soft, inodes_hard, mysql_cpu_limit, mysql_io_limit,
-			dedicated_ip, created_by)
+			dedicated_ip, created_by, kind)
 		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,
-		         $18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32)
+		         $18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33)
 		 RETURNING id, created_at, updated_at`,
 		p.Name, p.Description,
 		p.DiskSpaceMB, p.BandwidthMB, p.MemoryMB, p.CPUCores,
@@ -172,7 +175,7 @@ func (r *PlanRepo) Create(ctx context.Context, p *models.Plan) error {
 		p.CPULimit, p.PmemMB, p.VmemMB,
 		p.MaxEntryProcs, p.Nproc, p.IOLimit, p.IOPSLimit,
 		p.InodesSoft, p.InodesHard, p.MysqlCPULimit, p.MysqlIOLimit,
-		p.DedicatedIP, p.CreatedBy,
+		p.DedicatedIP, p.CreatedBy, p.Kind,
 	).Scan(&p.ID, &p.CreatedAt, &p.UpdatedAt)
 }
 
@@ -195,7 +198,7 @@ func (r *PlanRepo) Update(ctx context.Context, p *models.Plan) error {
 			cpu_limit=$21, pmem_mb=$22, vmem_mb=$23,
 			max_entry_procs=$24, nproc=$25, io_limit=$26, iops_limit=$27,
 			inodes_soft=$28, inodes_hard=$29, mysql_cpu_limit=$30, mysql_io_limit=$31,
-			dedicated_ip=$32, updated_at=NOW()
+			dedicated_ip=$32, kind=COALESCE(NULLIF($33, ''), kind), updated_at=NOW()
 		 WHERE id=$1`,
 		p.ID, p.Name, p.Description,
 		p.DiskSpaceMB, p.BandwidthMB, p.MemoryMB, p.CPUCores,
@@ -207,7 +210,7 @@ func (r *PlanRepo) Update(ctx context.Context, p *models.Plan) error {
 		p.CPULimit, p.PmemMB, p.VmemMB,
 		p.MaxEntryProcs, p.Nproc, p.IOLimit, p.IOPSLimit,
 		p.InodesSoft, p.InodesHard, p.MysqlCPULimit, p.MysqlIOLimit,
-		p.DedicatedIP,
+		p.DedicatedIP, p.Kind,
 	)
 	return err
 }

@@ -35,6 +35,7 @@ const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
 
 vi.mock("../../lib/api/admin", () => ({
   nodes: {
+    installer: async () => ({ data: { static: true } }),
     get: api.get, create: api.create, update: api.update, createService: api.createService,
     push: api.push, updateLabels: api.updateLabels, runBootstrap: api.runBootstrap,
     retryProvision: api.retryProvision, installCommand: api.installCommand, preflight: api.preflight,
@@ -429,6 +430,19 @@ describe("NodeFormPage node type and IPv6", () => {
     api.listLabels.mockResolvedValue({ data: [] });
     api.getNodeConfig.mockResolvedValue({ data: { enabled: false } });
     api.get.mockResolvedValue({ data: { node, services: [] } });
+  });
+
+  it("offers static when supported and drops hosting capabilities", async () => {
+    const user = userEvent.setup();
+    api.update.mockResolvedValue({ data: node });
+    renderNodeForm();
+    await user.click(await screen.findByRole("combobox", { name: "Node type" }));
+    await user.click(await screen.findByRole("option", { name: "Static" }));
+    expect(screen.queryByText(i18n.t("nodeForm.dnsEnabled"))).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Update node" }));
+    await waitFor(() => expect(api.update).toHaveBeenCalledWith(node.id, expect.objectContaining({
+      node_type: "static", dns_enabled: false, mail_enabled: false, apps_enabled: false,
+    })));
   });
 
   it("sends the chosen type and IPv6 address", async () => {

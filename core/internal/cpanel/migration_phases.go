@@ -158,8 +158,8 @@ func (s *MigrationService) ensureDestinationNode(ctx context.Context, job *model
 	if node == nil {
 		return fmt.Errorf("cpanel migration: placed node %s not found", id)
 	}
-	if !node.HostsAccounts() {
-		return models.ErrNodeDNSOnly
+	if err := node.CheckKind(models.KindHosting); err != nil {
+		return err
 	}
 	if err := s.store.AttachNode(ctx, job.ID, id); err != nil {
 		return retryPhase(err)

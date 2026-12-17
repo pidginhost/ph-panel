@@ -1,7 +1,16 @@
+import { AccountKindContext } from "@phpanel/core-shared/lib/account-kind";
+import { Sidebar } from "@phpanel/core-shared/components/layout/Sidebar";
+import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { useAuthStore } from "@phpanel/core-shared/stores/auth.store";
 import type { User } from "@phpanel/core-shared/lib/types";
+
+const accountProfile = vi.hoisted(() => vi.fn(async (): Promise<{ data: { id?: string; kind?: string } }> => ({ data: { kind: "hosting" } })));
+vi.mock("./lib/api/account", async importOriginal => ({
+  ...await importOriginal<typeof import("./lib/api/account")>(),
+  accountProfile,
+}));
 
 vi.mock("@phpanel/core-shared/components/layout/AppShell", async () => {
   const { Outlet } = await import("react-router");
@@ -17,13 +26,17 @@ import { AccountRouter } from "./router";
 import i18n from "@phpanel/core-shared/i18n";
 import { rawKeys } from "@phpanel/core-shared/test/raw-keys";
 
-function open(path: string, role: User["role"]) {
+function signIn(role: User["role"]) {
   const user: User = {
     id: "u1", username: "pat", email: "pat@example.test", role,
     display_name: "Pat", status: "active", totp_enabled: false,
     created_at: "2026-10-01T00:00:00Z", updated_at: "2026-10-01T00:00:00Z",
   };
   useAuthStore.setState({ user, isAuthenticated: true });
+}
+
+function open(path: string, role: User["role"]) {
+  signIn(role);
   window.history.pushState({}, "", path);
   render(<AccountRouter />);
 }
@@ -105,4 +118,25 @@ it("translates the not-found page and the page error to Romanian", async () => {
     await i18n.changeLanguage("en");
     logged.mockRestore();
   }
+});
+
+it("opens the dashboard for an existing hosting profile without a kind", async () => {
+  accountProfile.mockResolvedValueOnce({ data: { id: "legacy" } });
+  open("/", "account");
+  expect(await screen.findByText("dashboard")).toBeInTheDocument();
+});
+
+it("keeps unavailable deep links inside the shell and offers a way home", async () => {
+  accountProfile.mockResolvedValueOnce({ data: { kind: "static" } });
+  open("/email", "account");
+  expect(await screen.findByText("This feature is not part of this plan.")).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Go to the dashboard" })).toHaveAttribute("href", "/");
+});
+
+it("lists all static sections and omits the hosting tools", () => {
+  signIn("account");
+  render(<MemoryRouter><AccountKindContext value="static"><Sidebar app="account" /></AccountKindContext></MemoryRouter>);
+  expect(screen.getAllByRole("link").map(link => link.getAttribute("href"))).toEqual([
+    "/", "/domains", "/backups", "/webhooks", "/api-tokens", "/files", "/settings",
+  ]);
 });

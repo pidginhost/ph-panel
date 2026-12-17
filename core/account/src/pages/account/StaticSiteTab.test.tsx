@@ -1,3 +1,4 @@
+import { AccountKindContext } from "@phpanel/core-shared/lib/account-kind";
 import { beforeEach, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
@@ -99,4 +100,16 @@ it("respects file settings, and asks before activating, deleting or turning off"
     fireEvent.click(modal.getByRole("button", { name: label }));
     expect(method).toHaveBeenCalledWith("domain", method === api.disable ? true : "v2");
   }
+});
+
+it("does not offer to turn off hosting on a static account", async () => {
+  render(
+    <MemoryRouter>
+      <AccountKindContext value="static">
+        <StaticSiteTab id="domain" status={{ ...initial, unlinked_parked: [] }} onChange={changed} />
+      </AccountKindContext>
+    </MemoryRouter>,
+  );
+  expect(await screen.findByText("No versions uploaded yet.")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Turn off static hosting" })).not.toBeInTheDocument();
 });

@@ -9,6 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Domains get CAA records that allow only Let's Encrypt and ZeroSSL, with a switch on the domain page to turn them off.
+- Operators can add the certificate authority of a custom ACME setup to the CAA records of every domain.
+- The node checks warn when they cannot confirm that a mail server's hostname authorizes its addresses to send forwarded mail.
+- Outlook can now find the mail settings of hosted domains, and keeps finding them after the panel hostname changes.
+
+### Fixed
+
+- A mistyped CAA record is now refused with the reason in the DNS tab and skipped in cPanel migrations, instead of stopping the domain's DNS updates.
+
+## [1.6.0] - 2026-12-17
+
+Paired with server agent 1.6.0. Customers can publish a static site from the domain page or with `phctl static deploy` and a site token. Operators can enroll a dedicated static node with the bundled agent.
+
+### Added
+
+- Developers can test phctl publishing and rollback locally on both hosting and dedicated static accounts.
+- Operators can enroll dedicated static nodes and create static plans with separate account placement and limits.
+- Static accounts can publish each domain, add up to ten names per site and choose which name visitors see.
+- Static plans can accept new domains during a node outage. Recovery sends the unpublished page and reconciles aliases with the sites that own them.
 - Each GitHub release now includes its release notes, deploy bundle and checksum, and release candidates are marked as prereleases.
 - Static hosting can be turned on and off for a main or addon domain through the account API. Turning it on is refused while an application or WordPress lives in the domain's folder, and while it is on the panel refuses new installs on the domain and changes to its folder. Turning it off gives the domain and the parked domains that follow it their previous folder back, and can delete every uploaded version.
 - The account API can open a deploy of a static site and returns a one-time ticket that uploads the site's archive in parts, resumes an interrupted upload, and finishes it, from a CI job or from a listed billing page in the customer's browser. Operators can lower the size limits of an upload.
@@ -16,8 +35,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The account API lists the versions of a static site that are on its server, makes an earlier one live again, and deletes one that is not live. On a site without a live version, the one its server still points to can be deleted once it is the only one. When a version cannot go live, the answer says why, with the line for an error in its settings file, and the site goes on as it was.
 - Moves check the destination can serve live static sites, restores follow the version in the backup, and cPanel imports leave static sites alone. Removing a domain deletes its uploaded versions unless its files are shared or kept.
 - The static site guide includes a CI upload example, routing rules and help for failed deploys.
-- Outlook can now find the mail settings of hosted domains, and keeps finding them after the panel hostname changes.
-- The node checks warn when they cannot confirm that a mail server's hostname authorizes its addresses to send forwarded mail.
 - The domain page now publishes static sites from ZIP and tar.gz archives and manages versions. Customers can limit a deploy token to one site, and owners can lower upload limits in Fleet settings.
 
 ### Changed
@@ -28,10 +45,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The panel and app container images now require a BusyBox version patched for CVE-2026-38754.
 - Uninstalling an app installed on a subdomain now clears the subdomain's folder instead of its parent domain's.
-
-### Fixed
-
 - A crafted link to a remote image can no longer run scripts in a signed-in webmail session.
 - Webmail skips remote images when the sender's server reports an empty, repeated or wildcard image type.
 - Webmail now marks a PGP-signed message as verified only when its signature checks out against a trusted key for the sender, and warns otherwise.

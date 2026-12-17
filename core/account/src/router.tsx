@@ -8,7 +8,8 @@ import { EmptyState } from "@phpanel/core-shared/components/ui/empty-state";
 import { ErrorBanner } from "@phpanel/core-shared/components/ui/error-banner";
 import { AuthGuard } from "@phpanel/core-shared/guards/AuthGuard";
 import { RoleGuard } from "@phpanel/core-shared/guards/RoleGuard";
-import { AppShell } from "@phpanel/core-shared/components/layout/AppShell";
+import { AccountKindGate, AccountShell } from "./guards/AccountKindGate";
+import { FilesPage } from "./pages/account/FilesPage";
 import { TenantOnlyGate } from "./guards/TenantOnlyGate";
 import { LoginPage } from "./pages/auth/LoginPage";
 import { ImpersonateHandoffPage } from "./pages/auth/ImpersonateHandoffPage";
@@ -71,7 +72,7 @@ function accountRoutes() {
       <Route path="/impersonate" element={<ImpersonateHandoffPage />} />
       <Route element={<AuthGuard />}>
         <Route element={<TenantOnlyGate />}>
-          <Route element={<AppShell app="account" />}>
+          <Route element={<AccountShell />}>
             <Route path="/" element={<DashboardPage />} />
 
             {/* Reseller */}
@@ -91,19 +92,22 @@ function accountRoutes() {
 
             {/* Account user */}
             <Route element={<RoleGuard allowed={["account"]} />}>
-              <Route path="/domains" element={<DomainsPage />} />
-              <Route path="/domains/new" element={<DomainFormPage />} />
-              <Route path="/domains/:id" element={<DomainDetailPage />} />
-              <Route path="/email" element={<EmailPage />} />
-              <Route path="/email/:id/:section?" element={<MailboxDetailPage />} />
-              <Route path="/databases" element={<DatabasesPage />} />
-              <Route path="/backups" element={<BackupsPage />} />
-              <Route path="/runtime" element={<RuntimePage />} />
-              <Route path="/cron" element={<CronPage />} />
-              <Route path="/git" element={<GitPage />} />
-              <Route path="/webhooks" element={<WebhooksPage />} />
-              <Route path="/api-tokens" element={<APITokensPage />} />
-              <Route path="/apps" element={<AppsPage />} />
+              <Route element={<AccountKindGate />}>
+                <Route path="/files" element={<FilesPage />} />
+                <Route path="/domains" element={<DomainsPage />} />
+                <Route path="/domains/new" element={<DomainFormPage />} />
+                <Route path="/domains/:id" element={<DomainDetailPage />} />
+                <Route path="/email" element={<EmailPage />} />
+                <Route path="/email/:id/:section?" element={<MailboxDetailPage />} />
+                <Route path="/databases" element={<DatabasesPage />} />
+                <Route path="/backups" element={<BackupsPage />} />
+                <Route path="/runtime" element={<RuntimePage />} />
+                <Route path="/cron" element={<CronPage />} />
+                <Route path="/git" element={<GitPage />} />
+                <Route path="/webhooks" element={<WebhooksPage />} />
+                <Route path="/api-tokens" element={<APITokensPage />} />
+                <Route path="/apps" element={<AppsPage />} />
+              </Route>
             </Route>
             <Route path="/profile" element={<Navigate to="/settings" replace />} />
             <Route path="/settings" element={<SettingsPage />} />

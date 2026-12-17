@@ -1,3 +1,4 @@
+import { AccountKindContext } from "@phpanel/core-shared/lib/account-kind";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -519,4 +520,18 @@ describe("DomainsPage in Romanian", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Domeniile nu au putut fi încărcate. Încercați din nou.");
   });
+});
+
+it("lists static domains without DNS delegation or runtime calls", async () => {
+  render(
+    <TooltipProvider>
+      <MemoryRouter>
+        <AccountKindContext value="static"><DomainsPage /></AccountKindContext>
+      </MemoryRouter>
+    </TooltipProvider>,
+  );
+  expect(await screen.findByText("inherited.test")).toBeVisible();
+  expect(apiMocks.runtimeGet).not.toHaveBeenCalled();
+  expect(apiMocks.nameserversList).not.toHaveBeenCalled();
+  expect(screen.queryByRole("button", { name: i18n.t("domains.manageDns") })).not.toBeInTheDocument();
 });

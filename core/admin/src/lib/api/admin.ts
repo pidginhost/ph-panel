@@ -62,7 +62,13 @@ export const resellers = {
     apiPut<ResellerWhitelabel>(`/api/admin/resellers/${id}/whitelabel`, data),
 };
 
+export interface MoveDNS {
+  names: string[];
+  unresolved: string[];
+}
+
 export const accounts = {
+  moveDNS: (id: string) => apiGet<MoveDNS>(`/api/admin/accounts/${id}/move-dns`),
   listAll: (page = 1) => apiGet<Account[]>(`/api/admin/accounts?page=${page}`),
   get: (id: string) => apiGet<Account>(`/api/admin/accounts/${id}`),
   create: (data: {
@@ -201,6 +207,7 @@ export interface BootstrapTokenResponse {
 }
 
 export const nodes = {
+  installer: () => apiGet<{ static: boolean }>("/api/admin/nodes/installer"),
   list: (page = 1) => apiGet<(Node & { account_count: number })[]>(`/api/admin/nodes?page=${page}`),
   get: (id: string) => apiGet<{ node: Node; services: NodeService[]; account_count: number }>(`/api/admin/nodes/${id}`),
   create: (data: Partial<Node>) => apiPost<Node>("/api/admin/nodes", data),
@@ -386,6 +393,7 @@ export interface ProviderCreateInput {
 }
 
 export interface ProvisionSpec {
+  node_type?: Node["node_type"];
   provider_id: string;
   hostname: string;
   image: string;
@@ -618,8 +626,16 @@ export interface NSApplyStatus {
   pending_zones_total: number;
 }
 
+// The operator's extra CAA issuers; defaults are published on every domain.
+export interface CAAIssuers {
+  issuers: string[];
+  defaults: string[];
+}
+
 export const dns = {
   health: () => apiGet<DnsClusterHealth>("/api/admin/dns/health"),
+  caaIssuers: () => apiGet<CAAIssuers>("/api/admin/dns/caa"),
+  saveCAAIssuers: (issuers: string[]) => apiPut<CAAIssuers>("/api/admin/dns/caa", { issuers }),
   nameservers: () => apiGet<FleetNameservers>("/api/admin/dns/nameservers"),
   saveNameservers: (body: { revision: number; entries: { name: string; node_id: string }[] }) =>
     apiPut<FleetNameservers>("/api/admin/dns/nameservers", body),

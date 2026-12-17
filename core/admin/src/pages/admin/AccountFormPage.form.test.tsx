@@ -271,3 +271,41 @@ describe("AccountFormPage route change", () => {
     expect(screen.getByLabelText("Plan *")).toHaveTextContent("Select a plan...");
   });
 });
+
+it("changes eligible nodes when the selected plan kind changes", async () => {
+  api.listPlans.mockResolvedValue({ data: [{ id: "p2", name: "Sites", kind: "static", disk_space_mb: 10 }] });
+  api.listNodes.mockResolvedValue({ data: [
+    { id: "n1", name: "web1", hostname: "web1.test", node_type: "hosting" },
+    { id: "n2", name: "sites", hostname: "sites.test", node_type: "static" },
+  ] });
+  const user = userEvent.setup();
+  renderForm("/accounts/new");
+  await screen.findByLabelText("Username");
+  await user.click(combobox("Select a plan..."));
+  await user.click(await screen.findByRole("option", { name: /Sites/ }));
+  await user.click(combobox("sites.test"));
+  expect(screen.queryByRole("option", { name: /web1/ })).not.toBeInTheDocument();
+  expect(screen.getByRole("option", { name: /sites.test/ })).toBeInTheDocument();
+});
+
+it("keeps a static account on static plans and never sends PHP or database limits", async () => {
+  api.getAccount.mockResolvedValue({ data: { kind: "static", plan_id: "p1", node_id: "n1" } });
+  api.listPlans.mockResolvedValue({ data: [
+    { id: "p1", name: "Sites", kind: "static", disk_space_mb: 100 },
+    { id: "p2", name: "Web", kind: "hosting", disk_space_mb: 100 },
+  ] });
+  const user = userEvent.setup();
+  renderForm("/accounts/a1");
+  await screen.findByRole("button", { name: "Update account" });
+  expect(api.listRuntimes).not.toHaveBeenCalled();
+  expect(screen.queryByText(/Redis/)).not.toBeInTheDocument();
+  expect(screen.getAllByRole("spinbutton")).toHaveLength(3);
+  await user.click(combobox("Sites"));
+  expect(screen.queryByRole("option", { name: /Web/ })).not.toBeInTheDocument();
+  await user.keyboard("{Escape}");
+  await user.click(screen.getByRole("button", { name: "Update account" }));
+  expect(api.updateAccount).toHaveBeenCalledTimes(1);
+  const payload = api.updateAccount.mock.calls[0][1];
+  expect(payload).not.toHaveProperty("runtime_name");
+  expect(payload).not.toHaveProperty("override_max_databases");
+});
