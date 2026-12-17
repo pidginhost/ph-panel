@@ -742,11 +742,14 @@ func (h *Handler) removeWordPressFiles(ctx context.Context, account *models.Acco
 		return nil, fmt.Errorf("begin removal: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck
-	if locked, err := repo.NewAccountRepo(tx).FindByIDForUpdate(lockCtx, account.ID); err != nil || locked == nil {
+	locked, err := repo.NewAccountRepo(tx).FindByIDForUpdate(lockCtx, account.ID)
+	if err != nil || locked == nil {
 		return nil, errors.Join(errors.New("lock account"), err)
 	}
 	databases := repo.NewDatabaseRepo(tx)
-	db, err := databases.FindByID(lockCtx, databaseID)
+	// This row reserves the WordPress path. Direct database deletion
+	// does not take the account lock.
+	db, err := databases.FindByIDForUpdate(lockCtx, databaseID)
 	if err != nil {
 		return nil, fmt.Errorf("load database: %w", err)
 	}
@@ -776,7 +779,7 @@ func (h *Handler) removeWordPressFiles(ctx context.Context, account *models.Acco
 	if db.DomainID != nil {
 		install.DomainID = *db.DomainID
 	}
-	folder, refusal, err := uninstallFolder(lockCtx, tx, install, nil, wordPressFolderShared)
+	folder, refusal, err := uninstallFolder(lockCtx, tx, locked, install, nil, wordPressFolderShared)
 	if err != nil {
 		return nil, err
 	}
@@ -790,7 +793,7 @@ func (h *Handler) removeWordPressFiles(ctx context.Context, account *models.Acco
 	unanswered := state == models.DatabaseFilesRemoving && time.Since(db.UpdatedAt) < wordPressRemovalTrust
 	found := configUnclear
 	if db.DocumentRoot != nil && (refusal == nil || asked) {
-		found, err = readWordPressConfig(lockCtx, client, clientErr, account, *db.DocumentRoot, db.Name)
+		found, err = readWordPressConfig(lockCtx, client, clientErr, locked, *db.DocumentRoot, db.Name)
 		if err != nil {
 			code := "wordpress_uninstall_failed"
 			if state == "" {
@@ -846,7 +849,7 @@ func (h *Handler) removeWordPressFiles(ctx context.Context, account *models.Acco
 		// It may have removed the WordPress and stopped at the folder, or
 		// stopped before that, and then it would do so again.
 		state = models.DatabaseFilesRemoving
-		if found, err := readWordPressConfig(lockCtx, client, nil, account, folder, db.Name); err == nil && found == configOwn {
+		if found, err := readWordPressConfig(lockCtx, client, nil, locked, folder, db.Name); err == nil && found == configOwn {
 			state = models.DatabaseFilesRefused
 		}
 	default:

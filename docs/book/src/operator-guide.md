@@ -925,6 +925,9 @@ It also answers 409 when it must not empty the folder:
   it is: `kind` (`site`, `app` or `app_unknown_folder`), `name`, and `app`. An
   install inside another site's folder is normal and is not refused. Parked
   domains that show the same site and apps of deleted domains do not count.
+  An unfinished install can reserve a folder before it appears in the app
+  list. For imported subdomains the panel also checks the absolute folder
+  recorded with the database.
 
 After these two answers, `?keep_files=true` removes the record, the app's own
 database and its cron jobs and leaves every file in place, for the tenant to
@@ -1015,8 +1018,12 @@ the panel has a record of. For any other, one uploaded by hand included, it
 answers 404 `wordpress_install_not_found` and deletes nothing, so sending the
 same uninstall twice never removes what is in the folder by then.
 
-It decides under the account lock and answers 409 without deleting anything,
-with one exception in the last case, in these cases:
+The panel locks the account and the WordPress database record while it checks
+the folder and waits for the node to remove the files. A separate request to
+delete the database waits for this check and removal to finish.
+
+The following cases return 409 without deleting anything, with one exception
+in the last case.
 
 - `app_folder_unknown`: the panel does not know the folder.
 - `app_folder_shared`: the folder is also the folder of another live site or

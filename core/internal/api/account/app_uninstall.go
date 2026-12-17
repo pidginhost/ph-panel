@@ -471,22 +471,24 @@ func (h *Handler) clearInstallFolder(
 		return "", nil, nil, fmt.Errorf("begin folder check: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck
-	folder, refusal, err = uninstallFolder(ctx, tx, row, sub, documentRootInUse)
-	if err == nil {
-		// Another uninstall can finish between the first read and the
-		// account lock. Keep the row until the removal ends, so its path
-		// cannot be freed and reused while the node deletes files.
-		var id uuid.UUID
-		lerr := tx.QueryRowContext(ctx, `SELECT id FROM installed_apps
-			WHERE id = $1 AND account_id = $2 AND domain_id = $3 FOR UPDATE`,
-			row.ID, row.AccountID, row.DomainID).Scan(&id)
-		if errors.Is(lerr, sql.ErrNoRows) {
-			return "", nil, nil, errInstallGone
-		}
-		if lerr != nil {
-			return "", nil, nil, fmt.Errorf("lock install: %w", lerr)
-		}
+	account, err := repo.NewAccountRepo(tx).FindByIDForUpdate(ctx, row.AccountID)
+	if err != nil || account == nil {
+		return "", nil, nil, errors.Join(errors.New("lock account"), err)
 	}
+	// Another uninstall can finish between the first read and the
+	// account lock. Keep the row until the removal ends, so its path
+	// cannot be freed and reused while the node deletes files.
+	var id uuid.UUID
+	err = tx.QueryRowContext(ctx, `SELECT id FROM installed_apps
+		WHERE id = $1 AND account_id = $2 AND domain_id = $3 FOR UPDATE`,
+		row.ID, row.AccountID, row.DomainID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil, nil, errInstallGone
+	}
+	if err != nil {
+		return "", nil, nil, fmt.Errorf("lock install: %w", err)
+	}
+	folder, refusal, err = uninstallFolder(ctx, tx, account, row, sub, documentRootInUse)
 	if err != nil || refusal != nil || keepFiles {
 		return "", refusal, nil, err
 	}
@@ -497,23 +499,17 @@ func (h *Handler) clearInstallFolder(
 
 var errInstallGone = errors.New("install is gone")
 
-// uninstallFolder locks the account and returns the folder the uninstall of
+// The caller locks the account and the app or WordPress record first.
+// uninstallFolder returns the folder the uninstall of
 // row empties on the node, or the refusal: the folder is not known, or
 // another site or app is, or may be, in it. sub is the install's subdomain,
 // nil for an install on a domain; it may be deleted. inUse reports whether
 // the removal would take files of one of the other folders: an app's takes
 // everything in the folder, a WordPress's takes less.
 func uninstallFolder(
-	ctx context.Context, tx *sql.Tx, row *models.InstalledApp, sub *models.Subdomain,
+	ctx context.Context, tx *sql.Tx, account *models.Account, row *models.InstalledApp, sub *models.Subdomain,
 	inUse func(home, root string, others []string) bool,
 ) (string, *folderRefusal, error) {
-	account, err := repo.NewAccountRepo(tx).FindByIDForUpdate(ctx, row.AccountID)
-	if err != nil {
-		return "", nil, fmt.Errorf("lock account: %w", err)
-	}
-	if account == nil {
-		return "", nil, errors.New("account is gone")
-	}
 	folder, known := installFolder(row, sub)
 	if known {
 		_, known = homeRelativeDocumentRoot(account.HomeDir, domainDocumentRootOrDefault(folder))
@@ -659,10 +655,13 @@ func otherFolders(ctx context.Context, tx *sql.Tx, account *models.Account, row 
 			others = append(others, user)
 			continue
 		}
-		// Only the WordPress installer names databases wp_. Others are left
-		// from app installs that did not start, or are about to. Their folder
-		// is not recorded, so they count in the domain's root and, on the
-		// domain of row, also under the root row was installed in.
+		// An imported subdomain can have an absolute folder. Its database
+		// key also looks like a URL path, so check both interpretations.
+		if _, ok := homeRelativeDocumentRoot(account.HomeDir, db.InstallPath); ok {
+			others = append(others, folderUser{root: db.InstallPath})
+		}
+		// An unlinked database has no recorded site root. Check the
+		// current root and the one in use when row was installed.
 		others = append(others, folderUser{root: domainDocumentRootOrDefault(domain.DocumentRoot) + db.InstallPath})
 		if domain.ID == row.DomainID && row.SubdomainID == nil {
 			// A path install records the full folder; database paths are

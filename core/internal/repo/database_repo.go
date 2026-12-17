@@ -151,11 +151,21 @@ func dbClusterEngineForDatabase(engine string) string {
 	}
 }
 
+const databaseByID = `SELECT id, account_id, domain_id, install_path, document_root, files_state, name, engine, username, created_at, updated_at
+	FROM databases WHERE id = $1`
+
 // FindByID returns the database row, or (nil, nil) if not found.
 func (r *DatabaseRepo) FindByID(ctx context.Context, id uuid.UUID) (*models.Database, error) {
-	row := r.db.QueryRowContext(ctx,
-		`SELECT id, account_id, domain_id, install_path, document_root, files_state, name, engine, username, created_at, updated_at
-		 FROM databases WHERE id = $1`, id)
+	return scanDatabase(r.db.QueryRowContext(ctx, databaseByID, id))
+}
+
+// FindByIDForUpdate prevents deletion until the caller's transaction ends.
+// App installs can still take a foreign key reference to the database.
+func (r *DatabaseRepo) FindByIDForUpdate(ctx context.Context, id uuid.UUID) (*models.Database, error) {
+	return scanDatabase(r.db.QueryRowContext(ctx, databaseByID+" FOR NO KEY UPDATE", id))
+}
+
+func scanDatabase(row *sql.Row) (*models.Database, error) {
 	d := &models.Database{}
 	err := row.Scan(&d.ID, &d.AccountID, &d.DomainID, &d.InstallPath, &d.DocumentRoot, &d.FilesState, &d.Name, &d.Engine, &d.Username, &d.CreatedAt, &d.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
