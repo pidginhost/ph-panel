@@ -275,7 +275,8 @@ Usage:
   phpanelctl issue-token <node-id>
   phpanelctl create-owner --email <email> (--password-stdin | --password <pw>) [--username admin] [--force]
   phpanelctl bootstrap <node-id> --token <plaintext>
-  phpanelctl service-client list|create|issue|pause|resume|revoke [options]
+  phpanelctl service-client create --name NAME --plan UUID (--owner UUID --node UUID | --reseller UUID)
+  phpanelctl service-client list|issue|pause|resume|revoke [options]
   phpanelctl verify-agent-mtls <node-id>
   phpanelctl verify-control-plane --node-id <node-id> [--heartbeat-window 5m] [--require-event cert_renewed]
   phpanelctl tenant-lifecycle-smoke --node-id <node-id> [--owner-id <user-id>] [--plan-id <plan-id>] [--keep] [--yes]

@@ -141,6 +141,18 @@ func (a *staticSiteAgent) InstallApp(context.Context, *agentv1.InstallAppRequest
 	return &agentv1.InstallAppResponse{JobId: fmt.Sprintf("job-%d", a.installs)}, nil
 }
 
+// InstallAppStatus reports the jobs this node handed out as finished; it
+// has never heard of any other.
+func (a *staticSiteAgent) InstallAppStatus(_ context.Context, req *agentv1.InstallAppStatusRequest) (*agentv1.InstallAppStatusResponse, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var n int
+	if _, err := fmt.Sscanf(req.GetJobId(), "job-%d", &n); err != nil || n < 1 || n > a.installs {
+		return &agentv1.InstallAppStatusResponse{}, nil
+	}
+	return &agentv1.InstallAppStatusResponse{Found: true, State: agentv1.InstallJobState_SUCCEEDED}, nil
+}
+
 // Browse lists one directory of the file tree. Like the node, it fails for
 // a directory that does not exist.
 func (a *staticSiteAgent) Browse(_ context.Context, req *agentv1.BrowseRequest) (*agentv1.BrowseResponse, error) {
@@ -1137,7 +1149,7 @@ func TestStaticSiteInstallWithoutJobIDUntilUninstalled(t *testing.T) {
 }
 
 // Uninstall ends a row past the limit itself, for a customer who never
-// polled; a row with a job id is uninstalled as before, without a check.
+// polled; a row with a job id is uninstalled once the node says how it ended.
 func TestStaticSiteUninstallEndsAnInstallPastItsLimit(t *testing.T) {
 	f := setupStaticSite(t)
 	insert := func(path, job string, age time.Duration) uuid.UUID {
