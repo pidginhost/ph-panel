@@ -3288,6 +3288,85 @@
         ]
       }
     },
+    "/api/account/domains/{domainID}/ownership": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "domainID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response format depends on the operation."
+          }
+        },
+        "security": [
+          {
+            "BearerJWT": []
+          },
+          {
+            "APIToken": []
+          }
+        ],
+        "summary": "Returns whether the account's ownership of a domain is verified and the TXT record that verifies it.",
+        "tags": [
+          "Account"
+        ],
+        "x-roles": [
+          "account"
+        ],
+        "x-token-scopes": [
+          "*",
+          "dns:read",
+          "dns:write",
+          "dns:domain:{domainID}"
+        ]
+      }
+    },
+    "/api/account/domains/{domainID}/ownership/check": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "domainID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response format depends on the operation."
+          }
+        },
+        "security": [
+          {
+            "BearerJWT": []
+          },
+          {
+            "APIToken": []
+          }
+        ],
+        "summary": "Checks a domain's delegation and TXT record now.",
+        "tags": [
+          "Account"
+        ],
+        "x-roles": [
+          "account"
+        ],
+        "x-token-scopes": [
+          "*",
+          "dns:write",
+          "dns:domain:{domainID}"
+        ]
+      }
+    },
     "/api/account/domains/{domainID}/php-version": {
       "get": {
         "parameters": [
@@ -7380,6 +7459,37 @@
           }
         ],
         "summary": "Returns all DNS records for a domain (admin view).",
+        "tags": [
+          "Owner"
+        ],
+        "x-roles": [
+          "owner"
+        ]
+      }
+    },
+    "/api/admin/domains/{domainID}/ownership/verify": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "domainID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response format depends on the operation."
+          }
+        },
+        "security": [
+          {
+            "BearerJWT": []
+          }
+        ],
+        "summary": "Marks a domain as owned by its account on the owner's word, the only way to verify a name the automatic checks refuse, such as one under the panel's or the fleet's own names.",
         "tags": [
           "Owner"
         ],
