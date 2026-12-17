@@ -907,7 +907,7 @@ stays allowed, does not move them. API answers do not show it. A subdomain
 install without a recorded folder uses the subdomain's root, which cannot
 change.
 
-Migration 000203 fills in the folder for older installs as follows.
+Migration 000205 fills in the folder for older installs as follows.
 Subdomain installs use the subdomain's nonempty root. Domain installs use
 the current root only if the audit log shows no root change since one hour
 before installation and either condition holds.
@@ -1029,8 +1029,8 @@ on the domain.
 Each WordPress install also records the folder it was sent to
 (`databases.document_root`), and uninstall, update and the list use that folder
 after the domain's root changes. The links in the list still open the domain,
-which may show another site by then. Migration 000204 filled in existing
-installs by the rules of migration 000203 above, with the same remaining risk;
+which may show another site by then. Migration 000206 filled in existing
+installs by the rules of migration 000205 above, with the same remaining risk;
 installs of deleted domains and those stored by a panel of the previous version
 stay unknown (NULL). For an unknown folder, list and update look in the
 domain's current root. An update first checks, like an uninstall below, that the
