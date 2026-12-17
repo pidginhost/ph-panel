@@ -202,7 +202,7 @@ CREATE TABLE domains (
     -- Removing the domain, or giving the parked domain a folder of its own,
     -- clears it; the parked domain keeps its folder.
     alias_target_domain_id UUID REFERENCES domains(id) ON DELETE SET NULL,
-    -- Ownership verification (000201). The domain's mail stays off while
+    -- Ownership verification (000205). The domain's mail stays off while
     -- ownership_verified_at is NULL. Existing domains were set to 'legacy'.
     ownership_verified_at  TIMESTAMPTZ,
     ownership_verified_via TEXT

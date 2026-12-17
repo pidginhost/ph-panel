@@ -25,7 +25,7 @@ func TestDomainOwnershipMigration(t *testing.T) {
 			('a0000000-0000-0000-0000-000000000002', 'held.example', 'suspended'),
 			('a0000000-0000-0000-0000-000000000003', 'gone.example', 'deleted');`)
 
-	runEmbeddedMigration(t, tx, "migrations/000201_domain_ownership.up.sql")
+	runEmbeddedMigration(t, tx, "migrations/000205_domain_ownership.up.sql")
 
 	assertMigrationCount(t, tx, `SELECT count(*) FROM domains
 		WHERE ownership_verified_via = 'legacy' AND ownership_verified_at IS NOT NULL`, 2)
