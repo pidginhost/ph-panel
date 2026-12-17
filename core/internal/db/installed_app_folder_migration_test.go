@@ -13,8 +13,8 @@ import (
 )
 
 const (
-	folderMigrationUp   = "../../migrations/000196_installed_apps_document_root.up.sql"
-	folderMigrationDown = "../../migrations/000196_installed_apps_document_root.down.sql"
+	folderMigrationUp   = "../../migrations/000202_installed_apps_document_root.up.sql"
+	folderMigrationDown = "../../migrations/000202_installed_apps_document_root.down.sql"
 )
 
 func openFolderMigrationDB(t *testing.T) *sql.DB {
