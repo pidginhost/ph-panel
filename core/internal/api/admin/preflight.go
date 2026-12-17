@@ -115,6 +115,13 @@ func (h *Handler) RunNodePreflight(w http.ResponseWriter, r *http.Request) {
 			defer wg.Done()
 			add(checkMailDNSBL(ctx, node.IPAddress))
 		}()
+
+		// Forwarded mail uses the node hostname as its SRS domain.
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			add(checkSRSDomainSPFWithResolver(ctx, net.DefaultResolver, node.Hostname, node.IPAddress, node.IPv6Address))
+		}()
 	}
 
 	// 4) Agent gRPC port reachable. Bootstrap dials this from the
@@ -377,7 +384,7 @@ func hostPortFromURL(s string) string {
 // match check.Name so a moving check would flicker; pinning the
 // order eliminates that.
 func sortChecks(in []PreflightCheck) []PreflightCheck {
-	order := []string{"DNS A record", "Reverse DNS", "Mail DNSBL", "Agent reachable", "Provider VM state"}
+	order := []string{"DNS A record", "Reverse DNS", "Mail DNSBL", "SRS domain SPF", "Agent reachable", "Provider VM state"}
 	out := make([]PreflightCheck, 0, len(in))
 	for _, name := range order {
 		for _, c := range in {

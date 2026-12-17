@@ -2,7 +2,7 @@
 
 The [service API](book/src/service-api.md) lets a billing system provision
 static accounts, change quotas, apply holds, transfer ownership and manage
-sites, tickets, releases and CI tokens. It requires migrations 201 and 202,
+sites, tickets, releases and CI tokens. Direct sales use the selected owner plans and a single static node. Reseller sales use the reseller’s node allocation. Both require migrations 201 through 204,
 a billing client and a compatible agent on a static node. Package prices,
 customer orders and public sales are configured by the billing operator.
 
@@ -74,7 +74,7 @@ Status legend: SHIPPED (in `main`), PARTIAL (some sub-work remains), N/A.
 | MariaDB and PostgreSQL databases, users, grants, password rotation; account-prefixed names, one account per name, server and HA names refused | yes | yes | SHIPPED |
 | SQL dump export/import through agent, SQL workbench, slow-query view | yes | yes | SHIPPED |
 | Mail: Postfix/Dovecot/OpenDKIM/rspamd, mailboxes, password reset | yes | yes | SHIPPED |
-| Forwarders with multiple destinations and catch-all, autoresponders (Sieve), filters (Sieve) | yes | yes | SHIPPED |
+| Forwarders with multiple destinations and catch-all, autoresponders (Sieve), filters (Sieve); forwarded mail rewritten with SRS on the node hostname (agent, Debian family), with a preflight warning when SPF authorization cannot be confirmed | yes | yes | SHIPPED: SRS requires the companion agent update |
 | Destination-specific forwarder deletion; queued creates skip removed forwarders and domains | yes | yes | SHIPPED: requires the companion agent update |
 | Per-tenant spam controls: mode, allow/block sender lists, score override (rspamd) | yes | yes | SHIPPED |
 | Per-domain mail routing (local/remote), mail DNS automation, MTA-STS | yes | yes | SHIPPED |
