@@ -163,10 +163,10 @@ func TestInstallStatusFailureNotStoredPreservesDatabase(t *testing.T) {
 		_, err := f.db.Exec("ALTER TABLE installed_apps DROP CONSTRAINT test_failure_store")
 		require.NoError(t, err)
 	})
-	f.answer(nodeForgot)
+	f.answer(nodeAnswer{found: true, state: agentv1.InstallJobState_FAILED})
 	rec := doInstallStatus(t, f.router, f.token, f.domainID, row.ID.String())
 	require.Equal(t, http.StatusInternalServerError, rec.Code)
-	requireErrorCode(t, rec.Body.Bytes(), "install_update_failed")
+	requireErrorCode(t, rec.Body.Bytes(), "app_install_state_unknown")
 	require.False(t, f.droppedDatabase(db.Name))
 	require.Equal(t, row.DatabaseID, f.stored(t, row.ID).DatabaseID)
 }
@@ -193,8 +193,8 @@ func TestInstallStatusMissingNodePreservesInstall(t *testing.T) {
 	_, err := f.db.ExecContext(t.Context(), "UPDATE accounts SET node_id = NULL WHERE id = $1", f.accountID)
 	require.NoError(t, err)
 	rec := doInstallStatus(t, f.router, f.token, f.domainID, row.ID.String())
-	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	require.Equal(t, http.StatusOK, rec.Code)
 	got := f.stored(t, row.ID)
-	require.Equal(t, "installing", got.Status)
+	require.Equal(t, "unconfirmed", got.Status)
 	require.Equal(t, row.DatabaseID, got.DatabaseID)
 }
