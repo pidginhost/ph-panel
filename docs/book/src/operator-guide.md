@@ -1776,7 +1776,10 @@ domain gets no servers there, only a pointer to its provider.
 
 When `PHPANEL_PUBLIC_URL` is configured, mail DNS automation also publishes
 `autoconfig.<domain>` and `autodiscover.<domain>` CNAME records to the panel
-host, unless the tenant already has records at those names. Otherwise, route the
+host, and `_autodiscover._tcp SRV 0 0 443 <panel host>.`, unless the tenant
+already has records at those names. The panel has no certificate for
+`autodiscover.<domain>`, so Outlook's HTTPS request to that name fails; it then
+follows the SRV record and checks the panel host's own certificate. Otherwise, route the
 standard discovery hostnames or the domain's `.well-known/autoconfig` path to
 the panel origin manually. The mail DNS automation already publishes
 `mail.<domain>` for the actual IMAP/SMTP service endpoint.

@@ -355,7 +355,7 @@ func buildMailDiscoveryRecords(domain, panelHost string, current []models.DnsRec
 		return nil
 	}
 
-	out := make([]models.DnsRecord, 0, 2)
+	out := make([]models.DnsRecord, 0, 3)
 	for _, owner := range []string{"autoconfig", "autodiscover"} {
 		if panelHost == owner+"."+domain || hasDNSOwner(current, domain, owner) {
 			continue
@@ -365,6 +365,17 @@ func buildMailDiscoveryRecords(domain, panelHost string, current []models.DnsRec
 			Name:    owner,
 			TTL:     3600,
 			Content: panelHost + ".",
+		})
+	}
+	// The panel has no certificate for autodiscover.<domain>, so Outlook's
+	// HTTPS probe of that name fails. It then follows this SRV record and
+	// checks the target's own certificate.
+	if !hasDNSOwner(current, domain, "_autodiscover._tcp") {
+		out = append(out, models.DnsRecord{
+			Type:    "SRV",
+			Name:    "_autodiscover._tcp",
+			TTL:     3600,
+			Content: "0 443 " + panelHost + ".",
 		})
 	}
 	return out

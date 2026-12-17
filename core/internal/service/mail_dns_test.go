@@ -368,9 +368,17 @@ func TestPanelDiscoveryHost(t *testing.T) {
 
 func TestBuildMailDiscoveryRecordsUsesPanelHost(t *testing.T) {
 	got := buildMailDiscoveryRecords("example.com", "panel.example.net", nil)
-	if len(got) != 2 {
-		t.Fatalf("got %d records, want 2: %+v", len(got), got)
+	if len(got) != 3 {
+		t.Fatalf("got %d records, want 3: %+v", len(got), got)
 	}
+	// Outlook follows the SRV target and checks the panel's own
+	// certificate, which autodiscover.<domain> over HTTPS would not match.
+	srv := got[len(got)-1]
+	if srv.Type != "SRV" || srv.Name != "_autodiscover._tcp" || srv.Priority != 0 ||
+		srv.TTL != 3600 || srv.Content != "0 443 panel.example.net." {
+		t.Errorf("autodiscover SRV = %+v", srv)
+	}
+	got = got[:len(got)-1]
 	wantNames := map[string]bool{"autoconfig": false, "autodiscover": false}
 	for _, record := range got {
 		if record.Type != "CNAME" {
@@ -397,6 +405,7 @@ func TestBuildMailDiscoveryRecordsUsesPanelHost(t *testing.T) {
 func TestBuildMailDiscoveryRecordsSkipsExistingOrSelfReferentialOwners(t *testing.T) {
 	current := []models.DnsRecord{
 		{Type: "A", Name: "autoconfig", Content: "203.0.113.5"},
+		{Type: "SRV", Name: "_autodiscover._tcp.example.com.", Content: "0 443 autodiscover.outlook.com."},
 	}
 	got := buildMailDiscoveryRecords("example.com", "autodiscover.example.com", current)
 	if len(got) != 0 {
