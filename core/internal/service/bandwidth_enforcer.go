@@ -92,7 +92,7 @@ func (w *BandwidthEnforcingUsageWriter) UpdateBandwidthUsed(ctx context.Context,
 	case account.Status == models.StatusActive && over:
 		changed, err = suspendForBandwidth(ctx, tx, account)
 	case ownSuspension && !over:
-		changed, err = liftBandwidthSuspension(ctx, tx, account)
+		changed, err = LiftBandwidthSuspension(ctx, tx, account)
 	}
 	if err != nil {
 		return err
@@ -145,11 +145,11 @@ func suspendForBandwidth(ctx context.Context, tx *sql.Tx, account *models.Accoun
 	return true, nil
 }
 
-// liftBandwidthSuspension reactivates an account the enforcer suspended,
+// LiftBandwidthSuspension reactivates an account the enforcer suspended,
 // as ActivateAccount would. A restore or migration that holds the tenant
 // keeps it suspended until the job ends: those jobs need the tenant
 // suspended while they rewrite its data.
-func liftBandwidthSuspension(ctx context.Context, tx *sql.Tx, account *models.Account) (bool, error) {
+func LiftBandwidthSuspension(ctx context.Context, tx *sql.Tx, account *models.Account) (bool, error) {
 	res, err := tx.ExecContext(ctx, `UPDATE accounts SET status='active', suspension_reason='', updated_at=NOW()
 		WHERE id=$1
 		  AND NOT EXISTS (SELECT 1 FROM backup_restores WHERE tenant_id=$1 AND status='running')

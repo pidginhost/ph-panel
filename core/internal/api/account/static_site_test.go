@@ -1470,7 +1470,7 @@ func TestDedicatedSiteNames(t *testing.T) {
 	require.Len(t, agent.pushedDomains, 3)
 	for _, pushed := range agent.pushedDomains {
 		require.Empty(t, pushed.GetAliases())
-		require.Equal(t, domains[0].Name, pushed.GetStaticSite().GetCanonicalName())
+		require.Equal(t, domains[0].Name, pushed.GetCanonicalName())
 	}
 	token = accountToken(t, hostingUser)
 	check("GET", base+"/names", "", 404, "")

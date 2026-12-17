@@ -70,6 +70,9 @@ var Surfaces = []*Surface{
 		match: []string{"/api/account/"},
 	},
 	{
+		Name: "Billing", Caller: "Service client", Auth: "Service credential (phsv_) from an allowed address",
+		Scheme: "ServiceCredential", match: []string{"/api/service/v1/"},
+	}, {
 		Name: "Static site deploy", Caller: "Holder of a deploy ticket", Auth: "Deploy ticket (phsd_) as a bearer token",
 		Scheme: "DeployTicket",
 		match:  []string{"/api/static-deploys/"},

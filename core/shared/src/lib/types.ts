@@ -106,6 +106,7 @@ export interface NodeService {
 }
 
 export interface Account {
+  billing_hold?: boolean;
   kind?: AccountKind;
   id: string;
   user_id: string;
@@ -302,6 +303,9 @@ export interface EmailForwarder {
 }
 
 export interface AuditLog {
+  actor_type?: string;
+  actor_credential_id?: string;
+  on_behalf_of?: string;
   id: string;
   user_id: string | null;
   username?: string;
