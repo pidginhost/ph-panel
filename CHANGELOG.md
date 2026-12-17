@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Developers can test phctl publishing and rollback locally on both hosting and dedicated static accounts.
 - Operators can enroll dedicated static nodes and create static plans with separate account placement and limits.
 - Static accounts can publish each domain, add up to ten names per site and choose which name visitors see.
 - Static plans can accept new domains during a node outage. Recovery sends the unpublished page and reconciles aliases with the sites that own them.
