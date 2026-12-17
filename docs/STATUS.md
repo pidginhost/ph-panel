@@ -133,10 +133,20 @@ analytics, webmail.
 
 Deliberately replaced: classic FTP is replaced by the browser-based file
 manager (upload/download, archive, extract, chmod, editing over the panel
-session, backed by the agent FileService). SFTP/shell file transfer is not
-provisioned - tenant accounts are given a `nologin` shell, consistent with the
-SSH-access decision below. There is no agent-managed `internal-sftp` /
-`ForceCommand` configuration.
+session, backed by the agent FileService). Tenant accounts get a `nologin`
+shell and no SSH, SFTP or FTP login.
+
+Developer access today (book: Developer access): HTTPS deploy with a
+`files:write` API token limited to the CI runner's addresses (write an
+archive, then extract it), static site deploys with a per-site token, git
+clone, pull and deploy over HTTPS (public repositories, no hooks or build
+step), the database manager and the `db:read` / `db:write` scopes, and cron
+jobs that run as the account. Interactive access is deferred (operator
+decision 2026-12-17): panel-run developer tools in a one-shot jail with
+private-repository git credentials, then a browser terminal inside the
+tenant jail, and agent-embedded SFTP with short-lived certificates only if
+customers ask. SFTPGo, an OpenSSH chroot, a jailed SSH shell and a WebDAV
+gateway were rejected.
 
 Out of scope (operator decisions, 2026-06-18):
 
