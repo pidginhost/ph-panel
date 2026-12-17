@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The broken Swagger page is no longer available in the panel.
 - Creating an account on a plan with a dedicated IP, or moving one to such a plan or to another server, is refused when the server has no free address.
+- Custom runtimes must serve the socket the server hands them; a runtime whose arguments name the socket path is refused when pushed. See the operator guide.
 
 ### Security
 
