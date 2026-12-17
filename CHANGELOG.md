@@ -20,14 +20,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The broken Swagger page is no longer available in the panel.
 - Custom runtimes must serve the socket the server hands them; a runtime whose arguments name the socket path is refused when pushed. See the operator guide.
 
+### Security
+
+- The panel reads forwarded client addresses from the trusted end of the proxy chain. The HTTPS installer trusts its local nginx unless the operator has already configured trusted proxies.
+
 ### Fixed
 
 - A mistyped CAA record is now refused with the reason in the DNS tab and skipped in cPanel migrations, instead of stopping the domain's DNS updates.
 - PHP, Python and Node.js sites can no longer read other accounts' names or the server's configuration, and can now write large files. Needs the matching server agent.
-
-### Security
-
-- The panel reads forwarded client addresses from the trusted end of the proxy chain. The HTTPS installer trusts its local nginx unless the operator has already configured trusted proxies.
 
 ## [1.6.0] - 2026-12-17
 
