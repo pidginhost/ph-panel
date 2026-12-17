@@ -26,7 +26,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Uninstalling an app no longer deletes the folders of imported subdomains inside its own.
 - A mistyped CAA record is now refused with the reason in the DNS tab and skipped in cPanel migrations, instead of stopping the domain's DNS updates.
 - A late installation check can no longer mark a working app as failed or delete its database.
 - Uninstalling an app no longer deletes a WordPress site inside its folder after the domain's folder changed, and leaves none of its scheduled jobs behind.
@@ -39,6 +38,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Uninstalling a failed app install, or one over files that were already there, keeps the files, and a running install cannot be uninstalled.
 - When the server can no longer say how an app install ended, the app is listed as not confirmed and keeps its database until you uninstall it.
 - A failed install keeps its new database when it cannot be deleted at once, and uninstalling the entry tries again.
+- The audit log no longer loses the actions of clients with a long IPv6 address.
+- Uninstalling an app no longer deletes the folders of imported subdomains inside its own.
 - Uninstalling WordPress removes the installation and its database from the folder it was installed into, even after the domain's folder changed.
 - Uninstalling WordPress deletes files only of a WordPress the panel installed that uses its database; other WordPress sites in the folder stay.
 - Uninstalling WordPress keeps its database when the server does not find it in its folder, and offers to remove both after a second confirmation.
