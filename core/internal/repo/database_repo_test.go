@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	_ "github.com/lib/pq"
+	"github.com/stretchr/testify/require"
 
 	"github.com/pidginhost/ph-panel/core/internal/models"
 	"github.com/pidginhost/ph-panel/core/internal/repo"
@@ -390,6 +391,51 @@ func TestDatabaseRepo_CreateRejectsIncompletePayload(t *testing.T) {
 	if err := r.Create(t.Context(), &models.Database{AccountID: uuid.New(), Name: "x"}); err == nil {
 		t.Error("missing Engine must error")
 	}
+}
+
+// The folder of a WordPress install is stored as given and read back by
+// every finder; a database without one reads back as nil.
+func TestDatabaseRepo_WordPressFolder(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	db := openTestDB(t)
+	defer db.Close() //nolint:errcheck
+	accountID, domainID, cleanup := seedInstalledAppAccount(t, db)
+	defer cleanup()
+	r := repo.NewDatabaseRepo(db)
+
+	folder := ""
+	wp := &models.Database{AccountID: accountID, DomainID: &domainID, DocumentRoot: &folder, Name: claimName("wp_a"), Engine: "mariadb"}
+	plain := &models.Database{AccountID: accountID, Name: claimName("plain"), Engine: "mariadb"}
+	require.NoError(t, r.Create(t.Context(), wp))
+	require.NoError(t, r.Create(t.Context(), plain))
+
+	byID, err := r.FindByID(t.Context(), wp.ID)
+	require.NoError(t, err)
+	byDomain, err := r.ListByDomain(t.Context(), domainID)
+	require.NoError(t, err)
+	require.Len(t, byDomain, 1)
+	byAccount, err := r.ListByAccount(t.Context(), accountID)
+	require.NoError(t, err)
+	require.Len(t, byAccount, 2)
+	for _, got := range append(byAccount, *byID, byDomain[0]) {
+		require.Nil(t, got.FilesState)
+		if got.ID == plain.ID {
+			require.Nil(t, got.DocumentRoot)
+			continue
+		}
+		require.NotNil(t, got.DocumentRoot, "an empty folder is a known one")
+		require.Equal(t, folder, *got.DocumentRoot)
+	}
+
+	require.NoError(t, r.SetFilesState(t.Context(), wp.ID, models.DatabaseFilesWritten))
+	require.NoError(t, r.SetFilesState(t.Context(), wp.ID, models.DatabaseFilesRemoved))
+	byID, err = r.FindByID(t.Context(), wp.ID)
+	require.NoError(t, err)
+	require.NotNil(t, byID.FilesState)
+	require.Equal(t, models.DatabaseFilesRemoved, *byID.FilesState)
+	require.Error(t, r.SetFilesState(t.Context(), wp.ID, "other"), "only known states")
 }
 
 func TestDatabaseUserRepo_CreateListAndGrants(t *testing.T) {

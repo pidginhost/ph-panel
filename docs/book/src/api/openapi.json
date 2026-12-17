@@ -2916,7 +2916,7 @@
             "APIToken": []
           }
         ],
-        "summary": "Wipes a WordPress install -- file tree on the agent, database row + agent-side DB DELETE on the panel -- for the (domain, install_path) pair the caller specifies.",
+        "summary": "Removes the WordPress recorded for the (domain, install_path) pair the caller names: its files on the node, then its database.",
         "tags": [
           "Account"
         ],

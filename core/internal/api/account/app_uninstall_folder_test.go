@@ -142,12 +142,13 @@ func (f *folderFixture) installOnSubdomain(t *testing.T, sub *models.Subdomain, 
 }
 
 // wordpress records a WordPress install the way its installer does: a
-// database row linked to the domain and the install path.
-func (f *folderFixture) wordpress(t *testing.T, domainID uuid.UUID, path string) {
+// database row linked to the domain and the install path, with the folder,
+// or nil for one the panel does not know.
+func (f *folderFixture) wordpress(t *testing.T, domainID uuid.UUID, path string, folder *string) {
 	t.Helper()
 	name := "wp_" + uuid.NewString()[:8]
 	require.NoError(t, repo.NewDatabaseRepo(f.db).Create(t.Context(), &models.Database{AccountID: f.accountID,
-		DomainID: &domainID, InstallPath: path, Name: name, Engine: "mariadb", Username: name}))
+		DomainID: &domainID, InstallPath: path, DocumentRoot: folder, Name: name, Engine: "mariadb", Username: name}))
 }
 
 func folderSlug(prefix string) string { return prefix + "-" + uuid.NewString()[:8] }
@@ -431,12 +432,24 @@ func TestUninstallAppInAFolderOthersUse(t *testing.T) {
 		}, true},
 		{"main site, WordPress on a path", func(t *testing.T, f *folderFixture, slug string) target {
 			row, _ := f.install(t, slug, "")
-			f.wordpress(t, uuid.MustParse(f.domainID), "/wp")
+			f.wordpress(t, uuid.MustParse(f.domainID), "/wp", new("public_html/wp"))
+			return onMain(f, row)
+		}, true},
+		{"path, a WordPress of a moved domain in that folder", func(t *testing.T, f *folderFixture, slug string) target {
+			other := f.domain(t, models.DomainTypeAddon, "sites/moved")
+			f.wordpress(t, other.ID, "", new("public_html/shop"))
+			row, _ := f.install(t, slug, "/shop")
+			return onMain(f, row)
+		}, true},
+		{"path, a WordPress whose folder is unknown", func(t *testing.T, f *folderFixture, slug string) target {
+			other := f.domain(t, models.DomainTypeAddon, "sites/other")
+			f.wordpress(t, other.ID, "", nil)
+			row, _ := f.install(t, slug, "/shop")
 			return onMain(f, row)
 		}, true},
 		{"main site, the app uses the database of a WordPress there", func(t *testing.T, f *folderFixture, slug string) target {
 			row, _ := f.install(t, slug, "")
-			f.wordpress(t, uuid.MustParse(f.domainID), "/wp")
+			f.wordpress(t, uuid.MustParse(f.domainID), "/wp", new("public_html/wp"))
 			_, err := f.db.ExecContext(t.Context(), `UPDATE installed_apps SET database_id =
 				(SELECT id FROM databases WHERE domain_id = $2 AND install_path = '/wp') WHERE id = $1`, row.ID, f.domainID)
 			require.NoError(t, err)
@@ -495,7 +508,7 @@ func TestUninstallAppInAFolderOthersUse(t *testing.T) {
 			row, _ := f.install(t, slug, "")
 			gone := f.domain(t, models.DomainTypeAddon, "public_html/gone")
 			f.installOn(t, gone.ID.String(), slug, "")
-			f.wordpress(t, gone.ID, "/wp")
+			f.wordpress(t, gone.ID, "/wp", new("public_html/gone/wp"))
 			require.NoError(t, repo.NewDomainRepo(f.db).Delete(t.Context(), gone.ID))
 			return onMain(f, row)
 		}, false},
@@ -541,7 +554,7 @@ func TestUninstallAppInAFolderOthersUse(t *testing.T) {
 			f.domain(t, models.DomainTypeAddon, "public_html/blog2")
 			f.subdomain(t, "shop", "public_html/shop")
 			f.install(t, slug, "/blog-old")
-			f.wordpress(t, uuid.MustParse(f.domainID), "/wp")
+			f.wordpress(t, uuid.MustParse(f.domainID), "/wp", new("public_html/wp"))
 			return onMain(f, row)
 		}, false},
 		{"another domain inside the main site", func(t *testing.T, f *folderFixture, slug string) target {
@@ -844,7 +857,7 @@ func TestUninstallAppRefusalNamesWhatIsInTheWay(t *testing.T) {
 		main, err := repo.NewDomainRepo(f.db).FindByID(t.Context(), uuid.MustParse(f.domainID))
 		require.NoError(t, err)
 		row, _ := f.install(t, f.seedApp(t, makeNoDBManifest(folderSlug("wp-name"))), "")
-		f.wordpress(t, main.ID, "/wp")
+		f.wordpress(t, main.ID, "/wp", new("public_html/wp"))
 		assert.Equal(t, map[string]string{"kind": "app", "name": main.Name + "/wp", "app": "wordpress"}, blockedBy(t, f, row))
 	})
 
@@ -859,6 +872,13 @@ func TestUninstallAppRefusalNamesWhatIsInTheWay(t *testing.T) {
 	_, err = f.db.ExecContext(t.Context(), `UPDATE installed_apps SET document_root = NULL WHERE id = $1`, other.ID)
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"kind": "app_unknown_folder", "name": main.Name + "/blog", "app": slug}, blockedBy(t, f, row))
+
+	_, err = f.db.ExecContext(t.Context(), `DELETE FROM installed_apps WHERE id = $1`, other.ID)
+	require.NoError(t, err)
+	f.wordpress(t, main.ID, "/wp", nil)
+	assert.Equal(t, map[string]string{"kind": "app_unknown_folder", "name": main.Name + "/wp", "app": "wordpress"}, blockedBy(t, f, row))
+	_, err = f.db.ExecContext(t.Context(), `DELETE FROM databases WHERE domain_id = $1`, main.ID)
+	require.NoError(t, err)
 
 	f.subdomain(t, "shop", "public_html/shop")
 	assert.Equal(t, map[string]string{"kind": "site", "name": "shop." + main.Name}, blockedBy(t, f, row))

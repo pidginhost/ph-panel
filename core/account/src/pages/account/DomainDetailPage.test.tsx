@@ -2308,6 +2308,131 @@ describe("DomainDetailPage delete confirmations", () => {
     expect(toast.success).toHaveBeenCalledWith("Deleted");
   });
 
+  const blog = { path: "/blog", installed: true, site_url: "https://example.com/blog", login_url: "https://example.com/blog/wp-admin", db_name: "db", db_user: "user", ssl_pending: false };
+
+  async function refusedUninstall(code: string, data?: object) {
+    apiMocks.wordPressStatus.mockResolvedValue({ data: { installs: [blog] } });
+    apiMocks.wordPressUninstall.mockReset();
+    apiMocks.wordPressUninstall
+      .mockRejectedValueOnce(new ApiError((en as Record<string, string>)[`errors.${code}`], code, 409, undefined, data))
+      .mockResolvedValueOnce({ data: { success: true } });
+    const user = userEvent.setup();
+    renderDomainDetailPage();
+    await user.click(await screen.findByRole("tab", { name: /^apps/i }));
+    await user.click(await screen.findByRole("button", { name: "Uninstall WordPress" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).queryByRole("button", { name: /keep the files/i })).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+    return { user, dialog };
+  }
+
+  it.each([
+    ["app_folder_unknown", /does not know which folder/i, true],
+    ["app_folder_shared", /other websites or apps/i, true],
+    ["wordpress_files_not_found", /did not find this WordPress.*moved the site/i, false],
+    ["wordpress_files_unreadable", /could not tell which database/i, true],
+    ["wordpress_uninstall_failed_on_agent: uninstall failed: open docroot: not a directory", /some of its files may already be deleted/i, true],
+  ])("offers to keep the files of a WordPress after %s", async (code, reason, filesRemain) => {
+    const { user, dialog } = await refusedUninstall(code);
+
+    const choice = await within(dialog).findByRole("button", { name: /remove from the panel, keep the files/i });
+    expect(choice).toBeDisabled();
+    expect(dialog).toHaveTextContent(reason);
+    expect(dialog).toHaveTextContent(/export it from Databases first/i);
+    expect(/delete the app's own files yourself/i.test(dialog.textContent ?? "")).toBe(filesRemain);
+    expect(apiMocks.wordPressUninstall).toHaveBeenCalledTimes(1);
+    expect(apiMocks.wordPressUninstall).toHaveBeenCalledWith("domain-1", { path: "/blog" });
+
+    await waitFor(() => expect(choice).toBeEnabled(), { timeout: 3000 });
+    await user.click(choice);
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    expect(apiMocks.wordPressUninstall).toHaveBeenLastCalledWith("domain-1", { path: "/blog" }, { keepFiles: true });
+    expect(toast.success).toHaveBeenCalledWith("Deleted");
+  });
+
+  it("names the website that keeps a WordPress from being deleted", async () => {
+    const { dialog } = await refusedUninstall("app_folder_shared", { blocked_by: { kind: "site", name: "cdn.example.com" } });
+    expect(await within(dialog).findByText(/the website cdn\.example\.com is in this app's folder/i)).toBeInTheDocument();
+  });
+
+  it("names the app that uses the database of a WordPress", async () => {
+    const { dialog } = await refusedUninstall("wordpress_database_in_use", { blocked_by: { kind: "app", name: "shop.example.com", app: "joomla" } });
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/joomla on shop\.example\.com uses the database/i)));
+    expect(within(dialog).queryByRole("button", { name: /keep the files/i })).not.toBeInTheDocument();
+  });
+
+  it("says that the files are gone when an app took the database meanwhile", async () => {
+    await refusedUninstall("wordpress_database_in_use", { blocked_by: { kind: "app", name: "shop.example.com", app: "joomla" }, files: "wiped" });
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/files of this WordPress are deleted.*joomla on shop\.example\.com uses its database/i)));
+  });
+
+  it("does not say only Deleted when files of a WordPress may remain", async () => {
+    const { user, dialog } = await refusedUninstall("wordpress_files_not_found");
+    apiMocks.wordPressUninstall.mockReset();
+    apiMocks.wordPressUninstall.mockResolvedValue({ data: { success: true, files: "partial" } });
+    const choice = await within(dialog).findByRole("button", { name: /remove from the panel, keep the files/i });
+    await waitFor(() => expect(choice).toBeEnabled(), { timeout: 3000 });
+    await user.click(choice);
+
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Removed from the panel. Some files may still be in the folder."));
+  });
+
+  it("drops a WordPress that is already uninstalled from the list", async () => {
+    await refusedUninstall("wordpress_install_not_found");
+
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    expect(toast.error).toHaveBeenCalledWith(en["errors.wordpress_install_not_found"]);
+    await waitFor(() => expect(apiMocks.wordPressStatus.mock.calls.length).toBeGreaterThan(1));
+  });
+
+  it("offers no update for an entry that found another WordPress", async () => {
+    apiMocks.wordPressStatus.mockResolvedValue({ data: { installs: [{ ...blog, wrote_nothing: true }] } });
+    const user = userEvent.setup();
+    renderDomainDetailPage();
+    await user.click(await screen.findByRole("tab", { name: /^apps/i }));
+    await screen.findByRole("button", { name: "Uninstall WordPress" });
+    expect(screen.queryByRole("button", { name: "Update WordPress" })).not.toBeInTheDocument();
+  });
+
+  it("only reports other failures of a WordPress uninstall", async () => {
+    const { dialog } = await refusedUninstall("wordpress_uninstall_failed");
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(en["errors.wordpress_uninstall_failed"]));
+    expect(within(dialog).getByRole("button", { name: "Delete" })).toBeEnabled();
+    expect(within(dialog).queryByRole("button", { name: /keep the files/i })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    [{ status: "failed" as const }, "domainDetail.uninstallAppFailed" as const],
+    [{ wrote_nothing: true }, "domainDetail.uninstallAppNothing" as const],
+  ])("says that the uninstall of an unfinished WordPress keeps the files: %j", async (state, text) => {
+    apiMocks.wordPressStatus.mockResolvedValue({ data: { installs: [{ ...blog, ...state }] } });
+    apiMocks.wordPressUninstall.mockResolvedValue({ data: { success: true, files: "kept" } });
+    const user = userEvent.setup();
+    renderDomainDetailPage();
+    await user.click(await screen.findByRole("tab", { name: /^apps/i }));
+    await user.click(await screen.findByRole("button", { name: "Uninstall WordPress" }));
+
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText(en[text])).toBeInTheDocument();
+    expect(within(dialog).getByText(en["domainDetail.appKeepFilesRemoves"])).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith(en["domainDetail.uninstallAppFilesKept"]));
+  });
+
+  it("sends the WordPress of an installed app to the list of installed apps", async () => {
+    apiMocks.wordPressStatus.mockResolvedValue({ data: { installs: [{ ...blog, managed_as_app: true }] } });
+    const user = userEvent.setup();
+    renderDomainDetailPage();
+    await user.click(await screen.findByRole("tab", { name: /^apps/i }));
+
+    expect(await screen.findByText(/uninstall it from the Installed apps list/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Uninstall WordPress" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Update WordPress" })).toBeInTheDocument();
+  });
+
   it("asks before updating WordPress and reports it without a backup ID", async () => {
     apiMocks.wordPressStatus.mockResolvedValue({
       data: { installs: [{ path: "/blog", installed: true, site_url: "https://example.com/blog", login_url: "https://example.com/blog/wp-admin", db_name: "db", db_user: "user", ssl_pending: false }] },

@@ -747,6 +747,12 @@ export interface WordPressInstallEntry {
   themes?: WordPressExtension[];
   inventory_error?: string;
   ssl_pending?: boolean;
+  // Installed from the app catalog: the server uninstalls it only as an app.
+  managed_as_app?: boolean;
+  // An install that did not finish, or that found a WordPress already there.
+  // Its uninstall deletes no files.
+  status?: "failed";
+  wrote_nothing?: boolean;
 }
 export interface WordPressExtension {
   name: string;
@@ -774,6 +780,8 @@ export interface UninstallWordPressInput {
   path?: string;
 }
 export interface UninstallWordPressResult {
+  // partial: an earlier try may have deleted some.
+  files?: "wiped" | "kept" | "partial";
   success: boolean;
   already_uninstalled: boolean;
   path: string;
@@ -791,8 +799,14 @@ export const apps_installer = {
     apiPost<InstallWordPressResult>(`/api/account/domains/${domainID}/install/wordpress`, body),
   updateWordPress: (domainID: string, body: { path?: string }) =>
     apiPost<UpdateWordPressResult>(`/api/account/domains/${domainID}/install/wordpress/update`, body),
-  uninstallWordPress: (domainID: string, body: UninstallWordPressInput) =>
-    apiDelete<UninstallWordPressResult>(`/api/account/domains/${domainID}/install/wordpress`, body),
+  // keepFiles removes only the database and the entry in the panel. The server
+  // accepts it only for an uninstall it refuses with app_folder_unknown,
+  // app_folder_shared or wordpress_files_not_found.
+  uninstallWordPress: (domainID: string, body: UninstallWordPressInput, opts?: { keepFiles?: boolean }) =>
+    apiDelete<UninstallWordPressResult>(
+      `/api/account/domains/${domainID}/install/wordpress${opts?.keepFiles ? "?keep_files=true" : ""}`,
+      body,
+    ),
   wordPressStatus: (domainID: string) =>
     apiGet<WordPressStatus>(`/api/account/domains/${domainID}/install/wordpress`),
   // Generic app installer (Plan 2 / app-installer backend).

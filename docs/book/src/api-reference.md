@@ -368,7 +368,7 @@ Caller: Account user. Authentication: Session JWT, or an API token with one of t
 | DELETE | `/api/account/domains/{domainID}/hotlink-protection` | `*` | Clears the domain's hotlink protection. |
 | GET | `/api/account/domains/{domainID}/install/wordpress` | `*`, `account:read` | Reports every WordPress install present on the domain. |
 | POST | `/api/account/domains/{domainID}/install/wordpress` | `*` | Provisions a database for the domain and drives the agent's AppInstallerService to lay down a fresh WordPress install. |
-| DELETE | `/api/account/domains/{domainID}/install/wordpress` | `*` | Wipes a WordPress install -- file tree on the agent, database row + agent-side DB DELETE on the panel -- for the (domain, install_path) pair the caller specifies. |
+| DELETE | `/api/account/domains/{domainID}/install/wordpress` | `*` | Removes the WordPress recorded for the (domain, install_path) pair the caller names: its files on the node, then its database. |
 | POST | `/api/account/domains/{domainID}/install/wordpress/update` | `*` | - |
 | GET | `/api/account/domains/{domainID}/ip-rules` | `*`, `account:read` | Returns the domain's IP allow/deny rules in order. |
 | POST | `/api/account/domains/{domainID}/ip-rules` | `*` | Adds an allow/deny rule to a domain. |

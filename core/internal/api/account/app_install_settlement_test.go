@@ -142,7 +142,10 @@ func TestUninstallAppStaleRequestCannotWipeRemovedInstall(t *testing.T) {
 func TestUninstallAppProtectsNestedWordPressAfterMove(t *testing.T) {
 	f := setupFolderFixture(t)
 	row, _ := f.install(t, f.seedApp(t, makeNoDBManifest(folderSlug("moved"))), "/blog")
-	f.wordpress(t, uuid.MustParse(f.domainID), "/blog/shop")
+	stored := f.stored(t, row.ID)
+	require.NotNil(t, stored.DocumentRoot)
+	shop := *stored.DocumentRoot + "/shop"
+	f.wordpress(t, uuid.MustParse(f.domainID), "/blog/shop", &shop)
 	f.setRoot(t, "sites/new")
 	rec := f.uninstall(t, row.ID, "")
 	require.Equal(t, http.StatusConflict, rec.Code)
