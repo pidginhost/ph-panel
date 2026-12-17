@@ -61,15 +61,17 @@ type Operation struct {
 	LastError string    `json:"last_error"`
 }
 type View struct {
-	Ref        string     `json:"ref"`
-	State      string     `json:"state"`
-	Operation  *Operation `json:"operation"`
-	Suspension *string    `json:"suspension"`
-	Limits     Limits     `json:"limits"`
-	Usage      Limits     `json:"usage"`
-	Node       *Node      `json:"node"`
-	ID         uuid.UUID  `json:"-"`
-	Owner      string     `json:"-"`
+	PlanID        uuid.UUID  `json:"plan_id,omitzero"`
+	DefaultPlanID uuid.UUID  `json:"default_plan_id,omitzero"`
+	Ref           string     `json:"ref"`
+	State         string     `json:"state"`
+	Operation     *Operation `json:"operation"`
+	Suspension    *string    `json:"suspension"`
+	Limits        Limits     `json:"limits"`
+	Usage         Limits     `json:"usage"`
+	Node          *Node      `json:"node"`
+	ID            uuid.UUID  `json:"-"`
+	Owner         string     `json:"-"`
 }
 type Accounts struct {
 	DB   *sql.DB
@@ -139,7 +141,7 @@ func (s *Accounts) Get(ctx context.Context, c *models.ServiceClient, ref string)
 	var op Operation
 	var node Node
 	var reason string
-	err := s.DB.QueryRowContext(ctx, `SELECT s.ref,s.owner,s.original_id,
+	err := s.DB.QueryRowContext(ctx, `SELECT s.ref,s.owner,s.original_id,a.plan_id,
  CASE WHEN s.removed_at IS NOT NULL THEN 'removed' WHEN s.wanted='removed' THEN 'removing'
  WHEN s.account_id IS NULL THEN 'removed' WHEN s.operation='create' THEN 'provisioning'
  WHEN a.billing_hold OR a.status='suspended' THEN 'suspended' ELSE 'active' END,
@@ -154,12 +156,17 @@ func (s *Accounts) Get(ctx context.Context, c *models.ServiceClient, ref string)
  COALESCE(n.hostname,''),NULLIF(n.ip_address,''),NULLIF(n.ipv6_address,'')
  FROM service_accounts s LEFT JOIN accounts a ON a.id=s.account_id LEFT JOIN nodes n ON n.id=a.node_id
  WHERE s.client_id=$1 AND s.ref=$2 AND (s.removed_at IS NULL OR s.removed_at>=now()-interval '30 days')`, c.ID, ref).Scan(
-		&v.Ref, &v.Owner, &v.ID, &v.State, &op.Name, &op.Started, &op.LastError, &reason, &v.Limits.Sites, &v.Limits.DiskMB, &v.Limits.BandwidthMB, &v.Usage.Sites, &v.Usage.DiskMB, &v.Usage.BandwidthMB, &node.Hostname, &node.IPv4, &node.IPv6)
+		&v.Ref, &v.Owner, &v.ID, &v.PlanID, &v.State, &op.Name, &op.Started, &op.LastError, &reason, &v.Limits.Sites, &v.Limits.DiskMB, &v.Limits.BandwidthMB, &v.Usage.Sites, &v.Usage.DiskMB, &v.Usage.BandwidthMB, &node.Hostname, &node.IPv4, &node.IPv6)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, Missing
 	}
 	if err != nil {
 		return nil, err
+	}
+	if c.OwnerID != uuid.Nil {
+		v.DefaultPlanID = c.PlanID
+	} else {
+		v.PlanID = uuid.Nil
 	}
 	if node.Hostname != "" {
 		v.Node = &node
@@ -199,6 +206,10 @@ func (s *Accounts) existing(ctx context.Context, c *models.ServiceClient, ref, o
 	return v, nil
 }
 func (s *Accounts) Ensure(ctx context.Context, c *models.ServiceClient, ref, owner string, l Limits) (*View, bool, error) {
+	return s.EnsurePlan(ctx, c, ref, owner, l, nil)
+}
+
+func (s *Accounts) EnsurePlan(ctx context.Context, c *models.ServiceClient, ref, owner string, l Limits, selected *uuid.UUID) (*View, bool, error) {
 	if !Identifier.MatchString(ref) || !Identifier.MatchString(owner) {
 		return nil, false, Refusal("invalid_identifier")
 	}
@@ -209,16 +220,30 @@ func (s *Accounts) Ensure(ctx context.Context, c *models.ServiceClient, ref, own
 	if err != nil {
 		return nil, false, err
 	}
-	if !l.valid(p) {
+	planID := c.PlanID
+	if selected != nil {
+		planID = *selected
+		if err := checkPlan(ctx, s.DB, c, planID, l); err != nil {
+			return nil, false, err
+		}
+	} else if !l.valid(p) {
 		return nil, false, InvalidLimits
 	}
 	for range 4 {
 		// 55 random bits from a lowercase, username-safe alphabet.
 		name := "s" + strings.ToLower(rand.Text()[:11])
-		input := service.CreateAccountInput{Username: name, Email: name + "@service.invalid", Password: rand.Text(), PlanID: &c.PlanID, ResellerID: c.ProviderID(), AllowedNodeIDs: ids}
+		input := service.CreateAccountInput{Username: name, Email: name + "@service.invalid", Password: rand.Text(), PlanID: &planID, ResellerID: c.ProviderID(), AllowedNodeIDs: ids}
 		input.BeforeCommit = func(ctx context.Context, tx *sql.Tx, a *models.Account) error {
 			if a.Kind != models.KindStatic || a.NodeID == nil {
 				return NoCapacity
+			}
+			if c.OwnerID != uuid.Nil {
+				if err := checkPlan(ctx, tx, c, planID, l); err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, "UPDATE users SET plan_id=$2 WHERE id=$1", a.UserID, planID); err != nil {
+					return err
+				}
 			}
 			if _, err := tx.ExecContext(ctx, `INSERT INTO service_accounts(client_id,ref,owner,account_id,original_id,node_id,username,sites,disk_mb,bandwidth_mb,operation,operation_started_at,next_attempt_at)
    VALUES($1,$2,$3,$4,$4,$5,$6,$7,$8,$9,'create',now(),now())`, c.ID, ref, owner, a.ID, *a.NodeID, name, l.Sites, l.DiskMB, l.BandwidthMB); err != nil {

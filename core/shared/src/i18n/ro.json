@@ -1,4 +1,7 @@
 {
+  "billing.extraPlans": "Planuri statice suplimentare",
+  "billing.planGrant": "Fiecare plan bifat permite conturi noi și schimbări de pachet în limitele sale. La retragerea accesului, conturile existente își păstrează planul.",
+  "billing.savePlans": "Salvează planurile",
   "billing.provider": "Furnizor",
   "billing.direct": "Direct",
   "billing.node": "Nod Static",

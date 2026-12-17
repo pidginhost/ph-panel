@@ -90,7 +90,7 @@ func newProviderFixture(t *testing.T, direct bool) *siteFixture {
 			{"DELETE FROM accounts WHERE reseller_id=$1", u.ID},
 			{"DELETE FROM users WHERE parent_id=$1", u.ID},
 			{"DELETE FROM service_clients WHERE id=$1", c.ID},
-			{"DELETE FROM plans WHERE id=$1", p.ID},
+			{"DELETE FROM plans WHERE created_by=$1", u.ID},
 			{"DELETE FROM users WHERE id=$1", u.ID},
 			{"DELETE FROM nodes WHERE id=$1", n.ID},
 		} {

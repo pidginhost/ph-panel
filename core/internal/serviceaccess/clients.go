@@ -16,13 +16,14 @@ import (
 
 type ClientInfo struct {
 	models.ServiceClient
-	Credentials []models.ServiceCredential `json:"credentials"`
+	AdditionalPlanIDs pq.StringArray             `json:"additional_plan_ids"`
+	Credentials       []models.ServiceCredential `json:"credentials"`
 }
 type Management struct{ DB *sql.DB }
 
 func (m Management) List(ctx context.Context) ([]ClientInfo, error) {
 	clients := []ClientInfo{}
-	rows, err := m.DB.QueryContext(ctx, "SELECT id,reseller_id,owner_id,node_id,plan_id,name,paused,removals_per_hour,site_removals_per_hour,created_at,updated_at FROM service_clients ORDER BY name")
+	rows, err := m.DB.QueryContext(ctx, "SELECT id,reseller_id,owner_id,node_id,plan_id,name,paused,removals_per_hour,site_removals_per_hour,created_at,updated_at,ARRAY(SELECT plan_id FROM service_client_plans WHERE client_id=service_clients.id ORDER BY plan_id) FROM service_clients ORDER BY name")
 	if err != nil {
 		return nil, err
 	}
@@ -30,7 +31,7 @@ func (m Management) List(ctx context.Context) ([]ClientInfo, error) {
 	byID := map[uuid.UUID]int{}
 	for rows.Next() {
 		var c ClientInfo
-		if err := rows.Scan(&c.ID, &c.ResellerID, &c.OwnerID, &c.NodeID, &c.PlanID, &c.Name, &c.Paused, &c.RemovalsPerHour, &c.SiteRemovalsPerHour, &c.CreatedAt, &c.UpdatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.ResellerID, &c.OwnerID, &c.NodeID, &c.PlanID, &c.Name, &c.Paused, &c.RemovalsPerHour, &c.SiteRemovalsPerHour, &c.CreatedAt, &c.UpdatedAt, &c.AdditionalPlanIDs); err != nil {
 			return nil, err
 		}
 		c.Credentials = []models.ServiceCredential{}

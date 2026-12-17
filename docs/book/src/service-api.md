@@ -17,6 +17,10 @@ billing() {
 
 Successful reads return JSON. A 201 response contains a newly issued credential or ticket. A 204 response has no body. After a 202 account response, poll the account until `operation` is null. The worker retries until the node confirms. A new request can supersede an earlier one, except a removal. States are `provisioning`, `active`, `suspended`, `removing` and `removed`.
 
+### `GET /plans`
+
+Direct integrations receive the default plan followed by the additional static plans their owner granted. Each entry contains `id`, `name`, `default` and `limits` (sites, disk_mb and bandwidth_mb). Reseller integrations receive an empty array.
+
 ### `GET /nodes`
 
 List the integration's static nodes. A direct provider has one configured node. A reseller uses its current allocation. Use only `addresses` for new DNS records. `former_addresses` lists addresses retired in the last 365 days, including those of removed nodes.
@@ -27,7 +31,7 @@ billing -X GET "$base/nodes"
 
 ### `PUT /accounts/{ref}`
 
-Create a static account. Repeating the same owner returns the existing account and keeps its limits. A different owner gives `owner_mismatch`. Keep the same reference on timeout.
+Create a static account. Direct clients may send a top-level `plan_id` from `GET /plans` alongside `owner` and `limits`. Omit it to use the default. The chosen plan sets the ceiling. Repeating the same owner returns the existing account and keeps its limits. A different owner gives `owner_mismatch`. Keep the same reference on timeout.
 
 ```bash
 billing -X PUT "$base/accounts/order-42" --data '{"owner":"user42","limits":{"sites":2,"disk_mb":512,"bandwidth_mb":10240}}'
@@ -35,7 +39,7 @@ billing -X PUT "$base/accounts/order-42" --data '{"owner":"user42","limits":{"si
 
 ### `GET /accounts/{ref}`
 
-Read `ref`, `state`, `operation`, `suspension`, `limits`, `usage` and `node`. An absent IP is null. A request can still be pending while the account reports active.
+Direct clients also receive `plan_id` on live accounts and `default_plan_id` for their integration. Read `ref`, `state`, `operation`, `suspension`, `limits`, `usage` and `node`. An absent IP is null. A request can still be pending while the account reports active.
 
 ```bash
 billing -X GET "$base/accounts/order-42"
@@ -43,7 +47,7 @@ billing -X GET "$base/accounts/order-42"
 
 ### `PUT /accounts/{ref}/limits`
 
-Replace all three positive limits within the direct provider's static plan limits or the reseller's allocation. A zero ceiling on the panel means unlimited. Lowering a cap preserves existing data. The account cannot add sites or open deployments while over quota. Raising bandwidth may lift a traffic suspension.
+Pass a direct `plan_id` alongside the three numbers to switch the plan and its limits together. Omitting it keeps the current plan. Replace all three positive limits within the direct provider's static plan limits or the reseller's allocation. A zero ceiling on the panel means unlimited. Lowering a cap preserves existing data. The account cannot add sites or open deployments while over quota. Raising bandwidth may lift a traffic suspension.
 
 ```bash
 billing -X PUT "$base/accounts/order-42/limits" --data '{"sites":3,"disk_mb":1024,"bandwidth_mb":20480}'
@@ -210,8 +214,8 @@ Errors include `code` and `message`. Preserve the reference across retries. A 40
 | 400, 405 | Fix `invalid_json` or `method_not_allowed`. Send a single JSON object up to 64 KiB. |
 | 401, 403 | Check the source IP, credential and expiry for `invalid_credential`. Resolve `client_paused` or `account_suspended` before writing. |
 | 404 | Check identifiers for `domain_not_found`, `site_name_not_found`, `deploy_not_found`, `release_missing` or `token_not_found`. |
-| 409 | Resolve `plan_not_assignable`, `ref_used`, `owner_mismatch`, `domain_taken`, `domain_overlap`, `site_limit`, `node_unsupported`, `static_site_disabled`, `release_live` or `release_linked`. Wait and re-read on `deploy_running`, `activation_running` or `too_many_open_deploys`. |
-| 413, 422 | Correct `archive_too_large`, `invalid_size`, `invalid_sha256`, `invalid_note`, `invalid_name`, `invalid_expiry`, `invalid_on_behalf_of`, `invalid_limits`, `invalid_identifier`, `invalid_domain_name`, `reserved_domain_name`, `public_suffix`, `domain_name_too_long`, `invalid_spa_mode`, `invalid_canonical_name`, `too_many_names` or `domain_not_eligible`. Inspect the file and line when a version is refused. |
+| 409 | Resolve `ref_used`, `owner_mismatch`, `domain_taken`, `domain_overlap`, `site_limit`, `node_unsupported`, `static_site_disabled`, `release_live` or `release_linked`. Wait and re-read on `deploy_running`, `activation_running` or `too_many_open_deploys`. |
+| 413, 422 | Correct `plan_not_assignable`, `archive_too_large`, `invalid_size`, `invalid_sha256`, `invalid_note`, `invalid_name`, `invalid_expiry`, `invalid_on_behalf_of`, `invalid_limits`, `invalid_identifier`, `invalid_domain_name`, `reserved_domain_name`, `public_suffix`, `domain_name_too_long`, `invalid_spa_mode`, `invalid_canonical_name`, `too_many_names` or `domain_not_eligible`. Inspect the file and line when a version is refused. |
 | 429 | Honor Retry-After for `rate_limit` and `removal_limit`. Defaults are 1,200 requests per minute per client, 30 authentication failures per minute per address, and 20 account or 100 site removals per rolling hour. |
 | 500, 502, 503 | Read state before retrying `internal_error`, `vhost_not_confirmed`, `auth_unavailable`, `busy`, `no_capacity`, `node_unavailable`, `reseller_unavailable` or `account_url_unavailable`. Check the panel and agent logs and the public account URL. |
 

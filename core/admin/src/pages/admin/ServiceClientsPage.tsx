@@ -14,6 +14,8 @@ type Client = {
   name: string;
   paused: boolean;
   reseller_id?: string;
+  owner_id?: string;
+  additional_plan_ids?: string[];
   node_id?: string;
   plan_id: string;
   removals_per_hour: number;
@@ -119,6 +121,23 @@ export function ServiceClientsPage() {
           }}>{t(c.paused ? "billing.resume" : "billing.pause")}</Button>
         </CardHeader>
         <CardContent className="space-y-5 text-sm">
+          {c.owner_id && c.owner_id === owner?.id && <form key={c.additional_plan_ids?.join(",")} onSubmit={event => {
+            event.preventDefault();
+            const ids = new FormData(event.currentTarget).getAll("plan");
+            void change(() => apiPatch(url, { additional_plan_ids: ids }));
+          }}>
+            <fieldset disabled={busy} className="space-y-2">
+              <legend className="font-medium">{t("billing.extraPlans")}</legend>
+              <p className="text-muted-foreground">{t("billing.planGrant")}</p>
+              {packages.filter(p => p.created_by === c.owner_id && p.id !== c.plan_id).map(p => (
+                <label key={p.id} className="flex items-center gap-2">
+                  <input type="checkbox" name="plan" value={p.id} defaultChecked={c.additional_plan_ids?.includes(p.id)} />
+                  {p.name}
+                </label>
+              ))}
+              <Button size="sm" type="submit">{t("billing.savePlans")}</Button>
+            </fieldset>
+          </form>}
           {c.credentials.map(k => <div key={k.id} className="flex flex-wrap items-center gap-3 border-b pb-3">
             <code>••••{k.last_four}</code>
             <span className="grow">{k.allowed_cidrs.join(", ")}</span>

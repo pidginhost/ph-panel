@@ -63,6 +63,15 @@ func TestServiceClientOwnerManagement(t *testing.T) {
 	require.Equal(t, uuid.Nil, directClient.ResellerID)
 	require.Equal(t, owner, directClient.OwnerID)
 	require.Equal(t, node.ID, directClient.NodeID)
+	extra := &models.Plan{Name: marker + "-extra", Kind: "static", CreatedBy: &owner, MaxDomains: 2}
+	require.NoError(t, repo.NewPlanRepo(db).Create(ctx, extra))
+	t.Cleanup(func() { _, e := db.Exec("DELETE FROM plans WHERE id=$1", extra.ID); require.NoError(t, e) })
+	endpoint := path + "/" + directClient.ID.String()
+	call("PATCH", endpoint, ownerKey, map[string]any{"additional_plan_ids": []uuid.UUID{p.ID}}, 422)
+	call("PATCH", endpoint, ownerKey, map[string]any{"additional_plan_ids": []uuid.UUID{extra.ID}}, 204)
+	require.Contains(t, string(call("GET", path, ownerKey, nil, 200)), extra.ID.String())
+	call("PATCH", endpoint, ownerKey, map[string]any{"additional_plan_ids": []uuid.UUID{}}, 204)
+	require.NotContains(t, string(call("GET", path, ownerKey, nil, 200)), extra.ID.String())
 	direct["node_id"] = uuid.New()
 	call("POST", path, ownerKey, direct, 422)
 	direct["node_id"] = node.ID

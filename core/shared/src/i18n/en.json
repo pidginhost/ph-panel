@@ -1,4 +1,7 @@
 {
+  "billing.extraPlans": "Additional static plans",
+  "billing.planGrant": "Each selected plan allows new accounts and package changes up to its own limits. Removing access keeps existing accounts on their current plan.",
+  "billing.savePlans": "Save plans",
   "billing.provider": "Provider",
   "billing.direct": "Direct",
   "billing.node": "Static node",

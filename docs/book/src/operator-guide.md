@@ -20,6 +20,8 @@ phpanelctl service-client list
 phpanelctl service-client issue --client "$CLIENT" --allow "$BILLING_IP" --expires "$EXPIRY_RFC3339"
 ```
 
+For direct sales, use **Additional static plans** on the integration card to grant more plans from the same owner. Save the list. The billing system can then read `GET /plans` and associate each product with its plan ID. Removing a grant leaves existing accounts on that plan. Subsequent limit changes require an available plan.
+
 For routine rotation issue a second credential, verify a read from the backend using that credential, then revoke the old one. For compromise follow the [threat model](threat-model.md#compromised-service-credential).
 
 ## Browse panel lists

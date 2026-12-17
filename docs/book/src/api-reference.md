@@ -482,6 +482,7 @@ Caller: Service client. Authentication: Service credential (phsv_) from an allow
 | POST | `/api/service/v1/accounts/{ref}/suspend` | Places a billing hold on an account. |
 | POST | `/api/service/v1/accounts/{ref}/transfer` | Changes the customer's identifier and revokes existing access. |
 | GET | `/api/service/v1/nodes` | Lists current and retired addresses of eligible static nodes. |
+| GET | `/api/service/v1/plans` | Lists the static plans granted to this direct billing integration. |
 
 ## Static site deploy
 

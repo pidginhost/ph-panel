@@ -103,14 +103,23 @@ func serviceID(r *http.Request) uuid.UUID {
 // UpdateServiceClient pauses or resumes calls and changes hourly removal limits.
 func (h *Handler) UpdateServiceClient(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Paused   *bool `json:"paused"`
-		Accounts *int  `json:"removals_per_hour"`
-		Sites    *int  `json:"site_removals_per_hour"`
+		AdditionalPlans *[]uuid.UUID `json:"additional_plan_ids"`
+		Paused          *bool        `json:"paused"`
+		Accounts        *int         `json:"removals_per_hour"`
+		Sites           *int         `json:"site_removals_per_hour"`
 	}
 	if !clientBody(w, r, &body) {
 		return
 	}
 	id := serviceID(r)
+	if body.AdditionalPlans != nil {
+		if body.Paused != nil || body.Accounts != nil || body.Sites != nil {
+			managementError(w, serviceaccess.InvalidLimits)
+			return
+		}
+		h.clientResult(w, r, id, "update", (serviceaccess.Management{DB: h.db}).ReplacePlans(r.Context(), id, mw.UserIDFromCtx(r.Context()), *body.AdditionalPlans))
+		return
+	}
 	h.clientResult(w, r, id, "update", (serviceaccess.Management{DB: h.db}).Update(r.Context(), id, body.Paused, body.Accounts, body.Sites))
 }
 
