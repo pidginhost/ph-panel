@@ -535,7 +535,7 @@ func (r *Runner) notConfirmed(ctx context.Context, dep *models.StaticDeploy) err
 	if account == nil || account.Status == models.StatusDeleted {
 		return r.fail(ctx, dep, SiteRemovedCode)
 	}
-	if account.Status != models.StatusActive {
+	if account.EffectiveStatus() != models.StatusActive {
 		return ErrAccountSuspended
 	}
 	return r.fail(ctx, dep, VhostNotConfirmedCode)
@@ -554,7 +554,7 @@ func (r *Runner) endOverdue(ctx context.Context, dep *models.StaticDeploy) error
 		return err
 	case account.Status == models.StatusDeleted:
 		return r.fail(ctx, dep, SiteRemovedCode)
-	case account.Status != models.StatusActive:
+	case account.EffectiveStatus() != models.StatusActive:
 		return r.endLate(ctx, dep, domain, AccountSuspendedCode)
 	}
 	return r.endLate(ctx, dep, domain, NodeUnreachableCode)

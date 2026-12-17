@@ -19,8 +19,10 @@ A dedicated tenant uses runtime `static` with an empty version. Each site
 is one Domain with a StaticSite, root `sites/<domain>/current`, and the
 site's extra names in `Domain.aliases`. For both placeholders and live
 sites, `Domain.canonical_name` selects the primary name or an alias.
-An empty value serves every name directly. Agents that read only
-`StaticSite.canonical_name` ignore this redirect setting.
+An empty value serves every name directly. During a rolling upgrade the
+panel also sends a nonempty name in the legacy `StaticSite.canonical_name`
+field (5) so v1.6.0 agents apply the same redirect. The current schema
+reserves that field and uses `Domain.canonical_name` (23).
 
 Until first publish, `placeholder=true` and the release ID is empty.
 The panel checks `vhost_loaded` during the first switch.
