@@ -1,6 +1,7 @@
 package account
 
 import (
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"path"
@@ -14,6 +15,7 @@ import (
 	"github.com/pidginhost/ph-panel/core/internal/httputil"
 	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
 	"github.com/pidginhost/ph-panel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
 	"github.com/pidginhost/ph-panel/core/internal/service"
 )
 
@@ -54,7 +56,12 @@ func (h *Handler) CreateProtectedDirectory(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	if !h.directoryIndexRulesAllowProtectedDirectory(w, r, domain, pathValue) {
+	tx := h.beginSiteWrite(w, r, domain, false)
+	if tx == nil {
+		return
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if !directoryIndexRulesAllowProtectedDirectory(w, r, tx, domain, pathValue) {
 		return
 	}
 	dir := &models.ProtectedDirectory{
@@ -63,8 +70,12 @@ func (h *Handler) CreateProtectedDirectory(w http.ResponseWriter, r *http.Reques
 		Path:      pathValue,
 		Realm:     realm,
 	}
-	if err := h.protected.Create(r.Context(), dir, users); err != nil {
+	if err := repo.NewProtectedDirectoryRepo(tx).Create(r.Context(), dir, users); err != nil {
 		httputil.RespondError(w, http.StatusConflict, "protected_directory_save_failed")
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		httputil.RespondError(w, http.StatusInternalServerError, "protected_directory_save_failed")
 		return
 	}
 	h.events.Emit(r.Context(), service.Event{Type: service.EventDomainUpdated, AccountID: domain.AccountID, Domain: domain})
@@ -85,13 +96,22 @@ func (h *Handler) UpdateProtectedDirectory(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	if !h.directoryIndexRulesAllowProtectedDirectory(w, r, domain, pathValue) {
+	tx := h.beginSiteWrite(w, r, domain, false)
+	if tx == nil {
+		return
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if !directoryIndexRulesAllowProtectedDirectory(w, r, tx, domain, pathValue) {
 		return
 	}
 	dir.Path = pathValue
 	dir.Realm = realm
-	if err := h.protected.Update(r.Context(), dir, users); err != nil {
+	if err := repo.NewProtectedDirectoryRepo(tx).Update(r.Context(), dir, users); err != nil {
 		httputil.RespondError(w, http.StatusConflict, "protected_directory_save_failed")
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		httputil.RespondError(w, http.StatusInternalServerError, "protected_directory_save_failed")
 		return
 	}
 	h.events.Emit(r.Context(), service.Event{Type: service.EventDomainUpdated, AccountID: domain.AccountID, Domain: domain})
@@ -214,8 +234,8 @@ func normalizeProtectedDirectoryInput(w http.ResponseWriter, req protectedDirect
 	return pathValue, realm, users, true
 }
 
-func (h *Handler) directoryIndexRulesAllowProtectedDirectory(w http.ResponseWriter, r *http.Request, domain *models.Domain, pathValue string) bool {
-	rules, err := h.dirIndexRules.ListByDomain(r.Context(), domain.ID)
+func directoryIndexRulesAllowProtectedDirectory(w http.ResponseWriter, r *http.Request, tx *sql.Tx, domain *models.Domain, pathValue string) bool {
+	rules, err := repo.NewDomainDirectoryIndexRuleRepo(tx).ListByDomain(r.Context(), domain.ID)
 	if err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "directory_index_rules_list_failed")
 		return false
@@ -223,6 +243,20 @@ func (h *Handler) directoryIndexRulesAllowProtectedDirectory(w http.ResponseWrit
 	if directoryIndexRulesOverlapProtectedPath(pathValue, rules) {
 		httputil.RespondError(w, http.StatusConflict, "protected_directory_overlaps_directory_index_rule")
 		return false
+	}
+	// A front controller at or inside the folder would serve it without
+	// the password.
+	siteRules, err := repo.NewDomainSiteRuleRepo(tx).ListByDomain(r.Context(), domain.ID)
+	if err != nil {
+		httputil.RespondError(w, http.StatusInternalServerError, "site_rules_list_failed")
+		return false
+	}
+	protected := []models.ProtectedDirectory{{Path: pathValue}}
+	for _, rule := range siteRules {
+		if rule.Kind == models.SiteRuleFrontController && models.FrontControllerInsideProtected(rule.Path, protected) {
+			httputil.RespondError(w, http.StatusConflict, "protected_directory_overlaps_front_controller")
+			return false
+		}
 	}
 	return true
 }

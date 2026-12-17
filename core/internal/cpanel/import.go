@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/pidginhost/ph-panel/core/internal/auth"
+	"github.com/pidginhost/ph-panel/core/internal/crypto"
 	"github.com/pidginhost/ph-panel/core/internal/dbident"
 	"github.com/pidginhost/ph-panel/core/internal/domainname"
 	"github.com/pidginhost/ph-panel/core/internal/models"
@@ -48,6 +49,8 @@ type Importer struct {
 	forwarders *repo.EmailForwarderRepo
 	dnsZones   *repo.DnsZoneRepo
 	dnsRecords *repo.DnsRecordRepo
+	db         *sql.DB
+	keyring    *crypto.Keyring
 	// zoneCreator is the only path that creates zones.
 	zoneCreator *service.ZoneCreator
 	caa         *service.CAAService
@@ -78,6 +81,7 @@ func NewImporter(db *sql.DB, events *service.EventDispatcher, names *service.Dom
 		forwarders:  repo.NewEmailForwarderRepo(db),
 		dnsZones:    repo.NewDnsZoneRepo(db),
 		dnsRecords:  repo.NewDnsRecordRepo(db),
+		db:          db,
 		zoneCreator: service.NewZoneCreator(db),
 		caa:         service.NewCAAService(db, events),
 		accountSvc:  service.NewAccountService(db, service.NewNodeProvisionService(db), events),
@@ -152,6 +156,13 @@ func (r *ImportResult) record(kind, name, status, detail string) {
 }
 
 func (r *ImportResult) warn(msg string) { r.Warnings = append(r.Warnings, msg) }
+
+// WithKeyring lets the import read an uploaded certificate before it sets a
+// preferred name.
+func (im *Importer) WithKeyring(k *crypto.Keyring) *Importer {
+	im.keyring = k
+	return im
+}
 
 // Import provisions (or, in dry-run, plans) the account and its
 // resources. A pinned account can resume only when its identity and ownership
@@ -243,6 +254,7 @@ func (im *Importer) Import(ctx context.Context, plan *MigrationPlan, opts Import
 		im.importMailboxes(ctx, plan, accountID, res, domainIDs)
 		im.importForwarders(ctx, plan, accountID, res, domainIDs)
 		im.importDNS(ctx, plan, accountID, res, domainIDs)
+		im.importHtaccessRules(ctx, plan, accountID, res, domainIDs)
 	} else {
 		im.planResources(plan, res)
 	}
@@ -1072,6 +1084,7 @@ func (im *Importer) planResources(plan *MigrationPlan, res *ImportResult) {
 		}
 		res.record("dns", rec.Type+" "+rec.Name, "create", rec.Content)
 	}
+	planHtaccessRules(plan, res)
 }
 
 func importedGrantDatabases(user DatabaseUserEntry, dbNames map[string]bool, res *ImportResult) []string {

@@ -14,6 +14,7 @@ import (
 	"github.com/pidginhost/ph-panel/core/internal/httputil"
 	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
 	"github.com/pidginhost/ph-panel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
 	"github.com/pidginhost/ph-panel/core/internal/service"
 )
 
@@ -187,7 +188,13 @@ func (h *Handler) CreateDomainIPRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	count, err := h.ipRules.CountByDomain(r.Context(), domain.ID)
+	tx := h.beginSiteWrite(w, r, domain, false)
+	if tx == nil {
+		return
+	}
+	defer tx.Rollback() //nolint:errcheck
+	ipRules := repo.NewDomainIPRuleRepo(tx)
+	count, err := ipRules.CountByDomain(r.Context(), domain.ID)
 	if err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "ip_rules_count_failed")
 		return
@@ -203,11 +210,15 @@ func (h *Handler) CreateDomainIPRule(w http.ResponseWriter, r *http.Request) {
 		CIDR:      cidr,
 		Action:    strings.ToLower(strings.TrimSpace(req.Action)),
 	}
-	if err := h.ipRules.Create(r.Context(), rule); err != nil {
+	if err := ipRules.Create(r.Context(), rule); err != nil {
 		if isUniqueViolation(err) {
 			httputil.RespondError(w, http.StatusConflict, "ip_rule_duplicate")
 			return
 		}
+		httputil.RespondError(w, http.StatusInternalServerError, "ip_rule_save_failed")
+		return
+	}
+	if err := tx.Commit(); err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "ip_rule_save_failed")
 		return
 	}
@@ -352,12 +363,18 @@ func (h *Handler) CreateDomainDirectoryIndexRule(w http.ResponseWriter, r *http.
 		return
 	}
 
+	tx := h.beginSiteWrite(w, r, domain, false)
+	if tx == nil {
+		return
+	}
+	defer tx.Rollback() //nolint:errcheck
+	dirIndexRules := repo.NewDomainDirectoryIndexRuleRepo(tx)
 	// A rule at or below a protected directory would, on the agent, render a
 	// plain-prefix location that out-ranks the protected directory's auth and
 	// lets the subtree be browsed unauthenticated. The agent rejects the whole
 	// vhost in that case, so reject here too: a clear error beats a
 	// domain-wide provisioning failure.
-	protectedDirs, err := h.protected.ListByDomain(r.Context(), accountID, domain.ID)
+	protectedDirs, err := repo.NewProtectedDirectoryRepo(tx).ListPathsByDomain(r.Context(), accountID, domain.ID)
 	if err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "directory_index_rule_save_failed")
 		return
@@ -366,8 +383,20 @@ func (h *Handler) CreateDomainDirectoryIndexRule(w http.ResponseWriter, r *http.
 		httputil.RespondError(w, http.StatusConflict, "directory_index_rule_overlaps_protected_directory")
 		return
 	}
+	// The node renders both as a location on the same folder.
+	siteRules, err := repo.NewDomainSiteRuleRepo(tx).ListByDomain(r.Context(), domain.ID)
+	if err != nil {
+		httputil.RespondError(w, http.StatusInternalServerError, "directory_index_rule_save_failed")
+		return
+	}
+	for _, rule := range siteRules {
+		if rule.Kind == models.SiteRuleFrontController && rule.Path == cleanPath {
+			httputil.RespondError(w, http.StatusConflict, "directory_index_rule_overlaps_front_controller")
+			return
+		}
+	}
 
-	count, err := h.dirIndexRules.CountByDomain(r.Context(), domain.ID)
+	count, err := dirIndexRules.CountByDomain(r.Context(), domain.ID)
 	if err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "directory_index_rules_count_failed")
 		return
@@ -383,11 +412,15 @@ func (h *Handler) CreateDomainDirectoryIndexRule(w http.ResponseWriter, r *http.
 		Path:      cleanPath,
 		Mode:      strings.ToLower(strings.TrimSpace(req.Mode)),
 	}
-	if err := h.dirIndexRules.Create(r.Context(), rule); err != nil {
+	if err := dirIndexRules.Create(r.Context(), rule); err != nil {
 		if isUniqueViolation(err) {
 			httputil.RespondError(w, http.StatusConflict, "directory_index_rule_duplicate")
 			return
 		}
+		httputil.RespondError(w, http.StatusInternalServerError, "directory_index_rule_save_failed")
+		return
+	}
+	if err := tx.Commit(); err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "directory_index_rule_save_failed")
 		return
 	}

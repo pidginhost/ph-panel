@@ -69,6 +69,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@phpanel/ui/components/select";
 import { StaticSiteTab } from "./StaticSiteTab";
+import { SiteRulesTab } from "./SiteRulesTab";
 import { staticSites, type SiteStatus } from "../../lib/api/static-sites";
 import { useQuota } from "../../hooks/useQuota";
 
@@ -1316,6 +1317,7 @@ export function DomainDetailPage() {
             <TabsTrigger value="dns">{t("domainDetail.dns")}{tabCount("dns", dnsRecords.length)}</TabsTrigger>
             <TabsTrigger value="privacy">{t("domainDetail.privacy")}{tabCount("protectedDirs", protectedDirs.length)}</TabsTrigger>
             <TabsTrigger value="site-controls">{t("domainDetail.siteControls")}</TabsTrigger>
+            <TabsTrigger value="site-rules">{t("siteRules.title")}</TabsTrigger>
             <TabsTrigger value="analytics">{t("domainDetail.analytics")}</TabsTrigger>
             <TabsTrigger value="logs">{t("domainDetail.logs")}</TabsTrigger>
             {staticStatus?.available && <TabsTrigger value="static">{t("static.title")}</TabsTrigger>}
@@ -1462,6 +1464,7 @@ export function DomainDetailPage() {
         </TabsContent>
 
         <TabsContent value="redirects" className="mt-4">
+          <p className="text-xs text-muted-foreground mb-3">{t("domainDetail.redirectRulesHint")}</p>
           <form onSubmit={addRedirect} className="flex items-end flex-wrap gap-2 mb-4">
             <div className="space-y-1">
               <Label htmlFor="redirect-source" className="text-xs">{t("domainDetail.redirectSource")}</Label>
@@ -1696,6 +1699,15 @@ export function DomainDetailPage() {
             </section>
           </>}
         </TabsContent>
+
+        {!staticAccount && <TabsContent value="site-rules" className="mt-4">
+          <SiteRulesTab
+            key={domain.id}
+            domainId={domain.id}
+            domainName={domain.name}
+            canonicalAllowed={(domain.type === "main" || domain.type === "addon") && !domain.name.toLowerCase().startsWith("www.")}
+          />
+        </TabsContent>}
 
 
         {!staticAccount && <TabsContent value="analytics" className="mt-4 space-y-4">{analyticsContent}</TabsContent>}

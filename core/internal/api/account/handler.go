@@ -53,6 +53,7 @@ type Handler struct {
 	hotlink       *repo.DomainHotlinkRepo
 	ipRules       *repo.DomainIPRuleRepo
 	dirIndexRules *repo.DomainDirectoryIndexRuleRepo
+	siteRules     *repo.DomainSiteRuleRepo
 	gitRepos      *repo.GitRepositoryRepo
 	databases     *repo.DatabaseRepo
 	dbUsers       *repo.DatabaseUserRepo
@@ -128,6 +129,7 @@ func NewHandler(db *sql.DB, cfg *config.Config, audit *service.AuditLogger, even
 		hotlink:       repo.NewDomainHotlinkRepo(db),
 		ipRules:       repo.NewDomainIPRuleRepo(db),
 		dirIndexRules: repo.NewDomainDirectoryIndexRuleRepo(db),
+		siteRules:     repo.NewDomainSiteRuleRepo(db),
 		gitRepos:      repo.NewGitRepositoryRepo(db),
 		databases:     repo.NewDatabaseRepo(db),
 		dbUsers:       repo.NewDatabaseUserRepo(db),
@@ -319,6 +321,10 @@ func (h *Handler) Routes(r chi.Router) *mw.ScopedRouter {
 	s.Get("/domains/{domainID}/directory-index-rules", hostingOnly(tokenAccountRead), h.ListDomainDirectoryIndexRules)
 	s.Post("/domains/{domainID}/directory-index-rules", hostingOnly(tokenFullAccess), h.CreateDomainDirectoryIndexRule)
 	s.Delete("/directory-index-rules/{ruleID}", hostingOnly(tokenFullAccess), h.DeleteDomainDirectoryIndexRule)
+	s.Get("/domains/{domainID}/site-rules", hostingOnly(tokenAccountRead), h.ListDomainSiteRules)
+	s.Post("/domains/{domainID}/site-rules", hostingOnly(tokenFullAccess), h.CreateDomainSiteRule)
+	s.Put("/domains/{domainID}/site-settings", hostingOnly(tokenFullAccess), h.SetDomainSiteSettings)
+	s.Delete("/site-rules/{ruleID}", hostingOnly(tokenFullAccess), h.DeleteDomainSiteRule)
 	// Git Version Control (per-account repositories)
 	s.Get("/git/repositories", hostingOnly(tokenAccountRead), h.ListGitRepositories)
 	s.Post("/git/repositories", hostingOnly(tokenFullAccess), h.CreateGitRepository)

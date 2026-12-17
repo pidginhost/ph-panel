@@ -40,6 +40,7 @@ type AgentPushHooks struct {
 	accounts      *repo.AccountRepo
 	domains       *repo.DomainRepo
 	redirects     *repo.DomainRedirectRepo
+	siteRules     *repo.DomainSiteRuleRepo
 	protected     *repo.ProtectedDirectoryRepo
 	errorPages    *repo.DomainErrorPageRepo
 	hotlink       *repo.DomainHotlinkRepo
@@ -119,6 +120,7 @@ func NewAgentPushHooks(pusher *ApplyChangePusher, db *sql.DB, keyring *crypto.Ke
 		accounts:      repo.NewAccountRepo(db),
 		domains:       repo.NewDomainRepo(db),
 		redirects:     repo.NewDomainRedirectRepo(db),
+		siteRules:     repo.NewDomainSiteRuleRepo(db),
 		protected:     repo.NewProtectedDirectoryRepo(db),
 		errorPages:    repo.NewDomainErrorPageRepo(db),
 		hotlink:       repo.NewDomainHotlinkRepo(db),
@@ -787,12 +789,25 @@ func (h *AgentPushHooks) loadDomainProto(ctx context.Context, d *models.Domain) 
 	if !verified {
 		routing = agentv1.MailRouting_MAIL_ROUTING_REMOTE
 	}
+	siteRules, canonical, err := h.loadSiteRulesForDomain(ctx, d)
+	if err != nil {
+		return nil, err
+	}
+	// Only dedicated static accounts manage names on the site itself.
+	// Publishing on a hosting plan keeps the domain's preferred name.
 	staticSite := staticSiteProto(d, live)
 	var aliases []string
-	canonical := ""
-	if staticSite != nil {
+	if staticSite != nil && live.AccountKind == models.KindStatic {
 		aliases = live.Aliases
 		canonical = live.CanonicalName
+	} else if canonical != "" {
+		aliases = []string{"www." + d.Name}
+	}
+	// During a rolling upgrade the 1.6.0 agent still reads StaticSite
+	// field 5. The current schema reserves it and reads Domain field 23.
+	if staticSite != nil && canonical != "" {
+		legacy := protowire.AppendTag(nil, 5, protowire.BytesType)
+		staticSite.ProtoReflect().SetUnknown(protowire.AppendString(legacy, canonical))
 	}
 	return &agentv1.Domain{
 		Aliases:              aliases,
@@ -815,8 +830,48 @@ func (h *AgentPushHooks) loadDomainProto(ctx context.Context, d *models.Domain) 
 		Ssl:                  ssl,
 		SoaMname:             soaMname,
 		StaticSite:           staticSite,
+		SiteRules:            siteRules,
 		CanonicalName:        canonical,
 	}, nil
+}
+
+// loadSiteRulesForDomain gives the domain's own rules and the name its
+// other name redirects to: www.<domain> or the domain itself, or "".
+// Header rules keep the order they were added in, grouped by path.
+func (h *AgentPushHooks) loadSiteRulesForDomain(ctx context.Context, d *models.Domain) (*agentv1.SiteRules, string, error) {
+	rules, err := h.siteRules.ListByDomain(ctx, d.ID)
+	if err != nil {
+		return nil, "", fmt.Errorf("list site rules: %w", err)
+	}
+	out := &agentv1.SiteRules{}
+	canonical := ""
+	headers := map[string]*agentv1.SiteHeaderRule{}
+	for _, rule := range rules {
+		switch rule.Kind {
+		case models.SiteRuleHeader:
+			hr := headers[rule.Path]
+			if hr == nil {
+				hr = &agentv1.SiteHeaderRule{Path: rule.Path}
+				headers[rule.Path] = hr
+				out.Headers = append(out.Headers, hr)
+			}
+			hr.Values = append(hr.Values, &agentv1.SiteHeader{Name: rule.Name, Value: rule.Value})
+		case models.SiteRuleDeny:
+			out.DenyPaths = append(out.DenyPaths, rule.Path)
+		case models.SiteRuleFrontController:
+			out.FrontControllers = append(out.FrontControllers, &agentv1.FrontController{Path: rule.Path, Script: rule.Value})
+		case models.SiteRuleAssetCache:
+			out.AssetCache = true
+		case models.SiteRuleCanonicalName:
+			switch rule.Value {
+			case models.CanonicalWWW:
+				canonical = "www." + d.Name
+			case models.CanonicalApex:
+				canonical = d.Name
+			}
+		}
+	}
+	return out, canonical, nil
 }
 
 // loadStaticSite gives the static site d serves: its own once a version is
@@ -870,19 +925,12 @@ func staticSiteProto(d *models.Domain, site *models.LiveStaticSite) *agentv1.Sta
 	if site.Placeholder {
 		release = ""
 	}
-	out := &agentv1.StaticSite{
+	return &agentv1.StaticSite{
 		Placeholder: site.Placeholder,
 		SpaMode:     site.SPAMode,
 		ReleaseId:   release,
 		Site:        site.Name,
 	}
-	// During a rolling upgrade the 1.6.0 agent still reads StaticSite
-	// field 5. The current schema reserves it and reads Domain field 23.
-	if site.CanonicalName != "" {
-		legacy := protowire.AppendTag(nil, 5, protowire.BytesType)
-		out.ProtoReflect().SetUnknown(protowire.AppendString(legacy, site.CanonicalName))
-	}
-	return out
 }
 
 // loadRecordsForDomain resolves a domain's current DNS records and SOA

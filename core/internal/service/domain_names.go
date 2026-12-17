@@ -101,8 +101,9 @@ func (p *DomainNamePolicy) Validate(ctx context.Context, raw string) (string, er
 }
 
 // CheckAvailable reports whether accountID may host the canonical name:
-// no account hosts it already as a domain or as a subdomain, and no other
-// account hosts a parent or child of the name.
+// no account hosts it already as a domain or as a subdomain, no other
+// account hosts a parent or child of the name, and it is not the www name
+// a domain with a preferred name already serves.
 func (p *DomainNamePolicy) CheckAvailable(ctx context.Context, accountID uuid.UUID, name string) error {
 	return p.domains.CheckNameAvailable(ctx, accountID, name)
 }

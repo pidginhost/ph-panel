@@ -76,6 +76,8 @@ Paired with server agent 1.6.0. Customers can publish a static site from the dom
 - Moves check the destination can serve live static sites, restores follow the version in the backup, and cPanel imports leave static sites alone. Removing a domain deletes its uploaded versions unless its files are shared or kept.
 - The static site guide includes a CI upload example, routing rules and help for failed deploys.
 - The domain page now publishes static sites from ZIP and tar.gz archives and manages versions. Customers can limit a deploy token to one site, and owners can lower upload limits in Fleet settings.
+- The cPanel import lists each site's .htaccess rules, recreates those a domain feature matches exactly, and says which PH Panel covers and which need attention.
+- Domains get a Site rules tab for headers, blocked paths, PHP app folders, browser caching and a preferred www or bare name, and redirects can cover whole folders.
 
 ### Changed
 

@@ -38,6 +38,8 @@ func (h *AgentPushHooks) UseReaderDB(name string, db *sql.DB) {
 		h.dirIndexRules = repo.NewDomainDirectoryIndexRuleRepo(db)
 	case "static sites":
 		h.staticSites = repo.NewStaticSiteRepo(db)
+	case "site rules":
+		h.siteRules = repo.NewDomainSiteRuleRepo(db)
 	default:
 		panic(fmt.Sprintf("unknown reader %q", name))
 	}
