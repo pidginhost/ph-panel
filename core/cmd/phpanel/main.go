@@ -31,6 +31,7 @@ import (
 	"github.com/pidginhost/ph-panel/core/internal/dnsprobe"
 	"github.com/pidginhost/ph-panel/core/internal/grpcsrv"
 	"github.com/pidginhost/ph-panel/core/internal/metrics"
+	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
 	"github.com/pidginhost/ph-panel/core/internal/models"
 	"github.com/pidginhost/ph-panel/core/internal/netguard"
 	"github.com/pidginhost/ph-panel/core/internal/orphans"
@@ -40,6 +41,7 @@ import (
 	"github.com/pidginhost/ph-panel/core/internal/repo"
 	"github.com/pidginhost/ph-panel/core/internal/retention"
 	"github.com/pidginhost/ph-panel/core/internal/service"
+	"github.com/pidginhost/ph-panel/core/internal/serviceaccess"
 	"github.com/pidginhost/ph-panel/core/internal/staticsite"
 	"github.com/pidginhost/ph-panel/core/internal/tracing"
 	"github.com/pidginhost/ph-panel/pkg/agentclient"
@@ -261,6 +263,7 @@ func main() {
 		slog.Info("cpanel migration runner started")
 	}
 
+	caa := service.NewCAAService(database, nil)
 	// Fleet nameserver apply jobs, one batch per tick under a lease like the
 	// cPanel runner. Gated on the CA: every rewritten zone is pushed to its
 	// node over mTLS. Without it a started job waits, visibly.
@@ -270,20 +273,32 @@ func main() {
 			log.Fatalf("nameserver apply runner build TLS: %v", err)
 		}
 		nsApplyLogger := slog.Default().With("component", "dns.ns_apply")
-		nsApplyEvents := service.WireEvents(database, service.NewApplyChangePusher(database, nil, nsApplyTLS),
-			encKeyring, cfg.PublicURL, nsApplyLogger).Events
-		nsApply := service.NewNSApplyService(database, nsApplyEvents, migrationClaimant(), nsApplyLogger)
+		dnsWiring := service.WireEvents(database, service.NewApplyChangePusher(database, nil, nsApplyTLS),
+			encKeyring, cfg.PublicURL, nsApplyLogger)
+		nsApply := service.NewNSApplyService(database, dnsWiring.Events, migrationClaimant(), nsApplyLogger)
 		nsApplyCtx, nsApplyCancel := context.WithCancel(context.Background())
 		defer nsApplyCancel()
 		go nsApply.Run(nsApplyCtx)
+
+		caa = dnsWiring.CAA
 	}
+	// HTTP-only panels still maintain local records. The next panel with
+	// agent TLS can deliver any outstanding publications.
+	caaCtx, cancelCAA := context.WithCancel(context.Background())
+	var caaDone sync.WaitGroup
+	caaDone.Go(func() { caa.Run(caaCtx) })
+	shutdownHooks.Add(func() {
+		cancelCAA()
+		caaDone.Wait()
+	})
 
 	// Finished static site deploys, each applied under a database lease so
 	// replicas share the work. Gated on the CA: the node unpacks and serves
 	// the version, over mTLS. Without it a finished deploy waits, visibly.
 	var (
-		wakeStaticDeploys func()
-		stopStaticDeploys func(context.Context) error
+		wakeStaticDeploys   func()
+		wakeServiceAccounts func()
+		stopStaticDeploys   func(context.Context) error
 	)
 	if caMgr != nil {
 		staticTLS, err := caMgr.AgentNodeTLS(context.Background(), ca.SplitSANs(cfg.GRPCServerAddrs))
@@ -302,10 +317,15 @@ func main() {
 		})
 		staticCtx, staticCancel := context.WithCancel(context.Background())
 		defer staticCancel()
+		billingRunner := serviceaccess.NewRunner(database, staticPusher, staticWiring.Replay)
+		wakeServiceAccounts = billingRunner.Wake
 		staticDone := make(chan struct{})
 		go func() {
 			defer close(staticDone)
+			billingDone := make(chan struct{})
+			go func() { defer close(billingDone); billingRunner.Start(staticCtx) }()
 			staticRunner.Start(staticCtx)
+			<-billingDone
 		}()
 		wakeStaticDeploys = staticRunner.Wake
 		stopStaticDeploys = func(ctx context.Context) error {
@@ -420,6 +440,8 @@ func main() {
 		Jobs:                  jobs,
 		Delegation:            delegation,
 		WakeStaticDeploys:     wakeStaticDeploys,
+		WakeServiceAccounts:   wakeServiceAccounts,
+		ServiceAuth:           mw.ServiceClientAuth(repo.NewServiceClientRepo(database), redis),
 	}
 
 	// Sweep nodes that were mid-bootstrapping when the panel

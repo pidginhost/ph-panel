@@ -32,9 +32,15 @@ func (s *AccountService) UpdateAccount(ctx context.Context, accountID uuid.UUID,
 		if input.MainDomain != "" {
 			account.MainDomain = input.MainDomain
 		}
-		account.OverrideDiskSpaceMB = input.OverrideDiskSpaceMB
-		account.OverrideBandwidthMB = input.OverrideBandwidthMB
-		account.OverrideMaxDomains = input.OverrideMaxDomains
+		managed, err := repo.NewAccountRepo(tx).BillingManaged(ctx, account)
+		if err != nil {
+			return nil, err
+		}
+		if !managed {
+			account.OverrideDiskSpaceMB = input.OverrideDiskSpaceMB
+			account.OverrideBandwidthMB = input.OverrideBandwidthMB
+			account.OverrideMaxDomains = input.OverrideMaxDomains
+		}
 		account.OverrideMaxSubdomains = input.OverrideMaxSubdomains
 		account.OverrideMaxEmailAccounts = input.OverrideMaxEmailAccounts
 		account.OverrideMaxDatabases = input.OverrideMaxDatabases
@@ -171,8 +177,11 @@ func changeAccountPlan(ctx context.Context, tx *sql.Tx, account *models.Account,
 	if !owner && change && (plan.CreatedBy == nil || *plan.CreatedBy != account.ResellerID) {
 		return nil, ErrPlanNotAssignable
 	}
+	if plan.Kind != account.Kind {
+		return nil, ErrPlanKindMismatch
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE accounts SET plan_id=$2, updated_at=NOW() WHERE id=$1`, account.ID, planID); err != nil {
-		return nil, fmt.Errorf("set account plan: %w", err)
+		return nil, fmt.Errorf("set account plan: %w", repo.AccountPlacementError(err))
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE users SET plan_id=$2, updated_at=NOW() WHERE id=$1`, account.UserID, planID); err != nil {
 		return nil, fmt.Errorf("set account user plan: %w", err)

@@ -412,7 +412,9 @@ deliberately skipped so the import does not fight the panel's DNS automation: th
 zone SOA, apex `NS`, every `MX`, the `mail.<domain>` host, the apex SPF `TXT`,
 `_dmarc`, `*._domainkey` DKIM records, and `_acme-challenge`. Everything else
 (web `A`/`AAAA`, `CNAME`, `SRV`, `CAA`, custom `TXT`, and subdomain records) is
-imported.
+imported, except a `CAA` record the node could not read, which is skipped with
+the reason. An apex `CAA` from the backup replaces the panel's own CAA records
+(see the operator guide).
 
 Review imported records before cutover and remove or replace any source-host
 records that still point to the cPanel server. For a manual export instead, dump

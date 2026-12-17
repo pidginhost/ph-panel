@@ -21,6 +21,7 @@ import (
 var (
 	ErrDomainNameInvalid       = errors.New("invalid_domain_name")
 	ErrDomainNameReserved      = errors.New("reserved_domain_name")
+	ErrPublicSuffix            = errors.New("public_suffix")
 	ErrDomainNameTooLong       = domainname.ErrTooLong
 	ErrDomainNameTaken         = domainname.ErrTaken
 	ErrDomainNameForeignParent = domainname.ErrForeignOwner
@@ -86,7 +87,7 @@ func (p *DomainNamePolicy) Validate(ctx context.Context, raw string) (string, er
 	// shares it: one account holding it would block all names below it.
 	// Unlisted TLDs fall to a one-label suffix, never a whole name.
 	if suffix, _ := publicsuffix.PublicSuffix(name); suffix == name {
-		return "", fmt.Errorf("%w: %s is a public suffix", ErrDomainNameReserved, name)
+		return "", fmt.Errorf("%w: %s is a public suffix (%w)", ErrPublicSuffix, name, ErrDomainNameReserved)
 	}
 	if err := p.checkPanelHosts(ctx, name); err != nil {
 		return "", err
@@ -151,6 +152,7 @@ func DomainNameErrorResponse(err error) (int, string) {
 		status int
 	}{
 		{ErrDomainNameInvalid, http.StatusUnprocessableEntity},
+		{ErrPublicSuffix, http.StatusUnprocessableEntity},
 		{ErrDomainNameReserved, http.StatusUnprocessableEntity},
 		{ErrDomainNameTooLong, http.StatusUnprocessableEntity},
 		{ErrDomainNameTaken, http.StatusConflict},

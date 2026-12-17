@@ -173,20 +173,26 @@ func upsertNodeHealth(ctx context.Context, q DBTX, h *models.NodeHealth, receive
 	return nil
 }
 
-// LastHeartbeats returns when each node's latest heartbeat was received.
+// HeartbeatSummary keeps the capability and time from the same heartbeat.
+type HeartbeatSummary struct {
+	ReceivedAt    time.Time
+	StaticProfile bool
+}
+
+// LastHeartbeats reads all nodes in one query for the alert evaluator.
 // A node that has never checked in has no entry.
-func (r *NodeHealthRepo) LastHeartbeats(ctx context.Context) (map[uuid.UUID]time.Time, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT node_id, received_at FROM node_health`)
+func (r *NodeHealthRepo) LastHeartbeats(ctx context.Context) (map[uuid.UUID]HeartbeatSummary, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT node_id, received_at, COALESCE($1=ANY(capabilities),false) FROM node_health`, models.StaticProfileCapability)
 	if err != nil {
 		return nil, fmt.Errorf("list node heartbeats: %w", err)
 	}
 	defer rows.Close() //nolint:errcheck
 
-	out := make(map[uuid.UUID]time.Time)
+	out := make(map[uuid.UUID]HeartbeatSummary)
 	for rows.Next() {
 		var nodeID uuid.UUID
-		var received time.Time
-		if err := rows.Scan(&nodeID, &received); err != nil {
+		var received HeartbeatSummary
+		if err := rows.Scan(&nodeID, &received.ReceivedAt, &received.StaticProfile); err != nil {
 			return nil, fmt.Errorf("scan node heartbeat: %w", err)
 		}
 		out[nodeID] = received

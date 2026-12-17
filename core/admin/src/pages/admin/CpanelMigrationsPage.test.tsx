@@ -293,6 +293,30 @@ describe("CpanelMigrationsPage", () => {
     expect(mockResellers.mock.calls.map(([page]) => page)).toEqual([1, 2]);
   });
 
+  it("offers only hosting servers and plans for imports", async () => {
+    const user = userEvent.setup();
+    Element.prototype.hasPointerCapture ??= () => false;
+    Element.prototype.scrollIntoView ??= () => {};
+    mockNodes.mockResolvedValue({ data: [
+      { id: "n1", name: "Web", node_type: "hosting" },
+      { id: "n2", name: "Static", node_type: "static" },
+      { id: "n3", name: "DNS", node_type: "dns_only" },
+    ] });
+    mockPlans.mockResolvedValue({ data: [
+      { id: "p1", name: "Web", kind: "hosting" },
+      { id: "p2", name: "Static", kind: "static" },
+    ] });
+    renderPage();
+    await waitFor(() => expect(screen.getByRole("button", { name: /new migration/i })).toBeEnabled());
+    await user.click(screen.getByRole("button", { name: /new migration/i }));
+    await user.click(screen.getByRole("button", { name: /upload an archive/i }));
+    for (const name of ["Server", "Plan"]) {
+      await user.click(screen.getByRole("combobox", { name }));
+      expect(screen.queryByRole("option", { name: /Static|DNS/ })).not.toBeInTheDocument();
+      await user.click(screen.getByRole("option", { name: "Web" }));
+    }
+  });
+
   it("reports a listing failure instead of pretending there is nothing", async () => {
     mockList.mockRejectedValue(new Error("cpanel_migrations_list_failed"));
     renderPage();

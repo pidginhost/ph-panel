@@ -54,6 +54,7 @@ func (h *Handler) GetPlan(w http.ResponseWriter, r *http.Request) {
 }
 
 type planRequest struct {
+	Kind                string `json:"kind"`
 	Name                string `json:"name"`
 	Description         string `json:"description"`
 	DiskSpaceMB         int64  `json:"disk_space_mb"`
@@ -115,11 +116,32 @@ func exceedsCap(val, limit int64) bool {
 	return limit > 0 && (val <= 0 || val > limit)
 }
 
+// A reseller's static form offers only disk, transfer and site count.
+// Inherit limits that still apply to the Linux user. Never accept hidden
+// fields from the caller or turn a finite parent limit into unlimited.
+func applyStaticPlanCaps(req *planRequest, cap *models.Plan) {
+	if req.Kind != models.KindStatic {
+		return
+	}
+	*req = planRequest{Kind: req.Kind, Name: req.Name, Description: req.Description, DiskSpaceMB: req.DiskSpaceMB, BandwidthMB: req.BandwidthMB, MaxDomains: req.MaxDomains, IsDefault: req.IsDefault}
+	if cap != nil {
+		req.CPULimit, req.CPUCores = cap.CPULimit, cap.CPUCores
+		req.PmemMB, req.VmemMB, req.MemoryMB = cap.PmemMB, cap.VmemMB, cap.MemoryMB
+		req.MaxEntryProcs, req.Nproc = cap.MaxEntryProcs, cap.Nproc
+		req.IOLimit, req.IOPSLimit = cap.IOLimit, cap.IOPSLimit
+		req.InodesSoft, req.InodesHard = cap.InodesSoft, cap.InodesHard
+	}
+}
+
 // validatePlanAgainstCap checks that every plan field is within the reseller's
 // plan limits.
 func validatePlanAgainstCap(req *planRequest, cap *models.Plan) string {
 	if cap == nil {
 		return ""
+	}
+	if req.Kind == models.KindStatic {
+		// All other resources are unavailable or inherited above.
+		cap = &models.Plan{DiskSpaceMB: cap.DiskSpaceMB, BandwidthMB: cap.BandwidthMB, MaxDomains: cap.MaxDomains}
 	}
 	requested := models.Plan{VmemMB: req.VmemMB, MemoryMB: req.MemoryMB}
 	checks := []struct {
@@ -180,12 +202,17 @@ func (h *Handler) CreatePlan(w http.ResponseWriter, r *http.Request) {
 		httputil.RespondError(w, http.StatusInternalServerError, "plan_cap_lookup_failed")
 		return
 	}
+	applyStaticPlanCaps(&req, cap)
 	if errCode := validatePlanAgainstCap(&req, cap); errCode != "" {
 		httputil.RespondError(w, http.StatusUnprocessableEntity, errCode)
 		return
 	}
 
-	plan := &models.Plan{
+	if req.Kind != "" && req.Kind != models.KindHosting && req.Kind != models.KindStatic {
+		httputil.RespondError(w, http.StatusBadRequest, "invalid_plan_kind")
+		return
+	}
+	plan := &models.Plan{Kind: models.AccountKind(req.Kind),
 		Name:                req.Name,
 		Description:         req.Description,
 		DiskSpaceMB:         req.DiskSpaceMB,
@@ -255,6 +282,11 @@ func (h *Handler) UpdatePlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.Kind != "" && req.Kind != string(plan.Kind) {
+		httputil.RespondError(w, http.StatusConflict, "plan_kind_mismatch")
+		return
+	}
+	req.Kind = string(plan.Kind)
 	// Validate against reseller's plan cap. Fail closed: a lookup error must
 	// not silently drop the ceiling and let a reseller mint an uncapped plan.
 	capPlan, err := h.getResellerPlanCap(r.Context(), resellerID)
@@ -262,6 +294,7 @@ func (h *Handler) UpdatePlan(w http.ResponseWriter, r *http.Request) {
 		httputil.RespondError(w, http.StatusInternalServerError, "plan_cap_lookup_failed")
 		return
 	}
+	applyStaticPlanCaps(&req, capPlan)
 	if errCode := validatePlanAgainstCap(&req, capPlan); errCode != "" {
 		httputil.RespondError(w, http.StatusUnprocessableEntity, errCode)
 		return

@@ -1,3 +1,4 @@
+import { AccountKindContext, type AccountKind } from "@phpanel/core-shared/lib/account-kind";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -6,6 +7,10 @@ import type { DomainAccessStats, DomainHotlinkProtection } from "../../lib/api/a
 
 const apiMocks = vi.hoisted(() => ({
   domainsGet: vi.fn(),
+  siteNames: vi.fn(),
+  addName: vi.fn(),
+  removeName: vi.fn(),
+  setCanonical: vi.fn(),
   staticStatus: vi.fn(async () => ({ data: {available:false} })),
   domainsList: vi.fn(),
   follow: vi.fn(),
@@ -71,7 +76,15 @@ const apiMocks = vi.hoisted(() => ({
   nameserversCheckNow: vi.fn(),
 }));
 
-vi.mock("../../lib/api/static-sites", () => ({staticSites:{status:apiMocks.staticStatus}}));
+vi.mock("../../lib/api/static-sites", () => ({
+  staticSites: {
+    status: apiMocks.staticStatus,
+    names: apiMocks.siteNames,
+    setCanonical: apiMocks.setCanonical,
+    addName: apiMocks.addName,
+    removeName: apiMocks.removeName,
+  },
+}));
 vi.mock("../../lib/api/account", () => ({
   domains: {
     get: apiMocks.domainsGet,
@@ -304,7 +317,7 @@ function mockDomainDetail() {
   });
 }
 
-function renderDomainDetailPage({ withSecondDomainLink = false }: { withSecondDomainLink?: boolean } = {}) {
+function renderDomainDetailPage({ withSecondDomainLink = false, kind = "hosting" }: { withSecondDomainLink?: boolean; kind?: AccountKind } = {}) {
   return render(
     <TooltipProvider>
       <MemoryRouter initialEntries={["/domains/domain-1"]}>
@@ -315,7 +328,7 @@ function renderDomainDetailPage({ withSecondDomainLink = false }: { withSecondDo
           </>
         )}
         <Routes>
-          <Route path="/domains/:id" element={<DomainDetailPage />} />
+          <Route path="/domains/:id" element={<AccountKindContext value={kind}><DomainDetailPage /></AccountKindContext>} />
         </Routes>
       </MemoryRouter>
     </TooltipProvider>,
@@ -1766,6 +1779,30 @@ describe("DomainDetailPage add forms", () => {
     expect(toast.success).toHaveBeenCalledWith("DNS record added");
   });
 
+  it("shows a refused CAA record under the content field", async () => {
+    apiMocks.dnsCreateRecord.mockRejectedValueOnce(
+      new ApiError("This CAA record is not valid: unquoted ';' in value", "invalid_caa_record", 422),
+    );
+    const user = userEvent.setup();
+    installRadixSelectDOMStubs();
+    renderDomainDetailPage();
+    await user.click(await screen.findByRole("tab", { name: /^dns/i }));
+    await user.click(screen.getByRole("combobox", { name: "Type" }));
+    await user.click(await screen.findByRole("option", { name: "CAA" }));
+
+    const content = screen.getByPlaceholderText('0 issue "letsencrypt.org"');
+    await user.type(screen.getByPlaceholderText("@"), "@");
+    await user.type(content, "0 issue x;y");
+    await user.click(within(content.closest("form") as HTMLElement).getByRole("button", { name: "Add" }));
+
+    expect(await screen.findByText("This CAA record is not valid: unquoted ';' in value")).toBeInTheDocument();
+    expect(content).toHaveAttribute("aria-invalid", "true");
+    expect(toast.error).not.toHaveBeenCalled();
+
+    await user.type(content, "z");
+    expect(screen.queryByText("This CAA record is not valid: unquoted ';' in value")).not.toBeInTheDocument();
+  });
+
   it("lets the form be used again after a failed add", async () => {
     apiMocks.subdomainsAdd.mockRejectedValueOnce(new Error("Subdomain already exists")).mockResolvedValue({ data: {} });
     const user = userEvent.setup();
@@ -2730,4 +2767,50 @@ it("lets a parked domain follow another website and closes its editor when the d
   fireEvent.click(screen.getByText("second domain"));
   await waitFor(() => expect(apiMocks.domainsGet).toHaveBeenCalledWith(target.id));
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+});
+
+it("offers site names, DNS instructions and protection without querying hosting services", async () => {
+  const user = userEvent.setup();
+  apiMocks.siteNames.mockResolvedValue({ data: {
+    names: ["www.example.com"], canonical: "example.com", ipv4: "192.0.2.1", ipv6: "2001:db8::1",
+  } });
+  apiMocks.setCanonical.mockResolvedValue({ data: {} });
+  renderDomainDetailPage({ kind: "static" });
+  expect(await screen.findByText("192.0.2.1")).toBeVisible();
+  expect(screen.getByText("2001:db8::1")).toBeVisible();
+  for (const name of ["Site", "Names", "SSL", "Redirects", "Protection", "Logs"]) {
+    expect(screen.getByRole("tab", { name })).toBeVisible();
+  }
+  expect(screen.queryByRole("tab", { name: /DNS|Subdomains|Apps/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("switch", { name: /CAA/ })).not.toBeInTheDocument();
+  for (const call of [apiMocks.dnsListRecords, apiMocks.domainPhpVersionGet, apiMocks.wordPressStatus, apiMocks.directoryIndexRulesList]) {
+    expect(call).not.toHaveBeenCalled();
+  }
+  await user.click(screen.getByRole("tab", { name: "Names" }));
+  await user.click(screen.getByRole("radio", { name: "www.example.com" }));
+  expect(apiMocks.setCanonical).toHaveBeenCalledWith("domain-1", "www.example.com");
+});
+
+it("adds and removes a name, enforcing the ten-name limit and reloading after each change", async () => {
+  const user = userEvent.setup();
+  const names = Array.from({ length: 9 }, (_, i) => "extra" + i + ".example.com");
+  const data = { names, canonical: "", ipv4: "192.0.2.1", ipv6: "" };
+  apiMocks.siteNames.mockResolvedValueOnce({ data })
+    .mockResolvedValueOnce({ data: { ...data, names: ["www.example.com", ...names] } })
+    .mockResolvedValue({ data });
+  apiMocks.addName.mockResolvedValue({ data: { ok: true } });
+  apiMocks.removeName.mockResolvedValue({ data: { ok: true } });
+  renderDomainDetailPage({ kind: "static" });
+  await user.click(await screen.findByRole("tab", { name: "Names" }));
+  await user.type(await screen.findByLabelText("Extra name"), "www.example.com");
+  await user.click(screen.getByRole("button", { name: "Add" }));
+  expect(apiMocks.addName).toHaveBeenCalledWith("domain-1", "www.example.com");
+  await screen.findByRole("radio", { name: "www.example.com" });
+  expect(screen.queryByLabelText("Extra name")).not.toBeInTheDocument();
+  await user.click(screen.getAllByRole("button", { name: "Delete" })[0]);
+  expect(apiMocks.removeName).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Confirm deletion" }));
+  expect(apiMocks.removeName).toHaveBeenCalledWith("domain-1", "www.example.com");
+  expect(await screen.findByLabelText("Extra name")).toHaveValue("");
+  expect(screen.queryByRole("radio", { name: "www.example.com" })).not.toBeInTheDocument();
 });

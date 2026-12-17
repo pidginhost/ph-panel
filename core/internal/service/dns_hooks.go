@@ -33,6 +33,9 @@ type DNSHooks struct {
 	// MailDNSAutoConfig wiring means we can't pass it through
 	// the constructor.
 	mailDNS *MailDNSAutoConfig
+
+	// caa publishes the panel's CAA records in every zone it creates.
+	caa *CAAService
 }
 
 // WithMailDNS attaches a MailDNSAutoConfig so onDomainCreated can
@@ -43,6 +46,10 @@ type DNSHooks struct {
 // uses the no-DKIM-wait variant so we don't block the create RPC
 // for ten seconds on a key that won't appear yet.
 func (h *DNSHooks) WithMailDNS(m *MailDNSAutoConfig) { h.mailDNS = m }
+
+// WithCAA attaches the CAA service so new zones get the panel's CAA
+// records with their default records.
+func (h *DNSHooks) WithCAA(c *CAAService) { h.caa = c }
 
 func RegisterDNSHooks(d *EventDispatcher, dnsZones *repo.DnsZoneRepo, dnsRecords *repo.DnsRecordRepo, domains *repo.DomainRepo, nodes *repo.NodeRepo, accounts *repo.AccountRepo, zoneCreator *ZoneCreator) *DNSHooks {
 	h := &DNSHooks{dnsZones: dnsZones, dnsRecords: dnsRecords, domains: domains, nodes: nodes, accounts: accounts, events: d, zoneCreator: zoneCreator}
@@ -150,14 +157,21 @@ func (h *DNSHooks) onAccountCreated(ctx context.Context, e Event) {
 	h.seedDomain(ctx, e.AccountID, e.Domain, nodeID)
 }
 
-// seedDomain creates the domain's zone, adds the default @ and www A
-// records for nodeID's address and starts the mail-DNS seed. An unplaced
-// account (uuid.Nil) gets the zone only; onAccountNodeChanged fills in the
-// rest once a node is assigned. It reports whether the zone exists.
+// seedDomain creates the domain's zone with the panel's CAA records, adds
+// the default @ and www A records for nodeID's address and starts the
+// mail-DNS seed. An unplaced account (uuid.Nil) gets the zone and CAA
+// records only; onAccountNodeChanged fills in the rest once a node is
+// assigned. It reports whether the zone exists.
 func (h *DNSHooks) seedDomain(ctx context.Context, accountID uuid.UUID, domain *models.Domain, nodeID uuid.UUID) bool {
 	zone := h.ensureZone(ctx, domain)
 	if zone == nil {
 		return false
+	}
+	if h.caa != nil {
+		if _, _, err := h.caa.Reconcile(ctx, zone.ID); err != nil {
+			recordPushError(ctx, err)
+			slog.Warn("dns hooks: CAA records failed", "zone_id", zone.ID, "error", err)
+		}
 	}
 	if nodeID == uuid.Nil {
 		return true

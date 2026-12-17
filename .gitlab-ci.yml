@@ -15,11 +15,11 @@ stages:
   - pages
   - github
 
-# CI_IMAGES_TAG was bumped to v15 (ci/images/.gitlab-ci.yml) so the
-# refreshed ci-go image (golang 1.27.5 digest) is pulled fresh rather than
-# served from a runner's cached v14. Editing this file makes the
-# build-ci-image-* jobs fire so all four images publish at v15 in the
-# ci-images stage, before the trigger stage spawns child pipelines.
+# CI_IMAGES_TAG was bumped to v16 (ci/images/.gitlab-ci.yml) so the
+# ci-node image with pnpm 12.28.0 is pulled fresh rather than served from a
+# runner's cached v15. Editing this file makes the build-ci-image-* jobs
+# fire so all four images publish at v16 in the ci-images stage, before the
+# trigger stage spawns child pipelines.
 include:
   - local: ci/images/.gitlab-ci.yml
 
@@ -218,7 +218,7 @@ audit:prod:
   script:
     # Keep the audit CLI independent of package.json's install version.
     # The audit reads the lockfile without installing workspace dependencies.
-    - npx --yes pnpm@12.26.0 audit --prod --audit-level moderate --pm-on-fail=ignore
+    - npx --yes pnpm@12.28.0 audit --prod --audit-level moderate --pm-on-fail=ignore
   rules:
     - *skip-feature-pushes
     # Advisory data changes independently of the lockfile, so this must gate
@@ -375,6 +375,9 @@ core:
     - if: $CI_COMMIT_BRANCH == "main"
     - changes:
         - core/**/*
+        # Generated from the router; test-backend checks them.
+        - docs/book/src/api-reference.md
+        - docs/book/src/api/openapi.json
         - deploy/combined/**/*
         # The combined server links all three proxy app backends.
         - apps/{db-manager,dns-manager,file-manager}/**/*.go

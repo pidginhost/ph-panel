@@ -81,15 +81,6 @@ type verify2FARequest struct {
 
 // HandleLogin authenticates a user with email and password.
 // If 2FA is enabled, returns a challenge token instead of full auth tokens.
-// @Summary Login
-// @Tags Auth
-// @Accept json
-// @Produce json
-// @Param body body loginRequest true "Username and password"
-// @Success 200 {object} jsonResponse{data=tokenResponse}
-// @Failure 401 {object} jsonResponse
-// @Failure 422 {object} jsonResponse
-// @Router /auth/login [post]
 func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	ip := loginIP(r)
 	// Pre-flight: if this IP is already locked out, refuse
@@ -127,7 +118,7 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !auth.CheckPassword(user.PasswordHash, req.Password) {
+	if strings.HasSuffix(user.Email, "@service.invalid") || !auth.CheckPassword(user.PasswordHash, req.Password) {
 		_, _ = h.redis.RecordLoginFailure(r.Context(), ip, loginLockout)
 		httputil.RespondError(w, http.StatusUnauthorized, "invalid_credentials")
 		return
@@ -159,14 +150,6 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 // HandleVerify2FA completes login by validating a TOTP code against a challenge token.
-// @Summary Verify 2FA code
-// @Tags Auth
-// @Accept json
-// @Produce json
-// @Param body body verify2FARequest true "Challenge token and TOTP code"
-// @Success 200 {object} jsonResponse{data=tokenResponse}
-// @Failure 401 {object} jsonResponse
-// @Router /auth/verify-2fa [post]
 func (h *AuthHandler) HandleVerify2FA(w http.ResponseWriter, r *http.Request) {
 	var req verify2FARequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -326,14 +309,6 @@ type impersonationHandoffResponse struct {
 // this to assume the tenant identity. The endpoint is unauthenticated by
 // design — the single-use, short-lived code IS the capability — and is
 // covered by the same per-IP rate limiter as every other route.
-// @Summary Exchange an impersonation handoff code
-// @Tags Auth
-// @Accept json
-// @Produce json
-// @Param body body impersonationHandoffRequest true "Handoff code"
-// @Success 200 {object} jsonResponse{data=impersonationHandoffResponse}
-// @Failure 401 {object} jsonResponse
-// @Router /auth/impersonation-handoff [post]
 func (h *AuthHandler) HandleImpersonationHandoff(w http.ResponseWriter, r *http.Request) {
 	var req impersonationHandoffRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -389,7 +364,7 @@ func (h *AuthHandler) HandleImpersonationHandoff(w http.ResponseWriter, r *http.
 			httputil.RespondError(w, http.StatusUnauthorized, "invalid_handoff_code")
 			return
 		}
-		if account.Status != models.StatusActive {
+		if account.EffectiveStatus() != models.StatusActive {
 			httputil.RespondError(w, http.StatusForbidden, "account_suspended")
 			return
 		}
@@ -441,19 +416,11 @@ func (h *AuthHandler) HandleImpersonationHandoff(w http.ResponseWriter, r *http.
 	})
 }
 
-// clientIP extracts the request's client IP, preferring
-// X-Forwarded-For when behind a trusted reverse proxy and
-// falling back to RemoteAddr. The session-tracking call uses
-// it for display only — never for auth decisions — so a
-// misconfigured proxy header is a UX issue, not a security one.
+// clientIP returns the address shown for a session. The TrustedRealIP
+// middleware has already put the client's address in RemoteAddr when the
+// request came through a trusted proxy; reading X-Forwarded-For here would
+// let anyone choose the address the account owner sees.
 func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		// First entry is the original client per the standard.
-		if idx := strings.Index(xff, ","); idx > 0 {
-			return strings.TrimSpace(xff[:idx])
-		}
-		return strings.TrimSpace(xff)
-	}
 	if r.RemoteAddr == "" {
 		return ""
 	}
@@ -486,15 +453,6 @@ type refreshRequest struct {
 // A refresh token is single-use and belongs to one browser session; it is
 // refused once its session was revoked or logged out. Presenting one that
 // was already used ends its session.
-// @Summary Refresh token
-// @Tags Auth
-// @Accept json
-// @Produce json
-// @Param body body refreshRequest true "Refresh token"
-// @Success 200 {object} jsonResponse{data=tokenResponse}
-// @Failure 401 {object} jsonResponse
-// @Failure 500 {object} jsonResponse
-// @Router /auth/refresh [post]
 func (h *AuthHandler) HandleRefresh(w http.ResponseWriter, r *http.Request) {
 	var req refreshRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -573,14 +531,6 @@ func (h *AuthHandler) HandleRefresh(w http.ResponseWriter, r *http.Request) {
 // HandleLogout ends the browser session of the refresh token in the body
 // and of the access token in the Authorization header: the refresh token
 // stops working and every access token the session issued is refused.
-// @Summary Logout
-// @Tags Auth
-// @Accept json
-// @Produce json
-// @Param body body refreshRequest true "Refresh token to revoke"
-// @Success 200 {object} jsonResponse
-// @Failure 500 {object} jsonResponse
-// @Router /auth/logout [post]
 func (h *AuthHandler) HandleLogout(w http.ResponseWriter, r *http.Request) {
 	var req refreshRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {

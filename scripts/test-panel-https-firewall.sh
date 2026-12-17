@@ -196,8 +196,19 @@ done
 grep -Eq '^7980/tcp +ALLOW +198\.51\.100\.7$' "$rules" || \
   fail "installer removed a rule the operator scoped to one address"
 
+# The panel sits behind this nginx, so it must trust loopback for the client
+# address. Without it every visitor is 127.0.0.1 and shares one login lockout.
+assert_trusted_proxies() {
+  local found
+  found="$(grep '^PHPANEL_TRUSTED_PROXIES=' "$prefix/etc/phpanel/env" || true)"
+  [ "$found" = "PHPANEL_TRUSTED_PROXIES=$1" ] || \
+    fail "$2: got '${found:-nothing}'"
+}
+assert_trusted_proxies "127.0.0.1/32" "installer does not make the panel trust the local nginx"
+
 # Rerunning is idempotent: nothing left to close, nothing deleted.
 run_installer active
+assert_trusted_proxies "127.0.0.1/32" "rerun changed or repeated the trusted proxies"
 if grep -q '^ufw delete' "$log"; then
   fail "rerun tried to delete rules that are already gone"
 fi
@@ -211,6 +222,15 @@ fi
   fail "env-file replacement did not preserve mode 0640"
 [ "$(file_owner "$prefix/etc/phpanel/env")" = "$env_owner" ] || \
   fail "env-file replacement did not preserve ownership"
+
+# An operator with more proxies in front, or who trusts none, keeps their value.
+env_saved="$(cat "$prefix/etc/phpanel/env")"
+for own in "127.0.0.1/32,192.0.2.0/24" ""; do
+  printf 'JWT_SECRET=test\nPHPANEL_TRUSTED_PROXIES=%s\n' "$own" >"$prefix/etc/phpanel/env"
+  run_installer active
+  assert_trusted_proxies "$own" "installer overwrote the operator's trusted proxies"
+done
+printf '%s\n' "$env_saved" >"$prefix/etc/phpanel/env"
 
 # Outside generated nginx heredocs, every absolute host path must pass
 # through prefix_path. This keeps the staged test from ever unlinking or

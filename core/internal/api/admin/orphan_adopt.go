@@ -131,6 +131,10 @@ func (h *Handler) AdoptOrphan(w http.ResponseWriter, r *http.Request) {
 		httputil.RespondError(w, http.StatusNotFound, "tenant_not_found")
 		return
 	}
+	if acct.Kind == models.KindStatic {
+		httputil.RespondError(w, http.StatusConflict, "not_available_on_static")
+		return
+	}
 	// The event is the reporting agent's word for what it holds. Only a
 	// tenant placed on that node can own it; otherwise one node's
 	// orphan_detected row could attach panel rows to a tenant it does not

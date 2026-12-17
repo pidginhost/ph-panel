@@ -140,6 +140,10 @@ Never point `GOCACHE` at a fresh directory under `/tmp`: every run recompiles th
 
 Tests that need Postgres or Redis skip under `-short` (`if testing.Short() { t.Skip("skipping integration test") }`). `make test` and the CI unit jobs run `-short`; a separate CI integration job runs the rest against real services.
 
+Run the [local static publishing test](scripts/static-site-test/README.md)
+with the CLI and server agent checkouts to exercise publishing through nginx.
+Its Linux test binaries require the `phctl_integration` build tag.
+
 ## Review before committing
 
 Mechanical checks (`go test`, `make lint`, `gosec`, `go vet`) are necessary but NOT a review. They catch syntax and known patterns, not design bugs or semantic regressions. Before every commit that touches non-trivial code:

@@ -7,7 +7,8 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router";
 
-const { mockList, mockImages, mockSizes, mockRegions, mockLaunch, mockNodeGet, mockPreflight } = vi.hoisted(() => ({
+const { installer, mockList, mockImages, mockSizes, mockRegions, mockLaunch, mockNodeGet, mockPreflight } = vi.hoisted(() => ({
+  installer: vi.fn(async () => ({ data: { static: false } })),
   mockList: vi.fn(),
   mockImages: vi.fn(),
   mockSizes: vi.fn(),
@@ -26,6 +27,7 @@ vi.mock("../../lib/api/admin", () => ({
     launchNode: mockLaunch,
   },
   nodes: {
+    installer,
     get: mockNodeGet,
     preflight: mockPreflight,
   },
@@ -309,4 +311,22 @@ describe("ProviderLaunchPage wording", () => {
       await i18n.changeLanguage("en");
     }
   });
+});
+
+it("hides static on an older installer", async () => {
+  renderPage();
+  await userEvent.click(await screen.findByRole("combobox", { name: "Node type" }));
+  expect(screen.getByRole("option", { name: "Hosting" })).toBeVisible();
+  expect(screen.queryByRole("option", { name: "Static" })).not.toBeInTheDocument();
+});
+
+it("passes the selected static profile through the provider spec", async () => {
+  installer.mockResolvedValueOnce({ data: { static: true } });
+  renderPage();
+  await userEvent.click(await screen.findByRole("combobox", { name: "Node type" }));
+  await userEvent.click(await screen.findByRole("option", { name: "Static" }));
+  await fillAndSubmit();
+  expect(mockLaunch).toHaveBeenCalledWith("p-1", expect.objectContaining({
+    spec: expect.objectContaining({ node_type: "static" }),
+  }));
 });

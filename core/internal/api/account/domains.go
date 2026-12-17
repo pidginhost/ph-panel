@@ -31,15 +31,10 @@ import (
 )
 
 // ListDomains returns domains for the authenticated account.
-// @Summary List domains
-// @Tags Account
-// @Security BearerAuth
-// @Success 200 {object} httputil.JSONResponse
-// @Router /account/domains [get]
 func (h *Handler) ListDomains(w http.ResponseWriter, r *http.Request) {
 	accountID := mw.AccountIDFromCtx(r.Context())
 	list := h.domains.ListByAccount
-	if r.URL.Query().Get("static_sites") == "true" {
+	if mw.AccountKindFromCtx(r.Context()) == models.KindStatic || r.URL.Query().Get("static_sites") == "true" {
 		list = h.domains.ListStaticSites
 	}
 	domains, err := list(r.Context(), accountID)
@@ -62,13 +57,6 @@ type addDomainRequest struct {
 }
 
 // AddDomain adds a domain to the account. Enforces plan limit.
-// @Summary Add domain
-// @Tags Account
-// @Security BearerAuth
-// @Accept json
-// @Success 201 {object} httputil.JSONResponse
-// @Failure 403 {object} httputil.JSONResponse
-// @Router /account/domains [post]
 func (h *Handler) AddDomain(w http.ResponseWriter, r *http.Request) {
 	accountID := mw.AccountIDFromCtx(r.Context())
 
@@ -144,6 +132,8 @@ func respondAddDomainError(w http.ResponseWriter, err error) {
 		return
 	}
 	switch {
+	case errors.Is(err, service.ErrNotOnStatic):
+		httputil.RespondError(w, http.StatusConflict, "not_available_on_static")
 	case errors.Is(err, service.ErrDomainNameForeignParent),
 		errors.Is(err, service.ErrDomainNameTooLong):
 		respondDomainNameError(w, err)
@@ -196,13 +186,31 @@ func (h *Handler) resolveDomainDocumentRoot(ctx context.Context, accountID uuid.
 	return root, nil, errCode
 }
 
+// A static alias is part of its target vhost. Its row is only a name
+// reservation and must never be treated as an independent site.
+func (h *Handler) guardStaticDomain(w http.ResponseWriter, r *http.Request) bool {
+	raw := chi.URLParam(r, "domainID")
+	if raw == "" {
+		return true
+	}
+	id, err := uuid.Parse(raw)
+	if err != nil {
+		httputil.RespondError(w, 400, "invalid_domain_id")
+		return false
+	}
+	domain, err := h.domains.FindByID(r.Context(), id)
+	if err != nil {
+		httputil.RespondError(w, 500, "domain_lookup_failed")
+		return false
+	}
+	if domain == nil || domain.AccountID != mw.AccountIDFromCtx(r.Context()) || domain.Status == models.DomainStatusDeleted || domain.Type == models.DomainTypeParked {
+		httputil.RespondError(w, 404, "domain_not_found")
+		return false
+	}
+	return true
+}
+
 // GetDomain returns a single domain with its subdomains and email counts.
-// @Summary Get domain
-// @Tags Account
-// @Security BearerAuth
-// @Param domainID path string true "Domain ID"
-// @Success 200 {object} httputil.JSONResponse
-// @Router /account/domains/{domainID} [get]
 func (h *Handler) GetDomain(w http.ResponseWriter, r *http.Request) {
 	domainID, err := uuid.Parse(chi.URLParam(r, "domainID"))
 	if err != nil {
@@ -426,8 +434,6 @@ func (h *Handler) SetDomainMailRouting(w http.ResponseWriter, r *http.Request) {
 // (none|testing|enforce). Changing it republishes or retracts the
 // _mta-sts DNS records and re-renders the agent-served policy host via
 // EventDomainMailPolicyChanged.
-//
-// @Router /account/domains/{domainID}/mta-sts [patch]
 func (h *Handler) SetDomainMTASTSMode(w http.ResponseWriter, r *http.Request) {
 	accountID := mw.AccountIDFromCtx(r.Context())
 	domainID, err := uuid.Parse(chi.URLParam(r, "domainID"))
@@ -796,13 +802,6 @@ func domainDocumentRootOrDefault(input string) string {
 //
 // The endpoint exists separately from generic domain metadata edits so
 // SSL and document-root changes keep narrow validation and audit paths.
-// @Summary Toggle domain HTTPS
-// @Tags Account
-// @Security BearerAuth
-// @Param domainID path string true "Domain ID"
-// @Accept json
-// @Success 200 {object} httputil.JSONResponse
-// @Router /account/domains/{domainID}/ssl [patch]
 func (h *Handler) SetDomainSSL(w http.ResponseWriter, r *http.Request) {
 	domainID, err := uuid.Parse(chi.URLParam(r, "domainID"))
 	if err != nil {
@@ -863,13 +862,6 @@ func (h *Handler) SetDomainSSL(w http.ResponseWriter, r *http.Request) {
 // the file and database cascade. Mail and subdomains go with the
 // domain either way; their node deletions are attempted before the
 // domain deletion.
-// @Summary Remove domain
-// @Tags Account
-// @Security BearerAuth
-// @Param domainID path string true "Domain ID"
-// @Param keep_files query bool false "Skip the file + database cascade; mail and subdomains are still removed"
-// @Success 200 {object} httputil.JSONResponse
-// @Router /account/domains/{domainID} [delete]
 func (h *Handler) RemoveDomain(w http.ResponseWriter, r *http.Request) {
 	domainID, err := uuid.Parse(chi.URLParam(r, "domainID"))
 	if err != nil {
@@ -911,6 +903,10 @@ func (h *Handler) RemoveDomain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if mw.AccountKindFromCtx(r.Context()) == models.KindStatic && domain.Type == models.DomainTypeParked {
+		httputil.RespondError(w, http.StatusConflict, "static_account")
+		return
+	}
 	keepFiles := r.URL.Query().Get("keep_files") == "true"
 
 	forwarders := repo.NewEmailForwarderRepo(tx)

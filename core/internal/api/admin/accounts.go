@@ -212,6 +212,9 @@ func (h *Handler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fieldErrs := make(httputil.FieldErrors)
+	if req.Status != "" && req.Status != models.StatusActive && req.Status != models.StatusSuspended {
+		fieldErrs["status"] = "invalid_status"
+	}
 	validateOptionalInt64NonNegative(fieldErrs, "override_disk_space_mb", req.OverrideDiskSpaceMB)
 	validateOptionalInt64NonNegative(fieldErrs, "override_bandwidth_mb", req.OverrideBandwidthMB)
 	validateOptionalIntNonNegative(fieldErrs, "override_max_domains", req.OverrideMaxDomains)
@@ -274,6 +277,20 @@ func (h *Handler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	auditDetails := accountUpdateAuditDetails(account, user, req)
+	if (req.Email != "" && req.Email != user.Email) ||
+		changesOverride(req.OverrideDiskSpaceMB.set, req.OverrideDiskSpaceMB.value, account.OverrideDiskSpaceMB) ||
+		changesOverride(req.OverrideBandwidthMB.set, req.OverrideBandwidthMB.value, account.OverrideBandwidthMB) ||
+		changesOverride(req.OverrideMaxDomains.set, req.OverrideMaxDomains.value, account.OverrideMaxDomains) {
+		managed, err := accounts.BillingManaged(r.Context(), account)
+		if err != nil {
+			respondAccountChangeError(w, err, "account_update_failed")
+			return
+		}
+		if managed {
+			respondAccountChangeError(w, service.ErrManagedAccount, "")
+			return
+		}
+	}
 	previousNodeID := account.NodeID
 
 	if req.Email != "" {
@@ -290,6 +307,19 @@ func (h *Handler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
 		account.SuspensionReason = ""
 	}
 	if req.PlanID != nil {
+		plan, err := repo.NewPlanRepo(tx).FindByID(r.Context(), *req.PlanID)
+		if err != nil {
+			httputil.RespondError(w, 500, "plan_lookup_failed")
+			return
+		}
+		if plan == nil {
+			httputil.RespondError(w, 404, "plan_not_found")
+			return
+		}
+		if plan.Kind != account.Kind {
+			httputil.RespondError(w, http.StatusConflict, "plan_kind_mismatch")
+			return
+		}
 		user.PlanID = req.PlanID
 		account.PlanID = req.PlanID
 	}
@@ -302,16 +332,28 @@ func (h *Handler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
 	// then drive a Tenant CREATE explicitly. WP install handler
 	// does this correctly.
 	if req.NodeID != nil {
-		node, err := repo.NewNodeRepo(tx).FindByID(r.Context(), *req.NodeID)
-		if err != nil {
-			httputil.RespondError(w, http.StatusInternalServerError, "account_update_failed")
-			return
-		}
-		if node != nil && !node.HostsAccounts() {
-			httputil.RespondError(w, http.StatusConflict, models.ErrNodeDNSOnly.Error())
-			return
-		}
 		if !sameNode(previousNodeID, req.NodeID) {
+			var placementErr error
+			if account.Kind == models.KindStatic {
+				placementErr = service.ReserveStaticSlot(r.Context(), tx, *req.NodeID)
+			} else {
+				node, err := repo.NewNodeRepo(tx).FindByID(r.Context(), *req.NodeID)
+				placementErr = err
+				if err == nil {
+					placementErr = service.CheckPlacement(r.Context(), tx, node, string(account.Kind))
+				}
+			}
+			if placementErr != nil {
+				switch {
+				case errors.Is(placementErr, models.ErrNodeKindMismatch), errors.Is(placementErr, models.ErrNodeDNSOnly):
+					httputil.RespondError(w, 409, placementErr.Error())
+				case errors.Is(placementErr, service.ErrNoEligibleNode):
+					httputil.RespondError(w, 409, "no_eligible_node")
+				default:
+					httputil.RespondError(w, 500, "account_update_failed")
+				}
+				return
+			}
 			if err := h.clusterGuard.CheckAccountMove(r.Context(), tx, id); err != nil {
 				if !respondClusterRefusal(w, err) {
 					httputil.RespondError(w, http.StatusInternalServerError, "account_update_failed")
@@ -344,7 +386,12 @@ func (h *Handler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
 	if req.RuntimeName != "" || req.RuntimeVersion != "" {
 		runtimeName, runtimeVersion = req.RuntimeName, req.RuntimeVersion
 	}
-	if runtimeName != account.RuntimeName || runtimeVersion != account.RuntimeVersion || !sameNode(previousNodeID, account.NodeID) {
+	if account.Kind == models.KindStatic {
+		if runtimeName != "static" || runtimeVersion != "" {
+			httputil.RespondError(w, http.StatusConflict, "not_available_on_static")
+			return
+		}
+	} else if runtimeName != account.RuntimeName || runtimeVersion != account.RuntimeVersion || !sameNode(previousNodeID, account.NodeID) {
 		errCode, err := h.validateRuntimeForAccount(r.Context(), account, runtimeName, runtimeVersion)
 		if err != nil {
 			httputil.RespondError(w, http.StatusInternalServerError, "runtime_validation_failed")
@@ -363,6 +410,10 @@ func (h *Handler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := accounts.Update(r.Context(), account); err != nil {
+		if errors.Is(err, models.ErrPlanKindMismatch) || errors.Is(err, models.ErrNodeKindMismatch) {
+			httputil.RespondError(w, http.StatusConflict, err.Error())
+			return
+		}
 		httputil.RespondError(w, http.StatusInternalServerError, "account_update_failed")
 		return
 	}
@@ -389,6 +440,10 @@ func (h *Handler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
 // respondAccountChangeError answers a refused account change with 409 while a
 // restore or migration holds the account, and with fallback otherwise.
 func respondAccountChangeError(w http.ResponseWriter, err error, fallback string) {
+	if errors.Is(err, service.ErrManagedAccount) {
+		httputil.RespondError(w, http.StatusConflict, "account_managed_by_billing")
+		return
+	}
 	if errors.Is(err, service.ErrAccountBusy) {
 		httputil.RespondError(w, http.StatusConflict, "account_busy")
 		return
@@ -443,30 +498,23 @@ func auditDetailsOrNil(details map[string]string) map[string]string {
 	return details
 }
 
+func changesOverride[T comparable](set bool, next, current *T) bool {
+	if !set || next == current {
+		return false
+	}
+	return next == nil || current == nil || *next != *current
+}
+
 func markOptionalInt64Change(details map[string]string, key string, next optionalInt64, current *int64) {
-	if !next.set {
-		return
+	if changesOverride(next.set, next.value, current) {
+		details[key] = "changed"
 	}
-	if next.value == nil && current == nil {
-		return
-	}
-	if next.value != nil && current != nil && *next.value == *current {
-		return
-	}
-	details[key] = "changed"
 }
 
 func markOptionalIntChange(details map[string]string, key string, next optionalInt, current *int) {
-	if !next.set {
-		return
+	if changesOverride(next.set, next.value, current) {
+		details[key] = "changed"
 	}
-	if next.value == nil && current == nil {
-		return
-	}
-	if next.value != nil && current != nil && *next.value == *current {
-		return
-	}
-	details[key] = "changed"
 }
 
 func validateOptionalInt64NonNegative(errors httputil.FieldErrors, field string, value optionalInt64) {
@@ -515,6 +563,9 @@ func (h *Handler) ChangeAccountPlan(w http.ResponseWriter, r *http.Request) {
 	case err == nil:
 	case errors.Is(err, service.ErrAccountNotFound):
 		httputil.RespondError(w, http.StatusNotFound, "account_not_found")
+		return
+	case errors.Is(err, service.ErrPlanKindMismatch):
+		httputil.RespondError(w, http.StatusConflict, "plan_kind_mismatch")
 		return
 	case errors.Is(err, service.ErrPlanNotFound):
 		httputil.RespondError(w, http.StatusNotFound, "plan_not_found")
@@ -657,6 +708,8 @@ func respondMoveRefusal(w http.ResponseWriter, r *http.Request, accountID uuid.U
 		status, code = http.StatusConflict, "account_already_on_node"
 	case errors.Is(err, service.ErrMigrationNodeUnavailable):
 		status, code = http.StatusConflict, "migration_node_unavailable"
+	case errors.Is(err, models.ErrNodeKindMismatch), errors.Is(err, service.ErrNoEligibleNode):
+		status, code = http.StatusConflict, "node_kind_mismatch"
 	case errors.Is(err, models.ErrNodeDNSOnly):
 		status, code = http.StatusConflict, "node_dns_only"
 	case errors.Is(err, service.ErrNodeLacksStaticSites):

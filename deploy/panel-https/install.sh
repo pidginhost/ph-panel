@@ -366,6 +366,13 @@ if [[ -f "$ENV_FILE" ]]; then
   # blocks loading an http app (mixed content). Each app maps to its own
   # subdomain — keep these keys/ports in lockstep with the SUBS map above.
   upsert_env APP_URLS "file-manager=https://files.${BASE},db-manager=https://db.${BASE},dns-manager=https://dns.${BASE},webmail=https://webmail.${BASE}"
+  # nginx reaches the panel over loopback. Unless the panel trusts that peer it
+  # takes 127.0.0.1 for every client: one shared login lockout and request
+  # limit, and API token allowlists that never match. A value the operator set,
+  # even an empty one, stays.
+  if ! grep -q '^PHPANEL_TRUSTED_PROXIES=' "$ENV_FILE"; then
+    upsert_env PHPANEL_TRUSTED_PROXIES "127.0.0.1/32"
+  fi
   systemctl restart phpanel
 fi
 

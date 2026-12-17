@@ -24,6 +24,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/pidginhost/ph-panel/core/internal/models"
 )
 
 // Fact is one occurrence of a rule firing — i.e. one (rule, scope) pair
@@ -62,6 +64,8 @@ type NodeReader interface {
 
 // NodeRow is the projection of `nodes` the rules need.
 type NodeRow struct {
+	Static            bool
+	StaticProfile     bool
 	ID                uuid.UUID
 	Name              string
 	AgentCertNotAfter *time.Time
@@ -927,4 +931,23 @@ func humanizeDuration(d time.Duration) string {
 		return fmt.Sprintf("%dh %dm", hours, minutes)
 	}
 	return d.Round(time.Second).String()
+}
+
+// StaticProfileRule reports a node that is online but cannot accept its
+// assigned kind of tenant. The offline rule covers lost heartbeats.
+type StaticProfileRule struct{ Nodes NodeReader }
+
+func (*StaticProfileRule) Name() string { return "static_profile_missing" }
+func (r *StaticProfileRule) Evaluate(ctx context.Context, now time.Time) ([]Fact, error) {
+	rows, err := r.Nodes.ListActiveNodesForAlerts(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list static nodes: %w", err)
+	}
+	var facts []Fact
+	for _, row := range rows {
+		if row.Static && !row.StaticProfile && row.LastHeartbeatAt != nil && row.LastHeartbeatAt.After(now.Add(-2*time.Minute)) {
+			facts = append(facts, Fact{NodeID: &row.ID, ScopeKey: row.ID.String(), Severity: models.AlertSeverityWarn, Message: fmt.Sprintf("Static node %s did not report the static profile. Check the installed agent and profile.", row.Name)})
+		}
+	}
+	return facts, nil
 }

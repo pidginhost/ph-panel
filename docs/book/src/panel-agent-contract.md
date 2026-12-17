@@ -7,6 +7,34 @@ The wire-level gRPC contract lives in the agent repo under `api/proto/`. The pan
 - `bootstrap/` — the one-time handshake (see [Operator Guide](operator-guide.md)).
 - `grpcsrv/` — the gRPC server wrapper agents dial into.
 
+## Dedicated static nodes
+
+Static placement requires a fresh heartbeat with both `static_sites_v1`
+and `node_profile_static_v1`. A hosting agent that advertises only the
+first capability may still serve optional static sites on hosting plans.
+The installer reads the Linux amd64 agent release stamp from Go build
+metadata. It checks the binary again when computing the installer digest.
+
+A dedicated tenant uses runtime `static` with an empty version. Each site
+is one Domain with a StaticSite, root `sites/<domain>/current`, and the
+site's extra names in `Domain.aliases`. For both placeholders and live
+sites, `Domain.canonical_name` selects the primary name or an alias.
+An empty value serves every name directly. During a rolling upgrade the
+panel also sends a nonempty name in the legacy `StaticSite.canonical_name`
+field (5) so v1.6.0 agents apply the same redirect. The current schema
+reserves that field and uses `Domain.canonical_name` (23).
+
+Until first publish, `placeholder=true` and the release ID is empty.
+The panel checks `vhost_loaded` during the first switch.
+A failed switch restores the placeholder. Reconciliation rebuilds the
+same representation without a separate vhost for each parked name.
+
+On a dedicated node, the inventory compares only the names of standalone
+sites. Aliases still reserve their names for ownership checks. If a node
+missed the removal of a site and its name is now an alias of another site
+on that account, replay removes the old vhost before sending the new site.
+A live standalone replacement keeps its vhost.
+
 ## Services
 
 ### `ControlService` (hosted by the panel)

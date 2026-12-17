@@ -17,6 +17,7 @@ import (
 	"github.com/pidginhost/ph-panel/core/internal/httputil"
 	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
 	"github.com/pidginhost/ph-panel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
 	"github.com/pidginhost/ph-panel/core/internal/service"
 	"github.com/pidginhost/ph-panel/core/internal/staticsite"
 )
@@ -37,12 +38,6 @@ func (h *Handler) staticSiteDomain(w http.ResponseWriter, r *http.Request) (*mod
 
 // GetStaticSite reports static hosting on a domain: whether the node can
 // serve it, whether it is on, and what the node serves.
-// @Summary Get static hosting of a domain
-// @Tags Account
-// @Security BearerAuth
-// @Param domainID path string true "Domain ID"
-// @Success 200 {object} httputil.JSONResponse
-// @Router /account/domains/{domainID}/static-site [get]
 func (h *Handler) GetStaticSite(w http.ResponseWriter, r *http.Request) {
 	domain, ok := h.staticSiteDomain(w, r)
 	if !ok {
@@ -59,12 +54,6 @@ func (h *Handler) GetStaticSite(w http.ResponseWriter, r *http.Request) {
 
 // PutStaticSite turns static hosting on for a domain, or sets the
 // client-side routing of a site that has it on.
-// @Summary Turn on static hosting of a domain
-// @Tags Account
-// @Security BearerAuth
-// @Param domainID path string true "Domain ID"
-// @Success 200 {object} httputil.JSONResponse
-// @Router /account/domains/{domainID}/static-site [put]
 func (h *Handler) PutStaticSite(w http.ResponseWriter, r *http.Request) {
 	domain, ok := h.staticSiteDomain(w, r)
 	if !ok {
@@ -100,13 +89,6 @@ func (h *Handler) PutStaticSite(w http.ResponseWriter, r *http.Request) {
 // the document root it had before its first deploy. With
 // delete_releases=true the node also deletes every version; when it does
 // not, the feature is still off and releases_deleted is false.
-// @Summary Turn off static hosting of a domain
-// @Tags Account
-// @Security BearerAuth
-// @Param domainID path string true "Domain ID"
-// @Param delete_releases query bool false "Delete every version from the node"
-// @Success 200 {object} httputil.JSONResponse
-// @Router /account/domains/{domainID}/static-site [delete]
 func (h *Handler) DeleteStaticSite(w http.ResponseWriter, r *http.Request) {
 	domain, ok := h.staticSiteDomain(w, r)
 	if !ok {
@@ -144,8 +126,20 @@ func (h *Handler) Shutdown() {
 
 func respondStaticSiteError(w http.ResponseWriter, r *http.Request, domain *models.Domain, err error) {
 	switch {
+	case errors.Is(err, staticsite.ErrTooManyNames):
+		httputil.RespondError(w, http.StatusUnprocessableEntity, "too_many_names")
+	case errors.Is(err, staticsite.ErrInvalidCanonical):
+		httputil.RespondError(w, http.StatusUnprocessableEntity, "invalid_canonical_name")
+	case errors.Is(err, staticsite.ErrNameMissing):
+		httputil.RespondError(w, http.StatusNotFound, "site_name_not_found")
+	case errors.Is(err, staticsite.ErrAccountSuspended):
+		httputil.RespondError(w, http.StatusForbidden, "account_suspended")
+	case repo.IsDomainNameConflict(err):
+		httputil.RespondError(w, http.StatusConflict, service.ErrDomainNameTaken.Error())
 	case errors.Is(err, staticsite.ErrInvalidSPAMode):
 		httputil.RespondError(w, http.StatusUnprocessableEntity, "invalid_spa_mode")
+	case errors.Is(err, staticsite.ErrStaticAccount):
+		httputil.RespondError(w, http.StatusConflict, "static_account")
 	case errors.Is(err, staticsite.ErrNotEligible):
 		httputil.RespondError(w, http.StatusUnprocessableEntity, "domain_not_eligible")
 	case errors.Is(err, staticsite.ErrNodeUnsupported):
@@ -177,12 +171,6 @@ type openedDeploy struct {
 // and answers its one-time ticket. The ticket uploads the archive at
 // upload_url for an hour, from any machine, without the caller's
 // credentials. An empty body is an empty note.
-// @Summary Open a static site deploy
-// @Tags Account
-// @Security BearerAuth
-// @Param domainID path string true "Domain ID"
-// @Success 201 {object} httputil.JSONResponse
-// @Router /account/domains/{domainID}/static-site/deploys [post]
 func (h *Handler) OpenStaticDeploy(w http.ResponseWriter, r *http.Request) {
 	domain, ok := h.staticSiteDomain(w, r)
 	if !ok {
@@ -229,13 +217,6 @@ func (h *Handler) OpenStaticDeploy(w http.ResponseWriter, r *http.Request) {
 
 // GetStaticDeploy reports a deploy of the domain: the same state its
 // ticket reads.
-// @Summary Read a static site deploy
-// @Tags Account
-// @Security BearerAuth
-// @Param domainID path string true "Domain ID"
-// @Param id path string true "Deploy ID"
-// @Success 200 {object} httputil.JSONResponse
-// @Router /account/domains/{domainID}/static-site/deploys/{id} [get]
 func (h *Handler) GetStaticDeploy(w http.ResponseWriter, r *http.Request) {
 	domain, ok := h.staticSiteDomain(w, r)
 	if !ok {
@@ -264,7 +245,12 @@ func (h *Handler) GetStaticDeploy(w http.ResponseWriter, r *http.Request) {
 }
 
 func respondStaticDeployError(w http.ResponseWriter, r *http.Request, domain *models.Domain, err error) {
+	var limit *service.LimitError
 	switch {
+	case errors.As(err, &limit):
+		httputil.RespondError(w, http.StatusConflict, "site_limit")
+	case errors.Is(err, staticsite.ErrInvalidIssuer):
+		httputil.RespondError(w, http.StatusUnauthorized, "unauthorized")
 	case errors.Is(err, staticsite.ErrStaticSiteOff):
 		httputil.RespondError(w, http.StatusConflict, "static_site_disabled")
 	case errors.Is(err, staticsite.ErrInvalidNote):
@@ -286,12 +272,6 @@ func respondStaticDeployError(w http.ResponseWriter, r *http.Request, domain *mo
 // ListStaticReleases lists the versions of a static site that are on the
 // node, newest first. A version that is being made live, or could not
 // become the site's first one, has an activation with its state and error.
-// @Summary List the versions of a static site
-// @Tags Account
-// @Security BearerAuth
-// @Param domainID path string true "Domain ID"
-// @Success 200 {object} httputil.JSONResponse
-// @Router /account/domains/{domainID}/static-site/releases [get]
 func (h *Handler) ListStaticReleases(w http.ResponseWriter, r *http.Request) {
 	domain, ok := h.staticSiteDomain(w, r)
 	if !ok {
@@ -309,20 +289,12 @@ func (h *Handler) ListStaticReleases(w http.ResponseWriter, r *http.Request) {
 // It answers the version the node serves in the end, or, when a site's
 // first version takes longer than a request may, 202 and the version with a
 // running activation; the list of versions tells the outcome.
-// @Summary Make a version of a static site live
-// @Tags Account
-// @Security BearerAuth
-// @Param domainID path string true "Domain ID"
-// @Param id path string true "Version ID"
-// @Success 200 {object} httputil.JSONResponse
-// @Success 202 {object} httputil.JSONResponse
-// @Router /account/domains/{domainID}/static-site/releases/{id}/activate [post]
 func (h *Handler) ActivateStaticRelease(w http.ResponseWriter, r *http.Request) {
 	domain, release, ok := h.staticRelease(w, r)
 	if !ok {
 		return
 	}
-	out, err := h.staticSites.Activate(r.Context(), domain, release, func() {
+	out, err := h.staticSites.ActivateWithToken(r.Context(), domain, release, mw.APITokenIDFromCtx(r.Context()), func() {
 		h.audit.Log(r, models.AuditActivate, "static_release", release.String(), map[string]string{"domain": domain.Name})
 	})
 	if err != nil {
@@ -343,13 +315,6 @@ func respondActivated(w http.ResponseWriter, out *staticsite.Activated) {
 // DeleteStaticRelease deletes a version that is not live from the node.
 // On a site without a live version, the one that was live last is deleted
 // only after the others.
-// @Summary Delete a version of a static site
-// @Tags Account
-// @Security BearerAuth
-// @Param domainID path string true "Domain ID"
-// @Param id path string true "Version ID"
-// @Success 204
-// @Router /account/domains/{domainID}/static-site/releases/{id} [delete]
 func (h *Handler) DeleteStaticRelease(w http.ResponseWriter, r *http.Request) {
 	domain, release, ok := h.staticRelease(w, r)
 	if !ok {
@@ -386,6 +351,8 @@ func respondStaticReleaseError(w http.ResponseWriter, r *http.Request, domain *m
 	switch {
 	case errors.As(err, &refused):
 		respondRefusedRelease(w, refused.Why)
+	case errors.Is(err, staticsite.ErrInvalidIssuer):
+		httputil.RespondError(w, http.StatusUnauthorized, "unauthorized")
 	case errors.Is(err, staticsite.ErrReleaseMissing):
 		httputil.RespondError(w, http.StatusNotFound, "release_missing")
 	case errors.Is(err, staticsite.ErrReleaseLive):
@@ -429,4 +396,68 @@ func respondRefusedRelease(w http.ResponseWriter, why staticsite.DeployError) {
 	default:
 		httputil.RespondErrorData(w, status, "deploy_refused", data)
 	}
+}
+
+// StaticNames includes the node addresses for external DNS.
+func (h *Handler) StaticNames(w http.ResponseWriter, r *http.Request) {
+	d, ok := h.staticSiteDomain(w, r)
+	if !ok {
+		return
+	}
+	names, err := h.staticSites.Names(r.Context(), d)
+	if err != nil {
+		respondStaticSiteError(w, r, d, err)
+		return
+	}
+	httputil.RespondJSON(w, http.StatusOK, names)
+}
+
+func (h *Handler) ChangeStaticName(w http.ResponseWriter, r *http.Request) {
+	d, ok := h.staticSiteDomain(w, r)
+	if !ok {
+		return
+	}
+	name := chi.URLParam(r, "name")
+	var err error
+	if r.Method == http.MethodDelete {
+		err = h.staticSites.RemoveName(r.Context(), d, name)
+	} else {
+		err = h.staticSites.AddName(r.Context(), d, name)
+	}
+	if err != nil {
+		if status, _ := service.DomainNameErrorResponse(err); status != http.StatusInternalServerError {
+			respondDomainNameError(w, err)
+			return
+		}
+		if respondZoneAdmission(w, err) {
+			return
+		}
+		respondStaticSiteError(w, r, d, err)
+		return
+	}
+	h.audit.Log(r, models.AuditUpdate, "static_site", d.ID.String(), map[string]string{"name": name, "method": r.Method})
+	httputil.RespondJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (h *Handler) SetStaticCanonical(w http.ResponseWriter, r *http.Request) {
+	d, ok := h.staticSiteDomain(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Name *string `json:"name"`
+	}
+	if !decodeJSONBody(w, r, &body) {
+		return
+	}
+	if body.Name == nil {
+		httputil.RespondError(w, http.StatusBadRequest, "invalid_canonical_name")
+		return
+	}
+	if err := h.staticSites.SetCanonical(r.Context(), d, *body.Name); err != nil {
+		respondStaticSiteError(w, r, d, err)
+		return
+	}
+	h.audit.Log(r, models.AuditUpdate, "static_site", d.ID.String(), map[string]string{"canonical": *body.Name})
+	httputil.RespondJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
