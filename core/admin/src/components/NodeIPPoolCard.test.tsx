@@ -61,6 +61,16 @@ describe("NodeIPPoolCard", () => {
     expect(rawKeys(["shop.example.test", "mx1.example.test"])).toEqual([]);
   });
 
+  it("identifies a holder without a main domain and blocks PTR changes for unsaved names", async () => {
+    api.ipAddresses.mockResolvedValue({ data: [{ ...held, account_domain: "" }] });
+    const user = userEvent.setup();
+    renderCard();
+    const item = await screen.findByRole("listitem");
+    expect(within(item).getByText(held.account_id)).toBeInTheDocument();
+    await user.clear(within(item).getByLabelText("Reverse DNS name for 203.0.113.10"));
+    expect(within(item).getByRole("button", { name: "Set PTR record" })).toBeDisabled();
+  });
+
   it("adds an address and reloads the pool", async () => {
     const user = userEvent.setup();
     renderCard();

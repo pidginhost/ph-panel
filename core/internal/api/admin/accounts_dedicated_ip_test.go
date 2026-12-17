@@ -1,6 +1,7 @@
 package admin_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"testing"
@@ -70,9 +71,7 @@ func TestAccountUpdateNeedsAFreeDedicatedIP(t *testing.T) {
 		node uuid.UUID
 		addr string
 	}{{f.sourceNodeID, "203.0.113.161"}, {f.destNodeID, "203.0.113.162"}} {
-		_, err := db.Exec(`DELETE FROM node_ip_addresses WHERE address=$1::inet AND account_id IS NULL`, n.addr)
-		require.NoError(t, err)
-		_, err = ips.Add(t.Context(), n.node, n.addr, "")
+		_, err := ips.Add(t.Context(), n.node, n.addr, "")
 		require.NoError(t, err)
 	}
 	status, code = update(map[string]string{"plan_id": plan.ID.String()})
@@ -112,4 +111,53 @@ func TestAccountUpdateNeedsAFreeDedicatedIP(t *testing.T) {
 	}
 	require.Equal(t, []string{"203.0.113.162"}, shown("/accounts/"+f.accountID.String()))
 	require.Equal(t, []string{"203.0.113.162"}, shown("/accounts?per_page=100"))
+}
+
+func TestDedicatedPlanEditReconcilesAccounts(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	r, db, ownerID, events := setupTestRouterWithEvents(t)
+	keyring, err := crypto.NewKeyring(migrateTestEncryptionKey, "")
+	require.NoError(t, err)
+	f := seedMigrationFixture(t, db, repo.NewBackupConfigRepo(db, keyring))
+	plan := &models.Plan{Name: "Pool " + uuid.NewString()[:8]}
+	plans := repo.NewPlanRepo(db)
+	require.NoError(t, plans.Create(t.Context(), plan))
+	t.Cleanup(func() {
+		_, _ = db.Exec("UPDATE accounts SET plan_id=NULL WHERE id=$1", f.accountID)
+		_, _ = db.Exec("DELETE FROM plans WHERE id=$1", plan.ID)
+	})
+	_, err = db.Exec("UPDATE accounts SET plan_id=$2 WHERE id=$1", f.accountID, plan.ID)
+	require.NoError(t, err)
+	var changes []service.EventType
+	for _, kind := range []service.EventType{service.EventAccountUpdated, service.EventAccountAddressChanged} {
+		events.On(kind, func(_ context.Context, e service.Event) {
+			if e.AccountID == f.accountID {
+				changes = append(changes, e.Type)
+			}
+		})
+	}
+	edit := func(enabled bool, status int) {
+		t.Helper()
+		rec := doRequest(t, r, ownerToken(t, ownerID), http.MethodPut, "/plans/"+plan.ID.String(), map[string]any{"name": plan.Name, "dedicated_ip": enabled})
+		require.Equal(t, status, rec.Code, rec.Body.String())
+	}
+	edit(true, http.StatusUnprocessableEntity)
+	saved, err := plans.FindByID(t.Context(), plan.ID)
+	require.NoError(t, err)
+	require.False(t, saved.DedicatedIP)
+	require.Empty(t, changes)
+	ips := repo.NewNodeIPRepo(db)
+	_, err = ips.Add(t.Context(), f.sourceNodeID, "203.0.113.163", "")
+	require.NoError(t, err)
+	edit(true, http.StatusOK)
+	held, err := ips.ForAccount(t.Context(), f.accountID, false)
+	require.NoError(t, err)
+	require.Len(t, held, 1)
+	edit(false, http.StatusOK)
+	held, err = ips.ForAccount(t.Context(), f.accountID, false)
+	require.NoError(t, err)
+	require.Empty(t, held)
+	require.Equal(t, []service.EventType{service.EventAccountUpdated, service.EventAccountAddressChanged, service.EventAccountUpdated, service.EventAccountAddressChanged}, changes)
 }

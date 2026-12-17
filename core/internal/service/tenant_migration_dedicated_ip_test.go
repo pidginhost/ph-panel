@@ -26,8 +26,6 @@ func dedicatedMigrationFixture(t *testing.T, srcAddr string, destPool ...string)
 	t.Cleanup(cleanup)
 	ips := repo.NewNodeIPRepo(dbConn)
 	add := func(nodeID uuid.UUID, addr string) {
-		_, err := dbConn.Exec(`DELETE FROM node_ip_addresses WHERE address=$1::inet AND account_id IS NULL`, addr)
-		require.NoError(t, err)
 		a, err := ips.Add(t.Context(), nodeID, addr, "")
 		require.NoError(t, err)
 		t.Cleanup(func() { _, _ = dbConn.Exec(`DELETE FROM node_ip_addresses WHERE id=$1`, a.ID) })
@@ -127,8 +125,14 @@ func TestTenantMigrationRollbackRepublishesLostDedicatedIP(t *testing.T) {
 	}
 	events := service.NewEventDispatcher()
 	var updates, addrEvents int
+	events.On(service.EventTenantStatusChanged, func(_ context.Context, e service.Event) {
+		if e.AccountID == accountID && e.Account.Status == models.StatusActive {
+			require.Equal(t, 1, updates, "withdraw the lost address before reactivating the source")
+		}
+	})
 	events.On(service.EventAccountUpdated, func(_ context.Context, e service.Event) {
 		if e.AccountID == accountID {
+			require.Equal(t, models.StatusSuspended, e.Account.Status)
 			updates++
 		}
 	})
@@ -142,4 +146,42 @@ func TestTenantMigrationRollbackRepublishesLostDedicatedIP(t *testing.T) {
 	require.Empty(t, heldBy(t, dbConn, accountID), "the account falls back to the shared address")
 	require.Equal(t, 1, addrEvents)
 	require.Equal(t, 1, updates, "the source agent learns the account lost its address")
+}
+
+func TestDedicatedMigrationRechecksFreeIPv4(t *testing.T) {
+	for _, duringBackup := range []bool{false, true} {
+		name := "before run"
+		if duringBackup {
+			name = "during backup"
+		}
+		t.Run(name, func(t *testing.T) {
+			db, id, src, dst := dedicatedMigrationFixture(t, "192.0.2.228", "192.0.2.229")
+			backupID := uuid.New()
+			insertMigrationBackupRow(t, db, backupID, id, src)
+			backups := &fakeMigrationBackup{backup: &models.Backup{ID: backupID, TenantID: id, NodeID: src, RetentionClass: models.BackupRetentionDaily, Status: models.BackupStatusSuccess}}
+			events := service.NewEventDispatcher()
+			svc := newDedicatedMigrationService(db, backups, events)
+			m, err := svc.Start(t.Context(), service.TenantMigrationInput{AccountID: id, ToNodeID: dst})
+			require.NoError(t, err)
+			exhaust := func() {
+				_, err := db.Exec("DELETE FROM node_ip_addresses WHERE node_id=$1", dst)
+				require.NoError(t, err)
+			}
+			if duringBackup {
+				events.On(service.EventTenantStatusChanged, func(_ context.Context, e service.Event) {
+					if e.AccountID == id && e.Account.Status == models.StatusSuspended {
+						exhaust()
+					}
+				})
+			} else {
+				exhaust()
+			}
+			row, err := svc.Run(t.Context(), m)
+			require.ErrorIs(t, err, service.ErrNoDedicatedIPAvailable)
+			require.Equal(t, models.AccountMigrationStatusFailed, row.Status)
+			require.Equal(t, duringBackup, len(backups.backupCalls) == 1)
+			require.Empty(t, backups.restoreCalls)
+			require.Equal(t, []string{"192.0.2.228"}, heldBy(t, db, id))
+		})
+	}
 }

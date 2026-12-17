@@ -119,6 +119,7 @@ func (p *Placer) PickNodeAllowed(ctx context.Context, planID *uuid.UUID, allowed
 		hasLoad bool
 	}
 	var pool []scored
+	var exhausted bool
 	cutoff := p.now().Add(-p.staleAfter)
 
 	for i := range candidates {
@@ -129,12 +130,6 @@ func (p *Placer) PickNodeAllowed(ctx context.Context, planID *uuid.UUID, allowed
 		if !p.eligible(ctx, &n, cutoff) {
 			continue
 		}
-		if dedicated {
-			if free, err := ips.HasFree(ctx, n.ID, 4); err != nil || !free {
-				continue
-			}
-		}
-
 		used, err := p.nodes.AccountCount(ctx, n.ID)
 		if err != nil {
 			// Skip rather than fail the whole pick on a single
@@ -146,6 +141,16 @@ func (p *Placer) PickNodeAllowed(ctx context.Context, planID *uuid.UUID, allowed
 			continue
 		}
 
+		if dedicated {
+			free, err := ips.HasFree(ctx, n.ID, 4)
+			if err != nil {
+				return nil, err
+			}
+			if !free {
+				exhausted = true
+				continue
+			}
+		}
 		s := scored{node: n, used: used, max: n.MaxAccounts}
 		health, err := p.health.Get(ctx, n.ID)
 		if err == nil && health != nil && health.CPUPct.Valid {
@@ -177,6 +182,9 @@ func (p *Placer) PickNodeAllowed(ctx context.Context, planID *uuid.UUID, allowed
 	}
 
 	if len(pool) == 0 {
+		if exhausted {
+			return nil, fmt.Errorf("%w: %w", ErrNoEligibleNode, ErrNoDedicatedIPAvailable)
+		}
 		return nil, ErrNoEligibleNode
 	}
 

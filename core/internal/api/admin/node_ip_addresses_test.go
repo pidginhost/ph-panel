@@ -26,8 +26,6 @@ func TestNodeIPAddressPool(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 	nodeID := seedAdminBackupLifecycleNode(t, db)
 	t.Cleanup(func() { _, _ = db.Exec(`DELETE FROM nodes WHERE id = $1`, nodeID) })
-	_, err := db.Exec(`DELETE FROM node_ip_addresses WHERE address << '203.0.113.0/24' OR address << '2001:db8:3::/48'`)
-	require.NoError(t, err)
 
 	hostAddrs := []string{"203.0.113.151", "2001:db8:3::151"}
 	h := &Handler{db: db, nodes: repo.NewNodeRepo(db), accounts: repo.NewAccountRepo(db), users: repo.NewUserRepo(db),
@@ -106,7 +104,7 @@ func TestNodeIPAddressPool(t *testing.T) {
 
 	account, cleanup := seedPoolAccount(t, db, nodeID)
 	t.Cleanup(cleanup)
-	_, err = db.Exec(`UPDATE node_ip_addresses SET account_id=$1 WHERE id=$2`, account, v4.ID)
+	_, err := db.Exec(`UPDATE node_ip_addresses SET account_id=$1 WHERE id=$2`, account, v4.ID)
 	require.NoError(t, err)
 	code, body = send(http.MethodDelete, base+"/"+v4.ID.String(), nil)
 	require.Equal(t, http.StatusConflict, code)
@@ -135,4 +133,11 @@ func seedPoolAccount(t *testing.T, db *sql.DB, nodeID uuid.UUID) (uuid.UUID, fun
 		_, _ = db.Exec(`DELETE FROM accounts WHERE id = $1`, accountID)
 		_, _ = db.Exec(`DELETE FROM users WHERE id IN ($1, $2)`, userID, resellerID)
 	}
+}
+
+func TestDedicatedMigrationRefusal(t *testing.T) {
+	rec := httptest.NewRecorder()
+	respondMoveRefusal(rec, httptest.NewRequest(http.MethodPost, "/", nil), uuid.New(), nil, service.ErrNoDedicatedIPAvailable)
+	require.Equal(t, http.StatusUnprocessableEntity, rec.Code)
+	require.JSONEq(t, `{"error":"no_dedicated_ip_available"}`, rec.Body.String())
 }

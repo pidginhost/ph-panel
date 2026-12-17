@@ -123,8 +123,9 @@ type Event struct {
 	Type      EventType
 	AccountID uuid.UUID
 	NodeID    *uuid.UUID
-	// PreviousNodeID is set only on EventAccountNodeChanged.
+	// Node and address changes carry the placement before the transaction.
 	PreviousNodeID *uuid.UUID
+	PreviousIPs    []string
 
 	Domain    *models.Domain
 	Subdomain *models.Subdomain

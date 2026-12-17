@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -311,7 +312,7 @@ func (s *TenantMigrationService) Run(ctx context.Context, migration *models.Acco
 	}
 	// The addresses the source serves the account from. A rollback that
 	// cannot get them back republishes the ones it got.
-	sourceAddrs, err := heldAddresses(runCtx, s.db, acct.ID)
+	sourceAddrs, err := tenantAddresses(runCtx, repo.NewNodeIPRepo(s.db), acct)
 	if err != nil {
 		return finish(models.AccountMigrationPhaseValidating, fmt.Errorf("migration: load dedicated addresses: %w", err))
 	}
@@ -342,12 +343,15 @@ func (s *TenantMigrationService) Run(ctx context.Context, migration *models.Acco
 		if err := s.migrations.Heartbeat(finalCtx, migration.ID); err != nil {
 			return s.markFailed(ctx, migration, phase, errors.Join(cause, fmt.Errorf("migration: check rollback claim: %w", err)))
 		}
-		if err := s.rollbackAfterMigrationFailure(finalCtx, &tenant, user, migration, destinationProvisioned); err != nil {
+		dns, err := s.rollbackAfterMigrationFailure(finalCtx, &tenant, user, migration, destinationProvisioned, sourceAddrs.Ips, sourceAddrs.HeloName)
+		if err != nil {
 			cause = errors.Join(cause, fmt.Errorf("migration rollback: %w", err))
 		}
 		row, err := s.markFailed(ctx, migration, phase, cause)
 		// After the claim ends, so the DNS pass does not skip the account.
-		s.republishAddresses(finalCtx, tenant.ID, user, sourceNodeID, sourceAddrs)
+		if dns != nil {
+			s.events.Emit(finalCtx, *dns)
+		}
 		return row, err
 	}
 	setPhase := func(phase string) error {
@@ -460,7 +464,7 @@ func (s *TenantMigrationService) Run(ctx context.Context, migration *models.Acco
 	// destination addresses. Publish the cutover only once the source delete
 	// has made rollback impossible, and after the row records success, even
 	// if recording it failed: the source is gone either way.
-	s.emitNodeChanged(finalCtx, acct, sourceNodeID, destNodeID)
+	s.emitNodeChanged(finalCtx, acct, sourceNodeID, destNodeID, sourceAddrs.Ips)
 	if markErr != nil {
 		s.logger.ErrorContext(finalCtx, "migration completed but its row could not be marked succeeded",
 			"migration_id", migration.ID, "account_id", acct.ID, "error", markErr)
@@ -542,7 +546,8 @@ func (s *TenantMigrationService) rollbackAfterMigrationFailure(
 	user *models.User,
 	migration *models.AccountMigration,
 	destinationProvisioned bool,
-) error {
+	before []string, helo string,
+) (*Event, error) {
 	// Activation can reach the agent even when its response or a later
 	// panel write fails. Confirm suspension before retaining that copy or
 	// returning service to the source. The phase records the attempt, not
@@ -553,7 +558,7 @@ func (s *TenantMigrationService) rollbackAfterMigrationFailure(
 		pushCtx, pushed := SynchronousAgentPushes(ctx)
 		err := s.accountSvc.suspendForJob(pushCtx, tenant.ID)
 		if err := errors.Join(err, pushed()); err != nil {
-			return fmt.Errorf("suspend destination; copies retained for operator recovery: %w", err)
+			return nil, fmt.Errorf("suspend destination; copies retained for operator recovery: %w", err)
 		}
 	}
 	sourceNodeID := migration.SourceNodeID
@@ -566,7 +571,7 @@ func (s *TenantMigrationService) rollbackAfterMigrationFailure(
 		if err == nil {
 			err = ErrAccountNotFound
 		}
-		return fmt.Errorf("load account; copies retained for operator recovery: %w", err)
+		return nil, fmt.Errorf("load account; copies retained for operator recovery: %w", err)
 	}
 	// Once the destination was provisioned it may serve the zones to
 	// publishers if the cluster became active meanwhile. Handing the zones
@@ -578,21 +583,46 @@ func (s *TenantMigrationService) rollbackAfterMigrationFailure(
 	case acct.NodeID != nil && *acct.NodeID == sourceNodeID:
 		if destinationProvisioned {
 			if err := s.checkClusterMove(ctx, tenant.ID); err != nil {
-				return fmt.Errorf("%w; copies retained for operator recovery", err)
+				return nil, fmt.Errorf("%w; copies retained for operator recovery", err)
 			}
 		}
 	case destinationProvisioned:
 		if err := s.moveOwnership(ctx, acct.ID, sourceNodeID, false); err != nil {
 			if errors.Is(err, ErrClusterMoveUnavailable) || errors.Is(err, ErrZoneDeletionPending) {
-				return fmt.Errorf("%w; copies retained for operator recovery", err)
+				return nil, fmt.Errorf("%w; copies retained for operator recovery", err)
 			}
-			return fmt.Errorf("restore source pointer; copies retained for operator recovery: %w", err)
+			return nil, fmt.Errorf("restore source pointer; copies retained for operator recovery: %w", err)
 		}
 	default:
 		// Nothing reached the destination, so returning the pointer
 		// cannot strand a serving copy.
 		if err := s.movePointer(ctx, acct.ID, sourceNodeID, false, false); err != nil {
-			return fmt.Errorf("restore source pointer; copies retained for operator recovery: %w", err)
+			return nil, fmt.Errorf("restore source pointer; copies retained for operator recovery: %w", err)
+		}
+	}
+	// The source may have lost its IP or had its reverse name edited
+	// during restore. Confirm the new bindings before it serves traffic.
+	var dns *Event
+	if s.events != nil {
+		source, err := s.accounts.FindByID(ctx, tenant.ID)
+		if err != nil {
+			return nil, fmt.Errorf("reload source account: %w", err)
+		}
+		if source == nil || source.NodeID == nil || *source.NodeID != sourceNodeID {
+			return nil, fmt.Errorf("source placement changed during rollback")
+		}
+		after, err := tenantAddresses(ctx, repo.NewNodeIPRepo(s.db), source)
+		if err != nil {
+			return nil, fmt.Errorf("load restored source addresses: %w", err)
+		}
+		if !slices.Equal(before, after.Ips) || helo != after.HeloName {
+			dns = &Event{Type: EventAccountAddressChanged, AccountID: source.ID, Account: source, User: user,
+				NodeID: &sourceNodeID, PreviousNodeID: &sourceNodeID, PreviousIPs: before}
+			pushCtx, pushed := SynchronousAgentPushes(ctx)
+			s.events.Emit(pushCtx, Event{Type: EventAccountUpdated, AccountID: source.ID, Account: source, User: user})
+			if err := pushed(); err != nil {
+				return dns, fmt.Errorf("restore source addresses; copies retained for operator recovery: %w", err)
+			}
 		}
 	}
 	// A destination delete can outlast the shutdown drain. Recover service
@@ -605,45 +635,15 @@ func (s *TenantMigrationService) rollbackAfterMigrationFailure(
 	}
 	if destinationProvisioned {
 		if err := s.emitTenantDelete(ctx, tenant, user, migration.DestNodeID); err != nil {
-			return errors.Join(recoveryErr, fmt.Errorf("delete destination tenant: %w", err))
+			return dns, errors.Join(recoveryErr, fmt.Errorf("delete destination tenant: %w", err))
 		}
 	}
-	return recoveryErr
-}
-
-// republishAddresses tells the source agent and DNS about the addresses a
-// rolled-back account got back when they are not the ones it had: another
-// account took one while it was away. An account left on the destination
-// is the operator's to recover.
-func (s *TenantMigrationService) republishAddresses(ctx context.Context, accountID uuid.UUID, user *models.User, nodeID uuid.UUID, before []string) {
-	if s.events == nil {
-		return
-	}
-	acct, err := s.accounts.FindByID(ctx, accountID)
-	if err != nil || acct == nil || acct.NodeID == nil || *acct.NodeID != nodeID {
-		if err != nil {
-			s.logger.ErrorContext(ctx, "migration rollback: reload account", "account_id", accountID, "error", err)
-		}
-		return
-	}
-	after, err := heldAddresses(ctx, s.db, accountID)
-	if err != nil {
-		s.logger.ErrorContext(ctx, "migration rollback: load dedicated addresses", "account_id", accountID, "error", err)
-		return
-	}
-	if sameAddresses(before, after) {
-		return
-	}
-	s.events.Emit(ctx, Event{Type: EventAccountUpdated, AccountID: accountID, Account: acct, User: user})
-	s.events.Emit(ctx, Event{
-		Type: EventAccountAddressChanged, AccountID: accountID, Account: acct, User: user,
-		NodeID: &nodeID, PreviousNodeID: &nodeID,
-	})
+	return dns, recoveryErr
 }
 
 // emitNodeChanged reports a moved account pointer so the DNS hooks
 // repoint the address records that followed the previous node.
-func (s *TenantMigrationService) emitNodeChanged(ctx context.Context, acct *models.Account, fromNodeID, toNodeID uuid.UUID) {
+func (s *TenantMigrationService) emitNodeChanged(ctx context.Context, acct *models.Account, fromNodeID, toNodeID uuid.UUID, before []string) {
 	if s.events == nil {
 		return
 	}
@@ -652,7 +652,7 @@ func (s *TenantMigrationService) emitNodeChanged(ctx context.Context, acct *mode
 		AccountID:      acct.ID,
 		Account:        acct,
 		NodeID:         &toNodeID,
-		PreviousNodeID: &fromNodeID,
+		PreviousNodeID: &fromNodeID, PreviousIPs: before,
 	})
 }
 

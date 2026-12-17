@@ -34,9 +34,7 @@ func newDIPFixture(t *testing.T, pool ...string) *dipFixture {
 	db := openPusherTestDB(t)
 	f := &dipFixture{db: db, nodeID: seedNode(t, db), ips: repo.NewNodeIPRepo(db)}
 	for _, addr := range pool {
-		_, err := db.Exec(`DELETE FROM node_ip_addresses WHERE address=$1::inet AND account_id IS NULL`, addr)
-		require.NoError(t, err)
-		_, err = f.ips.Add(t.Context(), f.nodeID, addr, "")
+		_, err := f.ips.Add(t.Context(), f.nodeID, addr, "")
 		require.NoError(t, err)
 	}
 	f.accountID = seedBandwidthAccountOnNode(t, db, f.nodeID, 0, nil)
@@ -171,7 +169,7 @@ func TestCreateAccountOnDedicatedPlan(t *testing.T) {
 
 func TestTenantCreateRequestCarriesDedicatedAddresses(t *testing.T) {
 	f := newDIPFixture(t, "192.0.2.205", "2001:db8:2::205")
-	_, err := f.db.Exec(`UPDATE node_ip_addresses SET hostname='mx.example.com' WHERE address='192.0.2.205'`)
+	_, err := f.db.Exec(`UPDATE node_ip_addresses SET hostname='mx.example.com' WHERE node_id=$1`, f.nodeID)
 	require.NoError(t, err)
 	_, _, _, err = service.NewAccountService(f.db, nil, service.NewEventDispatcher()).
 		ChangeAccountPlan(t.Context(), f.accountID, f.dedicated)
@@ -195,4 +193,47 @@ func TestTenantCreateRequestCarriesDedicatedAddresses(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, req.GetTenant().GetAddresses(), "an empty message releases the node's addresses")
 	require.Empty(t, req.GetTenant().GetAddresses().GetIps())
+}
+
+func TestDedicatedAutoPlacementExhausted(t *testing.T) {
+	f := newDIPFixture(t)
+	require.NoError(t, repo.NewNodeHealthRepo(f.db).Upsert(t.Context(), &models.NodeHealth{NodeID: f.nodeID}))
+	_, _, err := service.NewAccountService(f.db, nil, nil).CreateAccount(t.Context(), service.CreateAccountInput{
+		Username: "dip" + uuid.NewString()[:8], PlanID: &f.dedicated, AllowedNodeIDs: []uuid.UUID{f.nodeID},
+	})
+	require.ErrorIs(t, err, service.ErrNoDedicatedIPAvailable)
+}
+
+func TestDedicatedUnplacedUpgrade(t *testing.T) {
+	f := newDIPFixture(t)
+	_, err := f.db.Exec("UPDATE accounts SET node_id=NULL WHERE id=$1", f.accountID)
+	require.NoError(t, err)
+	_, _, _, err = service.NewAccountService(f.db, nil, nil).ChangeAccountPlan(t.Context(), f.accountID, f.dedicated)
+	require.ErrorIs(t, err, service.ErrNoDedicatedIPAvailable)
+}
+
+func TestDedicatedSharedFallbackSkipsIPv6(t *testing.T) {
+	f := newDIPFixture(t, "2001:db8:2::212")
+	_, err := f.db.Exec("UPDATE accounts SET plan_id=$2 WHERE id=$1", f.accountID, f.dedicated)
+	require.NoError(t, err)
+	_, _, _, err = service.NewAccountService(f.db, nil, nil).ChangeAccountPlan(t.Context(), f.accountID, f.dedicated)
+	require.NoError(t, err)
+	require.Empty(t, f.held(t))
+}
+
+func TestDedicatedMailRequiresPTRForEveryAddress(t *testing.T) {
+	f := newDIPFixture(t, "192.0.2.212", "2001:db8:2::213")
+	acct, _, _, err := service.NewAccountService(f.db, nil, nil).ChangeAccountPlan(t.Context(), f.accountID, f.dedicated)
+	require.NoError(t, err)
+	hooks := service.NewAgentPushHooks(nil, f.db, nil, quietLogger())
+	for _, tc := range []struct{ v4, v6, want string }{
+		{"mx.example.com", "", ""}, {"", "mx.example.com", ""}, {"mx.example.com", "mx6.example.com", ""}, {"mx.example.com", "mx.example.com", "mx.example.com"},
+	} {
+		_, err = f.db.Exec("UPDATE node_ip_addresses SET hostname=CASE family(address) WHEN 4 THEN $2::text ELSE $3::text END WHERE account_id=$1", f.accountID, tc.v4, tc.v6)
+		require.NoError(t, err)
+		req, err := hooks.TenantCreateRequest(t.Context(), f.accountID, acct, "dipuser", nil)
+		require.NoError(t, err)
+		require.Len(t, req.GetTenant().GetAddresses().GetIps(), 2)
+		require.Equal(t, tc.want, req.GetTenant().GetAddresses().GetHeloName())
+	}
 }

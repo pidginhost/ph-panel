@@ -1,6 +1,7 @@
 package service_test
 
 import (
+	"context"
 	"sort"
 	"testing"
 
@@ -27,9 +28,7 @@ func newDedicatedDNSFixture(t *testing.T) (*apexFixture, uuid.UUID, uuid.UUID) {
 	f := newApexFixture(t)
 	ips := repo.NewNodeIPRepo(f.db)
 	for _, addr := range []string{dnsDedicatedV4, dnsDedicatedV6} {
-		_, err := f.db.Exec(`DELETE FROM node_ip_addresses WHERE address=$1::inet AND account_id IS NULL`, addr)
-		require.NoError(t, err)
-		_, err = ips.Add(t.Context(), f.oldNodeID, addr, "")
+		_, err := ips.Add(t.Context(), f.oldNodeID, addr, "")
 		require.NoError(t, err)
 	}
 	var shared uuid.UUID
@@ -119,4 +118,72 @@ func TestDNSSeedsNewDomainOnDedicatedAddresses(t *testing.T) {
 		"@ A " + dnsDedicatedV4, "@ AAAA " + dnsDedicatedV6,
 		"www A " + dnsDedicatedV4, "www AAAA " + dnsDedicatedV6,
 	}, got)
+}
+
+func TestDNSUsesReleasedAddressesAfterReallocation(t *testing.T) {
+	f, shared, dedicated := newDedicatedDNSFixture(t)
+	svc := service.NewAccountService(f.db, nil, f.events)
+	_, _, _, err := svc.ChangeAccountPlan(t.Context(), f.accountID, dedicated)
+	require.NoError(t, err)
+	other := seedBandwidthAccountOnNode(t, f.db, f.oldNodeID, 0, nil)
+	f.events.On(service.EventAccountUpdated, func(ctx context.Context, _ service.Event) {
+		_, err := f.db.ExecContext(ctx, "UPDATE node_ip_addresses SET account_id=$1 WHERE node_id=$2 AND account_id IS NULL", other, f.oldNodeID)
+		require.NoError(t, err)
+	})
+	_, _, _, err = svc.ChangeAccountPlan(t.Context(), f.accountID, shared)
+	require.NoError(t, err)
+	require.Equal(t, []string{"A " + apexTestOldNodeIP}, f.addresses(t, "@"))
+}
+
+func TestDNSLeavesUnrelatedFreePoolAddress(t *testing.T) {
+	f, _, dedicated := newDedicatedDNSFixture(t)
+	_, err := repo.NewNodeIPRepo(f.db).Add(t.Context(), f.oldNodeID, "192.0.2.232", "")
+	require.NoError(t, err)
+	f.seed(t, models.DnsRecord{Type: "A", Name: "external", TTL: 300, Content: "192.0.2.232"})
+	_, _, _, err = service.NewAccountService(f.db, nil, f.events).ChangeAccountPlan(t.Context(), f.accountID, dedicated)
+	require.NoError(t, err)
+	require.Equal(t, []string{"A 192.0.2.232"}, f.addresses(t, "external"))
+}
+
+func TestDedicatedSubdomainLifecycle(t *testing.T) {
+	f, _, dedicated := newDedicatedDNSFixture(t)
+	sub := &models.Subdomain{DomainID: f.domain.ID, AccountID: f.accountID, Prefix: "blog", DocumentRoot: "public_html/blog", Status: models.DomainStatusActive}
+	subs := repo.NewSubdomainRepo(f.db)
+	require.NoError(t, subs.Create(t.Context(), sub))
+	f.events.Emit(t.Context(), service.Event{Type: service.EventSubdomainCreated, AccountID: f.accountID, Subdomain: sub})
+	require.Equal(t, []string{"A " + apexTestOldNodeIP}, f.addresses(t, "blog"))
+	_, _, _, err := service.NewAccountService(f.db, nil, f.events).ChangeAccountPlan(t.Context(), f.accountID, dedicated)
+	require.NoError(t, err)
+	require.Equal(t, []string{"A " + dnsDedicatedV4, "AAAA " + dnsDedicatedV6}, f.addresses(t, "blog"))
+	require.NoError(t, subs.Delete(t.Context(), sub.ID))
+	f.events.Emit(t.Context(), service.Event{Type: service.EventSubdomainDeleted, AccountID: f.accountID, Subdomain: sub})
+	require.Empty(t, f.addresses(t, "blog"))
+}
+
+func TestDedicatedSPFFollowsMailTransport(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newMailDNSFixture(t, models.DomainMailRoutingLocal)
+	ips := repo.NewNodeIPRepo(f.db)
+	for _, ip := range []string{"192.0.2.237", "2001:db8:2::237"} {
+		_, err := ips.Add(t.Context(), f.nodeID, ip, "mx.example.com")
+		require.NoError(t, err)
+	}
+	for _, family := range []int{4, 6} {
+		got, err := ips.Allocate(t.Context(), f.nodeID, f.accountID, family)
+		require.NoError(t, err)
+		require.NotNil(t, got)
+	}
+	mail := f.mailDNS(nil)
+	spf := func() string {
+		require.NoError(t, mail.EnsureForDomain(t.Context(), f.accountID, f.domain.ID, f.nodeID))
+		record := findOwner(f.list(t), "TXT", "@")
+		require.NotNil(t, record)
+		return record.Content
+	}
+	require.Contains(t, spf(), "ip4:192.0.2.237 ip6:2001:db8:2::237")
+	_, err := f.db.Exec("UPDATE node_ip_addresses SET hostname='' WHERE account_id=$1 AND family(address)=6", f.accountID)
+	require.NoError(t, err)
+	require.Equal(t, `"v=spf1 a mx ip4:`+mailDNSTestIPv4+` ip6:`+mailDNSTestIPv6+` ~all"`, spf())
 }

@@ -101,7 +101,7 @@ export function NodeIPPoolCard({ nodeId }: { nodeId: string }) {
                 <li key={ip.id} className="space-y-2 rounded-md border p-3">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono font-medium">{ip.address}</span>
-                    <span className="text-muted-foreground">{ip.account_domain || t("nodeIps.free")}</span>
+                    <span className="text-muted-foreground">{ip.account_domain || ip.account_id || t("nodeIps.free")}</span>
                     <StatusBadge
                       status={ip.on_host === null ? "pending" : ip.on_host ? "healthy" : "error"}
                       label={ip.on_host === null ? t("nodeIps.onNodeUnknown") : ip.on_host ? t("nodeIps.onNode") : t("nodeIps.notOnNode")}
@@ -123,7 +123,8 @@ export function NodeIPPoolCard({ nodeId }: { nodeId: string }) {
                       aria-label={t("nodeIps.hostnameFor", { address: ip.address })}
                       className="max-w-xs"
                       value={edited}
-                      onChange={(e) => setEdits((prev) => ({ ...prev, [ip.id]: e.target.value }))}
+                      disabled={busy}
+                      onChange={(e) => setEdits({ ...edits, [ip.id]: e.target.value })}
                     />
                     <Button type="button" size="sm" variant="outline" disabled={busy || edited.trim() === ip.hostname} onClick={() => void saveHostname(ip)}>
                       {t("common.save")}
@@ -133,7 +134,7 @@ export function NodeIPPoolCard({ nodeId }: { nodeId: string }) {
                         type="button"
                         size="sm"
                         variant="outline"
-                        disabled={busy}
+                        disabled={busy || edited.trim() !== ip.hostname}
                         onClick={() => void run(() => nodesApi.setIPAddressPTR(nodeId, ip.id), t("nodeIps.ptrSet"))}
                       >
                         {t("nodeIps.setPtr")}
@@ -154,11 +155,11 @@ export function NodeIPPoolCard({ nodeId }: { nodeId: string }) {
         >
           <div className="space-y-1">
             <Label htmlFor="poolAddress">{t("nodeIps.address")}</Label>
-            <Input id="poolAddress" className="w-56" placeholder="203.0.113.10" value={address} onChange={(e) => setAddress(e.target.value)} />
+            <Input id="poolAddress" className="w-56" placeholder="203.0.113.10" disabled={busy} value={address} onChange={(e) => setAddress(e.target.value)} />
           </div>
           <div className="space-y-1">
             <Label htmlFor="poolHostname">{t("nodeIps.hostname")}</Label>
-            <Input id="poolHostname" className="w-64" value={hostname} onChange={(e) => setHostname(e.target.value)} />
+            <Input id="poolHostname" className="w-64" disabled={busy} value={hostname} onChange={(e) => setHostname(e.target.value)} />
           </div>
           <Button type="submit" size="sm" disabled={busy || !address.trim()}>
             {t("nodeIps.add")}

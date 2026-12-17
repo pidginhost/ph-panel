@@ -384,7 +384,7 @@ func (h *Handler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	// A new plan or node needs a free dedicated address; an unchanged one
 	// keeps the account editable while none is free.
-	addrsChanged, err := service.SyncDedicatedIPs(r.Context(), tx, account,
+	addrs, err := service.SyncDedicatedIPs(r.Context(), tx, account,
 		!sameNode(previousPlanID, account.PlanID) || !sameNode(previousNodeID, account.NodeID))
 	if errors.Is(err, service.ErrNoDedicatedIPAvailable) {
 		httputil.RespondError(w, http.StatusUnprocessableEntity, "no_dedicated_ip_available")
@@ -403,18 +403,18 @@ func (h *Handler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
 		Type: service.EventAccountUpdated, AccountID: account.ID,
 		Account: account, User: user,
 	})
-	if addrsChanged && sameNode(previousNodeID, account.NodeID) && account.NodeID != nil {
+	if addrs.Changed && sameNode(previousNodeID, account.NodeID) && account.NodeID != nil {
 		h.events.Emit(r.Context(), service.Event{
 			Type: service.EventAccountAddressChanged, AccountID: account.ID,
 			Account: account, User: user,
-			NodeID: account.NodeID, PreviousNodeID: account.NodeID,
+			NodeID: account.NodeID, PreviousNodeID: account.NodeID, PreviousIPs: addrs.Previous,
 		})
 	}
 	if !sameNode(previousNodeID, account.NodeID) {
 		h.events.Emit(r.Context(), service.Event{
 			Type: service.EventAccountNodeChanged, AccountID: account.ID,
 			Account: account, User: user,
-			NodeID: account.NodeID, PreviousNodeID: previousNodeID,
+			NodeID: account.NodeID, PreviousNodeID: previousNodeID, PreviousIPs: addrs.Previous,
 		})
 	}
 	h.audit.Log(r, models.AuditUpdate, "account", id.String(), auditDetailsOrNil(auditDetails))
@@ -689,6 +689,8 @@ func (h *Handler) MigrateAccount(w http.ResponseWriter, r *http.Request) {
 func respondMoveRefusal(w http.ResponseWriter, r *http.Request, accountID uuid.UUID, migration *models.AccountMigration, err error) {
 	status, code := http.StatusInternalServerError, "account_migration_failed"
 	switch {
+	case errors.Is(err, service.ErrNoDedicatedIPAvailable):
+		status, code = http.StatusUnprocessableEntity, "no_dedicated_ip_available"
 	case errors.Is(err, service.ErrMigrationAccountNotFound):
 		status, code = http.StatusNotFound, "account_not_found"
 	case errors.Is(err, service.ErrMigrationSameNode):

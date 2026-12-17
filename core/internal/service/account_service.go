@@ -122,6 +122,9 @@ func (s *AccountService) CreateAccount(ctx context.Context, input CreateAccountI
 
 	if input.NodeID == nil && s.placer != nil {
 		picked, err := s.placer.PickNodeAllowed(ctx, input.PlanID, input.AllowedNodeIDs)
+		if errors.Is(err, ErrNoDedicatedIPAvailable) {
+			return nil, nil, ErrNoDedicatedIPAvailable
+		}
 		if err != nil {
 			return nil, nil, err
 		}
@@ -258,17 +261,17 @@ func (s *AccountService) ProvisionAccount(ctx context.Context, account *models.A
 // then emits EventAccountUpdated so agent-side tenant limits converge.
 func (s *AccountService) ChangeAccountPlan(ctx context.Context, accountID, planID uuid.UUID) (*models.Account, *models.User, *models.Plan, error) {
 	var plan *models.Plan
-	account, user, err := s.withAccountUpdate(ctx, accountID, LockAccountForChange, func(tx *sql.Tx, account *models.Account) ([]EventType, error) {
-		var addrs bool
+	account, user, err := s.withAccountUpdate(ctx, accountID, LockAccountForChange, func(tx *sql.Tx, account *models.Account) ([]Event, error) {
+		var addrs DedicatedIPChange
 		var err error
 		plan, addrs, err = changeAccountPlan(ctx, tx, account, planID, true)
 		if err != nil {
 			return nil, err
 		}
-		if addrs {
-			return []EventType{EventAccountUpdated, EventAccountAddressChanged}, nil
+		if addrs.Changed {
+			return []Event{{Type: EventAccountUpdated}, {Type: EventAccountAddressChanged, PreviousIPs: addrs.Previous}}, nil
 		}
-		return []EventType{EventAccountUpdated}, nil
+		return []Event{{Type: EventAccountUpdated}}, nil
 	})
 	if err != nil {
 		return nil, nil, nil, err
@@ -303,11 +306,11 @@ func (s *AccountService) activateForJob(ctx context.Context, accountID uuid.UUID
 func (s *AccountService) setStatus(ctx context.Context, accountID uuid.UUID, status string,
 	lock func(context.Context, *sql.Tx, uuid.UUID) (*models.Account, error),
 ) error {
-	_, _, err := s.withAccountUpdate(ctx, accountID, lock, func(tx *sql.Tx, account *models.Account) ([]EventType, error) {
+	_, _, err := s.withAccountUpdate(ctx, accountID, lock, func(tx *sql.Tx, account *models.Account) ([]Event, error) {
 		if _, err := setAccountStatus(ctx, tx, account, status, true); err != nil {
 			return nil, err
 		}
-		return []EventType{EventTenantStatusChanged}, nil
+		return []Event{{Type: EventTenantStatusChanged}}, nil
 	})
 	return err
 }
@@ -423,7 +426,7 @@ func (s *AccountService) ActivateAccountAsReseller(ctx context.Context, accountI
 }
 
 func (s *AccountService) setStatusAsReseller(ctx context.Context, accountID uuid.UUID, status string) error {
-	_, _, err := s.withAccountUpdate(ctx, accountID, LockAccountForChange, func(tx *sql.Tx, account *models.Account) ([]EventType, error) {
+	_, _, err := s.withAccountUpdate(ctx, accountID, LockAccountForChange, func(tx *sql.Tx, account *models.Account) ([]Event, error) {
 		changed, err := setAccountStatus(ctx, tx, account, status, false)
 		if err != nil {
 			return nil, err
@@ -431,7 +434,7 @@ func (s *AccountService) setStatusAsReseller(ctx context.Context, accountID uuid
 		if !changed {
 			return nil, nil
 		}
-		return []EventType{EventTenantStatusChanged}, nil
+		return []Event{{Type: EventTenantStatusChanged}}, nil
 	})
 	return err
 }

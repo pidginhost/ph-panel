@@ -128,16 +128,18 @@ func (r *NodeRepo) Create(ctx context.Context, n *models.Node) error {
 	if n.NodeType == "" {
 		n.NodeType = models.NodeTypeHosting
 	}
-	return r.db.QueryRowContext(ctx,
-		`INSERT INTO nodes (name, hostname, ip_address, mode, status, max_accounts, notes, agent_url, agent_token,
+	return withNodeAddresses(ctx, r.db, n.IPAddress, n.IPv6Address, func(db DBTX) error {
+		return db.QueryRowContext(ctx,
+			`INSERT INTO nodes (name, hostname, ip_address, mode, status, max_accounts, notes, agent_url, agent_token,
 		 dns_enabled, mail_enabled, apps_enabled, redis_enabled, postgresql_enabled, mysql_enabled,
 		 provider_id, provider_vm_id, provision_state, provision_spec, node_type, ipv6_address)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
 		 RETURNING id, created_at, updated_at`,
-		n.Name, n.Hostname, n.IPAddress, n.Mode, n.Status, n.MaxAccounts, n.Notes, n.AgentURL, n.AgentToken,
-		n.DNSEnabled, n.MailEnabled, n.AppsEnabled, n.RedisEnabled, n.PostgresqlEnabled, n.MysqlEnabled,
-		n.ProviderID, n.ProviderVMID, provisionState, spec, n.NodeType, n.IPv6Address,
-	).Scan(&n.ID, &n.CreatedAt, &n.UpdatedAt)
+			n.Name, n.Hostname, n.IPAddress, n.Mode, n.Status, n.MaxAccounts, n.Notes, n.AgentURL, n.AgentToken,
+			n.DNSEnabled, n.MailEnabled, n.AppsEnabled, n.RedisEnabled, n.PostgresqlEnabled, n.MysqlEnabled,
+			n.ProviderID, n.ProviderVMID, provisionState, spec, n.NodeType, n.IPv6Address,
+		).Scan(&n.ID, &n.CreatedAt, &n.UpdatedAt)
+	})
 }
 
 // SetProvisionState transitions a node through the auto-provisioning
@@ -160,12 +162,14 @@ func (r *NodeRepo) SetProvisionState(ctx context.Context, id uuid.UUID, state, e
 // updates ip/agent_url once the VM has booted enough that we know
 // where to dial it.
 func (r *NodeRepo) SetProviderVMID(ctx context.Context, id uuid.UUID, vmID, ipAddress, agentURL string) error {
-	_, err := r.db.ExecContext(ctx,
-		`UPDATE nodes SET provider_vm_id=$2, ip_address=COALESCE(NULLIF($3, ''), ip_address),
+	return withNodeAddresses(ctx, r.db, ipAddress, "", func(db DBTX) error {
+		_, err := db.ExecContext(ctx,
+			`UPDATE nodes SET provider_vm_id=$2, ip_address=COALESCE(NULLIF($3, ''), ip_address),
 		 agent_url=COALESCE(NULLIF($4, ''), agent_url), updated_at=NOW() WHERE id=$1`,
-		id, vmID, ipAddress, agentURL,
-	)
-	return err
+			id, vmID, ipAddress, agentURL,
+		)
+		return err
+	})
 }
 
 // Reasons a node cannot become dns_only. The texts are the admin API's
@@ -208,22 +212,24 @@ func (r *NodeRepo) DNSOnlyConflict(ctx context.Context, id uuid.UUID) error {
 }
 
 func (r *NodeRepo) Update(ctx context.Context, n *models.Node) error {
-	_, err := r.db.ExecContext(ctx,
-		`UPDATE nodes SET name=$2, hostname=$3, ip_address=$4, mode=$5, status=$6, max_accounts=$7, notes=$8, agent_url=$9, agent_token=$10,
+	return withNodeAddresses(ctx, r.db, n.IPAddress, n.IPv6Address, func(db DBTX) error {
+		_, err := db.ExecContext(ctx,
+			`UPDATE nodes SET name=$2, hostname=$3, ip_address=$4, mode=$5, status=$6, max_accounts=$7, notes=$8, agent_url=$9, agent_token=$10,
 		 dns_enabled=$11, mail_enabled=$12, apps_enabled=$13, redis_enabled=$14, postgresql_enabled=$15, mysql_enabled=$16,
 		 node_type=$17, ipv6_address=$18, updated_at=NOW()
 		 WHERE id=$1`,
-		n.ID, n.Name, n.Hostname, n.IPAddress, n.Mode, n.Status, n.MaxAccounts, n.Notes, n.AgentURL, n.AgentToken,
-		n.DNSEnabled, n.MailEnabled, n.AppsEnabled, n.RedisEnabled, n.PostgresqlEnabled, n.MysqlEnabled,
-		n.NodeType, n.IPv6Address,
-	)
-	var pqErr *pq.Error
-	if errors.As(err, &pqErr) && pqErr.Code == "23514" {
-		if reason, ok := dnsOnlyTriggerErrors[pqErr.Constraint]; ok {
-			return reason
+			n.ID, n.Name, n.Hostname, n.IPAddress, n.Mode, n.Status, n.MaxAccounts, n.Notes, n.AgentURL, n.AgentToken,
+			n.DNSEnabled, n.MailEnabled, n.AppsEnabled, n.RedisEnabled, n.PostgresqlEnabled, n.MysqlEnabled,
+			n.NodeType, n.IPv6Address,
+		)
+		var pqErr *pq.Error
+		if errors.As(err, &pqErr) && pqErr.Code == "23514" {
+			if reason, ok := dnsOnlyTriggerErrors[pqErr.Constraint]; ok {
+				return reason
+			}
 		}
-	}
-	return err
+		return err
+	})
 }
 
 func (r *NodeRepo) Delete(ctx context.Context, id uuid.UUID) error {

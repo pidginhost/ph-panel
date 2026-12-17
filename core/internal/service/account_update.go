@@ -28,7 +28,7 @@ type UpdateAccountInput struct {
 // UpdateAccount commits settings, plan and status together so a refused
 // activation cannot leave a partially applied account edit.
 func (s *AccountService) UpdateAccount(ctx context.Context, accountID uuid.UUID, input UpdateAccountInput, owner bool) (*models.Account, error) {
-	account, _, err := s.withAccountUpdate(ctx, accountID, LockAccountForChange, func(tx *sql.Tx, account *models.Account) ([]EventType, error) {
+	account, _, err := s.withAccountUpdate(ctx, accountID, LockAccountForChange, func(tx *sql.Tx, account *models.Account) ([]Event, error) {
 		if input.MainDomain != "" {
 			account.MainDomain = input.MainDomain
 		}
@@ -41,14 +41,14 @@ func (s *AccountService) UpdateAccount(ctx context.Context, accountID uuid.UUID,
 		if err := repo.NewAccountRepo(tx).Update(ctx, account); err != nil {
 			return nil, fmt.Errorf("update account settings: %w", err)
 		}
-		kinds := []EventType{EventAccountUpdated}
+		events := []Event{{Type: EventAccountUpdated}}
 		if input.PlanID != nil {
 			_, addrs, err := changeAccountPlan(ctx, tx, account, *input.PlanID, owner)
 			if err != nil {
 				return nil, err
 			}
-			if addrs {
-				kinds = append(kinds, EventAccountAddressChanged)
+			if addrs.Changed {
+				events = append(events, Event{Type: EventAccountAddressChanged, PreviousIPs: addrs.Previous})
 			}
 		}
 		if input.Status != "" {
@@ -57,10 +57,10 @@ func (s *AccountService) UpdateAccount(ctx context.Context, accountID uuid.UUID,
 				return nil, err
 			}
 			if changed {
-				kinds = append(kinds, EventTenantStatusChanged)
+				events = append(events, Event{Type: EventTenantStatusChanged})
 			}
 		}
-		return kinds, nil
+		return events, nil
 	})
 	return account, err
 }
@@ -69,11 +69,11 @@ func (s *AccountService) UpdateAccount(ctx context.Context, accountID uuid.UUID,
 // as an account update. edit writes only the columns it changes. A running
 // restore or migration refuses it with ErrAccountBusy.
 func (s *AccountService) EditAccount(ctx context.Context, accountID uuid.UUID, edit func(*repo.AccountRepo, *models.Account) error) (*models.Account, error) {
-	account, _, err := s.withAccountUpdate(ctx, accountID, LockAccountForChange, func(tx *sql.Tx, account *models.Account) ([]EventType, error) {
+	account, _, err := s.withAccountUpdate(ctx, accountID, LockAccountForChange, func(tx *sql.Tx, account *models.Account) ([]Event, error) {
 		if err := edit(repo.NewAccountRepo(tx), account); err != nil {
 			return nil, err
 		}
-		return []EventType{EventAccountUpdated}, nil
+		return []Event{{Type: EventAccountUpdated}}, nil
 	})
 	return account, err
 }
@@ -118,7 +118,7 @@ func lockAccount(ctx context.Context, tx *sql.Tx, accountID uuid.UUID) (*models.
 
 func (s *AccountService) withAccountUpdate(ctx context.Context, accountID uuid.UUID,
 	lock func(context.Context, *sql.Tx, uuid.UUID) (*models.Account, error),
-	update func(*sql.Tx, *models.Account) ([]EventType, error),
+	update func(*sql.Tx, *models.Account) ([]Event, error),
 ) (*models.Account, *models.User, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -133,7 +133,7 @@ func (s *AccountService) withAccountUpdate(ctx context.Context, accountID uuid.U
 	if err != nil {
 		return nil, nil, err
 	}
-	kinds, err := update(tx, account)
+	events, err := update(tx, account)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -154,9 +154,9 @@ func (s *AccountService) withAccountUpdate(ctx context.Context, accountID uuid.U
 		return nil, nil, fmt.Errorf("commit account update: %w", err)
 	}
 	if s.events != nil {
-		for _, kind := range kinds {
-			e := Event{Type: kind, AccountID: accountID, Account: account, User: user}
-			if kind == EventAccountAddressChanged {
+		for _, e := range events {
+			e.AccountID, e.Account, e.User = accountID, account, user
+			if e.Type == EventAccountAddressChanged {
 				e.NodeID, e.PreviousNodeID = account.NodeID, account.NodeID
 			}
 			s.events.Emit(ctx, e)
@@ -167,32 +167,32 @@ func (s *AccountService) withAccountUpdate(ctx context.Context, accountID uuid.U
 
 // changeAccountPlan also reports whether the account's dedicated
 // addresses changed with the plan.
-func changeAccountPlan(ctx context.Context, tx *sql.Tx, account *models.Account, planID uuid.UUID, owner bool) (*models.Plan, bool, error) {
+func changeAccountPlan(ctx context.Context, tx *sql.Tx, account *models.Account, planID uuid.UUID, owner bool) (*models.Plan, DedicatedIPChange, error) {
 	plan, err := repo.NewPlanRepo(tx).FindByID(ctx, planID)
 	if err != nil {
-		return nil, false, fmt.Errorf("load account plan: %w", err)
+		return nil, DedicatedIPChange{}, fmt.Errorf("load account plan: %w", err)
 	}
 	if plan == nil {
-		return nil, false, ErrPlanNotFound
+		return nil, DedicatedIPChange{}, ErrPlanNotFound
 	}
 	// Resellers may keep an owner-assigned plan, but cannot switch to one
 	// they do not own. Decide from the locked row, not an earlier snapshot.
 	change := account.PlanID == nil || *account.PlanID != planID
 	if !owner && change && (plan.CreatedBy == nil || *plan.CreatedBy != account.ResellerID) {
-		return nil, false, ErrPlanNotAssignable
+		return nil, DedicatedIPChange{}, ErrPlanNotAssignable
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE accounts SET plan_id=$2, updated_at=NOW() WHERE id=$1`, account.ID, planID); err != nil {
-		return nil, false, fmt.Errorf("set account plan: %w", err)
+		return nil, DedicatedIPChange{}, fmt.Errorf("set account plan: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE users SET plan_id=$2, updated_at=NOW() WHERE id=$1`, account.UserID, planID); err != nil {
-		return nil, false, fmt.Errorf("set account user plan: %w", err)
+		return nil, DedicatedIPChange{}, fmt.Errorf("set account user plan: %w", err)
 	}
 	account.PlanID = &planID
 	// Moving to a dedicated-IP plan needs a free address. Keeping the plan
 	// does not, so an account on it can still be edited while none is free.
 	addrs, err := SyncDedicatedIPs(ctx, tx, account, change)
 	if err != nil {
-		return nil, false, err
+		return nil, DedicatedIPChange{}, err
 	}
 	return plan, addrs, nil
 }

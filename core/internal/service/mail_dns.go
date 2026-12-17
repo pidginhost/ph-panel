@@ -193,12 +193,6 @@ func (a *MailDNSAutoConfig) ensure(ctx context.Context, accountID, domainID, nod
 	if err != nil {
 		return fmt.Errorf("agent mail dns: %w", err)
 	}
-	if a.nodes != nil {
-		if mailDNS.senders, err = dedicatedSenders(ctx, a.nodes.IPPool(), domain.AccountID, nodeID); err != nil {
-			return fmt.Errorf("dedicated addresses: %w", err)
-		}
-	}
-
 	var changed bool
 	err = a.dnsRecords.WithZoneLock(ctx, zone.ID, func(records *repo.DnsRecordRepo) error {
 		var err error
@@ -214,6 +208,9 @@ func (a *MailDNSAutoConfig) ensure(ctx context.Context, accountID, domainID, nod
 		// have completed while this result was in flight or waiting to write.
 		if currentNodeID == nil || *currentNodeID != nodeID {
 			return nil
+		}
+		if mailDNS.senders, err = dedicatedSenders(ctx, records.Nodes().IPPool(), domain.AccountID, nodeID); err != nil {
+			return fmt.Errorf("dedicated addresses: %w", err)
 		}
 		current, err := records.ListByZone(ctx, zone.ID)
 		if err != nil {
@@ -311,16 +308,18 @@ func (a *MailDNSAutoConfig) fetchMailDNS(ctx context.Context, nodeID uuid.UUID, 
 }
 
 // dedicatedSenders lists the account's dedicated addresses on nodeID that
-// its mail leaves from: those with a reverse DNS name, as the node binds
-// only those.
+// its mail leaves from, using the same HELO decision as the agent payload.
 func dedicatedSenders(ctx context.Context, ips *repo.NodeIPRepo, accountID, nodeID uuid.UUID) ([]string, error) {
 	held, err := ips.ForAccount(ctx, accountID, false)
 	if err != nil {
 		return nil, err
 	}
+	if dedicatedHELO(held) == "" {
+		return nil, nil
+	}
 	var out []string
 	for _, a := range held {
-		if a.NodeID == nodeID && a.Hostname != "" {
+		if a.NodeID == nodeID {
 			out = append(out, a.Address)
 		}
 	}

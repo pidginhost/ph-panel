@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/netip"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
@@ -114,24 +116,94 @@ func (r *NodeIPRepo) ByAccounts(ctx context.Context, accountIDs []uuid.UUID) (ma
 // Add puts a canonical host address into the node's pool. It refuses an
 // address in any pool or equal to a node's own address.
 func (r *NodeIPRepo) Add(ctx context.Context, nodeID uuid.UUID, address, hostname string) (*models.NodeIPAddress, error) {
-	var nodeOwn bool
-	if err := r.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM nodes
-		WHERE ip_address=$1 OR ipv6_address=$1)`, address).Scan(&nodeOwn); err != nil {
-		return nil, fmt.Errorf("check node addresses: %w", err)
-	}
-	if nodeOwn {
-		return nil, ErrIPAddressExists
-	}
-	a, err := scanNodeIP(r.db.QueryRowContext(ctx, `INSERT INTO node_ip_addresses (node_id, address, hostname)
+	var added *models.NodeIPAddress
+	err := inTx(ctx, r.db, func(db DBTX) error {
+		// Take the foreign key lock before the address lock, in the same
+		// order as a concurrent admin edit of this node.
+		var id uuid.UUID
+		if err := db.QueryRowContext(ctx, "SELECT id FROM nodes WHERE id=$1 FOR KEY SHARE", nodeID).Scan(&id); err != nil {
+			return fmt.Errorf("lock pool node: %w", err)
+		}
+		if err := lockNodeAddress(ctx, db, address); err != nil {
+			return err
+		}
+		if err := checkNodeAddresses(ctx, db, address); err != nil {
+			return err
+		}
+		a, err := scanNodeIP(db.QueryRowContext(ctx, `INSERT INTO node_ip_addresses (node_id, address, hostname)
 		VALUES ($1, $2::inet, $3) RETURNING `+nodeIPColumns, nodeID, address, hostname))
-	var pgErr *pq.Error
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-		return nil, ErrIPAddressExists
-	}
+		var pgErr *pq.Error
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			return ErrIPAddressExists
+		}
+		if err != nil {
+			return fmt.Errorf("add node ip address: %w", err)
+		}
+		added = a
+		return nil
+	})
 	if err != nil {
-		return nil, fmt.Errorf("add node ip address: %w", err)
+		return nil, err
 	}
-	return a, nil
+	return added, nil
+}
+
+// The pool has a unique index but node addresses live in another table.
+// Serialize both writers before checking the other table in a new statement.
+func lockNodeAddress(ctx context.Context, db DBTX, address string) error {
+	if _, err := db.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", "node-address:"+address); err != nil {
+		return fmt.Errorf("lock node address: %w", err)
+	}
+	return nil
+}
+
+// Legacy inventory addresses are text and may be mapped or expanded.
+func canonicalAddress(raw string) string {
+	ip, err := netip.ParseAddr(strings.TrimSpace(raw))
+	if err != nil {
+		return ""
+	}
+	return ip.Unmap().String()
+}
+
+func checkNodeAddresses(ctx context.Context, db DBTX, address string) error {
+	rows, err := db.QueryContext(ctx, "SELECT coalesce(ip_address,''),coalesce(ipv6_address,'') FROM nodes")
+	if err != nil {
+		return fmt.Errorf("check node addresses: %w", err)
+	}
+	defer rows.Close() //nolint:errcheck
+	for rows.Next() {
+		var v4, v6 string
+		if err := rows.Scan(&v4, &v6); err != nil {
+			return fmt.Errorf("read node addresses: %w", err)
+		}
+		if canonicalAddress(v4) == address || canonicalAddress(v6) == address {
+			return ErrIPAddressExists
+		}
+	}
+	return rows.Err()
+}
+
+func withNodeAddresses(ctx context.Context, db DBTX, v4, v6 string, write func(DBTX) error) error {
+	return inTx(ctx, db, func(tx DBTX) error {
+		for _, raw := range []string{v4, v6} {
+			address := canonicalAddress(raw)
+			if address == "" {
+				continue
+			}
+			if err := lockNodeAddress(ctx, tx, address); err != nil {
+				return err
+			}
+			var conflict bool
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM node_ip_addresses WHERE address=$1::inet)", address).Scan(&conflict); err != nil {
+				return fmt.Errorf("check pool addresses: %w", err)
+			}
+			if conflict {
+				return ErrIPAddressExists
+			}
+		}
+		return write(tx)
+	})
 }
 
 // SetHostname changes the reverse DNS name of a pool address.

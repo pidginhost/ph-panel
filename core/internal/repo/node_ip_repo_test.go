@@ -21,10 +21,6 @@ func nodeIPFixture(t *testing.T) (*sql.DB, uuid.UUID, *repo.NodeIPRepo) {
 	t.Cleanup(func() { _ = db.Close() })
 	nodeID, cleanup := createTestNode(t, db)
 	t.Cleanup(cleanup)
-	// Pool addresses are unique across nodes; earlier runs may have left
-	// rows on nodes they could not delete.
-	_, err := db.Exec(`DELETE FROM node_ip_addresses WHERE address << '198.51.100.0/24' OR address << '2001:db8:1::/48'`)
-	require.NoError(t, err)
 	return db, nodeID, repo.NewNodeIPRepo(db)
 }
 
@@ -171,4 +167,19 @@ func TestNodeIPRepoHeldAddressBlocksNodeChange(t *testing.T) {
 	_, err = tx.Exec(`UPDATE accounts SET node_id=$2 WHERE id=$1`, acct, otherNode)
 	require.NoError(t, err)
 	assert.Error(t, tx.Commit(), "moving an account that still holds an address fails")
+}
+
+func TestNodeIPRepoRejectsNodeTakingPoolAddress(t *testing.T) {
+	db, id, ips := nodeIPFixture(t)
+	_, err := ips.Add(t.Context(), id, "198.51.100.51", "")
+	require.NoError(t, err)
+	nodes := repo.NewNodeRepo(db)
+	n, err := nodes.FindByID(t.Context(), id)
+	require.NoError(t, err)
+	n.IPAddress = "198.51.100.51"
+	require.ErrorIs(t, nodes.Update(t.Context(), n), repo.ErrIPAddressExists)
+	require.ErrorIs(t, nodes.SetProviderVMID(t.Context(), id, "vm", n.IPAddress, ""), repo.ErrIPAddressExists)
+	n.Name = "pool-" + uuid.NewString()[:8]
+	n.Hostname = n.Name + ".example.com"
+	require.ErrorIs(t, nodes.Create(t.Context(), n), repo.ErrIPAddressExists)
 }

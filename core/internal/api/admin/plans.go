@@ -2,6 +2,7 @@ package admin
 
 import (
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 
@@ -12,6 +13,7 @@ import (
 	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
 	"github.com/pidginhost/ph-panel/core/internal/models"
 	"github.com/pidginhost/ph-panel/core/internal/repo"
+	"github.com/pidginhost/ph-panel/core/internal/service"
 )
 
 // ListPlans returns a paginated list of plans.
@@ -119,13 +121,6 @@ func applyOptionalPlanInt(value optionalInt, target *int) {
 		return
 	}
 	*target = optionalIntValue(value)
-}
-
-func applyOptionalPlanBool(value optionalBool, target *bool) {
-	if !value.set {
-		return
-	}
-	*target = optionalBoolValue(value)
 }
 
 func validatePlanLVEFields(errors httputil.FieldErrors, req createPlanRequest) {
@@ -285,11 +280,11 @@ func (h *Handler) UpdatePlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	errors := make(httputil.FieldErrors)
-	httputil.ValidateRequired(errors, "name", req.Name)
-	validatePlanLVEFields(errors, req)
-	if errors.HasErrors() {
-		errors.Respond(w)
+	fields := make(httputil.FieldErrors)
+	httputil.ValidateRequired(fields, "name", req.Name)
+	validatePlanLVEFields(fields, req)
+	if fields.HasErrors() {
+		fields.Respond(w)
 		return
 	}
 
@@ -323,9 +318,25 @@ func (h *Handler) UpdatePlan(w http.ResponseWriter, r *http.Request) {
 	applyOptionalPlanInt(req.InodesHard, &existing.InodesHard)
 	applyOptionalPlanInt(req.MysqlCPULimit, &existing.MysqlCPULimit)
 	applyOptionalPlanInt(req.MysqlIOLimit, &existing.MysqlIOLimit)
-	applyOptionalPlanBool(req.DedicatedIP, &existing.DedicatedIP)
+	var dedicated *bool
+	if req.DedicatedIP.set {
+		value := optionalBoolValue(req.DedicatedIP)
+		dedicated = &value
+	}
 
-	if err := h.plans.Update(r.Context(), existing); err != nil {
+	if err := h.accountSvc.UpdatePlan(r.Context(), existing, dedicated); err != nil {
+		if errors.Is(err, service.ErrNoDedicatedIPAvailable) {
+			httputil.RespondError(w, http.StatusUnprocessableEntity, "no_dedicated_ip_available")
+			return
+		}
+		if errors.Is(err, service.ErrAccountBusy) {
+			httputil.RespondError(w, http.StatusConflict, "account_busy")
+			return
+		}
+		if errors.Is(err, service.ErrPlanNotFound) {
+			httputil.RespondError(w, http.StatusNotFound, "plan_not_found")
+			return
+		}
 		if repo.IsPlanNameConflict(err) {
 			httputil.RespondError(w, http.StatusConflict, "plan_name_taken")
 			return

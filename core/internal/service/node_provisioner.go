@@ -428,7 +428,14 @@ func (p *NodeProvisioner) stageCreate(ctx context.Context, node *models.Node, sp
 		return fmt.Errorf("provider.Create: %w", err)
 	}
 	if err := p.nodes.SetProviderVMID(ctx, node.ID, res.VMID, res.IPv4, DefaultAgentURL(res.IPv4)); err != nil {
-		return fmt.Errorf("persist vm id: %w", err)
+		// The VM already exists. Keep its ID for retry and deletion, even
+		// when its address conflicts with a dedicated pool.
+		if errors.Is(err, repo.ErrIPAddressExists) {
+			if saveErr := p.nodes.SetProviderVMID(ctx, node.ID, res.VMID, "", ""); saveErr != nil {
+				return errors.Join(err, fmt.Errorf("persist vm id: %w", saveErr))
+			}
+		}
+		return fmt.Errorf("persist vm and address: %w", err)
 	}
 	node.ProviderVMID = &res.VMID
 	if res.IPv4 != "" {
@@ -452,9 +459,12 @@ func (p *NodeProvisioner) stagePollUntilRunning(ctx context.Context, node *model
 			return fmt.Errorf("provider.Status: %w", err)
 		}
 		if st.IPv4 != "" && node.IPAddress != st.IPv4 {
+			url := DefaultAgentURL(st.IPv4)
+			if err := p.nodes.SetProviderVMID(ctx, node.ID, *node.ProviderVMID, st.IPv4, url); err != nil {
+				return fmt.Errorf("persist provider address: %w", err)
+			}
 			node.IPAddress = st.IPv4
-			node.AgentURL = DefaultAgentURL(st.IPv4)
-			_ = p.nodes.SetProviderVMID(ctx, node.ID, *node.ProviderVMID, st.IPv4, node.AgentURL)
+			node.AgentURL = url
 		}
 		switch st.State {
 		case provider.StateRunning:
