@@ -733,6 +733,8 @@ export interface InstallRecord {
   message?: string;
   app_slug?: string;
   agent_job_id?: string;
+  // True when the folder has the files of an earlier install, so nothing was installed.
+  wrote_nothing?: boolean;
 }
 
 // One-click app installer. Today: WordPress only. The endpoint
@@ -843,8 +845,13 @@ export const apps_installer = {
     apiGet<InstallRecord>(`/api/account/domains/${domainID}/apps/installs/${installID}`),
   listInstalledApps: (domainID: string) =>
     apiGet<{ apps: InstalledAppEntry[] }>(`/api/account/domains/${domainID}/apps`),
-  uninstallApp: (domainID: string, installID: string) =>
-    apiDelete<{ status: string }>(`/api/account/domains/${domainID}/apps/installs/${installID}`),
+  // keepFiles removes the app from the panel, its own database and cron jobs
+  // included, without deleting any file. For an app the panel can remove itself
+  // the server accepts it only after app_folder_unknown or app_folder_shared.
+  uninstallApp: (domainID: string, installID: string, opts?: { keepFiles?: boolean }) =>
+    apiDelete<{ status: string; files?: "wiped" | "kept" }>(
+      `/api/account/domains/${domainID}/apps/installs/${installID}${opts?.keepFiles ? "?keep_files=true" : ""}`,
+    ),
 };
 
 // Generic app-installer types (Plan 2 backend).
@@ -879,8 +886,19 @@ export interface InstalledAppEntry {
   app_version: string;
   install_path: string;
   database_id?: string;
+  // True when the install created its database; uninstall removes only such a database.
+  database_owned?: boolean;
+  // True when the folder had the files of an earlier install; uninstall then deletes no files.
+  wrote_nothing?: boolean;
   status: string;
   url: string;
+}
+
+// What keeps the panel from emptying an app's folder: data.blocked_by of app_folder_shared.
+export interface AppFolderBlocker {
+  kind: "site" | "app" | "app_unknown_folder";
+  name: string;
+  app?: string;
 }
 
 // Runtime selector — current account runtime + the panel-supplied

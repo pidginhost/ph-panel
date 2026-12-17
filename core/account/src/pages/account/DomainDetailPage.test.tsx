@@ -1131,6 +1131,27 @@ describe("DomainDetailPage apps tab — generic install", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   }, 20000);
 
+  it("lists a failed install at once and keeps the form open", async () => {
+    apiMocks.installApp.mockResolvedValue({ data: { id: "install-9", status: "installing" } });
+    apiMocks.installStatus.mockResolvedValue({ data: { id: "install-9", status: "failed", wrote_nothing: true } });
+    const user = userEvent.setup();
+    renderDomainDetailPage();
+    await user.click(await screen.findByRole("tab", { name: /apps/i }));
+    await user.click(await screen.findByRole("button", { name: /install wordpress/i }));
+    await user.type(await screen.findByLabelText(/site title/i), "My Blog");
+    await user.type(screen.getByLabelText(/admin username/i), "admin");
+    await user.type(screen.getByLabelText(/admin email/i), "admin@example.com");
+    await user.type(screen.getByLabelText(/admin password/i), "secret123");
+    apiMocks.listInstalledApps.mockResolvedValue({
+      data: { apps: [{ id: "install-9", app_slug: "wordpress", app_version: "6.5", install_path: "/shop", status: "failed", wrote_nothing: true, url: "" }] },
+    });
+
+    await user.click(screen.getByRole("button", { name: /^install$/i }));
+
+    expect(await screen.findByText("Installation failed", {}, { timeout: 8000 })).toBeInTheDocument();
+    expect(screen.getByLabelText(/site title/i)).toHaveValue("My Blog");
+  }, 20000);
+
   it("shows installed WordPress instances from wordPressStatus", async () => {
     apiMocks.wordPressStatus.mockResolvedValue({
       data: {
@@ -1194,6 +1215,297 @@ describe("DomainDetailPage apps tab — generic install", () => {
 
     await waitFor(() => expect(apiMocks.uninstallApp).toHaveBeenCalledWith("domain-1", "install-1"));
   });
+});
+
+describe("DomainDetailPage app uninstall the panel refuses", () => {
+  beforeEach(() => {
+    vi.mocked(toast.success).mockReset();
+    vi.mocked(toast.error).mockReset();
+  });
+
+  const folderUnknown = () =>
+    new ApiError(en["errors.app_folder_unknown"], "app_folder_unknown", 409);
+
+  function installedApp(overrides: Record<string, unknown> = {}) {
+    return {
+      id: "install-1",
+      app_slug: "prestashop",
+      app_version: "8.2",
+      install_path: "/shop",
+      database_id: "db-1",
+      database_owned: true,
+      status: "ready",
+      url: "https://example.com/shop",
+      ...overrides,
+    };
+  }
+
+  const folderShared = () =>
+    new ApiError(en["errors.app_folder_shared"], "app_folder_shared", 409);
+
+  async function openUninstall(app = installedApp(), options: { withSecondDomainLink?: boolean } = {}) {
+    apiMocks.listInstalledApps.mockResolvedValue({ data: { apps: [app] } });
+    const user = userEvent.setup();
+    renderDomainDetailPage(options);
+    await screen.findByText("example.com");
+    await user.click(screen.getByRole("tab", { name: /apps/i }));
+    await screen.findByText(/installed apps/i);
+    await user.click(screen.getByRole("button", { name: /^uninstall$/i }));
+    const dialog = await screen.findByRole("alertdialog");
+    return { user, dialog };
+  }
+
+  const keepFilesButton = /remove from the panel, keep the files/i;
+
+  // The choice opens for clicks a moment after it appears.
+  async function enabledKeepFiles(dialog: HTMLElement) {
+    const choice = await within(dialog).findByRole("button", { name: keepFilesButton });
+    await waitFor(() => expect(choice).toBeEnabled(), { timeout: 3000 });
+    return choice;
+  }
+
+  it("never offers to keep the files before the server asks", async () => {
+    apiMocks.uninstallApp.mockResolvedValue({ data: { status: "uninstalled" } });
+    const { user, dialog } = await openUninstall();
+
+    expect(within(dialog).queryByRole("button", { name: keepFilesButton })).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: /delete/i }));
+
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    expect(apiMocks.uninstallApp).toHaveBeenCalledTimes(1);
+    expect(apiMocks.uninstallApp).toHaveBeenCalledWith("domain-1", "install-1");
+    expect(toast.success).toHaveBeenCalled();
+  });
+
+  it("turns the dialog into the keep-files choice when the folder is unknown", async () => {
+    apiMocks.uninstallApp.mockRejectedValueOnce(folderUnknown()).mockResolvedValueOnce({ data: { status: "uninstalled" } });
+    const { user, dialog } = await openUninstall();
+
+    await user.click(within(dialog).getByRole("button", { name: /delete/i }));
+
+    await within(dialog).findByRole("button", { name: keepFilesButton });
+    expect(within(dialog).getByText(/does not know which folder/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/deletes no files/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/before you install the app in the same folder again/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/its database, its cron jobs and its entry/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/export it from databases/i)).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: /^delete$/i })).not.toBeInTheDocument();
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(apiMocks.uninstallApp).toHaveBeenCalledTimes(1);
+
+    await user.click(await enabledKeepFiles(dialog));
+
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    expect(apiMocks.uninstallApp).toHaveBeenCalledTimes(2);
+    expect(apiMocks.uninstallApp).toHaveBeenLastCalledWith("domain-1", "install-1", { keepFiles: true });
+    expect(toast.success).toHaveBeenCalled();
+  });
+
+  it("offers the same choice, with its own reason, when others use the folder", async () => {
+    apiMocks.uninstallApp.mockRejectedValueOnce(folderShared()).mockResolvedValueOnce({ data: { status: "uninstalled" } });
+    const { user, dialog } = await openUninstall();
+    await user.click(within(dialog).getByRole("button", { name: /delete/i }));
+
+    const choice = await enabledKeepFiles(dialog);
+    expect(within(dialog).getByText(/other websites or apps are, or may be, in this app's folder/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/file manager/i)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/does not know which folder/i)).not.toBeInTheDocument();
+    expect(toast.error).not.toHaveBeenCalled();
+    await user.click(choice);
+
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    expect(apiMocks.uninstallApp).toHaveBeenLastCalledWith("domain-1", "install-1", { keepFiles: true });
+  });
+
+  it.each([
+    [{ kind: "site", name: "blog.example.com" }, /the website blog\.example\.com is in this app's folder/i],
+    [{ kind: "app", name: "example.com/wp", app: "wordpress" }, /wordpress on example\.com\/wp is in this app's folder/i],
+    [{ kind: "app_unknown_folder", name: "other.test", app: "prestashop" }, /does not know the folder of prestashop on other\.test/i],
+  ])("names what is in the way: %o", async (blockedBy, text) => {
+    apiMocks.uninstallApp.mockRejectedValueOnce(
+      new ApiError(en["errors.app_folder_shared"], "app_folder_shared", 409, undefined, { blocked_by: blockedBy }),
+    );
+    const { user, dialog } = await openUninstall();
+    await user.click(within(dialog).getByRole("button", { name: /delete/i }));
+    expect(await within(dialog).findByText(text)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/are, or may be/i)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["ready", {}, "domainDetail.uninstallAppReady"],
+    ["installing", { status: "installing" }, "domainDetail.uninstallAppInstalling"],
+    ["failed", { status: "failed" }, "domainDetail.uninstallAppFailed"],
+    ["failed, wrote nothing", { status: "failed", wrote_nothing: true }, "domainDetail.uninstallAppNothing"],
+    ["ready, wrote nothing", { wrote_nothing: true }, "domainDetail.uninstallAppNothing"],
+  ] as const)("says before the confirmation what happens to the files: %s", async (_, overrides, key) => {
+    const { dialog } = await openUninstall(installedApp(overrides));
+    const texts = ["Ready", "Installing", "Failed", "Nothing"].map((state) => `domainDetail.uninstallApp${state}` as keyof typeof en);
+    for (const text of texts) {
+      expect(en[text]).toBeTruthy();
+      expect(ro[text]).toBeTruthy();
+      if (text === key) expect(within(dialog).getByText(en[text])).toBeInTheDocument();
+      else expect(within(dialog).queryByText(en[text])).not.toBeInTheDocument();
+    }
+    expect(within(dialog).getByText(en["domainDetail.appKeepFilesRemoves"])).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: /^delete$/i })).toBeEnabled();
+  });
+
+  it("promises to remove a database only when the app owns one", async () => {
+    const { dialog } = await openUninstall(installedApp({ status: "failed", database_id: undefined }));
+    expect(within(dialog).getByText(en["domainDetail.appKeepFilesRemovesNoDatabase"])).toBeInTheDocument();
+    expect(within(dialog).queryByText(/its database/i)).not.toBeInTheDocument();
+  });
+
+  it("says afterwards that the files were kept", async () => {
+    apiMocks.uninstallApp.mockResolvedValue({ data: { status: "uninstalled", files: "kept" } });
+    const { user, dialog } = await openUninstall(installedApp({ status: "installing" }));
+    await user.click(within(dialog).getByRole("button", { name: /delete/i }));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith(en["domainDetail.uninstallAppFilesKept"]));
+  });
+
+  it.each(["app_install_in_progress", "app_install_state_unknown"] as const)("says why nothing was removed: %s", async (code) => {
+    const text = en[`errors.${code}`];
+    expect(text).toBeTruthy();
+    apiMocks.uninstallApp.mockRejectedValueOnce(new ApiError(text, code, 409));
+    const { user, dialog } = await openUninstall(installedApp({ status: "installing" }));
+    await user.click(within(dialog).getByRole("button", { name: /delete/i }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(text));
+    expect(within(dialog).queryByRole("button", { name: keepFilesButton })).not.toBeInTheDocument();
+  });
+
+  it("does not take the second click of a double click as the choice", async () => {
+    apiMocks.uninstallApp.mockRejectedValueOnce(folderUnknown()).mockResolvedValue({ data: { status: "uninstalled" } });
+    const { user, dialog } = await openUninstall();
+
+    await user.click(within(dialog).getByRole("button", { name: /delete/i }));
+    const choice = await within(dialog).findByRole("button", { name: keepFilesButton });
+    expect(choice).toBeDisabled();
+    expect(within(dialog).getByRole("button", { name: /cancel/i })).toHaveFocus();
+    await user.click(choice);
+    expect(apiMocks.uninstallApp).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+
+    await enabledKeepFiles(dialog);
+    expect(apiMocks.uninstallApp).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes the choice when the panel can delete the files after all", async () => {
+    apiMocks.uninstallApp
+      .mockRejectedValueOnce(folderShared())
+      .mockRejectedValueOnce(new ApiError(en["errors.app_keep_files_not_needed"], "app_keep_files_not_needed", 409));
+    const { user, dialog } = await openUninstall();
+    await user.click(within(dialog).getByRole("button", { name: /delete/i }));
+    await user.click(await enabledKeepFiles(dialog));
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(en["errors.app_keep_files_not_needed"]));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it("drops the open choice when the page moves to another domain", async () => {
+    apiMocks.domainsGet.mockImplementation((domainID: string) => Promise.resolve({
+      data: {
+        domain: { ...baseDomain, id: domainID, name: domainID === "domain-2" ? "second.test" : "example.com" },
+        subdomains: [], emails: [], forwarders: [], redirects: [], dns_supported: true,
+      },
+    }));
+    let refuse: (err: Error) => void = () => {};
+    apiMocks.uninstallApp.mockReturnValueOnce(new Promise((_, reject) => { refuse = reject; }));
+    const { user, dialog } = await openUninstall(installedApp(), { withSecondDomainLink: true });
+    await user.click(within(dialog).getByRole("button", { name: /delete/i }));
+
+    // The open dialog hides the page from the accessibility tree.
+    fireEvent.click(screen.getByText("second domain"));
+    await screen.findByText("second.test");
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    await act(async () => { refuse(folderUnknown()); });
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["a database the app does not own", { database_owned: false }],
+    ["a database that is no longer linked", { database_owned: true, database_id: undefined }],
+  ])("does not promise to remove %s", async (_, overrides) => {
+    apiMocks.uninstallApp.mockRejectedValueOnce(folderUnknown());
+    const { user, dialog } = await openUninstall(installedApp(overrides));
+
+    await user.click(within(dialog).getByRole("button", { name: /delete/i }));
+
+    await within(dialog).findByRole("button", { name: keepFilesButton });
+    expect(within(dialog).queryByText(/its database/i)).not.toBeInTheDocument();
+    expect(within(dialog).getByText(/no database will be deleted/i)).toBeInTheDocument();
+  });
+
+  it("changes nothing when the keep-files choice is cancelled", async () => {
+    apiMocks.uninstallApp.mockRejectedValueOnce(folderUnknown());
+    const { user, dialog } = await openUninstall();
+    await user.click(within(dialog).getByRole("button", { name: /delete/i }));
+    await within(dialog).findByRole("button", { name: keepFilesButton });
+
+    await user.click(within(dialog).getByRole("button", { name: /cancel/i }));
+
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    expect(apiMocks.uninstallApp).toHaveBeenCalledTimes(1);
+
+    // Opening the uninstall again starts from the normal choice.
+    await user.click(screen.getByRole("button", { name: /^uninstall$/i }));
+    const again = await screen.findByRole("alertdialog");
+    expect(within(again).getByRole("button", { name: /delete/i })).toBeInTheDocument();
+    expect(within(again).queryByRole("button", { name: keepFilesButton })).not.toBeInTheDocument();
+  });
+
+  it("reports any other uninstall error as before", async () => {
+    apiMocks.uninstallApp.mockRejectedValueOnce(
+      new ApiError(en["errors.uninstall_incomplete_retry"], "uninstall_incomplete_retry", 502),
+    );
+    const { user, dialog } = await openUninstall();
+
+    await user.click(within(dialog).getByRole("button", { name: /delete/i }));
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(en["errors.uninstall_incomplete_retry"]));
+    expect(within(dialog).queryByRole("button", { name: keepFilesButton })).not.toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: /delete/i })).toBeEnabled();
+    expect(apiMocks.uninstallApp).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the keep-files choice open when it fails too", async () => {
+    apiMocks.uninstallApp
+      .mockRejectedValueOnce(folderUnknown())
+      .mockRejectedValueOnce(new ApiError(en["errors.uninstall_incomplete_retry"], "uninstall_incomplete_retry", 502));
+    const { user, dialog } = await openUninstall();
+    await user.click(within(dialog).getByRole("button", { name: /delete/i }));
+    await user.click(await enabledKeepFiles(dialog));
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(en["errors.uninstall_incomplete_retry"]));
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: keepFilesButton })).toBeEnabled();
+    expect(apiMocks.uninstallApp).toHaveBeenCalledTimes(2);
+    expect(apiMocks.uninstallApp).toHaveBeenLastCalledWith("domain-1", "install-1", { keepFiles: true });
+  });
+
+  it("offers the keep-files choice in Romanian", async () => {
+    await i18n.changeLanguage("ro");
+    try {
+      apiMocks.uninstallApp.mockRejectedValueOnce(folderUnknown());
+      const { user, dialog } = await openUninstallRo();
+      await user.click(within(dialog).getByRole("button", { name: ro["common.delete"] }));
+      expect(await within(dialog).findByRole("button", { name: ro["domainDetail.appKeepFilesAction"] })).toBeInTheDocument();
+      expect(within(dialog).getByText(ro["domainDetail.appKeepFilesReasonUnknown"], { exact: false })).toBeInTheDocument();
+    } finally {
+      await i18n.changeLanguage("en");
+    }
+  });
+
+  async function openUninstallRo() {
+    apiMocks.listInstalledApps.mockResolvedValue({ data: { apps: [installedApp()] } });
+    const user = userEvent.setup();
+    renderDomainDetailPage();
+    await screen.findByText("example.com");
+    await user.click(screen.getByRole("tab", { name: ro["domainDetail.apps"] }));
+    await user.click(await screen.findByRole("button", { name: ro["domainDetail.appsUninstall"] }));
+    const dialog = await screen.findByRole("alertdialog");
+    return { user, dialog };
+  }
 });
 
 describe("DomainDetailPage DNS table", () => {

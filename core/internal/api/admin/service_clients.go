@@ -12,6 +12,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/pidginhost/ph-panel/core/internal/httputil"
+	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
+	"github.com/pidginhost/ph-panel/core/internal/models"
 	"github.com/pidginhost/ph-panel/core/internal/repo"
 	"github.com/pidginhost/ph-panel/core/internal/serviceaccess"
 )
@@ -63,17 +65,29 @@ func (h *Handler) ListServiceClients(w http.ResponseWriter, r *http.Request) {
 	httputil.RespondJSON(w, 200, rows)
 }
 
-// CreateServiceClient assigns a billing integration to a reseller and its static plan.
+// CreateServiceClient binds a billing integration to a reseller or to the authenticated owner.
 func (h *Handler) CreateServiceClient(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Name     string    `json:"name"`
-		Reseller uuid.UUID `json:"reseller_id"`
-		Plan     uuid.UUID `json:"plan_id"`
+		Name     string     `json:"name"`
+		Reseller *uuid.UUID `json:"reseller_id"`
+		Node     *uuid.UUID `json:"node_id"`
+		Plan     uuid.UUID  `json:"plan_id"`
 	}
 	if !clientBody(w, r, &body) {
 		return
 	}
-	c, err := (serviceaccess.Management{DB: h.db}).Create(r.Context(), body.Name, body.Reseller, body.Plan)
+	m := serviceaccess.Management{DB: h.db}
+	var c *models.ServiceClient
+	var err error
+	switch {
+	case body.Node != nil && body.Reseller == nil:
+		c, err = m.CreateDirect(r.Context(), body.Name, mw.UserIDFromCtx(r.Context()), *body.Node, body.Plan)
+	case body.Reseller != nil && body.Node == nil:
+		c, err = m.Create(r.Context(), body.Name, *body.Reseller, body.Plan)
+	default:
+		managementError(w, serviceaccess.Refusal("invalid_provider"))
+		return
+	}
 	if err != nil {
 		managementError(w, err)
 		return
@@ -89,14 +103,23 @@ func serviceID(r *http.Request) uuid.UUID {
 // UpdateServiceClient pauses or resumes calls and changes hourly removal limits.
 func (h *Handler) UpdateServiceClient(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Paused   *bool `json:"paused"`
-		Accounts *int  `json:"removals_per_hour"`
-		Sites    *int  `json:"site_removals_per_hour"`
+		AdditionalPlans *[]uuid.UUID `json:"additional_plan_ids"`
+		Paused          *bool        `json:"paused"`
+		Accounts        *int         `json:"removals_per_hour"`
+		Sites           *int         `json:"site_removals_per_hour"`
 	}
 	if !clientBody(w, r, &body) {
 		return
 	}
 	id := serviceID(r)
+	if body.AdditionalPlans != nil {
+		if body.Paused != nil || body.Accounts != nil || body.Sites != nil {
+			managementError(w, serviceaccess.InvalidLimits)
+			return
+		}
+		h.clientResult(w, r, id, "update", (serviceaccess.Management{DB: h.db}).ReplacePlans(r.Context(), id, mw.UserIDFromCtx(r.Context()), *body.AdditionalPlans))
+		return
+	}
 	h.clientResult(w, r, id, "update", (serviceaccess.Management{DB: h.db}).Update(r.Context(), id, body.Paused, body.Accounts, body.Sites))
 }
 

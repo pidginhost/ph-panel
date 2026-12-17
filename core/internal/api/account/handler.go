@@ -60,6 +60,7 @@ type Handler struct {
 	dbClusters    *repo.DbClusterRepo
 	apiTokens     *repo.APITokenRepo
 	cronJobs      CronJobStore
+	cronJobsInTx  func(*sql.Tx) CronJobStore
 	backups       *repo.BackupRepo
 	restores      *repo.BackupRestoreRepo
 	onboarding    *repo.OnboardingRepo
@@ -135,6 +136,7 @@ func NewHandler(db *sql.DB, cfg *config.Config, audit *service.AuditLogger, even
 		dbClusters:    repo.NewDbClusterRepo(db),
 		apiTokens:     repo.NewAPITokenRepo(db),
 		cronJobs:      repo.NewCronJobRepo(db),
+		cronJobsInTx:  func(tx *sql.Tx) CronJobStore { return repo.NewCronJobRepo(tx) },
 		backups:       repo.NewBackupRepo(db),
 		restores:      repo.NewBackupRestoreRepo(db),
 		onboarding:    repo.NewOnboardingRepo(db),
@@ -189,6 +191,7 @@ func (h *Handler) WithRedis(r *redis_store.Store) *Handler {
 // wired by NewHandler.
 func (h *Handler) WithCronJobs(r CronJobStore) *Handler {
 	h.cronJobs = r
+	h.cronJobsInTx = func(*sql.Tx) CronJobStore { return r }
 	return h
 }
 
