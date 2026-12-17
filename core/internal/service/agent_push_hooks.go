@@ -767,20 +767,25 @@ func (h *AgentPushHooks) loadDomainProto(ctx context.Context, d *models.Domain) 
 	if err != nil {
 		return nil, err
 	}
-	// The node ignores site rules on a static site, which keeps its own
-	// names and canonical name.
 	siteRules, canonical, err := h.loadSiteRulesForDomain(ctx, d)
 	if err != nil {
 		return nil, err
 	}
-	var aliases []string
-	if canonical != "" {
-		aliases = []string{"www." + d.Name}
-	}
+	// Only dedicated static accounts manage names on the site itself.
+	// Publishing on a hosting plan keeps the domain's preferred name.
 	staticSite := staticSiteProto(d, live)
-	if staticSite != nil {
+	var aliases []string
+	if staticSite != nil && live.AccountKind == models.KindStatic {
 		aliases = live.Aliases
 		canonical = live.CanonicalName
+	} else if canonical != "" {
+		aliases = []string{"www." + d.Name}
+	}
+	// During a rolling upgrade the 1.6.0 agent still reads StaticSite
+	// field 5. The current schema reserves it and reads Domain field 23.
+	if staticSite != nil && canonical != "" {
+		legacy := protowire.AppendTag(nil, 5, protowire.BytesType)
+		staticSite.ProtoReflect().SetUnknown(protowire.AppendString(legacy, canonical))
 	}
 	return &agentv1.Domain{
 		Aliases:              aliases,
@@ -897,19 +902,12 @@ func staticSiteProto(d *models.Domain, site *models.LiveStaticSite) *agentv1.Sta
 	if site.Placeholder {
 		release = ""
 	}
-	out := &agentv1.StaticSite{
+	return &agentv1.StaticSite{
 		Placeholder: site.Placeholder,
 		SpaMode:     site.SPAMode,
 		ReleaseId:   release,
 		Site:        site.Name,
 	}
-	// During a rolling upgrade the 1.6.0 agent still reads StaticSite
-	// field 5. The current schema reserves it and reads Domain field 23.
-	if site.CanonicalName != "" {
-		legacy := protowire.AppendTag(nil, 5, protowire.BytesType)
-		out.ProtoReflect().SetUnknown(protowire.AppendString(legacy, site.CanonicalName))
-	}
-	return out
 }
 
 // loadRecordsForDomain resolves a domain's current DNS records and SOA
