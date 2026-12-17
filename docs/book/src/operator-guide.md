@@ -162,6 +162,52 @@ load failure does not block edits to the node details.
 Opening another node or New starts a separate form. Unsaved edits and late save
 responses from the previous node cannot fill the new form.
 
+## Dedicated IP addresses
+
+A plan with **Dedicated IP address** turned on gives each of its accounts an
+IPv4 address of its own, and an IPv6 address when the node has a free one. The
+account's sites answer on that address, its main domain answers a request for
+the bare address, and its DNS records point at it. Mail uses the node's shared
+address until all dedicated addresses have the same reverse DNS name. For
+dual-stack accounts, set the same name on both addresses. The mail server
+announces one name for both.
+
+Changing the setting on a plan updates its existing accounts together. If any
+account lacks a node or cannot get an IPv4 address, enabling the setting fails
+for the whole plan. A reseller cannot change this setting.
+
+Each node keeps its own pool. A node's own addresses cannot be pool addresses.
+If a provider assigns a pool address to a new server, provisioning stops.
+Resolve the conflict and retry to continue with the same server.
+
+To add an address:
+
+1. Configure the address on the node's network interface. The panel asks the
+   node's agent which addresses it carries and refuses one it does not.
+2. Open the node in **Nodes**, find **Dedicated IP pool**, and add the address
+   with its reverse DNS name.
+3. When the node was created through a provider, use **Set PTR record** to set
+   the reverse DNS at the provider. Otherwise set it at the hosting company.
+
+The card shows the account that holds each address, whether the node still
+carries it, and whether its reverse DNS and blocklist checks pass. An address an
+account holds cannot be removed. Changing its reverse DNS name updates the
+holder's mail at once.
+
+Creating an account on such a plan, moving an account onto one, or moving an
+account to another node is refused with `no_dedicated_ip_available` when the
+node has no free IPv4 address. Automatic placement skips those nodes. A move
+releases the address on the source and takes one on the destination. A rollback
+or a return to the plan prefers the previous address if it is still free.
+If the source has no free IPv4 address on rollback, the account uses the
+shared address. Check the pool before retrying the move.
+Deleting an account or moving it to a plan without a dedicated IP returns the
+address to the pool.
+
+Other outgoing connections, such as those of cron jobs and scripts, still leave
+from the node's shared address. Accounts without a dedicated IP get no IPv6
+address on their sites.
+
 ## Runtime catalog changes
 
 Runtime rows in the admin UI are the panel-managed layer pushed to
@@ -496,17 +542,16 @@ The same holds for cPanel imports: while a pending or running import targets
 the node, delete gets `409 node_cpanel_migration_in_progress`.
 Concurrent migration or import admission cannot bypass these deletion guards.
 
-DNS follows a completed migration or an owner assigning or changing the node
-under Accounts. Every A record in the tenant's zones that holds the old node's
-address is repointed to the new node, and the panel-managed mail records follow
-on the mail DNS pass that runs right after. Migration provisioning replays defer
-mail DNS until cutover; failed migrations leave existing address records
-unchanged. The migration CLI waits for DNS and agent pushes before exiting and
-reports their failures.
+DNS follows a completed migration, an owner changing the node under Accounts,
+or a plan change that assigns or releases dedicated addresses. The panel updates
+site records pointing to the previous addresses and removes the old AAAA records
+if the account loses its dedicated IPv6 address. Mail records follow separately.
+Migration provisioning defers mail DNS until cutover. A rollback updates DNS if
+the account returns with different addresses. The migration CLI waits for DNS
+and agent pushes before exiting and reports their failures.
 
-Records the tenant aimed anywhere else, such as a CDN in front of the site, are
-left alone. Other account changes (runtime, php.ini, plan, spam policy) never
-touch DNS. The default `@` and `www` A records, and the A record for a new
+Records the tenant aimed elsewhere, such as a CDN, stay in place.
+The default `@` and `www` A records, and the A record for a new
 subdomain, are only created where the name has no A, AAAA or CNAME record yet,
 so domain creation and Push config never add the node's address next to a record
 the tenant published. These checks and writes hold the zone lock so concurrent
@@ -536,7 +581,9 @@ has no agent address), `node_dns_only`, `node_unsupported` (see
 [static sites](#static-sites-in-moves-restores-and-imports)), and
 `backup_repository_mismatch`, which also returns the failed row as
 `data.migration`. `404`:
-`account_not_found`. `503`: `panel_shutting_down`. Anything else is
+`account_not_found`. A destination without a free IPv4 address for a dedicated
+plan returns `422 no_dedicated_ip_available`. Shutdown returns
+`503 panel_shutting_down`. Anything else is
 `500 account_migration_failed`.
 
 A failure before the source delete is sent rolls the migration back. The panel

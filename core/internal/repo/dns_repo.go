@@ -290,6 +290,11 @@ func (r *DnsRecordRepo) LockAccountDNSNode(ctx context.Context, accountID uuid.U
 	return nodeID, err
 }
 
+// Nodes and Subdomains read placement and live names on the locked zone's
+// transaction, without waiting for a second connection from the pool.
+func (r *DnsRecordRepo) Nodes() *NodeRepo           { return NewNodeRepo(r.query) }
+func (r *DnsRecordRepo) Subdomains() *SubdomainRepo { return NewSubdomainRepo(r.query) }
+
 // IncrementZoneSerial commits the serial with the records in a WithZoneLock pass.
 func (r *DnsRecordRepo) IncrementZoneSerial(ctx context.Context) error {
 	_, err := r.query.ExecContext(ctx, `UPDATE dns_zones SET serial=serial+1, updated_at=NOW() WHERE id=$1`, r.lockedZone)

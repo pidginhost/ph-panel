@@ -254,7 +254,29 @@ export const nodes = {
   // pin is the pending pin the operator reviewed; a newer one is refused with 409.
   approveDnsPin: (nodeId: string, pin: string) =>
     apiPost<NodeDnsClusterStatus>(`/api/admin/nodes/${nodeId}/dns-cluster/approve-pin`, { pin }),
+  ipAddresses: (nodeId: string) => apiGet<NodeIPAddress[]>(`/api/admin/nodes/${nodeId}/ip-addresses`),
+  addIPAddress: (nodeId: string, address: string, hostname: string) =>
+    apiPost<NodeIPAddress>(`/api/admin/nodes/${nodeId}/ip-addresses`, { address, hostname }),
+  updateIPAddress: (nodeId: string, ipId: string, hostname: string) =>
+    apiPut<NodeIPAddress>(`/api/admin/nodes/${nodeId}/ip-addresses/${ipId}`, { hostname }),
+  deleteIPAddress: (nodeId: string, ipId: string) => apiDelete(`/api/admin/nodes/${nodeId}/ip-addresses/${ipId}`),
+  setIPAddressPTR: (nodeId: string, ipId: string) =>
+    apiPost<{ ip: string; hostname: string }>(`/api/admin/nodes/${nodeId}/ip-addresses/${ipId}/ptr`, {}),
 };
+
+// An address in a node's dedicated IP pool. on_host is null when the agent
+// could not be asked which addresses the node holds.
+export interface NodeIPAddress {
+  id: string;
+  node_id: string;
+  address: string;
+  hostname: string;
+  account_id?: string;
+  account_domain?: string;
+  on_host: boolean | null;
+  reverse_dns: PreflightCheck;
+  dnsbl: PreflightCheck;
+}
 
 // What the node's agent last reported for DNS clustering. Pins are base64.
 export interface NodeDnsIdentity {

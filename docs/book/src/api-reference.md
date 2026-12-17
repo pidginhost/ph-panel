@@ -180,6 +180,11 @@ Caller: Owner. Authentication: Session JWT.
 | POST | `/api/admin/nodes/{id}/dns-cluster/approve-pin` | Makes the node's pending transfer identity the one its peers trust. |
 | GET | `/api/admin/nodes/{id}/install-command` | Returns the in-memory install command for a node mid-provision. |
 | POST | `/api/admin/nodes/{id}/install-command` | Mints a fresh bootstrap token for the node and returns the curl one-liner an operator pastes on the new VM. |
+| GET | `/api/admin/nodes/{id}/ip-addresses` | Handles GET /api/admin/nodes/{id}/ip-addresses: the node's dedicated address pool, each address with whether the node carries it, its reverse DNS and its blocklist status. |
+| POST | `/api/admin/nodes/{id}/ip-addresses` | Handles POST /api/admin/nodes/{id}/ip-addresses. |
+| PUT | `/api/admin/nodes/{id}/ip-addresses/{ipID}` | Handles PUT /api/admin/nodes/{id}/ip-addresses/{ipID}: the reverse DNS name, which mail sent from the address announces. |
+| DELETE | `/api/admin/nodes/{id}/ip-addresses/{ipID}` | Handles DELETE /api/admin/nodes/{id}/ip-addresses/{ipID}. |
+| POST | `/api/admin/nodes/{id}/ip-addresses/{ipID}/ptr` | Handles POST /api/admin/nodes/{id}/ip-addresses/{ipID}/ptr: the node's provider sets the address's reverse DNS to its name. |
 | PATCH | `/api/admin/nodes/{id}/labels` | Replaces the node's label set. |
 | GET | `/api/admin/nodes/{id}/preflight` | Executes the readiness probes for a single node. |
 | POST | `/api/admin/nodes/{id}/provision/retry` | Re-mints the bootstrap token and re-runs the state machine for a node stuck in `error` or for a node where the panel restarted mid-provision. |

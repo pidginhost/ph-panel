@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 
 	"github.com/pidginhost/ph-panel/core/internal/api/cpanelmig"
 	"github.com/pidginhost/ph-panel/core/internal/bootstrap"
@@ -63,6 +64,9 @@ type Handler struct {
 	limits          *service.LimitChecker
 	nodePush        *service.NodePushService
 	applyPusher     *service.ApplyChangePusher
+	// nodeHostAddresses replaces the agent lookup of a node's interface
+	// addresses in tests.
+	hostAddrs       func(context.Context, uuid.UUID) ([]string, error)
 	tokenSvc        *bootstrap.TokenService // optional; nil when CA not configured
 	bootstrapper    *bootstrap.Bootstrapper // optional; nil when CA not configured
 	installWait     *bootstrap.Waiter       // optional; nil when CA not configured
@@ -339,6 +343,11 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Get("/nodes/{id}/dns-cluster", h.GetNodeDNSCluster)
 	r.Post("/nodes/{id}/dns-cluster/approve-pin", h.ApproveNodeDNSPin)
 	r.Patch("/nodes/{id}/labels", h.UpdateNodeLabels)
+	r.Get("/nodes/{id}/ip-addresses", h.ListNodeIPAddresses)
+	r.Post("/nodes/{id}/ip-addresses", h.CreateNodeIPAddress)
+	r.Put("/nodes/{id}/ip-addresses/{ipID}", h.UpdateNodeIPAddress)
+	r.Delete("/nodes/{id}/ip-addresses/{ipID}", h.DeleteNodeIPAddress)
+	r.Post("/nodes/{id}/ip-addresses/{ipID}/ptr", h.SetNodeIPAddressPTR)
 
 	// CSM on a node, through the agent's CSMService: the active firewall
 	// blocks, which of them cover an address, and lifting them.

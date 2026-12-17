@@ -328,9 +328,8 @@ func (h *Handler) UpdatePlan(w http.ResponseWriter, r *http.Request) {
 	plan.InodesHard = req.InodesHard
 	plan.MysqlCPULimit = req.MysqlCPULimit
 	plan.MysqlIOLimit = req.MysqlIOLimit
-	plan.DedicatedIP = false // resellers cannot assign dedicated IPs
 
-	if err := h.plans.Update(r.Context(), plan); err != nil {
+	if err := h.accountSvc.UpdatePlan(r.Context(), plan, nil); err != nil {
 		if repo.IsPlanNameConflict(err) {
 			httputil.RespondError(w, http.StatusConflict, "plan_name_taken")
 			return

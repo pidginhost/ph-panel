@@ -31,7 +31,7 @@ func TestPlacerFindsAllocatedNodeBeyondFirstPage(t *testing.T) {
 	nodes, health := repo.NewNodeRepo(db), repo.NewNodeHealthRepo(db)
 	require.NoError(t, nodes.Create(t.Context(), node))
 	require.NoError(t, health.Upsert(t.Context(), &models.NodeHealth{NodeID: node.ID}))
-	picked, err := service.NewPlacer(nodes, health, 0).PickNodeAllowed(t.Context(), nil, []uuid.UUID{node.ID})
+	picked, err := service.NewPlacer(db, 0).PickNodeAllowed(t.Context(), nil, []uuid.UUID{node.ID})
 	require.NoError(t, err)
 	require.Equal(t, node.ID, picked.ID)
 }
@@ -55,7 +55,7 @@ func TestPlacerSkipsDNSOnlyNode(t *testing.T) {
 	})
 	require.NoError(t, health.Upsert(t.Context(), &models.NodeHealth{NodeID: node.ID}))
 
-	picked, err := service.NewPlacer(nodes, health, 0).PickNodeAllowed(t.Context(), nil, []uuid.UUID{node.ID})
+	picked, err := service.NewPlacer(db, 0).PickNodeAllowed(t.Context(), nil, []uuid.UUID{node.ID})
 	require.ErrorIs(t, err, service.ErrNoEligibleNode)
 	require.Nil(t, picked)
 }

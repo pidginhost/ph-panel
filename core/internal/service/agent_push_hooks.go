@@ -49,6 +49,7 @@ type AgentPushHooks struct {
 	staticSites   *repo.StaticSiteRepo
 	forwarders    *repo.EmailForwarderRepo
 	plans         *repo.PlanRepo
+	ips           *repo.NodeIPRepo
 	dnsZones      *repo.DnsZoneRepo
 	dnsRecords    *repo.DnsRecordRepo
 	// dbClusters routes database events to Patroni HA cluster members.
@@ -128,6 +129,7 @@ func NewAgentPushHooks(pusher *ApplyChangePusher, db *sql.DB, keyring *crypto.Ke
 		staticSites:   repo.NewStaticSiteRepo(db),
 		forwarders:    repo.NewEmailForwarderRepo(db),
 		plans:         repo.NewPlanRepo(db),
+		ips:           repo.NewNodeIPRepo(db),
 		dnsZones:      repo.NewDnsZoneRepo(db),
 		dnsRecords:    repo.NewDnsRecordRepo(db),
 		keyring:       keyring,
@@ -633,6 +635,11 @@ func (h *AgentPushHooks) TenantCreateRequest(ctx context.Context, accountID uuid
 		SpamPolicy: BuildMailSpamPolicy(account),
 		Branding:   h.brandingFor(ctx, accountID),
 	}
+	addrs, err := tenantAddresses(ctx, h.ips, account)
+	if err != nil {
+		return nil, fmt.Errorf("look up dedicated addresses: %w", err)
+	}
+	tenant.Addresses = addrs
 	if account.PlanID != nil {
 		plan, err := h.plans.FindByID(ctx, *account.PlanID)
 		if err != nil {
@@ -1577,6 +1584,13 @@ func (h *AgentPushHooks) onAccountUpdated(ctx context.Context, e Event) {
 	if plan == nil {
 		return
 	}
+	addrs, err := tenantAddresses(ctx, h.ips, e.Account)
+	if err != nil {
+		recordPushError(ctx, err)
+		h.logger.Warn("agent push: dedicated address lookup failed",
+			"account_id", e.AccountID, "error", err)
+		return
+	}
 
 	username := ""
 	if e.User != nil {
@@ -1596,7 +1610,8 @@ func (h *AgentPushHooks) onAccountUpdated(ctx context.Context, e Event) {
 			// applyTenantChange compares and only restarts the runtime
 			// when the value actually differs from stored state, so
 			// status-only or limit-only updates are no-ops here.
-			Runtime: buildRuntimeConfig(e.Account),
+			Runtime:   buildRuntimeConfig(e.Account),
+			Addresses: addrs,
 		}},
 	}
 	h.dispatch(ctx, nodeID, req)

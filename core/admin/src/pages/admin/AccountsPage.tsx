@@ -271,6 +271,11 @@ export function AccountsPage() {
         </span>
       ),
     },
+    {
+      id: "dedicated_ips",
+      header: t("accounts.dedicatedIp"),
+      cell: ({ row }) => row.original.dedicated_ips?.join(", ") || NO_VALUE,
+    },
     ...(isOwner
       ? [
           {

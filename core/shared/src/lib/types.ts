@@ -117,6 +117,8 @@ export interface Account {
   main_domain: string;
   home_dir: string;
   status: string;
+  // Addresses from the node's pool the account holds, IPv4 first.
+  dedicated_ips?: string[];
   suspension_reason?: string;
   disk_used_mb: number;
   bandwidth_used_mb: number;

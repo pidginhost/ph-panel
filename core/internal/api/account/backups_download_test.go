@@ -59,6 +59,11 @@ func (s *backupArchiveStub) StreamBackupArchive(req *agentv1.StreamBackupArchive
 			end = len(payload)
 		}
 		if err := stream.Send(&agentv1.BackupArchiveChunk{Data: payload[i:end]}); err != nil {
+			if waitForCancel {
+				// The client may cancel before the payload is sent; a
+				// failed send is then the cancellation arriving.
+				break
+			}
 			return err
 		}
 	}

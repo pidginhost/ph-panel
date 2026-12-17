@@ -102,6 +102,12 @@ const (
 	// follows the node is left alone by runtime, php.ini, plan or
 	// spam-policy changes.
 	EventAccountNodeChanged EventType = "account.node_changed"
+	// EventAccountAddressChanged fires after the dedicated addresses an
+	// account holds changed while its node did not: a plan change, or a
+	// migration rolled back onto other addresses. NodeID and
+	// PreviousNodeID are both the account's node. The agent receives the
+	// addresses with the account update; DNS follows them.
+	EventAccountAddressChanged EventType = "account.address_changed"
 	// EventTenantStatusChanged fires when an account transitions
 	// between active and suspended. Event.Account carries the new
 	// state (reads .Status). Distinct from EventAccountCreated so
@@ -125,8 +131,9 @@ type Event struct {
 	Type      EventType
 	AccountID uuid.UUID
 	NodeID    *uuid.UUID
-	// PreviousNodeID is set only on EventAccountNodeChanged.
+	// Node and address changes carry the placement before the transaction.
 	PreviousNodeID *uuid.UUID
+	PreviousIPs    []string
 
 	Domain    *models.Domain
 	Subdomain *models.Subdomain
