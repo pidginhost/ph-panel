@@ -90,7 +90,7 @@ RUN cd apps/db-manager/frontend && VITE_BASE=/db-manager/ pnpm build --base=/db-
 # ── Stage 3: Final image ──
 FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 
-RUN apk add --no-cache ca-certificates tzdata
+RUN apk add --no-cache 'busybox>=1.37.0-r33' ca-certificates tzdata
 
 RUN adduser -D -u 1001 phpanel
 
