@@ -322,8 +322,12 @@ func (s *BackupService) runRestore(ctx context.Context, catalogID, targetNodeID 
 	if node == nil {
 		return untouched(fmt.Errorf("backup: node %s not found", restoreNodeID))
 	}
-	if !node.HostsAccounts() {
-		return untouched(fmt.Errorf("backup: node %s: %w", restoreNodeID, models.ErrNodeDNSOnly))
+	check := CheckPlacement
+	if acct.NodeID != nil && *acct.NodeID == restoreNodeID {
+		check = checkNodeReady
+	}
+	if err := check(ctx, s.db, node, string(acct.Kind)); err != nil {
+		return untouched(fmt.Errorf("backup: node %s: %w", restoreNodeID, err))
 	}
 	s.emitBackupEvent(ctx, node.ID, row.ID, "restore_started", models.EventSeverityInfo,
 		"Restore started",

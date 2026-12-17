@@ -38,7 +38,7 @@ const RESOURCE_TYPES = [
   "app_push", "app_registry", "backup", "backup_config", "backup_restore",
   "backup_run_now", "backup_self_restore", "bootstrap", "bootstrap_token",
   "cpanel_migration", "cron_job", "csm_block", "database", "database_user",
-  "db_cluster", "db_cluster_bootstrap", "db_cluster_migration", "dns_import",
+  "db_cluster", "db_cluster_bootstrap", "db_cluster_migration", "dns_caa_issuers", "dns_import",
   "dns_nameserver_apply", "dns_nameserver_stage", "dns_nameservers", "dns_record",
   "domain", "domain_custom_ssl", "domain_directory_index",
   "domain_directory_index_rule", "domain_error_page", "domain_hotlink_protection",

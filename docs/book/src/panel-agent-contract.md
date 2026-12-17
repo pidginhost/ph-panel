@@ -7,6 +7,28 @@ The wire-level gRPC contract lives in the agent repo under `api/proto/`. The pan
 - `bootstrap/` — the one-time handshake (see [Operator Guide](operator-guide.md)).
 - `grpcsrv/` — the gRPC server wrapper agents dial into.
 
+## Dedicated static nodes
+
+Static placement requires a fresh heartbeat with both `static_sites_v1`
+and `node_profile_static_v1`. A hosting agent that advertises only the
+first capability may still serve optional static sites on hosting plans.
+The installer reads the Linux amd64 agent release stamp from Go build
+metadata. It checks the binary again when computing the installer digest.
+
+A dedicated tenant uses runtime `static` with an empty version. Each site
+is one Domain with a StaticSite, root `sites/<domain>/current`, and the
+site's extra names in `aliases`. The canonical name is empty, the primary
+name or an alias. Until first publish, `placeholder=true` and the release
+ID is empty. The panel checks `vhost_loaded` during the first switch.
+A failed switch restores the placeholder. Reconciliation rebuilds the
+same representation without a separate vhost for each parked name.
+
+On a dedicated node, the inventory compares only the names of standalone
+sites. Aliases still reserve their names for ownership checks. If a node
+missed the removal of a site and its name is now an alias of another site
+on that account, replay removes the old vhost before sending the new site.
+A live standalone replacement keeps its vhost.
+
 ## Services
 
 ### `ControlService` (hosted by the panel)
@@ -27,6 +49,25 @@ Panel dials each agent on demand.
 | `SyncState` | Full desired-state push. Used on node onboarding and for full reconciliation. |
 | `ApplyChange` | Targeted mutation. Carries an `operation_id` UUID for idempotency — the agent serialises by id and the panel can retry safely. |
 | `ListResources` | Read the agent's current resource inventory: tenants and their domains, subdomains, mailboxes, forwarders, databases, database users, and cron jobs, each keyed the way `ApplyChange` keys it. Used by the panel's orphan-reconciliation scanner. |
+
+### `SiteService` (hosted by each agent)
+
+Roll out the agent first. A recent heartbeat with `static_sites_v1` makes
+the account tab available for eligible domains. All calls go from the panel
+to the account's node over mTLS. The panel authenticates the
+[upload ticket](security.md#static-site-deploy-tickets) and sends the
+tenant ID to the agent. The agent never needs the ticket.
+
+| RPC | Contract |
+|---|---|
+| `UploadArchive`, `GetUploadStatus` | Stream from the accepted offset in a tenant-bound staging slot. A missing slot ends the upload with `upload_lost`. |
+| `Deploy` | Verify digest, apply limits, extract and switch. Reuse the deploy UUID for retries. |
+| `GetSite`, `ListReleases` | Report the loaded vhost, effective rules and versions present on disk. A restore can change these independently of the panel. |
+| `Activate`, `DeleteRelease`, `RemoveSite` | Recheck and activate kept rules, delete an inactive version, or remove all versions. |
+
+A successful RPC can carry a `SiteError`. Report its code, message and
+optional configuration line to the customer. A lost response requires
+checking the node's state before repeating an operation.
 
 ### `BootstrapService` (hosted by each agent, one-time)
 
@@ -62,7 +103,31 @@ Today the hook covers:
 
 Every `Domain` push also carries the current DNS records and SSL config, including the custom certificate when one is set. The agent replaces a stored `Domain` on UPDATE, so if any of these reads fails, or custom SSL material cannot be decrypted, the panel drops the push and logs the error rather than send a partial `Domain` that would clear live records or rules. A missing encryption key or custom certificate also blocks the push; it never substitutes ACME. After correcting the failure, Push config on the node re-sends it.
 
+A domain whose static site has a live version also carries `static_site`: the client-side routing choice, the live release and the site, which for a parked domain is the domain it shows. The node refuses the account's whole message when a static domain's root, or its site's, is not `sites/<site>/current`, so the panel sends `static_site` only when both are, compared as stored (relative, or absolute in the home), and only for a live site of the same account. A failed read of the static site drops the push like the reads above. A Tenant CREATE for a parked domain that names a site carries the site first, so the message is valid whether it creates the account or adds to it.
+
+Push config and the account repair send one message per domain, and stop an account at its first refused message. The node may still hold an earlier state, so for an account that has or had a static site the domains go in this order: parked domains that name no site, the static sites, the parked domains that name them, then the other domains. Other accounts keep the type order (main, addon, parked), because on a node that lacks the account the PHP pool takes its directory from the first ordinary domain it gets.
+
+A node that missed the removal of a domain still holds it, and a parked domain held like that names its site for good, so the site could never be turned off there. For an account that has or had a static site the panel therefore reads `ListResources` before the replay, and sends a Domain DELETE for each domain that the node holds for the account, that the panel removed from it, and whose name the account does not have again: parked ones before every other domain, main and addon ones after the parked domains. A domain the panel never had is left to Drift & orphans. When the list cannot be read, or one of these removals is refused, the rest is sent all the same, and the replay fails at its end so that it is repeated.
+
+Turning static hosting off for a site that has been switched sends the parked domains that followed it first, without `static_site`, then the site: the node refuses a site that stops being static while a parked domain it holds still names it. Changing the client-side routing of a live site sends the site first, then its parked domains. A failed push leaves the stored change in place and schedules a repair of the account. A push is built once and retried for up to 45 seconds, so it can arrive behind the pushes of a later change. After each of these batches, and after those of a first version and its undoing, the panel therefore reads the site again and, when it changed meanwhile, sends what is stored now, up to three times. Deleting the versions (`SiteService.RemoveSite`) comes only after those pushes, and not at all once the site has been turned on again.
+
+Removing a domain with a switched site sends its parked domains first, without `static_site`, then the Domain DELETE, and then deletes `sites/<domain>`. `RemoveSite` does not know the site of a domain the node has dropped, so it serves as the check: the panel calls it, and only `NotFound` shows that nothing on the node serves the folder or works in it. Then the panel reads that `sites` is a folder and not a link, and asks `FileService.Delete` for `sites/<domain>`. Success or `FAILED_PRECONDITION` means the node still has the domain: the account is repaired and the folder is tried again later, as after any other error, such as the `UNAVAILABLE` of an agent that has just started. The panel holds the account row over the checks and the calls, and after a lost answer until the time limit of the call has passed, so no domain can get the folder while the node may still be deleting it.
+
+A finished deploy is applied with `SiteService.Deploy`, whose release id is the deploy's id, so the call can be repeated. The panel then reads `ListReleases`, and calls `Activate` unless the list shows the version as live: a repeated `Deploy` does not make live again a version that another one has replaced. An answer that names another version counts as no answer and is retried, like a gRPC error; `Unimplemented` and a `SiteError` end the deploy. Only the first version of a site changes its domains: the panel pushes the site, then its parked domains, and asks `GetSite` every two seconds for up to a minute until `vhost_loaded` is true and `live` is the version. The result of those pushes does not count, since a push also fails for a stage unrelated to the site. Without the confirmation the previous roots are sent back in the order of turning off. Those pushes count: until they succeed and `GetSite` answers `vhost_loaded` false for the site and its parked domains, the panel sends the roots again every ten minutes. `vhost_loaded` alone does not show it, as it is false from the moment a vhost is written otherwise, also when nginx was not reloaded.
+
+Going back to an earlier version is one `SiteService.Activate`, with 40 seconds for the answer. A `SiteError` is the customer's answer, with its line for a fault in the settings file. After a gRPC error, or an answer that names another version, the panel asks `ListReleases`, and the version counts as activated when the list shows it as live. A site without a live version is then switched like a first deploy, with the same pushes, confirmation and way back; on any other site nothing is pushed. `DeleteRelease` deletes a version: the node decides what is live and answers `release_live` for it, and deleting a version that is gone succeeds. The panel asks for no deletion while it makes a version of the site live. On a site without a live version the node answers `release_live` for the version its link still names. The panel then reads `ListReleases`: with other versions there the customer has to make one of them live or delete them first, and when it is the only one the panel calls `RemoveSite` while it holds back deploys and activations of the site. The `live` of `GetSite` is the same link, so the panel reports it as live only once the site's switch is confirmed.
+
+The node does not know that a site was turned off, so it cannot refuse a `Deploy` that arrives behind the removal of the site's versions. The panel checks in its database right before `Deploy` and `Activate` that the deploy has not ended, and when the site was turned off during the call it clears the version: `DeleteRelease` for the version, which waits for the node to finish with it, and `RemoveSite` when the version is live and the only one left. When the customer kept other versions, a live one stays among them. If the node does not answer within 20 seconds, the version stays, served by nothing, until the site's versions are deleted or a later deploy of the site prunes it.
+
 Full tenant CREATE / UPDATE pushes that cover plan-change propagation are tracked in `ROADMAP.md` #1 PR 3b. DNS records still flow via `Domain` UPDATE rather than a dedicated oneof branch — see `ROADMAP.md` #1a.
+
+## Agent rollback
+
+The installer writes the same rollback unit as the agent package. Before
+restoring the previous binary, the unit runs `phpanel-agent-tool check-rollback`.
+If the check refuses the downgrade, inspect both the node profile and the
+DNS cluster state. Keep the current binary until the target version can
+read the node's state.
 
 ## CSM HTTP surface
 

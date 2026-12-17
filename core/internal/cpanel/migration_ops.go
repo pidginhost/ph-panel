@@ -464,8 +464,9 @@ func NewMigrationRunnerService(
 			}
 			return node.ID, nil
 		},
-		Nodes: nodes.FindByID,
-		Deny:  service.NewFleetAddresses(nodes, nil).Deny,
+		Nodes:       nodes.FindByID,
+		StaticSites: AccountStaticSites(db),
+		Deny:        service.NewFleetAddresses(nodes, nil).Deny,
 	})
 }
 

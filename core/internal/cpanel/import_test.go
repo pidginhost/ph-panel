@@ -421,6 +421,67 @@ func TestImporter_ImportDNSUpdatesExistingRecordTTL(t *testing.T) {
 	}
 }
 
+// A cPanel zone with its own apex CAA replaces the panel's CAA rows, and a
+// CAA record the node would refuse is left out.
+func TestImporter_ImportDNSTenantApexCAA(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	db := openImportTestDB(t)
+	defer db.Close() //nolint:errcheck
+	ctx := context.Background()
+
+	cleanupJdoe(t, db)
+	ownerID, nodeID, cleanup := seedImportOwnerAndNode(t, db)
+	defer cleanup()
+	useFleetNameservers(t, "ns1.fleet.test")
+
+	plan := &MigrationPlan{
+		Username:   "jdoe",
+		MainDomain: "example.com",
+		Domains:    []DomainEntry{{Name: "example.com", Type: DomainMain}},
+		Warnings:   []string{},
+	}
+	im := NewImporter(db, service.NewEventDispatcher(), service.NewDomainNamePolicy(db, nil))
+	res, err := im.Import(ctx, plan, ImportOptions{ResellerID: ownerID, NodeID: &nodeID, Apply: true})
+	require.NoError(t, err)
+	accountID := *res.AccountID
+	domainIDs := map[string]uuid.UUID{}
+	require.NoError(t, im.loadDomainIDs(ctx, accountID, domainIDs))
+	zone, err := im.zoneCreator.EnsureZone(ctx, &models.Domain{ID: domainIDs["example.com"], Name: "example.com"})
+	require.NoError(t, err)
+	for _, issuer := range service.DefaultCAAIssuers {
+		_, err := db.Exec(`INSERT INTO dns_records (zone_id, type, name, content, ttl, priority, managed)
+			VALUES ($1, 'CAA', '@', $2, 3600, 0, true)`, zone.ID, `0 issue "`+issuer+`"`)
+		require.NoError(t, err)
+	}
+
+	res2 := &ImportResult{Actions: []Action{}, Warnings: []string{}, Summary: map[string]int{}}
+	im.importDNS(ctx, &MigrationPlan{DNSRecords: []DNSRecordEntry{
+		{Zone: "example.com", Name: "@", Type: "CAA", Content: `0 issue "digicert.com"`, TTL: 3600},
+		{Zone: "example.com", Name: "blog", Type: "CAA", Content: `256 issue "digicert.com"`, TTL: 3600},
+	}}, accountID, res2, domainIDs)
+
+	count := func(cond string) int {
+		var n int
+		require.NoError(t, db.QueryRow(`SELECT count(*) FROM dns_records WHERE zone_id=$1 AND type='CAA' AND `+cond, zone.ID).Scan(&n))
+		return n
+	}
+	require.Equal(t, 1, count(`name='@' AND NOT managed AND content='0 issue "digicert.com"'`))
+	require.Equal(t, 0, count(`managed`), "the tenant's apex CAA replaces the panel's rows")
+	require.Equal(t, 0, count(`name='blog'`), "an invalid CAA record is not imported")
+	require.Equal(t, 1, res2.Summary["skip"])
+	_, err = db.Exec(`DELETE FROM dns_records WHERE zone_id=$1 AND type='CAA'`, zone.ID)
+	require.NoError(t, err)
+	_, _, err = im.caa.Reconcile(ctx, zone.ID)
+	require.NoError(t, err)
+	im.importDNS(ctx, &MigrationPlan{DNSRecords: []DNSRecordEntry{
+		{Zone: "example.com", Name: "@", Type: "CAA", Content: `0 issue "letsencrypt.org"`, TTL: 3600},
+	}}, accountID, res2, domainIDs)
+	require.Equal(t, 1, count(`name='@' AND NOT managed AND content='0 issue "letsencrypt.org"'`))
+	require.Zero(t, count("managed"))
+}
+
 func TestSkipImportedDNSRecordKeepsCustomMailAndApexTXT(t *testing.T) {
 	tests := []struct {
 		name string
@@ -456,6 +517,16 @@ func TestSkipImportedDNSRecordKeepsCustomMailAndApexTXT(t *testing.T) {
 			name: "apex verification mentioning spf",
 			rec:  DNSRecordEntry{Zone: "example.com", Name: "@", Type: "TXT", Content: `"google-site-verification=v=spf1-token"`},
 			want: false,
+		},
+		{
+			name: "valid caa",
+			rec:  DNSRecordEntry{Zone: "example.com", Name: "@", Type: "CAA", Content: `0 issue "letsencrypt.org"`},
+			want: false,
+		},
+		{
+			name: "caa the node cannot read",
+			rec:  DNSRecordEntry{Zone: "example.com", Name: "@", Type: "caa", Content: `0 issue (letsencrypt.org)`},
+			want: true,
 		},
 		{
 			name: "lowercase dkim type",

@@ -120,3 +120,37 @@ func TestRedisQuotaMBNoPlanReturnsZero(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 0, got)
 }
+
+// A database for an install at a domain is refused once the domain has
+// static hosting on, checked under the account lock that inserts it.
+func TestAddSiteDatabaseRefusesAStaticSite(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	db := openPusherTestDB(t)
+	defer db.Close() //nolint:errcheck
+
+	accountID := seedRedisAccount(t, db, 0, nil)
+	domain := &models.Domain{AccountID: accountID, Name: "static-" + uuid.NewString()[:8] + ".test",
+		Type: models.DomainTypeAddon, DocumentRoot: "public_html", Status: models.DomainStatusActive}
+	require.NoError(t, repo.NewDomainRepo(db).Create(t.Context(), domain))
+	checker := service.NewLimitChecker(db)
+	row := func(path string) *models.Database {
+		name := "wp_" + uuid.NewString()[:8]
+		return &models.Database{AccountID: accountID, DomainID: &domain.ID, InstallPath: path,
+			Name: name, Engine: "mariadb", Username: name}
+	}
+
+	require.NoError(t, service.RefuseStaticSite(t.Context(), db, domain.ID))
+	require.NoError(t, checker.AddSiteDatabase(t.Context(), row("/a")))
+
+	require.NoError(t, repo.NewStaticSiteRepo(db).Upsert(t.Context(), &models.StaticSite{DomainID: domain.ID, SPAMode: models.StaticSPAModeAuto}))
+	require.ErrorIs(t, service.RefuseStaticSite(t.Context(), db, domain.ID), service.ErrStaticSiteEnabled)
+	refused := row("/b")
+	require.ErrorIs(t, checker.AddSiteDatabase(t.Context(), refused), service.ErrStaticSiteEnabled)
+	rows, err := repo.NewDatabaseRepo(db).ListByDomain(t.Context(), domain.ID)
+	require.NoError(t, err)
+	require.Len(t, rows, 1, "the refused database is not stored")
+
+	require.NoError(t, checker.AddDatabase(t.Context(), row("sub/docroot")), "a subdomain install is not refused")
+}

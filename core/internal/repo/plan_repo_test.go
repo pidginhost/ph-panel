@@ -130,7 +130,7 @@ func (r *planRepoScanRows) Next(dest []driver.Value) error {
 
 func planRepoScanColumns() []string {
 	return []string{
-		"id", "name", "description",
+		"id", "name", "description", "kind",
 		"disk_space_mb", "bandwidth_mb", "memory_mb", "cpu_cores",
 		"max_domains", "max_subdomains", "max_parked_domains",
 		"max_email_accounts", "max_email_forwarders", "max_email_lists", "email_quota_mb",
@@ -148,7 +148,7 @@ func planRepoScanColumns() []string {
 func planRepoScanValues() []driver.Value {
 	now := time.Unix(1_700_000_000, 0).UTC()
 	return []driver.Value{
-		"00000000-0000-0000-0000-000000000001", "Nullable Description Plan", nil,
+		"00000000-0000-0000-0000-000000000001", "Nullable Description Plan", nil, models.KindHosting,
 		int64(1024), int64(2048), int64(512), int64(1),
 		int64(3), int64(4), int64(5),
 		int64(6), int64(7), int64(8), int64(9),

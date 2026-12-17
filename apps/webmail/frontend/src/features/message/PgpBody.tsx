@@ -5,20 +5,30 @@
 //     user for their passphrase, unwraps their private key from the
 //     panel (Openpgp/key/list), and decrypts in the browser.
 //   - "-----BEGIN PGP SIGNED MESSAGE-----" -> cleartext-signed. The
-//     plain text after the headers is rendered as-is and a verify
-//     badge is shown.
+//     signature is checked in the browser against the trusted trust-ring
+//     keys and bound to the single From address. Only a verified
+//     signature shows the signed text with a verified status; anything
+//     else shows the extracted text under a warning or neutral status.
 // Anything else falls through to the regular TextBody.
 
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { call } from "@/lib/rpc";
-import { unwrapBundle, type KdfParams } from "@/lib/openpgpCrypto";
+import {
+  unwrapBundle,
+  verifyCleartext,
+  type CleartextVerification,
+  type KdfParams,
+} from "@/lib/openpgpCrypto";
 import type { OpenpgpKeyListOut, OpenpgpKeyWirePayload } from "@/lib/types";
 
 import { TextBody } from "./TextBody";
+import { useOpenpgpRing } from "./useOpenpgpRing";
 
 interface Props {
   text: string;
+  // Displayed From header; the signature must belong to this sender.
+  senderEmail: string;
 }
 
 type Mode = "idle" | "decrypting" | "decrypted" | "error";
@@ -27,20 +37,16 @@ function looksEncrypted(text: string): boolean {
   return text.includes("-----BEGIN PGP MESSAGE-----");
 }
 
-function looksCleartextSigned(text: string): boolean {
-  return text.includes("-----BEGIN PGP SIGNED MESSAGE-----");
-}
+const signedHeader = /^-----BEGIN PGP SIGNED MESSAGE-----[ \t]*$/m;
+const signatureHeader = /^-----BEGIN PGP SIGNATURE-----[ \t]*$/m;
 
 function extractCleartext(text: string): string {
-  const headerBreak = /\r?\n\r?\n/.exec(text);
-  if (!headerBreak || headerBreak.index === undefined) return text;
-  const bodyStart = headerBreak.index + headerBreak[0].length;
-  const sigStart = text.indexOf("-----BEGIN PGP SIGNATURE-----", bodyStart);
-  const body =
-    sigStart > bodyStart
-      ? text.slice(bodyStart, sigStart)
-      : text.slice(bodyStart);
-  return body.replace(/\r\n/g, "\n").trimEnd();
+  const block = text.replace(/\r\n/g, "\n");
+  const headerEnd = block.indexOf("\n\n");
+  if (headerEnd < 0) return text;
+  const body = block.slice(headerEnd + 2);
+  const end = body.search(signatureHeader);
+  return (end < 0 ? body : body.slice(0, end)).replace(/^- /gm, "").trimEnd();
 }
 
 async function loadKeys(): Promise<OpenpgpKeyWirePayload[]> {
@@ -73,21 +79,85 @@ async function decryptWithKey(
   return typeof data === "string" ? data : "";
 }
 
-export function PgpBody({ text }: Props) {
+function SignedBody({ text, senderEmail }: Props) {
+  const ring = useOpenpgpRing();
+  const entries =
+    ring.isSuccess && ring.fetchStatus === "idle" ? ring.data : null;
+  const input = useMemo(
+    () => entries && { text, senderEmail, entries },
+    [text, senderEmail, entries],
+  );
+  const [check, setCheck] = useState<{
+    input: NonNullable<typeof input>;
+    result: CleartextVerification;
+  }>();
+
+  useEffect(() => {
+    if (!input) return;
+    let active = true;
+    const finish = (result: CleartextVerification) => {
+      if (active) setCheck({ input, result });
+    };
+    void verifyCleartext(input.text, input.entries, input.senderEmail).then(
+      finish,
+      () => finish({ status: "invalid" }),
+    );
+    return () => {
+      active = false;
+    };
+  }, [input]);
+
+  // A new render precedes effect cleanup. Never display a result for a
+  // previous message or ring snapshot, even for one frame.
+  const result = check?.input === input ? check.result : undefined;
+
+  if (result?.status === "verified") {
+    return (
+      <div>
+        <div
+          className="wm-pgp-status wm-pgp-status--verified mx-4 my-2"
+          title={`fp ${result.fingerprint}`}
+        >
+          {`PGP signature verified: ${result.signer}`}
+        </div>
+        <TextBody text={result.text} />
+      </div>
+    );
+  }
+
+  let tone = "checking";
+  let label = "Checking PGP signature…";
+  if (ring.isError || result?.status === "invalid") {
+    tone = "invalid";
+    label = "PGP signature could not be verified";
+  } else if (result?.status === "unknown_key") {
+    tone = "unknown";
+    label = "PGP signature unverified: key not in your trusted keyring";
+  }
+  return (
+    <div>
+      <div className={`wm-pgp-status wm-pgp-status--${tone} mx-4 my-2`}>
+        {label}
+      </div>
+      <TextBody text={extractCleartext(text)} />
+    </div>
+  );
+}
+
+export function PgpBody({ text, senderEmail }: Props) {
   const [mode, setMode] = useState<Mode>("idle");
   const [passphrase, setPassphrase] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [plain, setPlain] = useState<string>("");
 
-  if (looksCleartextSigned(text)) {
-    return (
-      <div>
-        <div className="wm-pgp-status wm-pgp-status--signed mx-4 my-2">
-          PGP signed (cleartext)
-        </div>
-        <TextBody text={extractCleartext(text)} />
-      </div>
-    );
+  // OpenPGP reads the first armor block, which may be an unrelated key.
+  // A header alone in ordinary prose must not trigger verification.
+  const start = text.search(signedHeader);
+  if (start >= 0) {
+    const block = text.slice(start);
+    if (signatureHeader.test(block)) {
+      return <SignedBody text={block} senderEmail={senderEmail} />;
+    }
   }
 
   if (!looksEncrypted(text)) {

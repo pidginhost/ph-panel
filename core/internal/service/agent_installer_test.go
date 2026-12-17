@@ -992,14 +992,17 @@ func TestRenderAgentInstaller_RejectsUnsafeACMEEmail(t *testing.T) {
 	}
 }
 
-// agentPackagedUnit reads a systemd unit the agent package ships. go.work
-// already requires the agent repo beside this one, and CI clones it there.
+// Read the unit from the same agent checkout as the compiled protocol.
+// A workspace can pair two feature branches beside a main checkout.
 func agentPackagedUnit(t *testing.T, name string) string {
 	t.Helper()
-	path := filepath.Join("..", "..", "..", "..", "phpanel-server-agent", "deployments", "systemd", name)
+	dir, err := exec.CommandContext(t.Context(), "go", "list", "-m", "-f", "{{.Dir}}", "github.com/pidginhost/ph-panel-agent").Output()
+	require.NoError(t, err)
+	require.NotEmpty(t, strings.TrimSpace(string(dir)))
+	path := filepath.Join(strings.TrimSpace(string(dir)), "deployments", "systemd", name)
 	data, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("read the agent's packaged %s (sibling phpanel-server-agent checkout): %v", name, err)
+		t.Fatalf("read the agent's packaged %s: %v", name, err)
 	}
 	return string(data)
 }
@@ -1279,4 +1282,23 @@ func TestRenderAgentInstaller_RejectsUnknownNodeType(t *testing.T) {
 	if _, err := service.RenderAgentInstaller(in); err == nil || !strings.Contains(err.Error(), "node_type") {
 		t.Fatalf("err = %v, want a node_type error", err)
 	}
+}
+
+func TestRenderAgentInstaller_StaticProfile(t *testing.T) {
+	in := goldenInstallerInputs()
+	in.NodeType = "static"
+	body, err := service.RenderAgentInstaller(in)
+	require.NoError(t, err)
+	var got map[string]any
+	require.NoError(t, yaml.Unmarshal([]byte(writtenAgentYAML(t, string(body), "node1.example.com")), &got))
+	assert.Equal(t, "static", got["profile"])
+	assert.Equal(t, map[string]any{"home_base": "/home"}, got["tenants"])
+	assert.NotContains(t, got, "runtimes")
+	assert.NotContains(t, got, "dav")
+	p := got["provisioners"].(map[string]any)
+	assert.Equal(t, "nginx", p["web"])
+	assert.Contains(t, p, "security")
+	assert.Len(t, p, 2)
+	assert.Contains(t, got, "control")
+	assert.Equal(t, in.ACMEEmail, got["ssl"].(map[string]any)["acme"].(map[string]any)["email"])
 }

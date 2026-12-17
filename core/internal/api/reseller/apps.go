@@ -13,12 +13,6 @@ import (
 )
 
 // ListConnections returns all app connections for an account.
-// @Summary List app connections
-// @Tags Reseller
-// @Security BearerAuth
-// @Param id path string true "Account ID"
-// @Success 200 {object} httputil.JSONResponse
-// @Router /reseller/accounts/{id}/connections [get]
 func (h *Handler) ListConnections(w http.ResponseWriter, r *http.Request) {
 	accountID, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
@@ -50,15 +44,6 @@ type setConnectionRequest struct {
 
 // SetConnection creates or updates an app connection for an account.
 // The password is encrypted at rest using AES-256-GCM.
-// @Summary Set app connection
-// @Tags Reseller
-// @Security BearerAuth
-// @Accept json
-// @Param id path string true "Account ID"
-// @Param app path string true "App name (file-manager, db-manager, etc.)"
-// @Param body body setConnectionRequest true "Connection details"
-// @Success 200 {object} httputil.JSONResponse
-// @Router /reseller/accounts/{id}/connections/{app} [put]
 func (h *Handler) SetConnection(w http.ResponseWriter, r *http.Request) {
 	accountID, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
@@ -124,13 +109,6 @@ func (h *Handler) SetConnection(w http.ResponseWriter, r *http.Request) {
 }
 
 // DeleteConnection removes an app connection for an account.
-// @Summary Delete app connection
-// @Tags Reseller
-// @Security BearerAuth
-// @Param id path string true "Account ID"
-// @Param app path string true "App name"
-// @Success 200 {object} httputil.JSONResponse
-// @Router /reseller/accounts/{id}/connections/{app} [delete]
 func (h *Handler) DeleteConnection(w http.ResponseWriter, r *http.Request) {
 	accountID, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
@@ -152,12 +130,6 @@ func (h *Handler) DeleteConnection(w http.ResponseWriter, r *http.Request) {
 }
 
 // ListApps returns the app registry for an account.
-// @Summary List enabled apps
-// @Tags Reseller
-// @Security BearerAuth
-// @Param id path string true "Account ID"
-// @Success 200 {object} httputil.JSONResponse
-// @Router /reseller/accounts/{id}/apps [get]
 func (h *Handler) ListApps(w http.ResponseWriter, r *http.Request) {
 	accountID, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
@@ -178,14 +150,6 @@ func (h *Handler) ListApps(w http.ResponseWriter, r *http.Request) {
 }
 
 // SetAppEnabled enables or disables an app for an account.
-// @Summary Enable/disable app
-// @Tags Reseller
-// @Security BearerAuth
-// @Accept json
-// @Param id path string true "Account ID"
-// @Param app path string true "App name"
-// @Success 200 {object} httputil.JSONResponse
-// @Router /reseller/accounts/{id}/apps/{app} [put]
 func (h *Handler) SetAppEnabled(w http.ResponseWriter, r *http.Request) {
 	accountID, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {

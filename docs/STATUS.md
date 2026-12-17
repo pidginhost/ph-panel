@@ -46,6 +46,7 @@ Status legend: SHIPPED (in `main`), PARTIAL (some sub-work remains), N/A.
 | JWT login/refresh/logout, serialized browser refresh, fail-closed session revoke | yes | n/a | SHIPPED |
 | Two-factor auth (TOTP) with backup codes | yes | n/a | SHIPPED |
 | API tokens with per-route scopes (default deny) and allowed-IP checks | yes | n/a | SHIPPED |
+| API reference in the book and an OpenAPI 3.1 document, generated from the router with caller, credential and token scopes per route; CI fails when it is stale. No request or response body schemas yet | yes | n/a | SHIPPED |
 | Whitelabel per user, audit logs, security headers, per-IP rate limit | yes | n/a | SHIPPED |
 | JWT/encryption-key dual-key rotation (no forced logout) | yes | n/a | SHIPPED |
 | Panel Postgres backup (daily timer with host/database-scoped retention on bare-VM installs), restore, and backup verification | yes | n/a | SHIPPED |
@@ -60,6 +61,7 @@ Status legend: SHIPPED (in `main`), PARTIAL (some sub-work remains), N/A.
 | ACME (Let's Encrypt) and custom SSL, per domain and subdomain, renewal | yes | yes | SHIPPED |
 | Knot DNS zones and records, import/export | yes | yes | SHIPPED |
 | DNSSEC lifecycle (status, DS, signing, KSK/ZSK rollover, parent DS) | yes | yes | SHIPPED |
+| CAA records for the panel's certificate issuers on every domain, per-domain switch, tenant apex records take over, owner list of extra issuers, CAA content checked before it reaches the node | yes | yes | SHIPPED |
 | DNS clustering: stored zone copy health (in sync, behind, ahead, missing, expired, unknown) with alerts on the admin DNS page; per-node cluster status, missing prerequisites and transfer key approval on the admin node page; promotion of zones the panel does not manage, through the API | yes | yes | SHIPPED |
 | DNS cluster phase 1: fleet nameservers (one to four names, each bound to a node, admin Settings card with warnings); DNS-only nodes and node IPv6 addresses; job that rewrites every zone's NS and verifies what each node serves; customer nameserver view with parent delegation check. Until the fleet nameservers are saved, new zones are refused with `dns_setup_required` and the admin dashboard warns; saving them, or starting the job, creates the zones of domains added meanwhile | yes | yes | SHIPPED |
 | DNS cluster phase 2: every published zone copied to every nameserver by zone transfer over TLS with pinned node keys and a TSIG key per primary; added nameservers staged until every zone is copied, with cancel, from the admin Nameservers card; zone deletions held until every node confirms. Account moves while clustered, nameserver removal, TSIG and pin rotation and node address replacement are refused with 409 | yes | yes | PARTIAL |
@@ -71,6 +73,8 @@ Status legend: SHIPPED (in `main`), PARTIAL (some sub-work remains), N/A.
 | Per-tenant spam controls: mode, allow/block sender lists, score override (rspamd) | yes | yes | SHIPPED |
 | Per-domain mail routing (local/remote), mail DNS automation, MTA-STS | yes | yes | SHIPPED |
 | Mailbox import/export (Maildir archive) | yes | yes | SHIPPED |
+| [Dedicated static nodes](book/src/operator-guide.md#add-a-dedicated-static-node), plans, aliases and placement | yes | yes | UNRELEASED. Needs paired release, sizing and live validation. |
+| [Versioned static site uploads](book/src/static-sites.md), rollback, scoped deploy tokens and upload limits | yes | yes | UNRELEASED: requires `static_sites_v1` |
 | PHP/Python/Node/static runtimes, version switching, PHP INI overrides | yes | yes | SHIPPED |
 | Per-domain PHP version (MultiPHP): domain-level override of the account PHP version | yes | yes | SHIPPED |
 | Per-domain WAF (nginx ModSecurity + OWASP CRS): off/on/detect toggle per domain, gated on the node's reported capability | yes | yes | SHIPPED |
@@ -131,10 +135,20 @@ analytics, webmail.
 
 Deliberately replaced: classic FTP is replaced by the browser-based file
 manager (upload/download, archive, extract, chmod, editing over the panel
-session, backed by the agent FileService). SFTP/shell file transfer is not
-provisioned - tenant accounts are given a `nologin` shell, consistent with the
-SSH-access decision below. There is no agent-managed `internal-sftp` /
-`ForceCommand` configuration.
+session, backed by the agent FileService). Tenant accounts get a `nologin`
+shell and no SSH, SFTP or FTP login.
+
+Developer access today (book: Developer access): HTTPS deploy with a
+`files:write` API token limited to the CI runner's addresses (write an
+archive, then extract it), static site deploys with a per-site token, git
+clone, pull and deploy over HTTPS (public repositories, no hooks or build
+step), the database manager and the `db:read` / `db:write` scopes, and cron
+jobs that run as the account. Interactive access is deferred (operator
+decision 2026-12-17): panel-run developer tools in a one-shot jail with
+private-repository git credentials, then a browser terminal inside the
+tenant jail, and agent-embedded SFTP with short-lived certificates only if
+customers ask. SFTPGo, an OpenSSH chroot, a jailed SSH shell and a WebDAV
+gateway were rejected.
 
 Out of scope (operator decisions, 2026-06-18):
 

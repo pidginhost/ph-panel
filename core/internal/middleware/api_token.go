@@ -17,6 +17,7 @@ import (
 
 const (
 	CtxAPITokenScopes contextKey = "api_token_scopes"
+	CtxAPITokenID     contextKey = "api_token_id"
 	CtxAuthMethod     contextKey = "auth_method"
 
 	AuthMethodJWT      = "jwt"
@@ -27,6 +28,16 @@ const (
 func APITokenScopesFromCtx(ctx context.Context) []string {
 	scopes, _ := ctx.Value(CtxAPITokenScopes).([]string)
 	return scopes
+}
+
+// APITokenIDFromCtx returns the id of the API token that authenticated
+// the request, or nil for a session.
+func APITokenIDFromCtx(ctx context.Context) *uuid.UUID {
+	id, ok := ctx.Value(CtxAPITokenID).(uuid.UUID)
+	if !ok {
+		return nil
+	}
+	return &id
 }
 
 // AuthMethodFromCtx returns "jwt" or "api_token".
@@ -113,6 +124,7 @@ func handleAPITokenAuth(w http.ResponseWriter, r *http.Request, next http.Handle
 	ctx = context.WithValue(ctx, CtxUsername, user.Username)
 	ctx = context.WithValue(ctx, CtxAuthMethod, AuthMethodAPIToken)
 	ctx = context.WithValue(ctx, CtxAPITokenScopes, []string(token.Scopes))
+	ctx = context.WithValue(ctx, CtxAPITokenID, token.ID)
 
 	// Async update last_used_at. Deliberately detached from the
 	// request context so the timestamp write still lands if the
@@ -161,17 +173,24 @@ func HasDomainScope(ctx context.Context, domainID uuid.UUID, write bool) bool {
 		if s == "*" || s == requiredAccess {
 			return true
 		}
-		// Token creation accepts every UUID form understood by Parse;
-		// compare identities rather than their spelling on the wire.
-		if rawID, ok := strings.CutPrefix(s, "dns:domain:"); ok {
+		// dns:write implies dns:read
+		if !write && s == "dns:write" {
+			return true
+		}
+	}
+	return hasDomainIDScope(scopes, "dns:domain:", domainID)
+}
+
+// hasDomainIDScope reports whether scopes hold prefix followed by
+// domainID. Token creation accepts every UUID form understood by Parse,
+// so identities are compared rather than their spelling on the wire.
+func hasDomainIDScope(scopes []string, prefix string, domainID uuid.UUID) bool {
+	for _, s := range scopes {
+		if rawID, ok := strings.CutPrefix(s, prefix); ok {
 			id, err := uuid.Parse(rawID)
 			if err == nil && id == domainID {
 				return true
 			}
-		}
-		// dns:write implies dns:read
-		if !write && s == "dns:write" {
-			return true
 		}
 	}
 	return false

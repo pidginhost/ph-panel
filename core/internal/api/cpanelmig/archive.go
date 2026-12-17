@@ -3,11 +3,8 @@ package cpanelmig
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
-	"regexp"
-	"strconv"
 	"time"
 
 	"github.com/pidginhost/ph-panel/core/internal/cpanel"
@@ -16,41 +13,8 @@ import (
 	"github.com/pidginhost/ph-panel/core/internal/repo"
 )
 
-// contentRange matches the one form this endpoint accepts. A wildcard total
-// ("bytes 0-99/*") is deliberately refused: the node needs the finished size
-// up front to size the slot, and a range with no total cannot supply it.
-var contentRange = regexp.MustCompile(`^bytes (\d+)-(\d+)/(\d+)$`)
-
-// parseContentRange reads an RFC 9110 Content-Range into a half-open range.
-// The header's end is inclusive; every offset inside the panel is exclusive.
-func parseContentRange(header string) (cpanel.ArchiveRange, error) {
-	match := contentRange.FindStringSubmatch(header)
-	if match == nil {
-		return cpanel.ArchiveRange{}, fmt.Errorf("content-range %q is not \"bytes start-end/total\"", header)
-	}
-	start, err := strconv.ParseInt(match[1], 10, 64)
-	if err != nil {
-		return cpanel.ArchiveRange{}, err
-	}
-	last, err := strconv.ParseInt(match[2], 10, 64)
-	if err != nil {
-		return cpanel.ArchiveRange{}, err
-	}
-	total, err := strconv.ParseInt(match[3], 10, 64)
-	if err != nil {
-		return cpanel.ArchiveRange{}, err
-	}
-	return cpanel.ArchiveRange{Start: start, End: last + 1, Total: total}, nil
-}
-
 // ArchiveOffset reports how much of the archive the node already holds, which
 // is where an interrupted upload continues from.
-// @Summary Read a cPanel migration's staged archive offset
-// @Tags Migrations
-// @Security BearerAuth
-// @Produce json
-// @Success 200 {object} httputil.JSONResponse
-// @Router /cpanel-migrations/{id}/archive [get]
 func (h *Handler) ArchiveOffset(w http.ResponseWriter, r *http.Request) {
 	job, ok := h.job(w, r)
 	if !ok {
@@ -74,19 +38,12 @@ func (h *Handler) ArchiveOffset(w http.ResponseWriter, r *http.Request) {
 // node's staging slot, so an archive larger than the panel's memory is not a
 // special case, and a dropped upload resumes from what the node holds rather
 // than from anything recorded here.
-// @Summary Upload part of a cPanel migration archive
-// @Tags Migrations
-// @Security BearerAuth
-// @Accept octet-stream
-// @Produce json
-// @Success 200 {object} httputil.JSONResponse
-// @Router /cpanel-migrations/{id}/archive [post]
 func (h *Handler) UploadArchive(w http.ResponseWriter, r *http.Request) {
 	job, ok := h.job(w, r)
 	if !ok {
 		return
 	}
-	span, err := parseContentRange(r.Header.Get("Content-Range"))
+	span, err := cpanel.ParseContentRange(r.Header.Get("Content-Range"))
 	if err != nil {
 		httputil.RespondError(w, http.StatusBadRequest, "invalid_content_range")
 		return

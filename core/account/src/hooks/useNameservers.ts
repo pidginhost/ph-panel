@@ -1,3 +1,4 @@
+import { useAccountKind } from "@phpanel/core-shared/lib/account-kind";
 import { useEffect, useState } from "react";
 import { nameservers } from "../lib/api/account";
 import type { NameserversResponse } from "../lib/api/account";
@@ -9,9 +10,11 @@ export function pollDelay(failures: number): number {
 
 // poll: false is for a caller that shows the nameserver names but no per-domain check status.
 export function useNameservers({ poll = true }: { poll?: boolean } = {}) {
+  const kind = useAccountKind();
   const [data, setData] = useState<NameserversResponse | null>(null);
 
   useEffect(() => {
+    if (kind === "static") return;
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
     let failures = 0;
@@ -34,7 +37,7 @@ export function useNameservers({ poll = true }: { poll?: boolean } = {}) {
       active = false;
       clearTimeout(timer);
     };
-  }, [poll]);
+  }, [poll, kind]);
 
   return data;
 }
