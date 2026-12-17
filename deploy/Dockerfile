@@ -88,7 +88,7 @@ RUN cd apps/dns-manager/frontend && VITE_BASE=/dns-manager/ pnpm build --base=/d
 RUN cd apps/db-manager/frontend && VITE_BASE=/db-manager/ pnpm build --base=/db-manager/
 
 # ── Stage 3: Final image ──
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 
 RUN apk add --no-cache 'busybox>=1.37.0-r33' ca-certificates tzdata
 
