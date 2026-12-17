@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -74,13 +75,28 @@ func (a *AuditLogger) record(r *http.Request, userID *uuid.UUID, role, action, r
 		Details:      detailsJSON,
 	}
 
+	entry.ActorType = "system"
+	if c, id, ok := mw.ServiceClientFromCtx(r.Context()); ok {
+		entry.UserID = &c.ResellerID
+		entry.ActorType = "service"
+		entry.Role = "service"
+		entry.ActorCredentialID = &id
+		entry.OnBehalfOf = mw.ServiceOnBehalfOf(r.Context())
+	} else if id := mw.APITokenIDFromCtx(r.Context()); id != nil {
+		entry.ActorType = "api_token"
+		entry.ActorCredentialID = id
+	} else if userID != nil && *userID != uuid.Nil {
+		entry.ActorType = "session"
+	}
 	// Async so audit persistence never blocks the HTTP response; tracked
 	// so Flush (shutdown) can wait for it, and failures are logged — an
 	// audit trail that drops entries silently is not an audit trail.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
 	a.pending.Add(1)
 	go func() {
 		defer a.pending.Done()
-		if err := a.store.Create(context.Background(), entry); err != nil {
+		defer cancel()
+		if err := a.store.Create(ctx, entry); err != nil {
 			slog.Error("audit write failed",
 				"action", entry.Action,
 				"resource_type", entry.ResourceType,

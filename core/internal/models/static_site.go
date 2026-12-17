@@ -38,6 +38,7 @@ const (
 // Who opened a deploy.
 const (
 	StaticDeploySourceSession  = "session"
+	StaticDeploySourceService  = "service"
 	StaticDeploySourceAPIToken = "api_token"
 )
 
@@ -92,28 +93,29 @@ func (TicketHash) MarshalJSON() ([]byte, error) { return json.Marshal(redactedTi
 // StaticDeploy is one upload of a version of a static site. Its ID is also
 // the release ID on the node.
 type StaticDeploy struct {
-	ID              uuid.UUID  `json:"id"`
-	DomainID        uuid.UUID  `json:"domain_id"`
-	AccountID       uuid.UUID  `json:"account_id"`
-	State           string     `json:"state"`
-	TicketHash      TicketHash `json:"-"`
-	TicketExpiresAt time.Time  `json:"-"`
-	StatusExpiresAt time.Time  `json:"-"`
-	StagingID       string     `json:"-"`
-	ArchiveSHA256   []byte     `json:"archive_sha256,omitempty"`
-	TotalBytes      int64      `json:"total_bytes"`
-	ReceivedBytes   int64      `json:"received_bytes"`
-	Files           int        `json:"files"`
-	Bytes           int64      `json:"bytes"`
-	Skipped         int        `json:"skipped"`
-	Notices         []string   `json:"notices"`
-	Note            string     `json:"note"`
-	Source          string     `json:"source"`
-	CreatedBy       *uuid.UUID `json:"created_by,omitempty"`
-	APITokenID      *uuid.UUID `json:"api_token_id,omitempty"`
-	ErrorCode       string     `json:"error_code,omitempty"`
-	ErrorMessage    string     `json:"error_message,omitempty"`
-	ErrorLine       int        `json:"error_line,omitempty"`
+	ID                  uuid.UUID  `json:"id"`
+	DomainID            uuid.UUID  `json:"domain_id"`
+	AccountID           uuid.UUID  `json:"account_id"`
+	State               string     `json:"state"`
+	TicketHash          TicketHash `json:"-"`
+	TicketExpiresAt     time.Time  `json:"-"`
+	StatusExpiresAt     time.Time  `json:"-"`
+	StagingID           string     `json:"-"`
+	ArchiveSHA256       []byte     `json:"archive_sha256,omitempty"`
+	TotalBytes          int64      `json:"total_bytes"`
+	ReceivedBytes       int64      `json:"received_bytes"`
+	Files               int        `json:"files"`
+	Bytes               int64      `json:"bytes"`
+	Skipped             int        `json:"skipped"`
+	Notices             []string   `json:"notices"`
+	Note                string     `json:"note"`
+	Source              string     `json:"source"`
+	CreatedBy           *uuid.UUID `json:"created_by,omitempty"`
+	APITokenID          *uuid.UUID `json:"api_token_id,omitempty"`
+	ServiceCredentialID *uuid.UUID `json:"-"`
+	ErrorCode           string     `json:"error_code,omitempty"`
+	ErrorMessage        string     `json:"error_message,omitempty"`
+	ErrorLine           int        `json:"error_line,omitempty"`
 	// FinishSeq and FinishedAt are set when finish is accepted. Deploys of
 	// a domain apply in FinishSeq order.
 	FinishSeq  *int64     `json:"finish_seq,omitempty"`

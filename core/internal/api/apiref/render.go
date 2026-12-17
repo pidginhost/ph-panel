@@ -156,12 +156,13 @@ func OpenAPI(ops []Operation) ([]byte, error) {
 		"paths": paths,
 		"components": map[string]any{
 			"securitySchemes": map[string]any{
-				"BearerJWT":      map[string]string{"type": "http", "scheme": "bearer", "bearerFormat": "JWT", "description": "Session access token from /api/auth/login."},
-				"APIToken":       map[string]string{"type": "http", "scheme": "bearer", "description": "Account API token (phpt_). Any one scope in x-token-scopes admits the operation. An empty list means session only."},
-				"DeployTicket":   map[string]string{"type": "http", "scheme": "bearer", "description": "Static site deploy ticket (phsd_)."},
-				"ServiceToken":   map[string]string{"type": "http", "scheme": "bearer", "description": "Shared token of panel services."},
-				"BootstrapToken": map[string]string{"type": "apiKey", "in": "query", "name": "token", "description": "Node bootstrap token. The token remains valid until bootstrap or expiry."},
-				"CSMSignature":   map[string]string{"type": "apiKey", "in": "header", "name": "X-CSM-Signature", "description": "sha256=<hex HMAC-SHA256 of the request body> with the node's webhook secret for findings or verdict secret for verdicts."},
+				"BearerJWT":         map[string]string{"type": "http", "scheme": "bearer", "bearerFormat": "JWT", "description": "Session access token from /api/auth/login."},
+				"APIToken":          map[string]string{"type": "http", "scheme": "bearer", "description": "Account API token (phpt_). Any one scope in x-token-scopes admits the operation. An empty list means session only."},
+				"ServiceCredential": map[string]string{"type": "http", "scheme": "bearer", "description": "Billing service credential (phsv_)."},
+				"DeployTicket":      map[string]string{"type": "http", "scheme": "bearer", "description": "Static site deploy ticket (phsd_)."},
+				"ServiceToken":      map[string]string{"type": "http", "scheme": "bearer", "description": "Shared token of panel services."},
+				"BootstrapToken":    map[string]string{"type": "apiKey", "in": "query", "name": "token", "description": "Node bootstrap token. The token remains valid until bootstrap or expiry."},
+				"CSMSignature":      map[string]string{"type": "apiKey", "in": "header", "name": "X-CSM-Signature", "description": "sha256=<hex HMAC-SHA256 of the request body> with the node's webhook secret for findings or verdict secret for verdicts."},
 			},
 			"schemas": map[string]any{
 				"Envelope": map[string]any{

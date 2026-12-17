@@ -672,8 +672,9 @@ func TestStaticNodeFirstPublishRestoresPlaceholder(t *testing.T) {
 	require.Eventually(t, func() bool {
 		f.node.mu.Lock()
 		defer f.node.mu.Unlock()
-		state := f.node.pushed[d.Name].GetStaticSite()
-		return state.GetPlaceholder() && state.GetReleaseId() == "" && state.GetCanonicalName() == d.Name
+		pushed := f.node.pushed[d.Name]
+		state := pushed.GetStaticSite()
+		return state.GetPlaceholder() && state.GetReleaseId() == "" && pushed.GetCanonicalName() == d.Name
 	}, 5*time.Second, 10*time.Millisecond)
 	f.node.set(func(n *deployNode) { n.neverLoads = false })
 	retry := f.finish(t, d)
