@@ -39,6 +39,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When the server can no longer say how an app install ended, the app is listed as not confirmed and keeps its database until you uninstall it.
 - A failed install keeps its new database when it cannot be deleted at once, and uninstalling the entry tries again.
 - The audit log no longer loses the actions of clients with a long IPv6 address.
+- Uninstalling an app no longer deletes the folders of imported subdomains inside its own.
+- Uninstalling WordPress removes the installation and its database from the folder it was installed into, even after the domain's folder changed.
+- Uninstalling WordPress deletes files only of a WordPress the panel installed that uses its database; other WordPress sites in the folder stay.
+- Uninstalling WordPress keeps its database when the server does not find it in its folder, and offers to remove both after a second confirmation.
+- Uninstalling WordPress no longer deletes a database that an app uses; the panel names the app to uninstall first.
+- When the server removed a WordPress but could not report it, the next uninstall finishes the job and reports the files as deleted.
+- Uninstalling a failed WordPress install, or one that found another WordPress in the folder, removes only its entry and new database; a running install cannot be uninstalled.
+- Uninstalling WordPress deletes nothing when the panel does not know its folder or another site uses it, and offers to keep the files.
+- A WordPress installed from the app catalog can now be uninstalled only from the list of installed apps.
+- The WordPress list and updates keep working after the domain's folder changes, and an update no longer changes another WordPress in that folder.
 - Customers can no longer add a fleet nameserver or a name below it as a domain.
 - Mail and saved forwarders for a new domain stay off until the account verifies ownership.
 - Mail stops for existing domains that match or contain operator hostnames unless an owner confirms them.

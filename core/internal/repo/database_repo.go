@@ -63,10 +63,10 @@ func (r *DatabaseRepo) Create(ctx context.Context, d *models.Database) error {
 			}
 		}
 		err := tx.QueryRowContext(ctx,
-			`INSERT INTO databases (account_id, domain_id, install_path, name, engine, username)
-			 VALUES ($1, $2, $3, $4, $5, $6)
+			`INSERT INTO databases (account_id, domain_id, install_path, document_root, name, engine, username)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7)
 			 RETURNING id, created_at, updated_at`,
-			d.AccountID, d.DomainID, d.InstallPath, d.Name, d.Engine, d.Username,
+			d.AccountID, d.DomainID, d.InstallPath, d.DocumentRoot, d.Name, d.Engine, d.Username,
 		).Scan(&d.ID, &d.CreatedAt, &d.UpdatedAt)
 		if err != nil {
 			return fmt.Errorf("create database: %w", err)
@@ -151,13 +151,23 @@ func dbClusterEngineForDatabase(engine string) string {
 	}
 }
 
+const databaseByID = `SELECT id, account_id, domain_id, install_path, document_root, files_state, name, engine, username, created_at, updated_at
+	FROM databases WHERE id = $1`
+
 // FindByID returns the database row, or (nil, nil) if not found.
 func (r *DatabaseRepo) FindByID(ctx context.Context, id uuid.UUID) (*models.Database, error) {
-	row := r.db.QueryRowContext(ctx,
-		`SELECT id, account_id, domain_id, install_path, name, engine, username, created_at, updated_at
-		 FROM databases WHERE id = $1`, id)
+	return scanDatabase(r.db.QueryRowContext(ctx, databaseByID, id))
+}
+
+// FindByIDForUpdate prevents deletion until the caller's transaction ends.
+// App installs can still take a foreign key reference to the database.
+func (r *DatabaseRepo) FindByIDForUpdate(ctx context.Context, id uuid.UUID) (*models.Database, error) {
+	return scanDatabase(r.db.QueryRowContext(ctx, databaseByID+" FOR NO KEY UPDATE", id))
+}
+
+func scanDatabase(row *sql.Row) (*models.Database, error) {
 	d := &models.Database{}
-	err := row.Scan(&d.ID, &d.AccountID, &d.DomainID, &d.InstallPath, &d.Name, &d.Engine, &d.Username, &d.CreatedAt, &d.UpdatedAt)
+	err := row.Scan(&d.ID, &d.AccountID, &d.DomainID, &d.InstallPath, &d.DocumentRoot, &d.FilesState, &d.Name, &d.Engine, &d.Username, &d.CreatedAt, &d.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -172,7 +182,7 @@ func (r *DatabaseRepo) FindByID(ctx context.Context, id uuid.UUID) (*models.Data
 // domain. Empty slice with nil error means no DBs were attached.
 func (r *DatabaseRepo) ListByDomain(ctx context.Context, domainID uuid.UUID) ([]models.Database, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT id, account_id, domain_id, install_path, name, engine, username, created_at, updated_at
+		`SELECT id, account_id, domain_id, install_path, document_root, files_state, name, engine, username, created_at, updated_at
 		 FROM databases WHERE domain_id = $1 ORDER BY install_path, name`, domainID)
 	if err != nil {
 		return nil, fmt.Errorf("list databases by domain: %w", err)
@@ -181,7 +191,7 @@ func (r *DatabaseRepo) ListByDomain(ctx context.Context, domainID uuid.UUID) ([]
 	var out []models.Database
 	for rows.Next() {
 		var d models.Database
-		if err := rows.Scan(&d.ID, &d.AccountID, &d.DomainID, &d.InstallPath, &d.Name, &d.Engine, &d.Username, &d.CreatedAt, &d.UpdatedAt); err != nil {
+		if err := rows.Scan(&d.ID, &d.AccountID, &d.DomainID, &d.InstallPath, &d.DocumentRoot, &d.FilesState, &d.Name, &d.Engine, &d.Username, &d.CreatedAt, &d.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("scan database: %w", err)
 		}
 		out = append(out, d)
@@ -195,7 +205,7 @@ func (r *DatabaseRepo) ListByDomain(ctx context.Context, domainID uuid.UUID) ([]
 // legitimate state for a freshly-provisioned account.
 func (r *DatabaseRepo) ListByAccount(ctx context.Context, accountID uuid.UUID) ([]models.Database, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT id, account_id, domain_id, install_path, name, engine, username, created_at, updated_at
+		`SELECT id, account_id, domain_id, install_path, document_root, files_state, name, engine, username, created_at, updated_at
 		 FROM databases WHERE account_id = $1 ORDER BY name`, accountID)
 	if err != nil {
 		return nil, fmt.Errorf("list databases by account: %w", err)
@@ -204,7 +214,7 @@ func (r *DatabaseRepo) ListByAccount(ctx context.Context, accountID uuid.UUID) (
 	var out []models.Database
 	for rows.Next() {
 		var d models.Database
-		if err := rows.Scan(&d.ID, &d.AccountID, &d.DomainID, &d.InstallPath, &d.Name, &d.Engine, &d.Username, &d.CreatedAt, &d.UpdatedAt); err != nil {
+		if err := rows.Scan(&d.ID, &d.AccountID, &d.DomainID, &d.InstallPath, &d.DocumentRoot, &d.FilesState, &d.Name, &d.Engine, &d.Username, &d.CreatedAt, &d.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("scan database: %w", err)
 		}
 		out = append(out, d)
@@ -240,11 +250,25 @@ func (r *DatabaseRepo) Delete(ctx context.Context, id uuid.UUID) error {
 	return nil
 }
 
+// SetFilesState records what became of the files of the WordPress install the
+// database belongs to, one of the models.DatabaseFiles values.
+func (r *DatabaseRepo) SetFilesState(ctx context.Context, id uuid.UUID, state string) error {
+	_, err := r.db.ExecContext(ctx,
+		`UPDATE databases SET files_state = $2, updated_at = NOW() WHERE id = $1`, id, state)
+	if err != nil {
+		return fmt.Errorf("set database files state: %w", err)
+	}
+	return nil
+}
+
 // Touch records a metadata-only mutation, such as credential rotation.
 // Database passwords are never stored in the panel, but updated_at should still
-// reflect that a tenant-visible database change happened.
+// reflect that a tenant-visible database change happened. While a removal of
+// files has no answer, updated_at tells how old that removal is, and stays.
 func (r *DatabaseRepo) Touch(ctx context.Context, id uuid.UUID) error {
-	_, err := r.db.ExecContext(ctx, `UPDATE databases SET updated_at = NOW() WHERE id = $1`, id)
+	_, err := r.db.ExecContext(ctx,
+		`UPDATE databases SET updated_at = NOW() WHERE id = $1 AND files_state IS DISTINCT FROM $2`,
+		id, models.DatabaseFilesRemoving)
 	if err != nil {
 		return fmt.Errorf("touch database: %w", err)
 	}
