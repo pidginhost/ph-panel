@@ -24,7 +24,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Interrupted app installs now appear as unconfirmed and can be uninstalled even during a status check.
 - A mistyped CAA record is now refused with the reason in the DNS tab and skipped in cPanel migrations, instead of stopping the domain's DNS updates.
 - A late installation check can no longer mark a working app as failed or delete its database.
 - Uninstalling an app no longer deletes a WordPress site inside its folder after the domain's folder changed, and leaves none of its scheduled jobs behind.
