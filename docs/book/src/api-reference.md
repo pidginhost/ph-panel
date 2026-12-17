@@ -383,6 +383,9 @@ Caller: Account user. Authentication: Session JWT, or an API token with one of t
 | POST | `/api/account/domains/{domainID}/protected-directories` | `*` | - |
 | GET | `/api/account/domains/{domainID}/redirects` | `*`, `account:read` | - |
 | POST | `/api/account/domains/{domainID}/redirects` | `*` | - |
+| GET | `/api/account/domains/{domainID}/site-rules` | `*`, `account:read` | Returns the domain's headers, denied paths and front controllers, and its asset caching and preferred name settings. |
+| POST | `/api/account/domains/{domainID}/site-rules` | `*` | Adds a header, a denied path or a front controller. |
+| PUT | `/api/account/domains/{domainID}/site-settings` | `*` | Turns asset caching on or off and sets the preferred name: "www", "apex" or "" to serve the domain's name only. |
 | PATCH | `/api/account/domains/{domainID}/ssl` | `*` | Flips a domain's HTTPS state after creation. |
 | PUT | `/api/account/domains/{domainID}/ssl/custom` | `*` | Pins a tenant cert/key to the domain (validates PEM, hostname coverage, key/cert match, not-before/after). |
 | DELETE | `/api/account/domains/{domainID}/ssl/custom` | `*` | Reverts to ACME and drops the stored cert/key. |
@@ -443,6 +446,7 @@ Caller: Account user. Authentication: Session JWT, or an API token with one of t
 | PUT | `/api/account/runtime/ini-overrides` | `*` | Replaces the map. |
 | GET | `/api/account/sessions` | session only | - |
 | DELETE | `/api/account/sessions/{id}` | session only | - |
+| DELETE | `/api/account/site-rules/{ruleID}` | `*` | Removes one rule by id, scoped to the caller. |
 | DELETE | `/api/account/subdomains/{subdomainID}` | `*` | Deletes a subdomain owned by the caller. |
 | POST | `/api/account/subdomains/{subdomainID}/apps/{slug}/install` | `*` | Is the generic one-click installer scoped to a subdomain. |
 | GET | `/api/account/usage` | `*`, `account:read` | Returns the account's resource usage vs plan limits. |

@@ -767,22 +767,20 @@ func (h *AgentPushHooks) loadDomainProto(ctx context.Context, d *models.Domain) 
 	if err != nil {
 		return nil, err
 	}
-	staticSite := staticSiteProto(d, live)
+	// The node ignores site rules on a static site, which keeps its own
+	// names and canonical name.
+	siteRules, canonical, err := h.loadSiteRulesForDomain(ctx, d)
+	if err != nil {
+		return nil, err
+	}
 	var aliases []string
-	var siteRules *agentv1.SiteRules
-	canonical := ""
+	if canonical != "" {
+		aliases = []string{"www." + d.Name}
+	}
+	staticSite := staticSiteProto(d, live)
 	if staticSite != nil {
-		// A static site keeps its own names; the node ignores site rules.
 		aliases = live.Aliases
 		canonical = live.CanonicalName
-	} else {
-		siteRules, canonical, err = h.loadSiteRulesForDomain(ctx, d)
-		if err != nil {
-			return nil, err
-		}
-		if canonical != "" {
-			aliases = []string{"www." + d.Name}
-		}
 	}
 	return &agentv1.Domain{
 		Aliases:              aliases,

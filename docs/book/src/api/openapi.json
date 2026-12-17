@@ -3508,6 +3508,116 @@
         ]
       }
     },
+    "/api/account/domains/{domainID}/site-rules": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "domainID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response format depends on the operation."
+          }
+        },
+        "security": [
+          {
+            "BearerJWT": []
+          },
+          {
+            "APIToken": []
+          }
+        ],
+        "summary": "Returns the domain's headers, denied paths and front controllers, and its asset caching and preferred name settings.",
+        "tags": [
+          "Account"
+        ],
+        "x-roles": [
+          "account"
+        ],
+        "x-token-scopes": [
+          "*",
+          "account:read"
+        ]
+      },
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "domainID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response format depends on the operation."
+          }
+        },
+        "security": [
+          {
+            "BearerJWT": []
+          },
+          {
+            "APIToken": []
+          }
+        ],
+        "summary": "Adds a header, a denied path or a front controller.",
+        "tags": [
+          "Account"
+        ],
+        "x-roles": [
+          "account"
+        ],
+        "x-token-scopes": [
+          "*"
+        ]
+      }
+    },
+    "/api/account/domains/{domainID}/site-settings": {
+      "put": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "domainID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response format depends on the operation."
+          }
+        },
+        "security": [
+          {
+            "BearerJWT": []
+          },
+          {
+            "APIToken": []
+          }
+        ],
+        "summary": "Turns asset caching on or off and sets the preferred name: \"www\", \"apex\" or \"\" to serve the domain's name only.",
+        "tags": [
+          "Account"
+        ],
+        "x-roles": [
+          "account"
+        ],
+        "x-token-scopes": [
+          "*"
+        ]
+      }
+    },
     "/api/account/domains/{domainID}/ssl": {
       "patch": {
         "parameters": [
@@ -5552,6 +5662,43 @@
           "account"
         ],
         "x-token-scopes": []
+      }
+    },
+    "/api/account/site-rules/{ruleID}": {
+      "delete": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "ruleID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response format depends on the operation."
+          }
+        },
+        "security": [
+          {
+            "BearerJWT": []
+          },
+          {
+            "APIToken": []
+          }
+        ],
+        "summary": "Removes one rule by id, scoped to the caller.",
+        "tags": [
+          "Account"
+        ],
+        "x-roles": [
+          "account"
+        ],
+        "x-token-scopes": [
+          "*"
+        ]
       }
     },
     "/api/account/subdomains/{subdomainID}": {
