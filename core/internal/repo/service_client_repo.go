@@ -110,14 +110,16 @@ func (r *ServiceClientRepo) FindCredential(ctx context.Context, hash [32]byte) (
 	var c models.ServiceClient
 	var k models.ServiceCredential
 	err := r.db.QueryRowContext(ctx, `
-		SELECT c.id, c.reseller_id, c.name, c.plan_id, c.paused, c.removals_per_hour,
+		SELECT c.id, c.reseller_id, c.owner_id, c.node_id, c.name, c.plan_id, c.paused, c.removals_per_hour,
 		       c.site_removals_per_hour, c.created_at, c.updated_at, k.id, k.client_id,
 		       k.last_four, k.allowed_cidrs, k.expires_at, k.revoked_at, k.last_used_at, k.created_at
 		FROM service_credentials k
 		JOIN service_clients c ON c.id = k.client_id
-		JOIN users u ON u.id = c.reseller_id AND u.status = 'active' AND u.role = 'reseller'
+		JOIN users u ON u.status = 'active' AND (
+            (u.id=c.reseller_id AND u.role='reseller') OR
+            (u.id=c.owner_id AND u.role='owner'))
 		WHERE k.token_hash = $1`, hash[:]).Scan(
-		&c.ID, &c.ResellerID, &c.Name, &c.PlanID, &c.Paused,
+		&c.ID, &c.ResellerID, &c.OwnerID, &c.NodeID, &c.Name, &c.PlanID, &c.Paused,
 		&c.RemovalsPerHour, &c.SiteRemovalsPerHour, &c.CreatedAt, &c.UpdatedAt, &k.ID, &k.ClientID,
 		&k.LastFour, &k.AllowedCIDRs, &k.ExpiresAt, &k.RevokedAt, &k.LastUsedAt, &k.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {

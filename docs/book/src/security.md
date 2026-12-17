@@ -508,6 +508,10 @@ SHA-256 digest and final four characters are stored. The service API checks
 the resolved peer address against the credential's allowlist on each request.
 Protect the proxy path and restrict access to the panel listeners.
 
+The panel checks the provider's role and active status on each request.
+A direct integration uses one static node. Its owner grants a default plan and can grant other static plans individually. Each plan sets its own ceiling.
+It cannot place accounts elsewhere if that node fills up. The billing
+credential gives no access to the owner's administrative API.
 A client can manage only references it created. Use opaque identifiers.
 The optional `X-On-Behalf-Of` header is an audit label of up to 64 characters.
 It grants no privileges. Service-created accounts have a synthetic mailbox

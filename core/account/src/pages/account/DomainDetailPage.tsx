@@ -23,11 +23,12 @@ import {
   dns as dnsApi,
   apps_installer,
 } from "../../lib/api/account";
-import type { DnsRecord, WordPressInstallEntry, DomainHotlinkProtection, DomainIPRule, DomainDirectoryIndexRule, DomainAccessStats, InstallableApp, InstalledAppEntry } from "../../lib/api/account";
+import type { DnsRecord, WordPressInstallEntry, DomainHotlinkProtection, DomainIPRule, DomainDirectoryIndexRule, DomainAccessStats, InstallableApp, InstalledAppEntry, AppFolderBlocker } from "../../lib/api/account";
 import { AppInstallForm } from "../../components/AppInstallForm";
 import type { Domain, DomainRedirect, DomainErrorPage, Subdomain, EmailAccount, EmailForwarder, ProtectedDirectory } from "@phpanel/core-shared/lib/types";
 import { Textarea } from "@phpanel/ui/components/textarea";
 import { toast } from "sonner";
+import { apiErrorCode } from "@phpanel/core-shared/lib/api/client";
 import { DomainEmailSummary } from "../../components/email/DomainEmailSummary";
 import { DomainCAASwitch } from "../../components/DomainCAASwitch";
 import { ApiError } from "@phpanel/core-shared/lib/api/client";
@@ -106,15 +107,37 @@ function upsertErrorPage(pages: DomainErrorPage[], page: DomainErrorPage): Domai
 // What each delete removes, in the customer's words. Other types use the generic text.
 const deleteDescriptionKeys: Record<string, string> = {
   wp_install: "domainDetail.deleteAppDescription",
-  app_install: "domainDetail.deleteAppDescription",
   protected_dir: "domainDetail.deleteProtectedDirDescription",
   error_page: "domainDetail.deleteErrorPageDescription",
   ip_rule: "domainDetail.deleteIPRuleDescription",
   dir_index_rule: "domainDetail.deleteDirRuleDescription",
 };
 
+// What an app uninstall does to the files. The panel deletes them only for an
+// install the server has confirmed; a listed "installing" may have ended since.
+function uninstallFilesKey(status?: string, wroteNothing?: boolean): string {
+  if (wroteNothing) return "domainDetail.uninstallAppNothing";
+  if (status === "ready") return "domainDetail.uninstallAppReady";
+  return status === "installing" ? "domainDetail.uninstallAppInstalling" : "domainDetail.uninstallAppFailed";
+}
+
 function sortDirectoryIndexRules(rules: DomainDirectoryIndexRule[]): DomainDirectoryIndexRule[] {
   return [...rules].sort((a, b) => a.path.localeCompare(b.path));
+}
+
+// The answers to an app uninstall that offer to keep the app's files.
+type KeepFilesReason = "app_folder_unknown" | "app_folder_shared";
+const KEEP_FILES_DELAY_MS = 1000;
+
+const blockerReasonKeys: Record<AppFolderBlocker["kind"], string> = {
+  site: "domainDetail.appKeepFilesReasonSite",
+  app: "domainDetail.appKeepFilesReasonApp",
+  app_unknown_folder: "domainDetail.appKeepFilesReasonAppUnknown",
+};
+
+function folderBlocker(err: unknown): AppFolderBlocker | undefined {
+  const data = (err as { data?: { blocked_by?: AppFolderBlocker } } | null)?.data;
+  return data?.blocked_by && data.blocked_by.kind in blockerReasonKeys ? data.blocked_by : undefined;
 }
 
 type DomainWAFState =
@@ -193,8 +216,34 @@ export function DomainDetailPage() {
   const [errorLogLoading, setErrorLogLoading] = useState(false);
   // The add form whose request is in flight; one add runs at a time.
   const [submittingForm, setSubmittingForm] = useState<string | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<{ type: string; id: string; label: string } | null>(null);
+  // keepFiles is the code the server refused an app uninstall with: the dialog
+  // then offers to remove the app from the panel and keep its files.
+  const [deleteTarget, setDeleteTarget] = useState<{
+    type: string;
+    id: string;
+    label: string;
+    databaseOwned?: boolean;
+    wroteNothing?: boolean;
+    status?: string;
+    keepFiles?: KeepFilesReason;
+    blockedBy?: AppFolderBlocker;
+  } | null>(null);
   const [deleting, setDeleting] = useState(false);
+  // The refusal comes back within milliseconds and the choice takes the place
+  // of the button just clicked, so it opens for clicks only after a moment.
+  const [keepFilesReady, setKeepFilesReady] = useState(false);
+  const deleteCancelRef = useRef<HTMLButtonElement>(null);
+  const keepFilesReason = deleteTarget?.keepFiles;
+  useEffect(() => {
+    if (!keepFilesReason) return;
+    deleteCancelRef.current?.focus();
+    const timer = setTimeout(() => setKeepFilesReady(true), KEEP_FILES_DELAY_MS);
+    return () => {
+      clearTimeout(timer);
+      setKeepFilesReady(false);
+    };
+  }, [keepFilesReason]);
+  useEffect(() => setDeleteTarget(null), [id]);
   const [aliasTargets, setAliasTargets] = useState<Domain[]>([]);
   const [aliasTarget, setAliasTarget] = useState("");
   const [docRootOpen, setDocRootOpen] = useState(false);
@@ -535,6 +584,7 @@ export function DomainDetailPage() {
         if (await own) setDeleteTarget(null);
         return;
       }
+      let done = t("domainDetail.deletedSuccessfully");
       if (deleteTarget.type === "subdomain") await subdomainsApi.remove(deleteTarget.id);
       else if (deleteTarget.type === "redirect") await domainRedirectsApi.delete(deleteTarget.id);
       else if (deleteTarget.type === "dns_record") await dnsApi.deleteRecord(id, deleteTarget.id);
@@ -546,16 +596,29 @@ export function DomainDetailPage() {
       } else if (deleteTarget.type === "app_install") {
         setUninstallingAppID(deleteTarget.id);
         try {
-          await apps_installer.uninstallApp(id, deleteTarget.id);
+          const res = deleteTarget.keepFiles
+            ? await apps_installer.uninstallApp(id, deleteTarget.id, { keepFiles: true })
+            : await apps_installer.uninstallApp(id, deleteTarget.id);
+          if (res.data?.files === "kept") done = t("domainDetail.uninstallAppFilesKept");
         } finally {
           setUninstallingAppID(null);
         }
       }
-      toast.success(t("domainDetail.deletedSuccessfully"));
+      toast.success(done);
       setDeleteTarget(null);
       fetchData();
       refreshQuota();
     } catch (err) {
+      const code = apiErrorCode(err);
+      if (deleteTarget.type === "app_install" && !deleteTarget.keepFiles && (code === "app_folder_unknown" || code === "app_folder_shared")) {
+        // Nothing was deleted. The choice to keep the files is offered only
+        // now, so it cannot be picked by mistake for an app the panel can remove.
+        // The page may have moved to another domain meanwhile.
+        setDeleteTarget((current) => (current === deleteTarget ? { ...deleteTarget, keepFiles: code, blockedBy: folderBlocker(err) } : current));
+        return;
+      }
+      // The folder is free by now: start again from the normal uninstall.
+      if (code === "app_keep_files_not_needed") setDeleteTarget(null);
       toast.error(err instanceof Error ? err.message : t("domainDetail.deleteFailed"));
     } finally {
       setDeleting(false);
@@ -1747,6 +1810,10 @@ export function DomainDetailPage() {
                         onClick={() => setDeleteTarget({
                           type: "app_install",
                           id: install.id,
+                          // Uninstall drops only a database the install created and still links.
+                          databaseOwned: install.database_owned === true && !!install.database_id,
+                          wroteNothing: install.wrote_nothing,
+                          status: install.status,
                           label: `${appName(install.app_slug)}${install.install_path ? ` (${install.install_path})` : ""}`,
                         })}
                       >
@@ -1786,6 +1853,7 @@ export function DomainDetailPage() {
                   void loadSection("wordpress", apps_installer.wordPressStatus(id), (r) => setWpInstalls(r.data?.installs || []));
                   void loadSection("installedApps", apps_installer.listInstalledApps(id), (r) => setInstalledApps(r.data?.apps ?? []));
                 }}
+                onFailed={() => void loadSection("installedApps", apps_installer.listInstalledApps(id), (r) => setInstalledApps(r.data?.apps ?? []))}
               />
             </div>
           ) : (
@@ -1855,14 +1923,36 @@ export function DomainDetailPage() {
       <AlertDialog open={!!deleteTarget} onOpenChange={(open) => !open && !deleting && setDeleteTarget(null)}>
         <AlertDialogContent size="sm">
           <AlertDialogHeader>
-            <AlertDialogTitle className="break-words">{t("domainDetail.deleteTitle", { label: deleteTarget?.label })}</AlertDialogTitle>
-            <AlertDialogDescription>{t(deleteDescriptionKeys[deleteTarget?.type ?? ""] ?? "domainDetail.deleteDescription")}</AlertDialogDescription>
+            {deleteTarget?.keepFiles ? (
+              <>
+                <AlertDialogTitle className="break-words">{t("domainDetail.appKeepFilesTitle", { label: deleteTarget.label })}</AlertDialogTitle>
+                <AlertDialogDescription>
+                  <span className="block">{deleteTarget.blockedBy
+                    ? t(blockerReasonKeys[deleteTarget.blockedBy.kind], { name: deleteTarget.blockedBy.name, app: appName(deleteTarget.blockedBy.app ?? "") })
+                    : t(deleteTarget.keepFiles === "app_folder_shared" ? "domainDetail.appKeepFilesReasonShared" : "domainDetail.appKeepFilesReasonUnknown")}</span>
+                  <span className="mt-2 block">{t(deleteTarget.databaseOwned ? "domainDetail.appKeepFilesRemoves" : "domainDetail.appKeepFilesRemovesNoDatabase")}</span>
+                  <span className="mt-2 block">{t("domainDetail.appKeepFilesAfter")}</span>
+                </AlertDialogDescription>
+              </>
+            ) : (
+              <>
+                <AlertDialogTitle className="break-words">{t("domainDetail.deleteTitle", { label: deleteTarget?.label })}</AlertDialogTitle>
+                {deleteTarget?.type === "app_install" ? (
+                  <AlertDialogDescription>
+                    <span className="block">{t(uninstallFilesKey(deleteTarget.status, deleteTarget.wroteNothing))}</span>
+                    <span className="mt-2 block">{t(deleteTarget.databaseOwned ? "domainDetail.appKeepFilesRemoves" : "domainDetail.appKeepFilesRemovesNoDatabase")}</span>
+                  </AlertDialogDescription>
+                ) : (
+                  <AlertDialogDescription>{t(deleteDescriptionKeys[deleteTarget?.type ?? ""] ?? "domainDetail.deleteDescription")}</AlertDialogDescription>
+                )}
+              </>
+            )}
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={deleting}>{t("common.cancel")}</AlertDialogCancel>
+            <AlertDialogCancel ref={deleteCancelRef} disabled={deleting}>{t("common.cancel")}</AlertDialogCancel>
             {/* preventDefault keeps the dialog open until the delete has finished. */}
-            <AlertDialogAction variant="destructive" disabled={deleting} onClick={(e) => { e.preventDefault(); void confirmDelete(); }}>
-              {deleting ? t("domainDetail.deleting") : t("common.delete")}
+            <AlertDialogAction variant="destructive" disabled={deleting || (!!keepFilesReason && !keepFilesReady)} onClick={(e) => { e.preventDefault(); void confirmDelete(); }}>
+              {deleting ? t("domainDetail.deleting") : t(deleteTarget?.keepFiles ? "domainDetail.appKeepFilesAction" : "common.delete")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

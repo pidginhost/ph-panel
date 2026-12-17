@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Owners can sell static hosting directly on one node and let a billing system choose a different approved plan for each product.
 - Owners can give a billing system access to its own static accounts, sites and deployments, with separate billing holds and a record of each change.
 - Domains get CAA records that allow only Let's Encrypt and ZeroSSL, with a switch on the domain page to turn them off.
 - Operators can add the certificate authority of a custom ACME setup to the CAA records of every domain.
@@ -27,6 +28,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A mistyped CAA record is now refused with the reason in the DNS tab and skipped in cPanel migrations, instead of stopping the domain's DNS updates.
+- A late installation check can no longer mark a working app as failed or delete its database.
+- Uninstalling an app no longer deletes a WordPress site inside its folder after the domain's folder changed, and leaves none of its scheduled jobs behind.
+- Scheduled jobs now run in the correct folder for apps installed on domains with a relative or default folder.
+- Uninstalling an app removes it from the folder it was installed into, even after the domain's folder changed, and its cron jobs keep using that folder.
+- Uninstalling an app no longer deletes other websites or apps in its folder; the panel names what is there and offers to keep the app's files.
+- Uninstalling an older app whose folder the panel does not know deletes no files and offers the same choice.
+- An app's cron jobs are no longer lost when the panel cannot read the database at the moment the install finishes.
+- Installing an app over files left by an earlier install of it now fails with the reason when the app got a new database.
+- Uninstalling a failed app install, or one over files that were already there, keeps the files, and a running install cannot be uninstalled.
 - PHP, Python and Node.js sites can no longer read other accounts' names or the server's configuration, and can now write large files. Needs the matching server agent.
 
 ## [1.6.0] - 2026-12-17
