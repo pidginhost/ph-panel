@@ -654,3 +654,29 @@ func TestDisableOutlastsTheRemovalOfTheNode(t *testing.T) {
 	defer f.node.mu.Unlock()
 	assert.Greater(t, f.node.removeTime, 2*time.Minute)
 }
+
+func TestStaticNodeFirstPublishRestoresPlaceholder(t *testing.T) {
+	f := setupSitesForKind(t, models.KindStatic)
+	ctx := t.Context()
+	domains, err := repo.NewDomainRepo(f.db).ListByAccount(ctx, f.account.ID)
+	require.NoError(t, err)
+	require.Len(t, domains, 1)
+	d := &domains[0]
+	f.svc.WithConfirmTime(300*time.Millisecond, 10*time.Millisecond)
+	f.node.set(func(n *deployNode) { n.neverLoads = true })
+	f.start(t)
+	first := f.finish(t, d)
+	f.waitState(t, first.ID, models.StaticDeployFailed)
+	require.Nil(t, f.site(t, d.ID).ActiveRelease)
+	require.Equal(t, models.StaticDocumentRoot(d.Name), f.domain(t, d.ID).DocumentRoot)
+	require.Eventually(t, func() bool {
+		f.node.mu.Lock()
+		defer f.node.mu.Unlock()
+		state := f.node.pushed[d.Name].GetStaticSite()
+		return state.GetPlaceholder() && state.GetReleaseId() == "" && state.GetCanonicalName() == d.Name
+	}, 5*time.Second, 10*time.Millisecond)
+	f.node.set(func(n *deployNode) { n.neverLoads = false })
+	retry := f.finish(t, d)
+	f.waitState(t, retry.ID, models.StaticDeployActive)
+	f.requireLive(t, d, retry.ID)
+}

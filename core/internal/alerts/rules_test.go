@@ -761,3 +761,21 @@ func TestDNSClusterHealthStaleRule(t *testing.T) {
 	_, err = (&alerts.DNSClusterHealthStaleRule{Health: &stubDNSCluster{err: errors.New("db down")}, After: time.Minute}).Evaluate(t.Context(), now)
 	require.Error(t, err)
 }
+
+func TestStaticProfileMissing(t *testing.T) {
+	now := time.Now()
+	stale := now.Add(-3 * time.Minute)
+	id := uuid.New()
+	nodes := &stubNodes{rows: []alerts.NodeRow{{ID: id, Static: true, LastHeartbeatAt: &now}, {ID: uuid.New(), LastHeartbeatAt: &now}, {ID: uuid.New(), Static: true, LastHeartbeatAt: &stale}}}
+	rule := &alerts.StaticProfileRule{Nodes: nodes}
+	require.Equal(t, "static_profile_missing", rule.Name())
+	facts, err := rule.Evaluate(t.Context(), now)
+	require.NoError(t, err)
+	require.Len(t, facts, 1)
+	require.Equal(t, id, *facts[0].NodeID)
+	require.Equal(t, "warn", facts[0].Severity)
+	nodes.rows[0].StaticProfile = true
+	facts, err = rule.Evaluate(t.Context(), now)
+	require.NoError(t, err)
+	require.Empty(t, facts)
+}

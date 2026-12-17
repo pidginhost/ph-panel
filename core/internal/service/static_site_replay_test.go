@@ -168,7 +168,13 @@ func newStaticReplay(t *testing.T) *staticReplay {
 	t.Helper()
 	db := openPusherTestDB(t)
 	t.Cleanup(func() { _ = db.Close() })
-	r := &staticReplay{staticPushFixture: newStaticPushFixture(t, db), node: newStaticNode()}
+	return wireStaticReplay(t, newStaticPushFixture(t, db))
+}
+
+func wireStaticReplay(t *testing.T, f *staticPushFixture) *staticReplay {
+	t.Helper()
+	db := f.db
+	r := &staticReplay{staticPushFixture: f, node: newStaticNode()}
 	pusher := service.NewApplyChangePusher(db, quietLogger(), nil)
 	pusher.WithDialer(startRecordingStub(t, r.node))
 	r.events = service.NewEventDispatcher()

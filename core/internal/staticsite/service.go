@@ -31,7 +31,8 @@ var (
 	ErrDomainHasApp = errors.New("the domain has an installed application")
 	// ErrNotEligible: only a main or addon domain can be a static site; a
 	// parked domain follows its target.
-	ErrNotEligible = errors.New("only a main or addon domain can be a static site")
+	ErrStaticAccount = errors.New("static_account")
+	ErrNotEligible   = errors.New("only a main or addon domain can be a static site")
 	// ErrInvalidSPAMode: client-side routing is auto, on or off.
 	ErrInvalidSPAMode = errors.New("client-side routing must be auto, on or off")
 	// ErrDomainGone: the domain was removed while the request ran.
@@ -98,6 +99,7 @@ type FileDialer func(ctx context.Context, nodeID uuid.UUID) (agentv1.FileService
 // domain's static_sites row, then the account row, then domain rows, then
 // deploy rows.
 type Service struct {
+	namePolicy  *service.DomainNamePolicy
 	db          *sql.DB
 	limits      *service.LimitChecker
 	events      *service.EventDispatcher
@@ -130,6 +132,7 @@ type Service struct {
 func NewService(db *sql.DB, events *service.EventDispatcher, limits *service.LimitChecker, sites SiteDialer, files FileDialer, staleAfter time.Duration) *Service {
 	return &Service{
 		db:          db,
+		namePolicy:  service.NewDomainNamePolicy(db, nil),
 		limits:      limits,
 		events:      events,
 		dialSites:   sites,
@@ -548,6 +551,9 @@ func (s *Service) Disable(ctx context.Context, d *models.Domain, deleteReleases 
 	if err != nil {
 		return err
 	}
+	if account.Kind == models.KindStatic {
+		return ErrStaticAccount
+	}
 	var off *storedSite // set when the roots were switched
 	var restored, kept []uuid.UUID
 	var ended []models.StaticDeploy
@@ -710,6 +716,16 @@ func (s *Service) emitUpdates(ctx context.Context, ids []uuid.UUID, again bool) 
 				failures = append(failures, fmt.Errorf("load domain %s to push: %w", id, err))
 			}
 			continue
+		}
+		if d.Type == models.DomainTypeParked {
+			account, err := s.account(ctx, d)
+			if err != nil {
+				failures = append(failures, err)
+				continue
+			}
+			if account.Kind == models.KindStatic {
+				continue
+			}
 		}
 		s.events.Emit(ctx, service.Event{Type: service.EventDomainUpdated, AccountID: d.AccountID, Domain: d, Replay: again})
 	}

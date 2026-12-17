@@ -17,8 +17,8 @@ export function CpanelMigrationsPage() {
       fetchAllPages(resellers.list, signal),
     ]);
     return {
-      nodes: nodeList.map((n) => ({ id: n.id, name: n.name })),
-      plans: planList.map((p) => ({ id: p.id, name: p.name })),
+      nodes: nodeList.filter(n => (n.node_type ?? "hosting") === "hosting").map((n) => ({ id: n.id, name: n.name })),
+      plans: planList.filter(p => (p.kind ?? "hosting") === "hosting").map((p) => ({ id: p.id, name: p.name })),
       owners: ownerList.map((r) => ({ id: r.id, name: r.username })),
     };
   }, []);

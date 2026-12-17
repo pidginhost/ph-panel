@@ -63,7 +63,7 @@ type createNodeRequest struct {
 }
 
 func validNodeType(t string) bool {
-	return t == models.NodeTypeHosting || t == models.NodeTypeDNSOnly
+	return t == models.NodeTypeHosting || t == models.NodeTypeDNSOnly || t == models.NodeTypeStatic
 }
 
 // defaultAgentURL fills in the control-plane dial URL from the node's IP
@@ -112,6 +112,9 @@ func (h *Handler) CreateNode(w http.ResponseWriter, r *http.Request) {
 		httputil.RespondError(w, http.StatusBadRequest, "invalid_node_type")
 		return
 	}
+	if !h.allowInstaller(w, req.NodeType) {
+		return
+	}
 	ipv6 := ""
 	if req.IPv6Address != nil {
 		var err error
@@ -145,6 +148,7 @@ func (h *Handler) CreateNode(w http.ResponseWriter, r *http.Request) {
 		MysqlEnabled:      req.MysqlEnabled,
 	}
 
+	clearStaticServices(node)
 	if err := h.nodes.Create(r.Context(), node); err != nil {
 		httputil.RespondError(w, http.StatusConflict, "node_create_failed")
 		return
@@ -203,6 +207,7 @@ func (h *Handler) UpdateNode(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	errAgentTooOld := errors.New("agent_too_old")
 	var node *models.Node
 	changes := map[string]string{}
 	// Apply the request to the locked row so omitted fields cannot revert a
@@ -211,6 +216,9 @@ func (h *Handler) UpdateNode(w http.ResponseWriter, r *http.Request) {
 		node = current
 		before := *current
 		if req.NodeType != "" && req.NodeType != node.NodeType {
+			if req.NodeType == models.NodeTypeStatic && !service.SupportsStaticAgent(h.agentBinaryPath) {
+				return errAgentTooOld
+			}
 			node.NodeType = req.NodeType
 			changes["node_type"] = req.NodeType
 		}
@@ -243,6 +251,7 @@ func (h *Handler) UpdateNode(w http.ResponseWriter, r *http.Request) {
 		node.RedisEnabled = req.RedisEnabled
 		node.PostgresqlEnabled = req.PostgresqlEnabled
 		node.MysqlEnabled = req.MysqlEnabled
+		clearStaticServices(node)
 
 		tx, ok := db.(*sql.Tx)
 		if !ok {
@@ -252,7 +261,7 @@ func (h *Handler) UpdateNode(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		locked := repo.NewNodeRepo(db)
-		if !node.HostsAccounts() {
+		if node.NodeType == models.NodeTypeDNSOnly {
 			if err := locked.DNSOnlyConflict(r.Context(), id); err != nil {
 				return err
 			}
@@ -274,7 +283,7 @@ func (h *Handler) UpdateNode(w http.ResponseWriter, r *http.Request) {
 	if respondClusterRefusal(w, err) {
 		return
 	}
-	for _, reason := range []error{repo.ErrNodeHasAccounts, repo.ErrNodeInAllowList, repo.ErrNodeHasMigration} {
+	for _, reason := range []error{errAgentTooOld, repo.ErrNodeHasAccounts, repo.ErrNodeInAllowList, repo.ErrNodeHasMigration} {
 		if errors.Is(err, reason) {
 			httputil.RespondError(w, http.StatusConflict, reason.Error())
 			return
@@ -504,4 +513,28 @@ func (h *Handler) DeleteNodeService(w http.ResponseWriter, r *http.Request) {
 
 	h.audit.Log(r, models.AuditDelete, "node_service", serviceID.String(), nil)
 	httputil.RespondJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+func (h *Handler) WithAgentBinary(path string) *Handler {
+	h.agentBinaryPath = path
+	return h
+}
+
+func (h *Handler) NodeInstaller(w http.ResponseWriter, _ *http.Request) {
+	httputil.RespondJSON(w, http.StatusOK, map[string]bool{"static": service.SupportsStaticAgent(h.agentBinaryPath)})
+}
+
+func (h *Handler) allowInstaller(w http.ResponseWriter, kind string) bool {
+	if kind == models.NodeTypeStatic && !service.SupportsStaticAgent(h.agentBinaryPath) {
+		httputil.RespondError(w, http.StatusConflict, "agent_too_old")
+		return false
+	}
+	return true
+}
+
+func clearStaticServices(n *models.Node) {
+	if n.NodeType == models.NodeTypeStatic {
+		n.DNSEnabled, n.MailEnabled, n.AppsEnabled = false, false, false
+		n.RedisEnabled, n.PostgresqlEnabled, n.MysqlEnabled = false, false, false
+	}
 }

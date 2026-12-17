@@ -60,6 +60,13 @@ func (c *ZoneCreator) ensureZoneTx(ctx context.Context, tx *sql.Tx, domain *mode
 	if err != nil || zone != nil {
 		return zone, err
 	}
+	var dedicated bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM accounts WHERE id=$1 AND kind='static')", domain.AccountID).Scan(&dedicated); err != nil {
+		return nil, fmt.Errorf("read DNS eligibility: %w", err)
+	}
+	if dedicated {
+		return nil, nil
+	}
 	canonical := *domain
 	canonical.Name = domainname.LookupNames([]string{domain.Name})[0]
 	domain = &canonical

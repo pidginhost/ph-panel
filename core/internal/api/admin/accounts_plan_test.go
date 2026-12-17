@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
 
 	"github.com/pidginhost/ph-panel/core/internal/models"
 	"github.com/pidginhost/ph-panel/core/internal/repo"
@@ -61,6 +62,21 @@ func TestAdminChangeAccountPlanUpdatesUserAndEmits(t *testing.T) {
 		}
 	})
 
+	wrong := &models.Plan{Name: "static-" + uuid.NewString()[:8], Kind: "static"}
+	require.NoError(t, repo.NewPlanRepo(db).Create(t.Context(), wrong))
+	t.Cleanup(func() { _, err := db.Exec("DELETE FROM plans WHERE id=$1", wrong.ID); require.NoError(t, err) })
+	rejected, _ := json.Marshal(map[string]string{"plan_id": wrong.ID.String()})
+	for _, path := range []string{"/accounts/" + accountID.String() + "/plan", "/accounts/" + accountID.String()} {
+		request := httptest.NewRequest("PUT", path, bytes.NewReader(rejected))
+		request.Header.Set("Authorization", "Bearer "+token)
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, request)
+		require.Equal(t, 409, response.Code, response.Body.String())
+		require.True(t, json.Valid(response.Body.Bytes()), response.Body.String())
+		require.Contains(t, response.Body.String(), "plan_kind_mismatch")
+		require.Zero(t, emitted.Load())
+	}
 	body, _ := json.Marshal(map[string]string{"plan_id": plan.ID.String()})
 	req := httptest.NewRequest("PUT", "/accounts/"+accountID.String()+"/plan", bytes.NewBuffer(body))
 	req.Header.Set("Authorization", "Bearer "+token)
