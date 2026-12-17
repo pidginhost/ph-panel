@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Owners can give each server a pool of dedicated IP addresses and see whether the server carries each one, its reverse DNS and its blocklist status.
 - Accounts on a plan with a dedicated IP get an address from their server's pool, with their sites, DNS and mail on it.
 - Account lists show the dedicated addresses each account holds.
+- Outlook can now find the mail settings of hosted domains, and keeps finding them after the panel hostname changes.
 
 ### Changed
 

@@ -376,6 +376,8 @@ func panelDiscoveryHost(publicURL string) string {
 	return host
 }
 
+const autodiscoverSRVOwner = "_autodiscover._tcp"
+
 func buildMailDiscoveryRecords(domain, panelHost string, current []models.DnsRecord) []models.DnsRecord {
 	domain = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(domain)), ".")
 	panelHost = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(panelHost)), ".")
@@ -383,9 +385,9 @@ func buildMailDiscoveryRecords(domain, panelHost string, current []models.DnsRec
 		return nil
 	}
 
-	out := make([]models.DnsRecord, 0, 2)
+	out := make([]models.DnsRecord, 0, 3)
 	for _, owner := range []string{"autoconfig", "autodiscover"} {
-		if panelHost == owner+"."+domain || hasDNSOwner(current, domain, owner) {
+		if panelHost == owner+"."+domain || hasDNSOwner(current, domain, owner, "CNAME") {
 			continue
 		}
 		out = append(out, models.DnsRecord{
@@ -395,16 +397,23 @@ func buildMailDiscoveryRecords(domain, panelHost string, current []models.DnsRec
 			Content: panelHost + ".",
 		})
 	}
+	// Outlook can use the panel host's certificate when it follows the SRV target.
+	if !hasDNSOwner(current, domain, autodiscoverSRVOwner, "SRV") {
+		out = append(out, models.DnsRecord{
+			Type:    "SRV",
+			Name:    autodiscoverSRVOwner,
+			TTL:     3600,
+			Content: "0 443 " + panelHost + ".",
+		})
+	}
 	return out
 }
 
-func hasDNSOwner(records []models.DnsRecord, domain, owner string) bool {
-	domain = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(domain)), ".")
-	owner = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(owner)), ".")
-	fqdn := owner + "." + domain
+// Only the matching managed row can follow a panel hostname change.
+// Any other record at the owner reserves the name, regardless of type.
+func hasDNSOwner(records []models.DnsRecord, domain, owner, typ string) bool {
 	for _, record := range records {
-		name := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(record.Name)), ".")
-		if name == owner || name == fqdn {
+		if zoneOwner(record.Name, domain) == owner && (!record.Managed || dnsRecordType(record.Type) != typ) {
 			return true
 		}
 	}
@@ -565,7 +574,7 @@ var mailDiscoverySRVOwners = []string{
 // mailDiscoverySRVOwnerSet identifies the protocol slots shared by panel
 // defaults and tenant service-discovery records.
 var mailDiscoverySRVOwnerSet = func() map[string]struct{} {
-	m := make(map[string]struct{}, len(mailDiscoverySRVOwners))
+	m := map[string]struct{}{autodiscoverSRVOwner: {}}
 	for _, o := range mailDiscoverySRVOwners {
 		m[o] = struct{}{}
 	}
@@ -758,7 +767,7 @@ const (
 //
 //  1. A CNAME owns its name exclusively (RFC 1034 3.6.2), so nothing is
 //     written when the desired record and an existing row at the same
-//     name disagree on being a CNAME, or are two different CNAMEs.
+//     name disagree on being a CNAME, or occupy different CNAME slots.
 //  2. A managed row in the slot is the panel's own: it is updated to the
 //     desired content, TTL and priority when they drift.
 //  3. Any other row in the slot is the tenant's. The panel neither
@@ -892,6 +901,9 @@ func mailRecordToken(r models.DnsRecord) string {
 	typ, name := dnsRecordType(r.Type), dnsRecordOwner(r.Name)
 	if typ == "MX" {
 		return "mx"
+	}
+	if typ == "CNAME" && (name == "autoconfig" || name == "autodiscover") {
+		return "cname:" + name
 	}
 	if (typ == "A" || typ == "AAAA") && (name == "mail" || name == mtaSTSHostLabel) {
 		return strings.ToLower(typ) + ":" + name

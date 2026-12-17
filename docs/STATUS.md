@@ -80,6 +80,7 @@ Status legend: SHIPPED (in `main`), PARTIAL (some sub-work remains), N/A.
 | Destination-specific forwarder deletion; queued creates skip removed forwarders and domains | yes | yes | SHIPPED: requires the companion agent update |
 | Per-tenant spam controls: mode, allow/block sender lists, score override (rspamd) | yes | yes | SHIPPED |
 | Per-domain mail routing (local/remote), mail DNS automation, MTA-STS | yes | yes | SHIPPED |
+| Outlook discovery through the panel hostname | yes | yes | UNRELEASED |
 | Mailbox import/export (Maildir archive) | yes | yes | SHIPPED |
 | [Dedicated static nodes](book/src/operator-guide.md#add-a-dedicated-static-node), plans, aliases and placement | yes | yes | UNRELEASED. Needs paired release, sizing and live validation. |
 | [Versioned static site uploads](book/src/static-sites.md), rollback, scoped deploy tokens and upload limits | yes | yes | UNRELEASED: requires `static_sites_v1` |
