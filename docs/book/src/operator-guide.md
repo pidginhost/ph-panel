@@ -992,8 +992,9 @@ the domains they create. The panel checks unverified domains every 10 minutes
 for their first 30 days and hourly afterwards.
 
 Delegation and TXT records cannot verify a domain that equals or is a parent
-of a panel, node, branded or fleet nameserver hostname. A new child still
-inherits verification from a verified parent in the same account. An owner
+of a panel, node, branded or fleet nameserver hostname. A new child inherits
+verification from a parent in the same account that was verified any way but
+`legacy`. An owner
 can verify any domain with `POST /api/admin/domains/{id}/ownership/verify`
 or the Verify button on the admin Domains page. The action is audited.
 
@@ -1002,7 +1003,10 @@ forwarders and publishes mail DNS. A failed delivery can be retried even
 when the domain has no mailboxes.
 
 Upgrading to this release marks every existing domain verified as `legacy`, so
-no working mail stops. To review legacy domains whose delegation does not point
+no working mail stops. The hourly check withdraws that from a domain that
+equals or is a parent of a panel, node, branded or fleet nameserver hostname
+and pushes it to the node again; an owner can verify it if the account really
+owns it. To review legacy domains whose delegation does not point
 at the fleet:
 
 ```sql

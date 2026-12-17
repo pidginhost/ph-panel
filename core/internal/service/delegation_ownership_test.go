@@ -332,3 +332,52 @@ func TestOwnershipRechecksReservationAfterTXT(t *testing.T) {
 	require.False(t, view.Verified)
 	require.Empty(t, e.via(t, d.ID))
 }
+
+// The upgrade verified every existing domain. One that names an operator
+// host loses that, unless an owner verified it since.
+func TestOwnershipSweepWithdrawsReservedLegacy(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	e := newOwnershipEnv(t)
+	label := uuid.NewString()[:8]
+	nsParent := "dns-" + label + ".example.org"
+	useFleetNameservers(t, "ns1."+nsParent, "ns2."+nsParent)
+	accountID := seedBandwidthAccount(t, e.db, 1000, nil)
+	mark := func(d *models.Domain, via string) {
+		_, err := e.db.Exec(`UPDATE domains SET ownership_verified_at = NOW(), ownership_verified_via = $2 WHERE id = $1`, d.ID, via)
+		require.NoError(t, err)
+	}
+	panel := e.named(t, accountID, e.panelDom)
+	mark(panel, models.OwnershipViaLegacy)
+	fleet := e.named(t, accountID, nsParent)
+	mark(fleet, models.OwnershipViaLegacy)
+	plain := e.named(t, accountID, "plain-"+label+".example.org")
+	mark(plain, models.OwnershipViaLegacy)
+	confirmed := e.named(t, accountID, "ns1."+nsParent)
+	mark(confirmed, models.OwnershipViaOwner)
+
+	events := service.NewEventDispatcher()
+	var mu sync.Mutex
+	var updated []uuid.UUID
+	events.On(service.EventDomainUpdated, func(_ context.Context, ev service.Event) {
+		mu.Lock()
+		defer mu.Unlock()
+		updated = append(updated, ev.Domain.ID)
+	})
+	policy := service.NewDomainNamePolicy(e.db, []string{"panel." + e.panelDom})
+	svc := service.NewDelegationService(e.db, e.checker, nil).WithOwnership(policy, e.txt, events)
+	t.Cleanup(svc.Close)
+
+	require.NoError(t, svc.SweepOwnership(t.Context(), false))
+	require.Equal(t, models.OwnershipViaLegacy, e.via(t, panel.ID), "only the hourly pass reviews old domains")
+
+	require.NoError(t, svc.SweepOwnership(t.Context(), true))
+	require.Empty(t, e.via(t, panel.ID))
+	require.Empty(t, e.via(t, fleet.ID))
+	require.Equal(t, models.OwnershipViaLegacy, e.via(t, plain.ID))
+	require.Equal(t, models.OwnershipViaOwner, e.via(t, confirmed.ID))
+	mu.Lock()
+	require.ElementsMatch(t, []uuid.UUID{panel.ID, fleet.ID}, updated)
+	mu.Unlock()
+}

@@ -373,9 +373,15 @@ func (s *DelegationService) VerifyNow(ctx context.Context, accountID, domainID u
 
 // SweepOwnership queues a check of every unverified domain added in the
 // last 30 days, or of all of them with includeOld, on the worker pool.
+// includeOld also withdraws legacy verifications of operator names.
 func (s *DelegationService) SweepOwnership(ctx context.Context, includeOld bool) error {
 	if s.reserved == nil {
 		return nil
+	}
+	if includeOld {
+		if err := s.withdrawReservedLegacy(ctx); err != nil {
+			return err
+		}
 	}
 	var after uuid.UUID
 	for {
@@ -400,6 +406,44 @@ func (s *DelegationService) SweepOwnership(ctx context.Context, includeOld bool)
 			return nil
 		}
 		after = ids[len(ids)-1]
+	}
+}
+
+// withdrawReservedLegacy clears the upgrade's verification of every domain
+// that equals or is a parent of an operator hostname: no tenant proved it
+// owns one, and its mail would claim the operator's names. An owner can
+// verify such a domain again.
+func (s *DelegationService) withdrawReservedLegacy(ctx context.Context) error {
+	var after uuid.UUID
+	for {
+		page, err := s.domains.ListOwnershipLegacy(ctx, after, delegationQueueLimit)
+		if err != nil {
+			return err
+		}
+		for _, d := range page {
+			reserved, err := s.reserved.OperatorReserved(ctx, d.Name)
+			if err != nil {
+				return err
+			}
+			if !reserved {
+				continue
+			}
+			withdrawn, err := s.domains.WithdrawLegacyOwnership(ctx, d.ID)
+			if err != nil {
+				return err
+			}
+			if !withdrawn {
+				continue
+			}
+			s.logger.Warn("legacy domain ownership withdrawn: operator hostname", "domain_id", d.ID, "domain", d.Name)
+			if s.events != nil {
+				s.events.Emit(ctx, Event{Type: EventDomainUpdated, AccountID: d.AccountID, Domain: &models.Domain{ID: d.ID}})
+			}
+		}
+		if len(page) < delegationQueueLimit {
+			return nil
+		}
+		after = page[len(page)-1].ID
 	}
 }
 

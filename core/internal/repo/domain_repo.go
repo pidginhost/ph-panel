@@ -410,7 +410,8 @@ func createOwnership(ctx context.Context, query DBTX, d *models.Domain) error {
 		}
 		found, err := canonicalHostnameIn(ctx, query, `
 			SELECT name FROM domains WHERE account_id = $1 AND status <> 'deleted'
-			  AND ownership_verified_at IS NOT NULL FOR SHARE`, parents, d.AccountID)
+			  AND ownership_verified_at IS NOT NULL AND ownership_verified_via <> 'legacy'
+			  FOR SHARE`, parents, d.AccountID)
 		if err != nil {
 			return fmt.Errorf("look up verified parents of %s: %w", d.Name, err)
 		}
@@ -459,6 +460,49 @@ func (r *DomainRepo) OwnershipVerified(ctx context.Context, id uuid.UUID) (bool,
 		return false, fmt.Errorf("read ownership of %s: %w", id, err)
 	}
 	return verified, nil
+}
+
+// LegacyOwnership is a live domain the upgrade marked verified.
+type LegacyOwnership struct {
+	ID        uuid.UUID
+	AccountID uuid.UUID
+	Name      string
+}
+
+// ListOwnershipLegacy pages live domains verified as legacy by ID.
+func (r *DomainRepo) ListOwnershipLegacy(ctx context.Context, after uuid.UUID, limit int) ([]LegacyOwnership, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT id, account_id, name FROM domains
+		WHERE ownership_verified_via = 'legacy' AND status <> 'deleted'
+		  AND id > $1 ORDER BY id LIMIT $2`, after, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list legacy verified domains: %w", err)
+	}
+	defer rows.Close() //nolint:errcheck
+	var out []LegacyOwnership
+	for rows.Next() {
+		var l LegacyOwnership
+		if err := rows.Scan(&l.ID, &l.AccountID, &l.Name); err != nil {
+			return nil, fmt.Errorf("scan legacy verified domain: %w", err)
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+// WithdrawLegacyOwnership clears a legacy verification. A domain verified
+// any other way since keeps it.
+func (r *DomainRepo) WithdrawLegacyOwnership(ctx context.Context, id uuid.UUID) (bool, error) {
+	res, err := r.db.ExecContext(ctx, `UPDATE domains
+		SET ownership_verified_at = NULL, ownership_verified_via = NULL, updated_at = NOW()
+		WHERE id = $1 AND ownership_verified_via = 'legacy'`, id)
+	if err != nil {
+		return false, fmt.Errorf("withdraw legacy ownership of %s: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("withdraw legacy ownership of %s: %w", id, err)
+	}
+	return n == 1, nil
 }
 
 // ListOwnershipUnverified pages live unverified domains by ID. Rows can

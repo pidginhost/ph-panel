@@ -64,10 +64,15 @@ func TestDomainRepoOwnershipVerification(t *testing.T) {
 	child := create(accountID, "shop.own-"+label+".test", "")
 	require.NotNil(t, child.OwnershipVerifiedAt)
 	require.Equal(t, models.OwnershipViaParent, child.OwnershipVerifiedVia)
-	// Legacy domain spellings use the same canonical lookup as admission.
+	// A legacy domain was never proven, and may be a name the operator
+	// reserves, so its children verify on their own.
 	create(accountID, "Legacy-"+label+".test.", models.OwnershipViaLegacy)
 	legacyChild := create(accountID, "shop.legacy-"+label+".test", "")
-	require.Equal(t, models.OwnershipViaParent, legacyChild.OwnershipVerifiedVia)
+	require.Nil(t, legacyChild.OwnershipVerifiedAt)
+	// Parent spellings use the same canonical lookup as admission.
+	create(accountID, "Spelled-"+label+".test.", models.OwnershipViaOwner)
+	spelledChild := create(accountID, "shop.spelled-"+label+".test", "")
+	require.Equal(t, models.OwnershipViaParent, spelledChild.OwnershipVerifiedVia)
 	// A name that only ends in the parent's labels is not under it.
 	lookalike := create(accountID, "xown-"+label+".test", "")
 	require.Nil(t, lookalike.OwnershipVerifiedAt)
