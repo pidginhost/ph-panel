@@ -253,7 +253,7 @@ func (c *dnsSerialFailureConn) QueryContext(_ context.Context, query string, _ [
 				"id", "account_id", "name", "type", "document_root", "status",
 				"mail_routing", "ssl_enabled", "ssl_expires_at", "ssl_issuer",
 				"ssl_fingerprint", "ssl_mode", "mta_sts_mode", "directory_index_mode",
-				"php_version", "waf_mode", "alias_target_domain_id",
+				"php_version", "waf_mode", "caa_enabled", "alias_target_domain_id",
 				"ownership_verified_at", "ownership_verified_via", "ownership_token", "created_at", "updated_at",
 			},
 			[]driver.Value{
@@ -273,6 +273,7 @@ func (c *dnsSerialFailureConn) QueryContext(_ context.Context, query string, _ [
 				"default",
 				"",
 				"",
+				true,
 				nil,
 				time.Now().UTC(),
 				models.OwnershipViaLegacy,
@@ -281,6 +282,8 @@ func (c *dnsSerialFailureConn) QueryContext(_ context.Context, query string, _ [
 				time.Now().UTC(),
 			},
 		), nil
+	case strings.Contains(query, "SELECT EXISTS(SELECT 1 FROM accounts WHERE id=$1 AND kind='static')"):
+		return oneRow([]string{"exists"}, []driver.Value{false}), nil
 	case strings.Contains(query, "FROM dns_zones WHERE domain_id=$1"):
 		return emptyRows([]string{"id"}), nil
 	case strings.Contains(query, "SELECT id FROM dns_zones WHERE id=$1 FOR UPDATE"):

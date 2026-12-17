@@ -2437,6 +2437,7 @@ func agentEventDispatcherWithPusher(ctx context.Context, deps *cliDeps, domains 
 	)
 	hooks.WithMailDNS(mailDNS)
 	dnsHooks.WithMailDNS(mailDNS)
+	dnsHooks.WithCAA(service.NewCAAService(deps.db, events))
 	service.RegisterAgentPushHooks(events, hooks)
 	return events, applyPusher, nil
 }
@@ -3101,6 +3102,7 @@ func runTenantLifecycleSmoke(args []string) error {
 	)
 	hooks.WithMailDNS(mailDNS)
 	dnsHooks.WithMailDNS(mailDNS)
+	dnsHooks.WithCAA(service.NewCAAService(deps.db, events))
 	service.RegisterAgentPushHooks(events, hooks)
 
 	users := repo.NewUserRepo(deps.db)

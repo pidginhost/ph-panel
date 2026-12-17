@@ -21,6 +21,17 @@ func NewNodeRepo(db DBTX) *NodeRepo {
 	return &NodeRepo{db: db}
 }
 
+// PlanKind resolves placement for accounts with or without a plan.
+// A missing plan must not silently place the account on a hosting node.
+func (r *NodeRepo) PlanKind(ctx context.Context, planID *uuid.UUID) (string, error) {
+	if planID == nil {
+		return models.KindHosting, nil
+	}
+	var kind string
+	err := r.db.QueryRowContext(ctx, `SELECT kind FROM plans WHERE id=$1`, planID).Scan(&kind)
+	return kind, err
+}
+
 const nodeColumns = `id, name, hostname, ip_address, mode, status, max_accounts, notes, agent_url, agent_token,
 	dns_enabled, mail_enabled, apps_enabled, redis_enabled, postgresql_enabled, mysql_enabled,
 	agent_cert_fingerprint, agent_cert_not_after, agent_cert_issued_at, bootstrapped_at, revoked_at,
@@ -164,7 +175,7 @@ func (r *NodeRepo) SetProviderVMID(ctx context.Context, id uuid.UUID, vmID, ipAd
 	return err
 }
 
-// Reasons a node cannot become dns_only. The texts are the admin API's
+// Reasons a node cannot change type. The texts are the admin API's
 // 409 errors.
 var (
 	ErrNodeHasAccounts  = errors.New("node has accounts")
@@ -172,9 +183,9 @@ var (
 	ErrNodeHasMigration = errors.New("node has an in-flight migration")
 )
 
-// dnsOnlyTriggerErrors maps the constraint names migration 000180's
-// nodes_dns_only_check raises to the matching reason.
-var dnsOnlyTriggerErrors = map[string]error{
+var nodeTypeTriggerErrors = map[string]error{
+	"nodes_type_accounts":       ErrNodeHasAccounts,
+	"nodes_type_migration":      ErrNodeHasMigration,
 	"nodes_dns_only_accounts":   ErrNodeHasAccounts,
 	"nodes_dns_only_allow_list": ErrNodeInAllowList,
 	"nodes_dns_only_migration":  ErrNodeHasMigration,
@@ -215,7 +226,7 @@ func (r *NodeRepo) Update(ctx context.Context, n *models.Node) error {
 	)
 	var pqErr *pq.Error
 	if errors.As(err, &pqErr) && pqErr.Code == "23514" {
-		if reason, ok := dnsOnlyTriggerErrors[pqErr.Constraint]; ok {
+		if reason, ok := nodeTypeTriggerErrors[pqErr.Constraint]; ok {
 			return reason
 		}
 	}

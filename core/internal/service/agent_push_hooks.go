@@ -212,13 +212,13 @@ func (h *AgentPushHooks) WithDBClusters(r *repo.DbClusterRepo) { h.dbClusters = 
 // Pair with NewAgentPushHooks at startup.
 func RegisterAgentPushHooks(d *EventDispatcher, h *AgentPushHooks) {
 	h.resourceTurns = d.resourceTurns
-	d.On(EventDomainCreated, h.onDomainCreated)
+	d.On(EventDomainCreated, h.orderedSiteHandler(h.onDomainCreated))
 	d.On(EventDomainDeleted, h.resourceHandler(h.onDomainDeleted))
-	d.On(EventDomainUpdated, h.onDomainSSLChanged)
+	d.On(EventDomainUpdated, h.orderedSiteHandler(h.onDomainSSLChanged))
 	// A mail-policy (MTA-STS mode) change pushes the same domain
 	// UPDATE so the agent re-renders the policy host + manifest.
-	d.On(EventDomainMailPolicyChanged, h.onDomainSSLChanged)
-	d.On(EventDomainSSLChanged, h.onDomainSSLChanged)
+	d.On(EventDomainMailPolicyChanged, h.orderedSiteHandler(h.onDomainSSLChanged))
+	d.On(EventDomainSSLChanged, h.orderedSiteHandler(h.onDomainSSLChanged))
 	d.On(EventDomainOwnershipVerified, h.resourceHandler(h.onDomainOwnershipVerified))
 	d.On(EventEmailCreated, h.resourceHandler(h.onEmailCreated))
 	d.On(EventEmailUpdated, h.resourceHandler(h.onEmailUpdated))
@@ -231,7 +231,7 @@ func RegisterAgentPushHooks(d *EventDispatcher, h *AgentPushHooks) {
 	d.On(EventTenantStatusChanged, h.resourceHandler(h.onTenantStatusChanged))
 	d.On(EventTenantDeleted, h.onTenantDeleted)
 	d.On(EventAccountUpdated, h.resourceHandler(h.onAccountUpdated))
-	d.On(EventAccountCreated, h.onAccountCreated)
+	d.On(EventAccountCreated, h.orderedSiteHandler(h.onAccountCreated))
 	d.On(EventDomainDnsChanged, h.onDomainDnsChanged)
 	d.On(EventDatabaseCreated, h.onDatabaseCreated)
 	d.On(EventDatabaseUpdated, h.onDatabaseUpdated)
@@ -543,6 +543,9 @@ func buildRuntimeConfig(acct *models.Account) *agentv1.RuntimeConfig {
 	if acct == nil {
 		return &agentv1.RuntimeConfig{Runtime: DefaultRuntime, Version: DefaultRuntimeVersion}
 	}
+	if acct.Kind == models.KindStatic {
+		return &agentv1.RuntimeConfig{Runtime: "static"}
+	}
 	name := acct.RuntimeName
 	if name == "" {
 		name = DefaultRuntime
@@ -759,7 +762,7 @@ func (h *AgentPushHooks) loadDomainProto(ctx context.Context, d *models.Domain) 
 	if err != nil {
 		return nil, err
 	}
-	staticSite, err := h.loadStaticSite(ctx, d)
+	live, err := h.loadStaticSite(ctx, d)
 	if err != nil {
 		return nil, err
 	}
@@ -774,7 +777,13 @@ func (h *AgentPushHooks) loadDomainProto(ctx context.Context, d *models.Domain) 
 	if !verified {
 		routing = agentv1.MailRouting_MAIL_ROUTING_REMOTE
 	}
+	staticSite := staticSiteProto(d, live)
+	var aliases []string
+	if staticSite != nil && len(live.Aliases) > 0 {
+		aliases = live.Aliases
+	}
 	return &agentv1.Domain{
+		Aliases:              aliases,
 		Name:                 d.Name,
 		DocumentRoot:         d.DocumentRoot,
 		MailRouting:          routing,
@@ -801,7 +810,7 @@ func (h *AgentPushHooks) loadDomainProto(ctx context.Context, d *models.Domain) 
 // live, or for a parked domain that of its target. Without it the node would
 // turn a live static site back into an ordinary domain, so a failed read
 // fails the push like any other.
-func (h *AgentPushHooks) loadStaticSite(ctx context.Context, d *models.Domain) (*agentv1.StaticSite, error) {
+func (h *AgentPushHooks) loadStaticSite(ctx context.Context, d *models.Domain) (*models.LiveStaticSite, error) {
 	siteID := d.ID
 	if d.Type == models.DomainTypeParked {
 		if d.AliasTargetDomainID == nil {
@@ -818,7 +827,7 @@ func (h *AgentPushHooks) loadStaticSite(ctx context.Context, d *models.Domain) (
 	if err != nil {
 		return nil, err
 	}
-	return staticSiteProto(d, site), nil
+	return site, nil
 }
 
 // mayServeStaticSite reports whether root ends in sites/<name>/current.
@@ -844,10 +853,16 @@ func staticSiteProto(d *models.Domain, site *models.LiveStaticSite) *agentv1.Sta
 	if models.SiteFolder(site.HomeDir, d.DocumentRoot) != root || models.SiteFolder(site.HomeDir, site.DocumentRoot) != root {
 		return nil
 	}
+	release := site.ActiveRelease.String()
+	if site.Placeholder {
+		release = ""
+	}
 	return &agentv1.StaticSite{
-		SpaMode:   site.SPAMode,
-		ReleaseId: site.ActiveRelease.String(),
-		Site:      site.Name,
+		CanonicalName: site.CanonicalName,
+		Placeholder:   site.Placeholder,
+		SpaMode:       site.SPAMode,
+		ReleaseId:     release,
+		Site:          site.Name,
 	}
 }
 

@@ -56,6 +56,8 @@ type staticSiteAgent struct {
 	browseDelay time.Duration
 	// calls lists domain pushes and RemoveSite calls in order.
 	calls          []string
+	pushedDomains  []*agentv1.Domain
+	pushedTenants  []*agentv1.Tenant
 	installs       int
 	getSite        *agentv1.GetSiteResponse
 	getSiteErr     error
@@ -85,6 +87,11 @@ func newStaticSiteAgent() *staticSiteAgent {
 }
 
 func (a *staticSiteAgent) ApplyChange(_ context.Context, req *agentv1.ChangeRequest) (*agentv1.ChangeResult, error) {
+	if tenant := req.GetTenant(); tenant != nil {
+		a.mu.Lock()
+		a.pushedTenants = append(a.pushedTenants, tenant)
+		a.mu.Unlock()
+	}
 	if d := req.GetDomain(); d != nil {
 		a.mu.Lock()
 		call := fmt.Sprintf("%s %s root=%s", req.GetType(), d.GetName(), d.GetDocumentRoot())
@@ -92,6 +99,7 @@ func (a *staticSiteAgent) ApplyChange(_ context.Context, req *agentv1.ChangeRequ
 			call += fmt.Sprintf(" static=%s/%s", s.GetSite(), s.GetSpaMode())
 		}
 		a.calls = append(a.calls, call)
+		a.pushedDomains = append(a.pushedDomains, d)
 		hook := a.onPush
 		a.mu.Unlock()
 		if hook != nil {
@@ -1373,4 +1381,85 @@ func TestStaticSiteUninstallOnASubdomainClearsItsFolder(t *testing.T) {
 	f.agent.mu.Lock()
 	defer f.agent.mu.Unlock()
 	assert.Equal(t, []string{"public_html/shop"}, f.agent.uninstalled)
+}
+
+func TestDedicatedSiteNames(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration")
+	}
+	ctx := t.Context()
+	events := service.NewEventDispatcher()
+	router, db, hostingUser, _ := setupAccountRouterWithEvents(t, events)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	marker := "s" + uuid.NewString()[:8]
+	n := &models.Node{Name: marker, Hostname: marker + ".test", IPAddress: "192.0.2.10", IPv6Address: "2001:db8::1", Mode: models.NodeModeAllInOne, Status: models.NodeStatusActive, AgentURL: "https://127.0.0.1:0", NodeType: "static", MaxAccounts: 1}
+	require.NoError(t, repo.NewNodeRepo(db).Create(ctx, n))
+	require.NoError(t, repo.NewNodeHealthRepo(db).Upsert(ctx, &models.NodeHealth{NodeID: n.ID, ReceivedAt: time.Now(), Capabilities: []string{"static_sites_v1", "node_profile_static_v1"}}))
+	plan := &models.Plan{Name: marker, Kind: "static", MaxDomains: 1}
+	require.NoError(t, repo.NewPlanRepo(db).Create(ctx, plan))
+	owner, err := repo.NewUserRepo(db).FindByUsername(ctx, "test-acc-owner")
+	require.NoError(t, err)
+	acct, user, err := service.NewAccountService(db, nil, nil).CreateAccount(ctx, service.CreateAccountInput{Username: marker, Email: marker + "@example.test", Password: "testpass", MainDomain: marker + ".example.test", PlanID: &plan.ID, NodeID: &n.ID, ResellerID: owner.ID})
+	require.NoError(t, err)
+	domains, err := repo.NewDomainRepo(db).ListByAccount(ctx, acct.ID)
+	require.NoError(t, err)
+	require.Len(t, domains, 1)
+	base := "/domains/" + domains[0].ID.String() + "/static-site"
+	alias := "www." + domains[0].Name
+	agent := newStaticSiteAgent()
+	dial := startAgentStub(t, func(srv *grpc.Server) { agentv1.RegisterProvisioningServiceServer(srv, agent) })
+	pusher := service.NewApplyChangePusher(db, slog.Default(), nil)
+	pusher.WithDialer(dial)
+	hooks := service.NewAgentPushHooks(pusher, db, nil, nil)
+	var jobs []func()
+	hooks.WithSpawn(func(job func()) { jobs = append(jobs, job) })
+	service.RegisterAgentPushHooks(events, hooks)
+	token := accountToken(t, user.ID)
+	check := func(method, url, body string, status int, want string) {
+		t.Helper()
+		rec := doJSON(t, router, token, method, url, body)
+		require.Equal(t, status, rec.Code, rec.Body.String())
+		require.Contains(t, rec.Body.String(), want)
+	}
+	check("GET", "/profile", "", 200, `"kind":"static"`)
+	check("GET", "/databases", "", 409, "not_available_on_static")
+	check("GET", base+"/names", "", 200, "192.0.2.10")
+	check("PUT", base+"/names/"+alias, "{}", 200, "")
+	check("GET", base+"/names", "", 200, alias)
+	// Hold a tenant creation with an initial domain until after the alias is gone.
+	events.Emit(ctx, service.Event{Type: service.EventAccountCreated, AccountID: acct.ID, Account: acct, User: user, Domain: &domains[0], NodeID: acct.NodeID})
+	parked, err := repo.NewDomainRepo(db).FindByName(ctx, alias)
+	require.NoError(t, err)
+	require.NotNil(t, parked)
+	check("GET", "/domains/"+parked.ID.String(), "", 404, "domain_not_found")
+	check("PATCH", "/domains/"+parked.ID.String()+"/ssl", "{}", 404, "domain_not_found")
+	check("GET", "/usage", "", 200, `"domain_count":1`)
+	require.NotContains(t, doJSON(t, router, token, "GET", "/onboarding", "").Body.String(), "mailbox")
+	for _, suffix := range []string{"com.ro", "co.uk", "github.io"} {
+		check("PUT", base+"/names/"+suffix, "{}", 422, "public_suffix")
+	}
+	check("PUT", base+"/canonical", "{}", 400, "")
+	check("PUT", base+"/canonical", `{"name":"other.example.test"}`, 422, "invalid_canonical_name")
+	check("PUT", base+"/canonical", `{"name":"`+alias+`"}`, 200, "")
+	check("GET", base+"/names", "", 200, `"canonical":"`+alias+`"`)
+	check("DELETE", base+"/names/"+alias, "", 200, "")
+	check("DELETE", base+"/names/"+alias, "", 404, "site_name_not_found")
+	check("DELETE", base, "", 409, "static_account")
+	// Deliver the add last. It must not restore a removed name.
+	require.Len(t, jobs, 4)
+	for i := len(jobs) - 1; i >= 0; i-- {
+		jobs[i]()
+	}
+	agent.mu.Lock()
+	defer agent.mu.Unlock()
+	require.Len(t, agent.pushedTenants, 1)
+	require.Len(t, agent.pushedTenants[0].Domains, 1)
+	require.Empty(t, agent.pushedTenants[0].Domains[0].Aliases)
+	require.Len(t, agent.pushedDomains, 3)
+	for _, pushed := range agent.pushedDomains {
+		require.Empty(t, pushed.GetAliases())
+		require.Equal(t, domains[0].Name, pushed.GetStaticSite().GetCanonicalName())
+	}
+	token = accountToken(t, hostingUser)
+	check("GET", base+"/names", "", 404, "")
 }

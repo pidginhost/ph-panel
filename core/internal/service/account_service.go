@@ -16,6 +16,7 @@ import (
 )
 
 var (
+	ErrPlanKindMismatch  = models.ErrPlanKindMismatch
 	ErrAccountNotFound   = errors.New("account not found")
 	ErrPlanNotFound      = errors.New("plan not found")
 	ErrPlanNotAssignable = errors.New("plan not owned by reseller")
@@ -114,13 +115,20 @@ func (s *AccountService) CreateAccount(ctx context.Context, input CreateAccountI
 			return nil, nil, ErrNodeNotAllowed
 		}
 	}
+	kind, err := repo.NewNodeRepo(s.db).PlanKind(ctx, input.PlanID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, ErrPlanNotFound
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("account plan: %w", err)
+	}
 	if input.NodeID != nil {
 		node, err := repo.NewNodeRepo(s.db).FindByID(ctx, *input.NodeID)
 		if err != nil {
 			return nil, nil, fmt.Errorf("load node: %w", err)
 		}
-		if node != nil && !node.HostsAccounts() {
-			return nil, nil, models.ErrNodeDNSOnly
+		if err := CheckPlacement(ctx, s.db, node, kind); err != nil {
+			return nil, nil, err
 		}
 	}
 
@@ -141,7 +149,10 @@ func (s *AccountService) CreateAccount(ctx context.Context, input CreateAccountI
 	// account still falls back to node_id, so assigning the pointer is safe
 	// even for accounts that never use PostgreSQL. NULL keeps legacy
 	// node-local placement when no cluster is ready.
-	if input.DbClusterID == nil && !input.NodeLocalDatabases && s.dbClusters != nil {
+	if kind == models.KindStatic && input.DbClusterID != nil {
+		return nil, nil, ErrNotOnStatic
+	}
+	if kind != models.KindStatic && input.DbClusterID == nil && !input.NodeLocalDatabases && s.dbClusters != nil {
 		cluster, err := s.dbClusters.PickWithCapacity(ctx, models.DbClusterEnginePostgreSQL)
 		if err != nil {
 			return nil, nil, fmt.Errorf("pick db cluster: %w", err)
@@ -177,6 +188,14 @@ func (s *AccountService) CreateAccount(ctx context.Context, input CreateAccountI
 			slog.ErrorContext(ctx, "roll back account creation", "error", err)
 		}
 	}()
+	if kind == models.KindStatic {
+		if input.NodeID == nil {
+			return nil, nil, ErrNoEligibleNode
+		}
+		if err := ReserveStaticSlot(ctx, tx, *input.NodeID); err != nil {
+			return nil, nil, err
+		}
+	}
 	if err := repo.NewUserRepo(tx).Create(ctx, user); err != nil {
 		return nil, nil, fmt.Errorf("create user: %w", err)
 	}
@@ -184,6 +203,7 @@ func (s *AccountService) CreateAccount(ctx context.Context, input CreateAccountI
 	// Create account
 	homeDir := fmt.Sprintf("/home/%s", input.Username)
 	account := &models.Account{
+		Kind:        models.AccountKind(kind),
 		UserID:      user.ID,
 		ResellerID:  input.ResellerID,
 		PlanID:      input.PlanID,
@@ -198,6 +218,9 @@ func (s *AccountService) CreateAccount(ctx context.Context, input CreateAccountI
 	}
 
 	if err := repo.NewAccountRepo(tx).Create(ctx, account); err != nil {
+		if errors.Is(err, models.ErrNodeKindMismatch) || errors.Is(err, models.ErrPlanKindMismatch) {
+			return nil, nil, err
+		}
 		return nil, nil, fmt.Errorf("create account: %w", err)
 	}
 
@@ -217,7 +240,11 @@ func (s *AccountService) CreateAccount(ctx context.Context, input CreateAccountI
 			SSLEnabled:           true,
 			OwnershipVerifiedVia: input.MainDomainVerified,
 		}
-		if err := repo.NewDomainRepo(tx).Create(ctx, initialDomain); err != nil {
+		if kind == models.KindStatic {
+			if err := insertStaticDomain(ctx, tx, initialDomain, models.StaticSPAModeAuto); err != nil {
+				return nil, nil, err
+			}
+		} else if err := repo.NewDomainRepo(tx).Create(ctx, initialDomain); err != nil {
 			return nil, nil, fmt.Errorf("create initial domain: %w", err)
 		}
 	}

@@ -68,6 +68,8 @@ func NewResourceRefRepo(db DBTX) *ResourceRefRepo {
 }
 
 // ListByNode returns every resource of every live account homed on nodeID.
+// The static agent lists a site once, with its aliases inside the vhost.
+// Only this inventory omits those names. Owners must still protect them.
 func (r *ResourceRefRepo) ListByNode(ctx context.Context, nodeID uuid.UUID) ([]ResourceRef, error) {
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT res.account_id, res.resource_type, res.resource_id
@@ -77,7 +79,12 @@ func (r *ResourceRefRepo) ListByNode(ctx context.Context, nodeID uuid.UUID) ([]R
 		   ) res
 		   JOIN accounts a ON a.id = res.account_id
 		  WHERE a.node_id = $1
-		    AND a.status <> 'deleted'`,
+		    AND a.status <> 'deleted'
+		    AND NOT (a.kind = 'static' AND res.resource_type = 'domain' AND EXISTS (
+		        SELECT 1 FROM domains alias
+		         WHERE alias.account_id = a.id AND alias.name = res.resource_id
+		           AND alias.type = 'parked' AND alias.status <> 'deleted'
+		    ))`,
 		nodeID)
 	if err != nil {
 		return nil, fmt.Errorf("list resources for node %s: %w", nodeID, err)

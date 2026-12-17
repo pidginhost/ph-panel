@@ -1,3 +1,4 @@
+import { hasSection, useAccountKind } from "@phpanel/core-shared/lib/account-kind";
 import { Link } from "react-router";
 import { useTranslation } from "react-i18next";
 import { useAuthStore } from "@phpanel/core-shared/stores/auth.store";
@@ -30,6 +31,7 @@ const loadUsage = () => usageApi.get().then((r) => ({ data: r.data ? [r.data] : 
 
 export function SimpleDashboardPage() {
   const { t } = useTranslation();
+  const kind = useAccountKind();
   const user = useAuthStore((s) => s.user);
   const usage = useLoadedList<AccountUsageResponse>(loadUsage, t("dashboard.loadError"));
   const usageData = usage.items[0] ?? null;
@@ -48,6 +50,7 @@ export function SimpleDashboardPage() {
   // in the viewport (per the ui-craft accent-budget rule).
   const actions: SimpleAction[] = [
     { labelKey: "simple.addWebsite", icon: Globe, to: "/domains/new", primary: true },
+    ...(kind === "static" ? [{ labelKey: "nav.domains", icon: Globe, to: "/domains" }] : []),
     { labelKey: "simple.createEmail", icon: Mail, to: "/email" },
     { labelKey: "simple.manageFiles", icon: FolderOpen, onClick: launchFileManager },
     { labelKey: "simple.myApps", icon: AppWindow, to: "/apps" },
@@ -65,14 +68,14 @@ export function SimpleDashboardPage() {
       {usage.loading && !usageData && <PageLoader label={t("common.loading")} />}
       <QuotaWarnings data={usageData} className="mb-6" />
       <QuotaOverview data={usageData} className="mb-6" />
-      <ResourceUsageCard data={usageData} className="mb-8" />
+      {kind === "hosting" && <ResourceUsageCard data={usageData} className="mb-8" />}
       <NameserversCard data={nameserversData} className="mb-8" />
 
       <h3 className="text-sm font-medium uppercase tracking-wider text-muted-foreground mb-3">
         {t("simple.actionsLabel")}
       </h3>
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-        {actions.map((action) => {
+        {actions.filter(action => !action.to || hasSection(kind, action.to)).map((action) => {
           const Icon = action.icon;
           const card = (
             <Card

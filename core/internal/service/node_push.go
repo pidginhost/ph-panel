@@ -224,7 +224,7 @@ func (s *NodePushService) replayAccount(ctx context.Context, nodeID uuid.UUID, r
 // has and the panel does not; with any, r.domains has the order of
 // orderForStaticSites.
 func (r *accountResync) events(nodeID uuid.UUID, removed []models.Domain) []Event {
-	first, later := removalEvents(r.account.ID, nodeID, removed)
+	first, later := removalEvents(&r.account, nodeID, removed)
 	var events []Event
 	events = append(events, Event{
 		Type:      EventAccountCreated,
@@ -319,6 +319,10 @@ func (s *NodePushService) loadAccountState(ctx context.Context, acct models.Acco
 		return r, fmt.Errorf("list domains: %w", err)
 	}
 	for _, d := range domains {
+		// A dedicated site owns one vhost, including all its aliases.
+		if acct.Kind == models.KindStatic && d.Type == models.DomainTypeParked {
+			continue
+		}
 		dr := domainResync{domain: d}
 		if dr.subdomains, err = s.subdomains.ListByDomain(ctx, d.ID); err != nil {
 			return r, fmt.Errorf("list subdomains of %s: %w", d.Name, err)

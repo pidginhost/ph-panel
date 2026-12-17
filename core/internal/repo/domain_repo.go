@@ -36,7 +36,7 @@ func IsDomainNameConflict(err error) bool {
 
 const domainColumns = `id, account_id, name, type, document_root, status,
 	mail_routing, ssl_enabled, ssl_expires_at, ssl_issuer, ssl_fingerprint, ssl_mode,
-	mta_sts_mode, directory_index_mode, php_version, waf_mode, alias_target_domain_id,
+	mta_sts_mode, directory_index_mode, php_version, waf_mode, caa_enabled, alias_target_domain_id,
 	ownership_verified_at, COALESCE(ownership_verified_via, ''), ownership_token, created_at, updated_at`
 
 // ErrAliasTargetInvalid refuses a parked domain target that is not a live
@@ -49,7 +49,7 @@ func scanDomain(row interface {
 	d := &models.Domain{}
 	err := row.Scan(&d.ID, &d.AccountID, &d.Name, &d.Type, &d.DocumentRoot,
 		&d.Status, &d.MailRouting, &d.SSLEnabled, &d.SSLExpiresAt, &d.SSLIssuer, &d.SSLFingerprint, &d.SSLMode,
-		&d.MTASTSMode, &d.DirectoryIndexMode, &d.PHPVersion, &d.WAFMode, &d.AliasTargetDomainID,
+		&d.MTASTSMode, &d.DirectoryIndexMode, &d.PHPVersion, &d.WAFMode, &d.CAAEnabled, &d.AliasTargetDomainID,
 		&d.OwnershipVerifiedAt, &d.OwnershipVerifiedVia, &d.OwnershipToken, &d.CreatedAt, &d.UpdatedAt)
 	return d, err
 }
@@ -60,7 +60,7 @@ func scanDomainWithUser(rows interface {
 	d := &models.Domain{}
 	err := rows.Scan(&d.ID, &d.AccountID, &d.Name, &d.Type, &d.DocumentRoot,
 		&d.Status, &d.MailRouting, &d.SSLEnabled, &d.SSLExpiresAt, &d.SSLIssuer, &d.SSLFingerprint, &d.SSLMode,
-		&d.MTASTSMode, &d.DirectoryIndexMode, &d.PHPVersion, &d.WAFMode, &d.AliasTargetDomainID,
+		&d.MTASTSMode, &d.DirectoryIndexMode, &d.PHPVersion, &d.WAFMode, &d.CAAEnabled, &d.AliasTargetDomainID,
 		&d.OwnershipVerifiedAt, &d.OwnershipVerifiedVia, &d.OwnershipToken, &d.Username, &d.CreatedAt, &d.UpdatedAt)
 	return d, err
 }
@@ -73,7 +73,7 @@ func (r *DomainRepo) ListAll(ctx context.Context, limit, offset int) ([]models.D
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT d.id, d.account_id, d.name, d.type, d.document_root, d.status,
 		        d.mail_routing, d.ssl_enabled, d.ssl_expires_at, d.ssl_issuer, d.ssl_fingerprint, d.ssl_mode,
-		        d.mta_sts_mode, d.directory_index_mode, d.php_version, d.waf_mode, d.alias_target_domain_id,
+		        d.mta_sts_mode, d.directory_index_mode, d.php_version, d.waf_mode, d.caa_enabled, d.alias_target_domain_id,
 		        d.ownership_verified_at, COALESCE(d.ownership_verified_via, ''), d.ownership_token, COALESCE(u.username,''), d.created_at, d.updated_at
 		 FROM domains d
 		 LEFT JOIN accounts a ON a.id = d.account_id
@@ -105,7 +105,7 @@ func (r *DomainRepo) ListByReseller(ctx context.Context, resellerID uuid.UUID, l
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT d.id, d.account_id, d.name, d.type, d.document_root, d.status,
 		        d.mail_routing, d.ssl_enabled, d.ssl_expires_at, d.ssl_issuer, d.ssl_fingerprint, d.ssl_mode,
-		        d.mta_sts_mode, d.directory_index_mode, d.php_version, d.waf_mode, d.alias_target_domain_id,
+		        d.mta_sts_mode, d.directory_index_mode, d.php_version, d.waf_mode, d.caa_enabled, d.alias_target_domain_id,
 		        d.ownership_verified_at, COALESCE(d.ownership_verified_via, ''), d.ownership_token, COALESCE(u.username,''), d.created_at, d.updated_at
 		 FROM domains d
 		 LEFT JOIN accounts a ON a.id = d.account_id
@@ -166,7 +166,8 @@ func (r *DomainRepo) listByAccount(ctx context.Context, accountID uuid.UUID, sta
 func (r *DomainRepo) ListWithoutZone(ctx context.Context) ([]models.Domain, error) {
 	rows, err := r.db.QueryContext(ctx, fmt.Sprintf(`SELECT %s FROM domains
 		WHERE status != 'deleted'
-		  AND NOT EXISTS (SELECT 1 FROM dns_zones WHERE dns_zones.domain_id = domains.id)
+		  AND NOT EXISTS (SELECT 1 FROM accounts WHERE accounts.id=domains.account_id AND accounts.kind='static')
+ AND NOT EXISTS (SELECT 1 FROM dns_zones WHERE dns_zones.domain_id = domains.id)
 		ORDER BY created_at, id`, domainColumns))
 	if err != nil {
 		return nil, fmt.Errorf("list domains without a DNS zone: %w", err)
@@ -303,15 +304,21 @@ func (r *DomainRepo) findByNames(ctx context.Context, names []string, includeDel
 	return domains, rows.Err()
 }
 
-// ListRemovedByNames returns, for each of names that accountID had and has
-// no more, its last removed domain.
+// ListRemovedByNames returns the last removed vhost for each name the
+// account no longer serves independently. Dedicated aliases reserve names
+// on a target vhost and never create or replace a standalone vhost.
 func (r *DomainRepo) ListRemovedByNames(ctx context.Context, accountID uuid.UUID, names []string) ([]models.Domain, error) {
 	// #nosec G202 -- domainColumns is a constant; every value is a bind parameter
 	rows, err := r.db.QueryContext(ctx, `
-		SELECT DISTINCT ON (lower(name)) `+domainColumns+` FROM domains d
-		 WHERE account_id = $1 AND status = 'deleted' AND lower(name) = ANY($2)
-		   AND NOT EXISTS (SELECT 1 FROM domains n
-		                    WHERE n.account_id = $1 AND n.status <> 'deleted' AND lower(n.name) = lower(d.name))
+		WITH vhosts AS (
+		    SELECT * FROM domains
+		     WHERE account_id = $1 AND lower(name) = ANY($2)
+		       AND (type <> 'parked' OR NOT EXISTS (SELECT 1 FROM accounts WHERE id = $1 AND kind = 'static'))
+		)
+		SELECT DISTINCT ON (lower(name)) `+domainColumns+` FROM vhosts d
+		 WHERE status = 'deleted'
+		   AND NOT EXISTS (SELECT 1 FROM vhosts n
+		                    WHERE n.status <> 'deleted' AND lower(n.name) = lower(d.name))
 		 ORDER BY lower(name), created_at DESC`, accountID, pq.Array(lowerAll(names)))
 	if err != nil {
 		return nil, fmt.Errorf("list removed domains of account %s: %w", accountID, err)
@@ -376,10 +383,10 @@ func (r *DomainRepo) Create(ctx context.Context, d *models.Domain) error {
 		if err := query.QueryRowContext(ctx,
 			`INSERT INTO domains (account_id, name, type, document_root, status, mail_routing, ssl_enabled, mta_sts_mode, directory_index_mode, php_version, waf_mode, alias_target_domain_id)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-		 RETURNING id, ownership_token, created_at, updated_at`,
+		 RETURNING id, caa_enabled, ownership_token, created_at, updated_at`,
 			d.AccountID, d.Name, d.Type, d.DocumentRoot, d.Status, d.MailRouting, d.SSLEnabled,
 			d.MTASTSMode, d.DirectoryIndexMode, d.PHPVersion, d.WAFMode, uuidOrNil(d.AliasTargetDomainID),
-		).Scan(&d.ID, &d.OwnershipToken, &d.CreatedAt, &d.UpdatedAt); err != nil {
+		).Scan(&d.ID, &d.CAAEnabled, &d.OwnershipToken, &d.CreatedAt, &d.UpdatedAt); err != nil {
 			return err
 		}
 		return createOwnership(ctx, query, d)
@@ -797,6 +804,26 @@ func (r *DomainRepo) SetWAFMode(ctx context.Context, id uuid.UUID, mode string) 
 	res, err := r.db.ExecContext(ctx,
 		`UPDATE domains SET waf_mode=$2, updated_at=NOW() WHERE id=$1 AND status!='deleted'`,
 		id, mode,
+	)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// SetCAAEnabled turns the panel's CAA records on or off for a domain.
+// Returns sql.ErrNoRows for missing/deleted rows.
+func (r *DomainRepo) SetCAAEnabled(ctx context.Context, id uuid.UUID, enabled bool) error {
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE domains SET caa_enabled=$2, updated_at=NOW() WHERE id=$1 AND status!='deleted'`,
+		id, enabled,
 	)
 	if err != nil {
 		return err

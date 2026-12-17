@@ -101,6 +101,9 @@ type Domain struct {
 	// WAFMode is the per-domain ModSecurity mode: "" or "off" (no WAF),
 	// "on" (blocking), "detect" (DetectionOnly). See NormalizeWAFMode.
 	WAFMode string `json:"waf_mode,omitempty"`
+	// CAAEnabled publishes the panel's CAA records at the zone apex, which
+	// limit certificate issuance to the CAs the panel orders from.
+	CAAEnabled bool `json:"caa_enabled"`
 	// AliasTargetDomainID is the main or addon domain whose site a parked
 	// domain shows. Nil for other types, and for a parked domain with a
 	// folder of its own or whose target was removed.

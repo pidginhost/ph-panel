@@ -147,6 +147,7 @@ func (p *NodeProvisioner) forgetToken(nodeID uuid.UUID) {
 // provisioned node. Persisted into nodes.provision_spec so a panel
 // restart mid-provision can resume without losing the recipe.
 type ProvisionSpec struct {
+	NodeType   string            `json:"node_type,omitempty"`
 	ProviderID uuid.UUID         `json:"provider_id"`
 	Hostname   string            `json:"hostname"`
 	Image      string            `json:"image"`
@@ -177,6 +178,11 @@ func (p *NodeProvisioner) Start(ctx context.Context, name string, spec Provision
 	if p.panelURL == "" {
 		return nil, ErrPanelURLNotConfigured
 	}
+	switch spec.NodeType {
+	case "", models.NodeTypeHosting, models.NodeTypeDNSOnly, models.NodeTypeStatic:
+	default:
+		return nil, errors.New("invalid_node_type")
+	}
 	if spec.ProviderID == uuid.Nil {
 		return nil, errors.New("provisioner: provider_id is required")
 	}
@@ -198,6 +204,7 @@ func (p *NodeProvisioner) Start(ctx context.Context, name string, spec Provision
 	providerID := prov.ID
 	node := &models.Node{
 		Name:           name,
+		NodeType:       spec.NodeType,
 		Hostname:       spec.Hostname,
 		Mode:           models.NodeModeAllInOne,
 		Status:         models.NodeStatusProvisioning,

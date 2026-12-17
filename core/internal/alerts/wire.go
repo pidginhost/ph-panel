@@ -30,6 +30,7 @@ func DefaultRules(nodes NodeReader, pki PKIReader, events EventReader, csm CSMFi
 		&RuntimeDownRule{Events: events},
 		&DNSZoneExpiringRule{Events: events},
 		&NodeOfflineRule{Nodes: nodes, Threshold: 5 * time.Minute},
+		&StaticProfileRule{Nodes: nodes},
 		&CSMFindingRule{Findings: csm},
 		&DNSClusterZoneMissingRule{Health: dnsCluster},
 		&DNSClusterZoneLagRule{Health: dnsCluster, Threshold: 15 * time.Minute},
@@ -108,7 +109,9 @@ func (a *NodeAdapter) ListActiveNodesForAlerts(ctx context.Context) ([]NodeRow, 
 			AgentCertNotAfter: n.AgentCertNotAfter,
 		}
 		if seen, ok := heartbeats[n.ID]; ok {
-			row.LastHeartbeatAt = &seen
+			row.LastHeartbeatAt = &seen.ReceivedAt
+			row.Static = n.NodeType == models.NodeTypeStatic
+			row.StaticProfile = seen.StaticProfile
 		}
 		out = append(out, row)
 	}

@@ -1,3 +1,4 @@
+import { useAccountKind } from "@phpanel/core-shared/lib/account-kind";
 import { useTranslation } from "react-i18next";
 import { Card, CardContent, CardHeader, CardTitle } from "@phpanel/ui/components/card";
 import { Database, Forward, Globe, HardDrive, Mail, MemoryStick, Network, ParkingCircle, Send, Users } from "lucide-react";
@@ -115,6 +116,7 @@ function CompactQuotaRow({
 
 export function QuotaOverview({ data, className = "" }: { data: AccountUsageResponse | null; className?: string }) {
   const { t } = useTranslation();
+  const kind = useAccountKind();
   const summary = data?.quota_summary;
   if (!summary) return null;
 
@@ -142,10 +144,10 @@ export function QuotaOverview({ data, className = "" }: { data: AccountUsageResp
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           <HeadlineQuota t={t} quota={summary.disk} label={t("quota.disk")} icon={HardDrive} />
           <HeadlineQuota t={t} quota={summary.bandwidth} label={t("quota.bandwidth")} icon={Network} />
-          <HeadlineQuota t={t} quota={summary.redis} label={t("quota.redis")} icon={MemoryStick} />
+          {kind === "hosting" && <HeadlineQuota t={t} quota={summary.redis} label={t("quota.redis")} icon={MemoryStick} />}
         </div>
         <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-          {compact.map((item) => (
+          {compact.filter(item => kind === "hosting" || item.key === "domains").map((item) => (
             <CompactQuotaRow
               key={item.key}
               quota={summary[item.key]}

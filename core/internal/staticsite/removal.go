@@ -113,7 +113,22 @@ func (s *Service) RemoveDomain(ctx context.Context, tx *sql.Tx, d *models.Domain
 	if account == nil {
 		return nil, ErrDomainGone
 	}
-	if site != nil && site.PreviousDocumentRoot != nil {
+	if site != nil && account.Kind == models.KindStatic {
+		out.Switched = true
+		domains := repo.NewDomainRepo(tx)
+		aliases, err := domains.ListParkedOn(ctx, d.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, alias := range aliases {
+			if alias.AccountID != account.ID {
+				return nil, ErrDomainGone
+			}
+			if err := domains.Delete(ctx, alias.ID); err != nil {
+				return nil, err
+			}
+		}
+	} else if site != nil && site.PreviousDocumentRoot != nil {
 		out.Switched = models.SiteFolder(account.HomeDir, d.DocumentRoot) == models.StaticDocumentRoot(d.Name)
 		parked, err := repo.NewDomainRepo(tx).ListParkedOn(ctx, d.ID)
 		if err != nil {
@@ -155,7 +170,7 @@ func (s *Service) folderFate(ctx context.Context, tx *sql.Tx, account *models.Ac
 	if site != nil && site.PreviousDocumentRoot != nil {
 		previous = *site.PreviousDocumentRoot
 	}
-	if overlaps(account.HomeDir, previous, folder) {
+	if account.Kind != models.KindStatic && overlaps(account.HomeDir, previous, folder) {
 		return SiteFolderKept, nil
 	}
 	used, err := folderInUse(ctx, tx, account, folder, d.ID)

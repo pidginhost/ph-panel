@@ -9,6 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Domains get CAA records that allow only Let's Encrypt and ZeroSSL, with a switch on the domain page to turn them off.
+- Operators can add the certificate authority of a custom ACME setup to the CAA records of every domain.
+
+### Fixed
+
+- A mistyped CAA record is now refused with the reason in the DNS tab and skipped in cPanel migrations, instead of stopping the domain's DNS updates.
+- Customers can no longer add a fleet nameserver or a name below it as a domain.
+- Mail and saved forwarders for a new domain stay off until the account verifies ownership.
+
+## [1.6.0] - 2026-12-17
+
+Paired with server agent 1.6.0. Customers can publish a static site from the domain page or with `phctl static deploy` and a site token. Operators can enroll a dedicated static node with the bundled agent.
+
+### Added
+
+- Developers can test phctl publishing and rollback locally on both hosting and dedicated static accounts.
+- Operators can enroll dedicated static nodes and create static plans with separate account placement and limits.
+- Static accounts can publish each domain, add up to ten names per site and choose which name visitors see.
+- Static plans can accept new domains during a node outage. Recovery sends the unpublished page and reconciles aliases with the sites that own them.
 - Each GitHub release now includes its release notes, deploy bundle and checksum, and release candidates are marked as prereleases.
 - Static hosting can be turned on and off for a main or addon domain through the account API. Turning it on is refused while an application or WordPress lives in the domain's folder, and while it is on the panel refuses new installs on the domain and changes to its folder. Turning it off gives the domain and the parked domains that follow it their previous folder back, and can delete every uploaded version.
 - The account API can open a deploy of a static site and returns a one-time ticket that uploads the site's archive in parts, resumes an interrupted upload, and finishes it, from a CI job or from a listed billing page in the customer's browser. Operators can lower the size limits of an upload.
@@ -26,12 +45,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Customers can no longer add a fleet nameserver or a name below it as a domain.
-- Mail and saved forwarders for a new domain stay off until the account verifies ownership.
+- The panel and app container images now require a BusyBox version patched for CVE-2026-38754.
 - Uninstalling an app installed on a subdomain now clears the subdomain's folder instead of its parent domain's.
-
-### Fixed
-
 - A crafted link to a remote image can no longer run scripts in a signed-in webmail session.
 - Webmail skips remote images when the sender's server reports an empty, repeated or wildcard image type.
 - Webmail now marks a PGP-signed message as verified only when its signature checks out against a trusted key for the sender, and warns otherwise.

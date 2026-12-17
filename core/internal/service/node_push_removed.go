@@ -58,13 +58,13 @@ func (p *ApplyChangePusher) nodeDomains(ctx context.Context, nodeID, accountID u
 	return names, nil
 }
 
-// removalEvents splits the events that remove domains into those sent before
-// every other domain, of parked ones, whose site may be about to change, and
-// those sent once the domains that were parked on them were.
-func removalEvents(accountID, nodeID uuid.UUID, removed []models.Domain) (first, later []Event) {
+// Dedicated aliases are part of the target vhost, so retire stale sites
+// before pushing any target that may claim their names. Hosting accounts
+// must first remove or move parked domains before removing their sites.
+func removalEvents(account *models.Account, nodeID uuid.UUID, removed []models.Domain) (first, later []Event) {
 	for i := range removed {
-		e := Event{Type: EventDomainDeleted, AccountID: accountID, NodeID: &nodeID, Domain: &removed[i]}
-		if removed[i].Type == models.DomainTypeParked {
+		e := Event{Type: EventDomainDeleted, AccountID: account.ID, NodeID: &nodeID, Domain: &removed[i]}
+		if account.Kind == models.KindStatic || removed[i].Type == models.DomainTypeParked {
 			first = append(first, e)
 		} else {
 			later = append(later, e)
