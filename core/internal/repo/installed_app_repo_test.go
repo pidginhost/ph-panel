@@ -335,8 +335,15 @@ func TestInstalledAppEndAbandoned(t *testing.T) {
 	// Inside the node's own limit on an install, which is 15 minutes.
 	starting := create("/c", "", 14*time.Minute)
 	running := create("/d", "job-1", 24*time.Hour)
+	empty := create("/empty", "", models.InstallStartTimeout+time.Minute)
+	_, err := db.ExecContext(t.Context(), "UPDATE installed_apps SET agent_job_id = '' WHERE id = $1", empty.ID)
+	require.NoError(t, err)
 
-	ended, err := r.EndAbandoned(t.Context(), abandoned.ID)
+	ended, err := r.EndAbandoned(t.Context(), empty.ID)
+	require.NoError(t, err)
+	require.True(t, ended, "an empty job id is also missing")
+	require.ErrorIs(t, r.SetJobID(t.Context(), empty.ID, "late-job"), sql.ErrNoRows)
+	ended, err = r.EndAbandoned(t.Context(), abandoned.ID)
 	require.NoError(t, err)
 	require.True(t, ended)
 	ended, err = r.EndAbandoned(t.Context(), abandoned.ID)
@@ -348,7 +355,10 @@ func TestInstalledAppEndAbandoned(t *testing.T) {
 		require.False(t, ended, a.InstallPath)
 	}
 
-	for id, want := range map[uuid.UUID]string{abandoned.ID: "unconfirmed", other.ID: "installing", starting.ID: "installing", running.ID: "installing"} {
+	for id, want := range map[uuid.UUID]string{
+		abandoned.ID: "unconfirmed", empty.ID: "unconfirmed",
+		other.ID: "installing", starting.ID: "installing", running.ID: "installing",
+	} {
 		got, err := r.FindByID(t.Context(), id)
 		require.NoError(t, err)
 		require.Equal(t, want, got.Status)
@@ -368,12 +378,18 @@ func TestInstalledAppSetJobID(t *testing.T) {
 	a := &models.InstalledApp{AccountID: accountID, DomainID: domainID, AppSlug: "blog", AppVersion: "1", Status: "installing"}
 	require.NoError(t, r.Create(t.Context(), a))
 
+	require.NoError(t, r.SetJobID(t.Context(), a.ID, ""))
+	var missing bool
+	require.NoError(t, db.QueryRowContext(t.Context(), "SELECT agent_job_id IS NULL FROM installed_apps WHERE id = $1", a.ID).Scan(&missing))
+	require.True(t, missing, "SetJobID should store a missing id the same way as Create")
+
 	require.NoError(t, r.SetJobID(t.Context(), a.ID, "job-7"))
 	got, err := r.FindByID(t.Context(), a.ID)
 	require.NoError(t, err)
 	require.Equal(t, "job-7", got.AgentJobID)
 
-	_, err = r.MarkEnded(t.Context(), a.ID, "failed", false)
+	ended, err := r.MarkEnded(t.Context(), a.ID, "failed", false)
 	require.NoError(t, err)
+	require.True(t, ended)
 	require.ErrorIs(t, r.SetJobID(t.Context(), a.ID, "job-8"), sql.ErrNoRows)
 }

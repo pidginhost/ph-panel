@@ -72,12 +72,15 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 	// uninstalled once the node's limit on an install has passed; the
 	// check ends it then, for a customer who never polled its status.
 	if row.Status == "installing" && row.AgentJobID == "" {
-		ended, err := h.installedApps.EndAbandoned(r.Context(), row.ID)
-		if err != nil {
+		if _, err := h.installedApps.EndAbandoned(r.Context(), row.ID); err != nil {
 			httputil.RespondError(w, http.StatusInternalServerError, "install_update_failed")
 			return
 		}
-		if !ended {
+		row = h.storedInstall(w, r, installID)
+		if row == nil {
+			return
+		}
+		if row.Status == "installing" {
 			httputil.RespondError(w, http.StatusConflict, "install_in_progress")
 			return
 		}
@@ -111,14 +114,8 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 			httputil.RespondError(w, status, code)
 			return
 		}
-		// Another request may have settled or removed it at the same moment.
-		row, err = h.installedApps.FindByID(r.Context(), installID)
-		if err != nil {
-			httputil.RespondError(w, http.StatusInternalServerError, "install_lookup_failed")
-			return
-		}
+		row = h.storedInstall(w, r, installID)
 		if row == nil {
-			httputil.RespondError(w, http.StatusNotFound, "install_not_found")
 			return
 		}
 	}
@@ -360,17 +357,13 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 // decides from the stored row. It returns a status and an error code when the
 // install still runs or its outcome could not be learned or stored.
 func (h *Handler) settleInstall(ctx context.Context, account *models.Account, row *models.InstalledApp) (int, string) {
-	var st *agentv1.InstallAppStatusResponse // nil, without a job, reads as not found
-	if row.AgentJobID != "" {
-		var err error
-		nodeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		st, err = h.applyPusher.InstallAppStatus(nodeCtx, *account.NodeID, &agentv1.InstallAppStatusRequest{JobId: row.AgentJobID})
-		cancel()
-		if err != nil {
-			slog.Warn("app uninstall: install state unknown; nothing changed", // #nosec G706 -- slog JSON handler escapes structured values
-				"install_id", row.ID, "slug", row.AppSlug, "error", err)
-			return http.StatusBadGateway, "app_install_state_unknown"
-		}
+	nodeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	st, err := h.applyPusher.InstallAppStatus(nodeCtx, *account.NodeID, &agentv1.InstallAppStatusRequest{JobId: row.AgentJobID})
+	cancel()
+	if err != nil {
+		slog.Warn("app uninstall: install state unknown; nothing changed", // #nosec G706 -- slog JSON handler escapes structured values
+			"install_id", row.ID, "slug", row.AppSlug, "error", err)
+		return http.StatusBadGateway, "app_install_state_unknown"
 	}
 	switch {
 	case st.GetState() == agentv1.InstallJobState_RUNNING:

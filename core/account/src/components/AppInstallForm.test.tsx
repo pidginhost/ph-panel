@@ -297,6 +297,36 @@ describe("AppInstallForm submission", () => {
     expect(onInstalled).not.toHaveBeenCalled();
   });
 
+  it("keeps polling until an install without a job ID can be marked unconfirmed", async () => {
+    vi.useFakeTimers();
+    const pending = { id: "no-job", status: "installing" };
+    apiMocks.installApp.mockResolvedValue({ data: pending });
+    apiMocks.installStatus.mockResolvedValueOnce({ data: pending })
+      .mockResolvedValueOnce({ data: { ...pending, status: "unconfirmed" } });
+    const onFailed = vi.fn();
+    render(
+      <TooltipProvider>
+        <AppInstallForm app={{ ...fixtureApp, inputs: [] }} domainId="domain-42" onFailed={onFailed} />
+      </TooltipProvider>,
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /install/i }));
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000);
+    });
+    expect(apiMocks.installStatus).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      vi.setSystemTime(Date.now() + 16 * 60_000);
+      await vi.advanceTimersByTimeAsync(3_000);
+    });
+    expect(apiMocks.installStatus).toHaveBeenCalledTimes(2);
+    expect(toastMocks.warning).toHaveBeenCalledTimes(1);
+    expect(toastMocks.error).not.toHaveBeenCalled();
+    expect(onFailed).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     ["with its own database", true],
     ["without one", false],
