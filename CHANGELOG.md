@@ -28,9 +28,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Uninstalling an app installed on a subdomain now clears the subdomain's folder instead of its parent domain's.
-- The cPanel import review includes sites with default folders and flags redirects and access restrictions that need manual setup.
-- The cPanel import review handles malformed input and warns when results are incomplete.
-- The cPanel import review hides environment values, PHP settings and sensitive headers.
 
 ### Fixed
 
