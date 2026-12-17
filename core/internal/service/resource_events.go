@@ -117,8 +117,18 @@ func currentResourceEvent(ctx context.Context, db repo.DBTX, e Event) (*Event, e
 			return nil, fmt.Errorf("load event user: %w", err)
 		}
 		e.Account, e.User = account, user
+		if e.Type == EventAccountCreated && account.Kind == models.KindStatic && e.Domain != nil {
+			d, err := repo.NewDomainRepo(db).FindByIDForUpdate(ctx, e.Domain.ID)
+			if err != nil {
+				return nil, fmt.Errorf("read initial static domain: %w", err)
+			}
+			e.Domain = nil
+			if d != nil && d.AccountID == account.ID && d.Status != models.DomainStatusDeleted && d.Type != models.DomainTypeParked {
+				e.Domain = d
+			}
+		}
 		return &e, nil
-	case EventDomainCreated:
+	case EventDomainCreated, EventDomainUpdated, EventDomainSSLChanged, EventDomainMailPolicyChanged:
 		if e.Domain == nil {
 			return nil, nil
 		}
@@ -175,7 +185,7 @@ func currentResourceEvent(ctx context.Context, db repo.DBTX, e Event) (*Event, e
 		if domain == nil || domain.AccountID != e.AccountID || domain.Status != models.DomainStatusDeleted {
 			return nil, nil
 		}
-		replaced, err := liveWebNameExists(ctx, db, domain.Name)
+		replaced, err := liveWebNameExists(ctx, db, domain.Name, e.AccountID)
 		if err != nil {
 			return nil, fmt.Errorf("check replacement domain: %w", err)
 		}
@@ -305,7 +315,7 @@ func currentResourceEvent(ctx context.Context, db repo.DBTX, e Event) (*Event, e
 			}
 			// The same full hostname can be recreated with a different
 			// parent and prefix (www.blog + example.com -> www + blog.example.com).
-			replaced, err := liveWebNameExists(ctx, db, sub.Prefix+"."+strings.TrimSpace(parent.Name))
+			replaced, err := liveWebNameExists(ctx, db, sub.Prefix+"."+strings.TrimSpace(parent.Name), uuid.Nil)
 			if err != nil {
 				return nil, fmt.Errorf("check replacement subdomain: %w", err)
 			}
@@ -337,15 +347,53 @@ func currentResourceEvent(ctx context.Context, db repo.DBTX, e Event) (*Event, e
 }
 
 // Domains and subdomains share the node's web-server hostname namespace.
-func liveWebNameExists(ctx context.Context, db repo.DBTX, name string) (bool, error) {
+// Only a domain DELETE may retire a standalone vhost whose name is now
+// an alias on another site of the same dedicated account.
+func liveWebNameExists(ctx context.Context, db repo.DBTX, name string, deletingAccount uuid.UUID) (bool, error) {
 	domains, err := repo.NewDomainRepo(db).FindActiveByNames(ctx, []string{name})
 	if err != nil {
 		return false, err
 	}
-	if len(domains) != 0 {
-		return true, nil
+	for _, d := range domains {
+		if d.AccountID != deletingAccount || d.Type != models.DomainTypeParked {
+			return true, nil
+		}
+		account, err := repo.NewAccountRepo(db).FindByID(ctx, deletingAccount)
+		if err != nil {
+			return false, err
+		}
+		if account == nil || account.Kind != models.KindStatic {
+			return true, nil
+		}
 	}
 	return repo.NewSubdomainRepo(db).ActiveFQDNExists(ctx, name)
+}
+
+// A site push replaces the entire vhost, including its aliases and release.
+// Reload under the same account lock taken by changes to site names so a
+// delayed worker cannot restore an old alias or a placeholder.
+func (h *AgentPushHooks) orderedSiteHandler(handle EventHandler) EventHandler {
+	guarded := h.resourceHandler(handle)
+	return func(ctx context.Context, e Event) {
+		// A hosting account may use the same release folder, but its
+		// optional site can be disabled while a first publish is in flight.
+		// Keep the existing rollback protocol for that case.
+		account := e.Account
+		if account == nil && e.Domain != nil && e.Domain.DocumentRoot == models.StaticDocumentRoot(e.Domain.Name) {
+			var err error
+			account, err = h.accounts.FindByID(ctx, e.AccountID)
+			if err != nil {
+				recordPushError(ctx, err)
+				h.logger.WarnContext(ctx, "read site account before dispatch", "account_id", e.AccountID, "error", err)
+				return
+			}
+		}
+		if account != nil && account.Kind == models.KindStatic {
+			guarded(ctx, e)
+			return
+		}
+		handle(ctx, e)
+	}
 }
 
 func (h *AgentPushHooks) resourceHandler(handle EventHandler) EventHandler {

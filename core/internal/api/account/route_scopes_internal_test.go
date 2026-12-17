@@ -503,3 +503,42 @@ func TestStaticSiteRouteScopes(t *testing.T) {
 	assert.Equal(t, http.StatusNoContent, deploy(routeScopeDomainA))
 	assert.Equal(t, http.StatusForbidden, deploy(routeScopeDomainB))
 }
+
+func TestRoutesDeclareKinds(t *testing.T) {
+	router := zeroHandlerAccountRouter()
+	s, routes := allAccountRoutes(t)
+	require.Empty(t, s.MissingKinds())
+	for _, route := range routes {
+		p := route.pattern
+		allowed := false
+		for _, prefix := range []string{"/profile", "/sessions", "/usage", "/onboarding", "/api-tokens", "/agent-files", "/webhooks", "/webhook-events", "/preferences", "/backups", "/ip-rules", "/redirects", "/protected-directories"} {
+			if p == prefix || strings.HasPrefix(p, prefix+"/") {
+				allowed = true
+			}
+		}
+		if p == "/domains" || p == "/domains/{domainID}" {
+			allowed = true
+		}
+		for _, part := range []string{"analytics", "error-pages", "hotlink-protection", "ip-rules", "logs", "protected-directories", "redirects", "ssl", "static-site", "waf"} {
+			prefix := "/domains/{domainID}/" + part
+			if p == prefix || strings.HasPrefix(p, prefix+"/") {
+				allowed = true
+			}
+		}
+		for _, auth := range []string{"", mw.AuthMethodAPIToken} {
+			req := accountRequest(route.method, route.path(), "", auth, "*")
+			req = req.WithContext(context.WithValue(req.Context(), mw.CtxAccountKind, "static"))
+			if !s.Allowed(req) && auth != "" {
+				continue
+			}
+			if allowed {
+				require.True(t, s.Allowed(req), route.String())
+				require.NotContains(t, serveAccount(router, req).Body.String(), "not_available_on_static", route.String())
+				continue
+			}
+			rec := serveAccount(router, req)
+			require.Equal(t, http.StatusConflict, rec.Code, route.String())
+			require.Contains(t, rec.Body.String(), "not_available_on_static")
+		}
+	}
+}

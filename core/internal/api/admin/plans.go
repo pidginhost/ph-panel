@@ -53,6 +53,7 @@ func (h *Handler) ListPlans(w http.ResponseWriter, r *http.Request) {
 }
 
 type createPlanRequest struct {
+	Kind                string       `json:"kind"`
 	Name                string       `json:"name"`
 	Description         string       `json:"description"`
 	DiskSpaceMB         int64        `json:"disk_space_mb"`
@@ -163,7 +164,11 @@ func (h *Handler) CreatePlan(w http.ResponseWriter, r *http.Request) {
 	}
 
 	userID := mw.UserIDFromCtx(r.Context())
-	plan := &models.Plan{
+	if req.Kind != "" && req.Kind != models.KindHosting && req.Kind != models.KindStatic {
+		httputil.RespondError(w, http.StatusBadRequest, "invalid_plan_kind")
+		return
+	}
+	plan := &models.Plan{Kind: models.AccountKind(req.Kind),
 		Name:                req.Name,
 		Description:         req.Description,
 		DiskSpaceMB:         req.DiskSpaceMB,
@@ -288,6 +293,10 @@ func (h *Handler) UpdatePlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.Kind != "" && req.Kind != string(existing.Kind) {
+		httputil.RespondError(w, http.StatusConflict, "plan_kind_mismatch")
+		return
+	}
 	existing.Name = req.Name
 	existing.Description = req.Description
 	existing.DiskSpaceMB = req.DiskSpaceMB

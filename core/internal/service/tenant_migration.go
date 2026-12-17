@@ -100,7 +100,17 @@ func (s *TenantMigrationService) WithHeartbeatStaleAfter(d time.Duration) *Tenan
 
 // checkStaticSites refuses a destination that cannot serve the account's
 // live static sites.
-func (s *TenantMigrationService) checkStaticSites(ctx context.Context, accountID, destNodeID uuid.UUID) error {
+func (s *TenantMigrationService) checkStaticSites(ctx context.Context, acct *models.Account, destNodeID uuid.UUID) error {
+	accountID := acct.ID
+	if acct.Kind == models.KindStatic {
+		dest, err := s.nodes.FindByID(ctx, destNodeID)
+		if err != nil {
+			return fmt.Errorf("migration: read destination: %w", err)
+		}
+		if err := CheckPlacement(ctx, s.db, dest, models.KindStatic); err != nil {
+			return fmt.Errorf("migration: check static destination: %w", err)
+		}
+	}
 	if err := CheckStaticSiteNode(ctx, s.db, accountID, destNodeID, s.staleAfter); err != nil {
 		return fmt.Errorf("migration: %w", err)
 	}
@@ -130,15 +140,16 @@ func (s *TenantMigrationService) checkClusterMove(ctx context.Context, accountID
 
 // moveOwnership points the account at nodeID under the fleet lock, after
 // the cluster check, so a stage cannot start between check and move.
-func (s *TenantMigrationService) moveOwnership(ctx context.Context, accountID, nodeID uuid.UUID, strict bool) error {
-	return s.movePointer(ctx, accountID, nodeID, true, strict)
+func (s *TenantMigrationService) moveOwnership(ctx context.Context, accountID, nodeID uuid.UUID, strict, reserveStatic bool) error {
+	return s.movePointer(ctx, accountID, nodeID, true, strict, reserveStatic)
 }
 
 // movePointer points the account at nodeID, with the cluster check when
 // guard is set, and moves its dedicated addresses to that node's pool in
 // the same transaction. strict refuses a node with no free IPv4 for a
 // dedicated-IP plan; a rollback keeps the shared address instead.
-func (s *TenantMigrationService) movePointer(ctx context.Context, accountID, nodeID uuid.UUID, guard, strict bool) error {
+// reserveStatic takes a static site slot on nodeID first.
+func (s *TenantMigrationService) movePointer(ctx context.Context, accountID, nodeID uuid.UUID, guard, strict, reserveStatic bool) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("migration: begin account move: %w", err)
@@ -146,6 +157,11 @@ func (s *TenantMigrationService) movePointer(ctx context.Context, accountID, nod
 	defer tx.Rollback() //nolint:errcheck
 	if guard {
 		if err := s.guard.CheckAccountMove(ctx, tx, accountID); err != nil {
+			return err
+		}
+	}
+	if reserveStatic {
+		if err := ReserveStaticSlot(ctx, tx, nodeID); err != nil {
 			return err
 		}
 	}
@@ -227,7 +243,7 @@ func (s *TenantMigrationService) Start(ctx context.Context, input TenantMigratio
 	if err := s.validateNodePair(ctx, sourceNodeID, input.ToNodeID); err != nil {
 		return nil, err
 	}
-	if err := s.checkStaticSites(ctx, acct.ID, input.ToNodeID); err != nil {
+	if err := s.checkStaticSites(ctx, acct, input.ToNodeID); err != nil {
 		return nil, err
 	}
 	if err := s.checkDedicatedIP(ctx, acct, input.ToNodeID); err != nil {
@@ -304,7 +320,7 @@ func (s *TenantMigrationService) Run(ctx context.Context, migration *models.Acco
 	// Admission may predate a stage, a DNSSEC change or a first deploy.
 	// Refuse before suspending or backing up the source, including resumed
 	// jobs.
-	if err := s.checkStaticSites(runCtx, acct.ID, destNodeID); err != nil {
+	if err := s.checkStaticSites(runCtx, acct, destNodeID); err != nil {
 		return finish(models.AccountMigrationPhaseValidating, err)
 	}
 	if err := s.checkDedicatedIP(runCtx, acct, destNodeID); err != nil {
@@ -396,13 +412,13 @@ func (s *TenantMigrationService) Run(ctx context.Context, migration *models.Acco
 		return rollback(models.AccountMigrationPhaseMovingPanelPointer, fmt.Errorf("migration: account disappeared before move"))
 	}
 	// The copy may have taken hours, and the destination may have changed.
-	if err := s.checkStaticSites(runCtx, acct.ID, destNodeID); err != nil {
+	if err := s.checkStaticSites(runCtx, acct, destNodeID); err != nil {
 		return rollback(models.AccountMigrationPhaseMovingPanelPointer, err)
 	}
 	if err := s.checkDedicatedIP(runCtx, acct, destNodeID); err != nil {
 		return rollback(models.AccountMigrationPhaseMovingPanelPointer, err)
 	}
-	if err := s.moveOwnership(runCtx, acct.ID, destNodeID, true); err != nil {
+	if err := s.moveOwnership(runCtx, acct.ID, destNodeID, true, acct.Kind == models.KindStatic); err != nil {
 		return rollback(models.AccountMigrationPhaseMovingPanelPointer, fmt.Errorf("migration: move account pointer: %w", err))
 	}
 	acct.NodeID = &destNodeID
@@ -521,8 +537,8 @@ func (s *TenantMigrationService) validateNodePair(ctx context.Context, sourceNod
 	if dest == nil || strings.TrimSpace(dest.AgentURL) == "" {
 		return fmt.Errorf("%w: destination node %s missing or has no agent_url", ErrMigrationNodeUnavailable, destNodeID)
 	}
-	if !dest.HostsAccounts() {
-		return fmt.Errorf("migration: destination node %s: %w", destNodeID, models.ErrNodeDNSOnly)
+	if err := CheckPlacement(ctx, s.db, dest, source.NodeType); err != nil {
+		return fmt.Errorf("migration: destination node %s: %w", destNodeID, err)
 	}
 	return nil
 }
@@ -587,7 +603,7 @@ func (s *TenantMigrationService) rollbackAfterMigrationFailure(
 			}
 		}
 	case destinationProvisioned:
-		if err := s.moveOwnership(ctx, acct.ID, sourceNodeID, false); err != nil {
+		if err := s.moveOwnership(ctx, acct.ID, sourceNodeID, false, false); err != nil {
 			if errors.Is(err, ErrClusterMoveUnavailable) || errors.Is(err, ErrZoneDeletionPending) {
 				return nil, fmt.Errorf("%w; copies retained for operator recovery", err)
 			}
@@ -596,7 +612,7 @@ func (s *TenantMigrationService) rollbackAfterMigrationFailure(
 	default:
 		// Nothing reached the destination, so returning the pointer
 		// cannot strand a serving copy.
-		if err := s.movePointer(ctx, acct.ID, sourceNodeID, false, false); err != nil {
+		if err := s.movePointer(ctx, acct.ID, sourceNodeID, false, false, false); err != nil {
 			return nil, fmt.Errorf("restore source pointer; copies retained for operator recovery: %w", err)
 		}
 	}

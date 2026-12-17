@@ -423,7 +423,7 @@ func (n *deployNode) GetSite(_ context.Context, req *agentv1.GetSiteRequest) (*a
 		return nil, n.siteErr
 	}
 	site := req.GetDomain()
-	resp := &agentv1.GetSiteResponse{VhostLoaded: n.staysLoaded == site || n.pushed[site].GetStaticSite() != nil && !n.neverLoads}
+	resp := &agentv1.GetSiteResponse{VhostLoaded: n.staysLoaded == site || n.pushed[site].GetStaticSite() != nil && !n.pushed[site].GetStaticSite().GetPlaceholder() && !n.neverLoads}
 	if id := n.live[site]; id != "" {
 		resp.Live = n.release(site, id)
 	}
@@ -464,6 +464,11 @@ func openSiteDB(t *testing.T) *sql.DB {
 
 func setupSites(t *testing.T) *siteFixture {
 	t.Helper()
+	return setupSitesForKind(t, models.KindHosting)
+}
+
+func setupSitesForKind(t *testing.T, kind string) *siteFixture {
+	t.Helper()
 	db := openSiteDB(t)
 	ctx := t.Context()
 	suffix := uuid.NewString()[:8]
@@ -478,13 +483,23 @@ func setupSites(t *testing.T) *siteFixture {
 		Name: "sr-node-" + suffix, Hostname: "sr-node.test", IPAddress: "127.0.0.1", Mode: models.NodeModeAllInOne,
 		Status: models.NodeStatusActive, MaxAccounts: 100, AgentURL: "bufnet", AgentToken: "test",
 	}
+	var planID *uuid.UUID
+	caps := []string{models.StaticSitesCapability}
+	if kind == models.KindStatic {
+		node.NodeType = models.NodeTypeStatic
+		caps = append(caps, models.StaticProfileCapability)
+		p := &models.Plan{Name: "static-" + suffix, Kind: models.KindStatic, MaxDomains: 2}
+		require.NoError(t, repo.NewPlanRepo(db).Create(ctx, p))
+		planID = &p.ID
+		t.Cleanup(func() { _, err := db.Exec("DELETE FROM plans WHERE id=$1", p.ID); require.NoError(t, err) })
+	}
 	require.NoError(t, repo.NewNodeRepo(db).Create(ctx, node))
 	require.NoError(t, repo.NewNodeHealthRepo(db).Upsert(ctx, &models.NodeHealth{
-		NodeID: node.ID, ReceivedAt: time.Now().UTC(), Capabilities: []string{models.StaticSitesCapability},
+		NodeID: node.ID, ReceivedAt: time.Now().UTC(), Capabilities: caps,
 	}))
 	acct, user, err := service.NewAccountService(db, nil, nil).CreateAccount(ctx, service.CreateAccountInput{
 		Username: "sr-" + suffix, Email: "sr-" + suffix + "@test.local", Password: "testpass",
-		ResellerID: owner.ID, NodeID: &node.ID, MainDomain: "sr-" + suffix + ".example.test",
+		ResellerID: owner.ID, PlanID: planID, NodeID: &node.ID, MainDomain: "sr-" + suffix + ".example.test",
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() {

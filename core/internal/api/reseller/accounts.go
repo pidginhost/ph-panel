@@ -179,6 +179,8 @@ func (h *Handler) CreateAccount(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		switch {
+		case errors.Is(err, models.ErrNodeKindMismatch), errors.Is(err, models.ErrNodeDNSOnly):
+			httputil.RespondError(w, http.StatusConflict, err.Error())
 		case errors.Is(err, service.ErrNodeNotAllowed):
 			httputil.RespondError(w, http.StatusForbidden, "node_not_allowed")
 		case errors.Is(err, service.ErrNoEligibleNode):
@@ -419,6 +421,8 @@ func respondAccountServiceError(w http.ResponseWriter, err error, fallback strin
 	switch {
 	case errors.Is(err, service.ErrAccountNotFound):
 		httputil.RespondError(w, http.StatusNotFound, "account_not_found")
+	case errors.Is(err, service.ErrPlanKindMismatch):
+		httputil.RespondError(w, http.StatusConflict, "plan_kind_mismatch")
 	case errors.Is(err, service.ErrPlanNotFound):
 		httputil.RespondError(w, http.StatusNotFound, "plan_not_found")
 	case errors.Is(err, service.ErrPlanNotAssignable):

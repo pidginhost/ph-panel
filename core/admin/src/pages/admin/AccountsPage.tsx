@@ -6,7 +6,7 @@ import { useAuthStore } from "@phpanel/core-shared/stores/auth.store";
 import { startImpersonation } from "@phpanel/core-shared/lib/api/auth";
 import { fetchAllPages } from "@phpanel/core-shared/lib/api/client";
 import { NO_VALUE, formatMB, formatPercent } from "@phpanel/core-shared/lib/format";
-import { accounts as adminAccountsApi, plans as adminPlansApi, nodes as nodesApi, users as usersApi } from "../../lib/api/admin";
+import { type MoveDNS, accounts as adminAccountsApi, plans as adminPlansApi, nodes as nodesApi, users as usersApi } from "../../lib/api/admin";
 import { accounts as resellerAccountsApi, plans as resellerPlansApi } from "../../lib/api/reseller";
 import type { Account, Node, Plan } from "@phpanel/core-shared/lib/types";
 import { toast } from "sonner";
@@ -80,6 +80,7 @@ export function AccountsPage() {
   const [selectedPlanId, setSelectedPlanId] = useState("");
   const [changingPlan, setChangingPlan] = useState(false);
   const [migrateTarget, setMigrateTarget] = useState<EnrichedAccount | null>(null);
+  const [moveDNS, setMoveDNS] = useState<MoveDNS>();
   const [migrateNodeId, setMigrateNodeId] = useState("");
   const [migrating, setMigrating] = useState(false);
   const [nodesList, setNodesList] = useState<Node[]>([]);
@@ -127,8 +128,13 @@ export function AccountsPage() {
     setNodesLoading(true);
     setNodesError("");
     setNodesList([]);
-    fetchAllPages(nodesApi.list, controller.signal).then((rows) => {
-      if (!controller.signal.aborted) setNodesList(rows);
+    Promise.all([
+      fetchAllPages(nodesApi.list, controller.signal),
+      migrateTarget.kind === "static" ? adminAccountsApi.moveDNS(migrateTarget.id) : null,
+    ]).then(([rows, dns]) => {
+      if (controller.signal.aborted) return;
+      setNodesList(rows);
+      setMoveDNS(dns?.data);
     }).catch((err: unknown) => {
       if (!controller.signal.aborted) setNodesError(err instanceof Error ? err.message : String(err));
     }).finally(() => {
@@ -198,12 +204,13 @@ export function AccountsPage() {
   }
 
   function openMigrateDialog(account: EnrichedAccount) {
+    setMoveDNS(undefined);
     setMigrateTarget(account);
     setMigrateNodeId("");
   }
 
   async function handleMigrate() {
-    if (!migrateTarget || !migrateNodeId) return;
+    if (!migrateTarget || !migrateNodes.some(n => n.id === migrateNodeId)) return;
     setMigrating(true);
     try {
       await adminAccountsApi.migrate(migrateTarget.id, migrateNodeId);
@@ -219,7 +226,7 @@ export function AccountsPage() {
 
   // A move needs another active node that hosts accounts.
   const migrateNodes = nodesList.filter((n) =>
-    n.node_type !== "dns_only" && n.status === "active" && n.id !== migrateTarget?.node_id);
+    n.node_type === (migrateTarget?.kind ?? "hosting") && n.status === "active" && n.id !== migrateTarget?.node_id);
 
   async function handleImpersonate(account: EnrichedAccount) {
     try {
@@ -257,7 +264,12 @@ export function AccountsPage() {
     {
       accessorKey: "main_domain",
       header: ({ column }) => <ColumnHeader column={column} title={t("accounts.mainDomain")} />,
-      cell: ({ row }) => row.getValue("main_domain") || NO_VALUE,
+      cell: ({ row }) => (
+        <span className="inline-flex items-center gap-2">
+          {row.getValue("main_domain") || NO_VALUE}
+          {row.original.kind === "static" && <Badge variant="outline">{t("nodeForm.nodeTypeStatic")}</Badge>}
+        </span>
+      ),
     },
     {
       id: "dedicated_ips",
@@ -523,7 +535,7 @@ export function AccountsPage() {
                 <SelectValue placeholder={t("accounts.selectPlan")} />
               </SelectTrigger>
               <SelectContent>
-                {plansList.map((plan) => (
+                {plansList.filter((p) => (p.kind ?? "hosting") === (planTarget?.kind ?? "hosting")).map((plan) => (
                   <SelectItem key={plan.id} value={plan.id}>
                     {plan.name}
                   </SelectItem>
@@ -543,12 +555,29 @@ export function AccountsPage() {
       </Dialog>
 
       <Dialog open={!!migrateTarget} onOpenChange={(open) => !open && setMigrateTarget(null)}>
-        <DialogContent className="max-w-md">
+        <DialogContent className="max-w-md max-h-[90dvh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>
               {t("accounts.migrateTitle", { account: migrateTarget?.username || migrateTarget?.main_domain })}
             </DialogTitle>
             <DialogDescription>{t("accounts.migrateDescription")}</DialogDescription>
+            {migrateTarget?.kind === "static" && (
+              <div className="rounded-md border p-3 text-sm text-left">
+                <p>{t("accounts.moveStatic")}</p>
+                {!!moveDNS?.names?.length && <>
+                  <p className="mt-2">{t("accounts.moveDNS")}</p>
+                  <ul className="max-h-32 overflow-y-auto font-mono text-xs break-all">
+                    {moveDNS.names.map(name => <li key={name}>{name}</li>)}
+                  </ul>
+                </>}
+                {!!moveDNS?.unresolved?.length && <>
+                  <p className="mt-2">{t("accounts.unresolvedDNS")}</p>
+                  <ul className="max-h-32 overflow-y-auto font-mono text-xs break-all">
+                    {moveDNS.unresolved.map(name => <li key={name}>{name}</li>)}
+                  </ul>
+                </>}
+              </div>
+            )}
           </DialogHeader>
           {nodesError ? (
             <ErrorBanner message={nodesError} onRetry={() => setNodesAttempt((n) => n + 1)} />

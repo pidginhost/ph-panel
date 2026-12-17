@@ -1,3 +1,4 @@
+import type { AccountKind } from "@phpanel/core-shared/lib/account-kind";
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { useTranslation } from "react-i18next";
@@ -49,6 +50,7 @@ function AccountForm() {
   const [passwordConfirm, setPasswordConfirm] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [firstDomain, setFirstDomain] = useState("");
+  const [kind, setKind] = useState<AccountKind>("hosting");
   const [planId, setPlanId] = useState("");
   const [accountName, setAccountName] = useState("");
   const [overrideDiskSpaceMb, setOverrideDiskSpaceMb] = useState("");
@@ -75,6 +77,7 @@ function AccountForm() {
       setPlansList(plans);
       if (account?.data) {
         setAccountName(account.data.main_domain || account.data.home_dir || "");
+        setKind(account.data.kind ?? "hosting");
         setPlanId(account.data.plan_id || "");
         setOverrideDiskSpaceMb(overrideInputValue(account.data.override_disk_space_mb));
         setOverrideBandwidthMb(overrideInputValue(account.data.override_bandwidth_mb));
@@ -107,9 +110,11 @@ function AccountForm() {
         data.override_disk_space_mb = overridePayload(overrideDiskSpaceMb);
         data.override_bandwidth_mb = overridePayload(overrideBandwidthMb);
         data.override_max_domains = overridePayload(overrideMaxDomains);
-        data.override_max_subdomains = overridePayload(overrideMaxSubdomains);
-        data.override_max_email_accounts = overridePayload(overrideMaxEmailAccounts);
-        data.override_max_databases = overridePayload(overrideMaxDatabases);
+        if (kind === "hosting") {
+          data.override_max_subdomains = overridePayload(overrideMaxSubdomains);
+          data.override_max_email_accounts = overridePayload(overrideMaxEmailAccounts);
+          data.override_max_databases = overridePayload(overrideMaxDatabases);
+        }
         await resellerAccountsApi.update(id, data);
         toast.success(t("accountForm.accountUpdated"));
       } else {
@@ -211,8 +216,8 @@ function AccountForm() {
                   <SelectValue placeholder={t("accountForm.selectPlan")} />
                 </SelectTrigger>
                 <SelectContent>
-                  {plansList.map((p) => (
-                    <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>
+                  {plansList.filter(p => !isEdit || (p.kind ?? "hosting") === kind).map((p) => (
+                    <SelectItem key={p.id} value={p.id}>{p.name}{p.kind === "static" && " (" + t("nodeForm.nodeTypeStatic") + ")"}</SelectItem>
                   ))}
                 </SelectContent>
               </Select>
@@ -236,18 +241,20 @@ function AccountForm() {
                     <Label htmlFor="overrideMaxDomains">{t("accountForm.overrideMaxDomains")}</Label>
                     <Input id="overrideMaxDomains" type="number" min={0} value={overrideMaxDomains} placeholder={t("accountForm.inheritPlan")} onChange={(e) => setOverrideMaxDomains(e.target.value)} />
                   </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="overrideMaxSubdomains">{t("accountForm.overrideMaxSubdomains")}</Label>
-                    <Input id="overrideMaxSubdomains" type="number" min={0} value={overrideMaxSubdomains} placeholder={t("accountForm.inheritPlan")} onChange={(e) => setOverrideMaxSubdomains(e.target.value)} />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="overrideMaxEmailAccounts">{t("accountForm.overrideMaxEmailAccounts")}</Label>
-                    <Input id="overrideMaxEmailAccounts" type="number" min={0} value={overrideMaxEmailAccounts} placeholder={t("accountForm.inheritPlan")} onChange={(e) => setOverrideMaxEmailAccounts(e.target.value)} />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="overrideMaxDatabases">{t("accountForm.overrideMaxDatabases")}</Label>
-                    <Input id="overrideMaxDatabases" type="number" min={0} value={overrideMaxDatabases} placeholder={t("accountForm.inheritPlan")} onChange={(e) => setOverrideMaxDatabases(e.target.value)} />
-                  </div>
+                  {kind === "hosting" && <>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="overrideMaxSubdomains">{t("accountForm.overrideMaxSubdomains")}</Label>
+                      <Input id="overrideMaxSubdomains" type="number" min={0} value={overrideMaxSubdomains} placeholder={t("accountForm.inheritPlan")} onChange={(e) => setOverrideMaxSubdomains(e.target.value)} />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="overrideMaxEmailAccounts">{t("accountForm.overrideMaxEmailAccounts")}</Label>
+                      <Input id="overrideMaxEmailAccounts" type="number" min={0} value={overrideMaxEmailAccounts} placeholder={t("accountForm.inheritPlan")} onChange={(e) => setOverrideMaxEmailAccounts(e.target.value)} />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="overrideMaxDatabases">{t("accountForm.overrideMaxDatabases")}</Label>
+                      <Input id="overrideMaxDatabases" type="number" min={0} value={overrideMaxDatabases} placeholder={t("accountForm.inheritPlan")} onChange={(e) => setOverrideMaxDatabases(e.target.value)} />
+                    </div>
+                  </>}
                 </div>
               </div>
             )}

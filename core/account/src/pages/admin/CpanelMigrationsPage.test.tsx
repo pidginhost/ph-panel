@@ -61,6 +61,10 @@ describe("reseller migration plans", () => {
   // The panel refuses a reseller migration that names no plan.
   it("makes the reseller choose a plan and offers no 'No plan' option", async () => {
     const user = userEvent.setup();
+    api.plans.mockResolvedValueOnce({ data: [
+      { id: "plan-1", name: "Plan 1", kind: "hosting" },
+      { id: "plan-2", name: "Static", kind: "static" },
+    ] });
     render(<CpanelMigrationsPage />);
 
     await waitFor(() => expect(screen.getByRole("button", { name: "New migration" })).toBeEnabled());
@@ -71,6 +75,7 @@ describe("reseller migration plans", () => {
     await user.click(plan);
 
     expect(await screen.findByRole("option", { name: "Plan 1" })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: "Static" })).not.toBeInTheDocument();
     expect(screen.queryByRole("option", { name: "No plan" })).not.toBeInTheDocument();
   });
 

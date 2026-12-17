@@ -99,6 +99,11 @@ export function PlansPage() {
       cell: ({ row }) => <span className="font-medium">{row.getValue("name")}</span>,
     },
     {
+      accessorKey: "kind",
+      header: t("planForm.kind"),
+      cell: ({ row }) => t(row.original.kind === "static" ? "nodeForm.nodeTypeStatic" : "nodeForm.nodeTypeHosting"),
+    },
+    {
       id: "owner",
       header: t("plans.createdBy"),
       cell: ({ row }) => (
@@ -119,6 +124,7 @@ export function PlansPage() {
     },
     {
       accessorKey: "max_email_accounts",
+      cell: ({ row }) => row.original.kind === "static" ? "-" : row.original.max_email_accounts,
       header: ({ column }) => <ColumnHeader column={column} title={t("plans.email")} />,
     },
     {

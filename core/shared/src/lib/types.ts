@@ -1,3 +1,5 @@
+import type { AccountKind } from "./account-kind";
+
 export type UserRole = "owner" | "reseller" | "account";
 
 export interface User {
@@ -17,6 +19,7 @@ export interface User {
 }
 
 export interface Plan {
+  kind?: AccountKind;
   id: string;
   name: string;
   description: string;
@@ -61,7 +64,7 @@ export interface Node {
   // Empty when the node has no IPv6 address.
   ipv6_address: string;
   // A dns_only node serves DNS zones and never hosts accounts.
-  node_type: "hosting" | "dns_only";
+  node_type: "static" | "hosting" | "dns_only";
   mode: "all_in_one" | "independent";
   status: "active" | "provisioning" | "disabled";
   max_accounts: number;
@@ -103,6 +106,7 @@ export interface NodeService {
 }
 
 export interface Account {
+  kind?: AccountKind;
   id: string;
   user_id: string;
   reseller_id: string;
@@ -149,6 +153,8 @@ export interface Domain {
   status: string;
   mail_routing: "local" | "remote";
   mta_sts_mode?: "none" | "testing" | "enforce";
+  // Whether the panel publishes CAA records for its certificate issuers.
+  caa_enabled?: boolean;
   directory_index_mode?: "default" | "enabled" | "disabled";
   php_version?: string;
   ssl_enabled: boolean;

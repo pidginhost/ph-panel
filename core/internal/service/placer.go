@@ -74,8 +74,8 @@ func NewPlacer(db *sql.DB, staleAfter time.Duration) *Placer {
 // no node clears the predicates, returns ErrNoEligibleNode and
 // the caller is expected to 422 the request.
 //
-// A plan with a dedicated IP only lands on a node with a free IPv4
-// address in its pool.
+// A missing plan selects ordinary hosting. A plan with a dedicated IP only
+// lands on a node with a free IPv4 address in its pool.
 func (p *Placer) PickNode(ctx context.Context, planID *uuid.UUID) (*models.Node, error) {
 	return p.PickNodeAllowed(ctx, planID, nil)
 }
@@ -87,6 +87,10 @@ func (p *Placer) PickNode(ctx context.Context, planID *uuid.UUID) (*models.Node,
 // the reseller may not use. Returns ErrNoEligibleNode when the restriction
 // leaves no eligible candidate.
 func (p *Placer) PickNodeAllowed(ctx context.Context, planID *uuid.UUID, allowed []uuid.UUID) (*models.Node, error) {
+	kind, err := p.nodes.PlanKind(ctx, planID)
+	if err != nil {
+		return nil, fmt.Errorf("read placement plan: %w", err)
+	}
 	var allow map[uuid.UUID]bool
 	if len(allowed) > 0 {
 		allow = make(map[uuid.UUID]bool, len(allowed))
@@ -127,7 +131,7 @@ func (p *Placer) PickNodeAllowed(ctx context.Context, planID *uuid.UUID, allowed
 		if allow != nil && !allow[n.ID] {
 			continue
 		}
-		if !p.eligible(ctx, &n, cutoff) {
+		if !n.Hosts(kind) || !p.eligible(ctx, &n, cutoff) {
 			continue
 		}
 		used, err := p.nodes.AccountCount(ctx, n.ID)
@@ -206,7 +210,7 @@ func (p *Placer) PickNodeAllowed(ctx context.Context, planID *uuid.UUID, allowed
 // inside the caller — silent skips here keep the placer's hot
 // path cheap.
 func (p *Placer) eligible(ctx context.Context, n *models.Node, freshCutoff time.Time) bool {
-	if !n.HostsAccounts() || n.Status != models.NodeStatusActive {
+	if n.Status != models.NodeStatusActive {
 		return false
 	}
 	if n.RevokedAt != nil {
@@ -224,6 +228,9 @@ func (p *Placer) eligible(ctx context.Context, n *models.Node, freshCutoff time.
 	health, err := p.health.Get(ctx, n.ID)
 	if err != nil || health == nil {
 		return false
+	}
+	if n.NodeType == models.NodeTypeStatic {
+		return staticNodeReady(n, health, freshCutoff)
 	}
 	if !health.UpdatedAt.After(freshCutoff) {
 		return false

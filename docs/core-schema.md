@@ -33,6 +33,7 @@ CREATE TABLE plans (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     name            VARCHAR(100) NOT NULL UNIQUE,
     description     TEXT,
+    kind            TEXT NOT NULL DEFAULT 'hosting' CHECK (kind IN ('hosting', 'static')),
 
     -- Storage limits
     disk_space_mb   BIGINT NOT NULL DEFAULT 0,          -- 0 = unlimited
@@ -99,7 +100,10 @@ CREATE INDEX idx_users_role ON users(role);
 
 ### accounts
 
-Hosting account with plan assignment and usage tracking.
+Migration 000197 gives existing plans and accounts the kind `hosting`.
+An account keeps its kind for life. Any assigned plan must have the same kind,
+and its kind cannot change while an account references it. A static account
+starts with runtime `static` and an empty runtime version.
 
 ```sql
 CREATE TYPE account_status AS ENUM ('active', 'suspended', 'deleted');
@@ -109,6 +113,8 @@ CREATE TABLE accounts (
     user_id         UUID NOT NULL REFERENCES users(id),         -- the account owner (role=account)
     reseller_id     UUID NOT NULL REFERENCES users(id),         -- managing reseller (or owner)
     plan_id         UUID REFERENCES plans(id),
+    node_id         UUID REFERENCES nodes(id),
+    kind            TEXT NOT NULL DEFAULT 'hosting' CHECK (kind IN ('hosting', 'static')),
     main_domain     VARCHAR(255),                               -- primary domain
     home_dir        VARCHAR(500),                                -- e.g. /home/username
     status          account_status NOT NULL DEFAULT 'active',
@@ -141,10 +147,25 @@ CREATE INDEX idx_accounts_user ON accounts(user_id);
 CREATE INDEX idx_accounts_reseller ON accounts(reseller_id);
 ```
 
+### Node placement
+
+`nodes.node_type` defaults to `hosting`. A `hosting` or `static` node can host
+only accounts of that kind. A `dns_only` node cannot host accounts or appear
+in `users.allowed_node_ids`. Resellers can include both other types in one list.
+
+Both endpoints of a running account migration must match the account kind.
+Pending and running cPanel imports require a hosting node. Accounts and
+in-flight migrations block any change of node type. Placement triggers take
+share locks on the referenced rows so a concurrent conversion cannot leave
+a conflicting assignment.
+
+Rolling back 000197 requires that no static plans, accounts or nodes remain.
+Static sites on hosting accounts predate the migration and can stay.
+
 ### node_ip_addresses
 
 Dedicated addresses of a node, held by accounts on a plan with `dedicated_ip`
-(000199). An account holds at most one address per family, always on its own
+(000202). An account holds at most one address per family, always on its own
 node: the foreign key on `(account_id, node_id)` is checked at commit, so a
 node change that keeps an address fails.
 
@@ -218,6 +239,7 @@ deletes it.
 ```sql
 CREATE TABLE static_sites (
     domain_id              UUID PRIMARY KEY REFERENCES domains(id) ON DELETE CASCADE,
+    canonical_name         VARCHAR(253) NOT NULL DEFAULT '',      -- static account's domain or one of its extra names
     spa_mode               TEXT NOT NULL DEFAULT 'auto',         -- 'auto', 'on', 'off'
     previous_document_root VARCHAR(500),                         -- root before the first deploy switched it; NULL until then
     active_release         UUID,                                 -- live version as last read from the node

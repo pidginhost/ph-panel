@@ -181,8 +181,11 @@ func changeAccountPlan(ctx context.Context, tx *sql.Tx, account *models.Account,
 	if !owner && change && (plan.CreatedBy == nil || *plan.CreatedBy != account.ResellerID) {
 		return nil, DedicatedIPChange{}, ErrPlanNotAssignable
 	}
+	if plan.Kind != account.Kind {
+		return nil, DedicatedIPChange{}, ErrPlanKindMismatch
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE accounts SET plan_id=$2, updated_at=NOW() WHERE id=$1`, account.ID, planID); err != nil {
-		return nil, DedicatedIPChange{}, fmt.Errorf("set account plan: %w", err)
+		return nil, DedicatedIPChange{}, fmt.Errorf("set account plan: %w", repo.AccountPlacementError(err))
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE users SET plan_id=$2, updated_at=NOW() WHERE id=$1`, account.UserID, planID); err != nil {
 		return nil, DedicatedIPChange{}, fmt.Errorf("set account user plan: %w", err)
