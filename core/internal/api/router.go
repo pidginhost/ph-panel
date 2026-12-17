@@ -14,7 +14,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
-	httpSwagger "github.com/swaggo/http-swagger/v2"
 
 	accountAPI "github.com/pidginhost/ph-panel/core/internal/api/account"
 	"github.com/pidginhost/ph-panel/core/internal/api/admin"
@@ -583,11 +582,6 @@ func NewRouter(deps Deps) *chi.Mux {
 			// bootstrap/preference callbacks here were superseded by it.
 		})
 	})
-
-	// Swagger UI at /swagger/*
-	r.Get("/swagger/*", httpSwagger.Handler(
-		httpSwagger.URL("/swagger/doc.json"),
-	))
 
 	return r
 }

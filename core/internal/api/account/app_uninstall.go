@@ -25,14 +25,6 @@ import (
 //  3. Drops the database ONLY when DatabaseOwned=true (shared/existing DBs are never touched).
 //  4. Removes manifest-provisioned cron jobs via the event-emitting path (so the agent re-renders cron.d).
 //  5. Deletes the installed_apps row.
-//
-// @Summary Uninstall an app
-// @Tags Account
-// @Security BearerAuth
-// @Param domainID path string true "Domain ID"
-// @Param installID path string true "Install ID"
-// @Success 200 {string} string
-// @Router /account/domains/{domainID}/apps/installs/{installID} [delete]
 func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 	accountID := mw.AccountIDFromCtx(r.Context())
 

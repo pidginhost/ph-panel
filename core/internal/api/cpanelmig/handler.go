@@ -105,13 +105,6 @@ type probeRequest struct {
 }
 
 // Probe reports what a source would offer, before a job exists.
-// @Summary Probe a cPanel source
-// @Tags Migrations
-// @Security BearerAuth
-// @Accept json
-// @Produce json
-// @Success 200 {object} httputil.JSONResponse
-// @Router /cpanel-migrations/probe [post]
 func (h *Handler) Probe(w http.ResponseWriter, r *http.Request) {
 	var req probeRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -168,13 +161,6 @@ type createRequest struct {
 
 // Create records a new import job. It performs no work: the runner picks the
 // job up and drives it, because an import runs for hours.
-// @Summary Create a cPanel migration
-// @Tags Migrations
-// @Security BearerAuth
-// @Accept json
-// @Produce json
-// @Success 201 {object} httputil.JSONResponse
-// @Router /cpanel-migrations [post]
 func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	var req createRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -285,12 +271,6 @@ func (h *Handler) authorizeNode(w http.ResponseWriter, r *http.Request, caller s
 }
 
 // List returns the caller's jobs. An owner sees the installation's.
-// @Summary List cPanel migrations
-// @Tags Migrations
-// @Security BearerAuth
-// @Produce json
-// @Success 200 {object} httputil.JSONResponse
-// @Router /cpanel-migrations [get]
 func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	pg := httputil.ParsePagination(r)
 	caller := scopeOf(r)
@@ -341,12 +321,6 @@ func (h *Handler) job(w http.ResponseWriter, r *http.Request) (*models.CpanelMig
 }
 
 // Get returns one job.
-// @Summary Get a cPanel migration
-// @Tags Migrations
-// @Security BearerAuth
-// @Produce json
-// @Success 200 {object} httputil.JSONResponse
-// @Router /cpanel-migrations/{id} [get]
 func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 	job, ok := h.job(w, r)
 	if !ok {
@@ -356,12 +330,6 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 }
 
 // Plan returns the parsed migration plan for the operator's review.
-// @Summary Get a cPanel migration plan
-// @Tags Migrations
-// @Security BearerAuth
-// @Produce json
-// @Success 200 {object} httputil.JSONResponse
-// @Router /cpanel-migrations/{id}/plan [get]
 func (h *Handler) Plan(w http.ResponseWriter, r *http.Request) {
 	job, ok := h.job(w, r)
 	if !ok {
@@ -375,12 +343,6 @@ func (h *Handler) Plan(w http.ResponseWriter, r *http.Request) {
 }
 
 // Apply records the operator's review so the job can carry on.
-// @Summary Confirm a reviewed cPanel migration
-// @Tags Migrations
-// @Security BearerAuth
-// @Produce json
-// @Success 200 {object} httputil.JSONResponse
-// @Router /cpanel-migrations/{id}/apply [post]
 func (h *Handler) Apply(w http.ResponseWriter, r *http.Request) {
 	job, ok := h.job(w, r)
 	if !ok {
@@ -395,13 +357,6 @@ func (h *Handler) Apply(w http.ResponseWriter, r *http.Request) {
 }
 
 // Cancel stops a job and releases the node's staging slot.
-// @Summary Cancel a cPanel migration
-// @Tags Migrations
-// @Security BearerAuth
-// @Accept json
-// @Produce json
-// @Success 200 {object} httputil.JSONResponse
-// @Router /cpanel-migrations/{id}/cancel [post]
 func (h *Handler) Cancel(w http.ResponseWriter, r *http.Request) {
 	job, ok := h.job(w, r)
 	if !ok {
@@ -427,12 +382,6 @@ func (h *Handler) Cancel(w http.ResponseWriter, r *http.Request) {
 }
 
 // Credentials hands the generated passwords over exactly once.
-// @Summary Reveal a cPanel migration's generated credentials
-// @Tags Migrations
-// @Security BearerAuth
-// @Produce json
-// @Success 200 {object} httputil.JSONResponse
-// @Router /cpanel-migrations/{id}/credentials [get]
 func (h *Handler) Credentials(w http.ResponseWriter, r *http.Request) {
 	// Readiness changes as provisioning completes, so errors must not be
 	// cached either. A cached refusal would hide the eventual one-time reveal.
@@ -450,12 +399,6 @@ func (h *Handler) Credentials(w http.ResponseWriter, r *http.Request) {
 }
 
 // Delete discards a finished job and whatever it still holds on the node.
-// @Summary Delete a finished cPanel migration
-// @Tags Migrations
-// @Security BearerAuth
-// @Produce json
-// @Success 200 {object} httputil.JSONResponse
-// @Router /cpanel-migrations/{id} [delete]
 func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 	job, ok := h.job(w, r)
 	if !ok {

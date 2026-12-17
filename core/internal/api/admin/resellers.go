@@ -21,12 +21,6 @@ import (
 )
 
 // ListResellers returns a paginated list of resellers.
-// @Summary List resellers
-// @Tags Admin
-// @Security BearerAuth
-// @Produce json
-// @Success 200 {object} api.jsonResponse
-// @Router /admin/resellers [get]
 func (h *Handler) ListResellers(w http.ResponseWriter, r *http.Request) {
 	pg := httputil.ParsePagination(r)
 	resellers, total, err := h.users.ListByRole(r.Context(), models.RoleReseller, pg.PerPage, pg.Offset)
@@ -47,14 +41,6 @@ type createResellerRequest struct {
 }
 
 // CreateReseller creates a new reseller user.
-// @Summary Create reseller
-// @Tags Admin
-// @Security BearerAuth
-// @Accept json
-// @Produce json
-// @Param body body createResellerRequest true "Reseller details"
-// @Success 201 {object} api.jsonResponse
-// @Router /admin/resellers [post]
 func (h *Handler) CreateReseller(w http.ResponseWriter, r *http.Request) {
 	var req createResellerRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -142,12 +128,6 @@ func (h *Handler) allowListHostsAccounts(w http.ResponseWriter, r *http.Request,
 }
 
 // GetReseller returns a single reseller by ID.
-// @Summary Get reseller
-// @Tags Admin
-// @Security BearerAuth
-// @Param id path string true "Reseller ID"
-// @Success 200 {object} api.jsonResponse
-// @Router /admin/resellers/{id} [get]
 func (h *Handler) GetReseller(w http.ResponseWriter, r *http.Request) {
 	id, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
@@ -176,13 +156,6 @@ type updateResellerRequest struct {
 }
 
 // UpdateReseller updates a reseller's details.
-// @Summary Update reseller
-// @Tags Admin
-// @Security BearerAuth
-// @Accept json
-// @Param id path string true "Reseller ID"
-// @Success 200 {object} api.jsonResponse
-// @Router /admin/resellers/{id} [put]
 func (h *Handler) UpdateReseller(w http.ResponseWriter, r *http.Request) {
 	id, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
@@ -311,12 +284,6 @@ func (h *Handler) UpdateResellerWhitelabel(w http.ResponseWriter, r *http.Reques
 }
 
 // DeleteReseller soft-deletes a reseller (sets status to deleted).
-// @Summary Delete reseller
-// @Tags Admin
-// @Security BearerAuth
-// @Param id path string true "Reseller ID"
-// @Success 200 {object} api.jsonResponse
-// @Router /admin/resellers/{id} [delete]
 func (h *Handler) DeleteReseller(w http.ResponseWriter, r *http.Request) {
 	id, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
