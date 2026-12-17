@@ -24,9 +24,15 @@ field() {
 }
 
 main_rule='    - if: $CI_COMMIT_BRANCH == "main"'
+# A merge request that changes ci/images only redirects its image pulls.
 workflow="$main_rule
       auto_cancel:
         on_new_commit: none
+    - if: \$CI_PIPELINE_SOURCE == \"merge_request_event\"
+      changes:
+        - ci/images/**/*
+      variables:
+        CI_IMAGES_REGISTRY: \"\${CI_REGISTRY_IMAGE}/ci-images/mr-\${CI_MERGE_REQUEST_IID}\"
     - when: always"
 if [[ "$(section workflow: | field rules)" != "$workflow" ]]; then
   echo 'workflow must disable auto-cancel for main before allowing other pipelines' >&2

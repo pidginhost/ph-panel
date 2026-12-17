@@ -47,23 +47,55 @@ if [[ "$(section '.trigger-needs: &trigger-needs')" != "$expected_needs" ]]; the
   fail=1
 fi
 
-# The root overrides the included image rules to make selected manual builds
-# blocking. Keep their main and MR path selection in sync with the producer.
-image_rules="$(section '.image-build-rules: &image-build-rules')"
+# Image builds keep their own rules: automatic and blocking on a merge
+# request, since they publish only to the merge request's registry path.
+# main rebuilds an image when its own files change, never for a root CI edit.
+images_ci="$ROOT_DIR/ci/images/.gitlab-ci.yml"
+if grep -qE '^(\.image-build-rules|build-ci-image-[a-z-]+):' "$ci_file"; then
+  echo "the root pipeline must not override the image build rules" >&2
+  fail=1
+fi
 for image in go node alpine-tools docker; do
   key="build-ci-image-$image:"
-  if ! grep -qxF '  rules: *image-build-rules' <<<"$(section "$key")"; then
-    echo "build-ci-image-$image must use the blocking image build rules" >&2
-    fail=1
-  fi
-  producer="$(section "$key" "$ROOT_DIR/ci/images/.gitlab-ci.yml")"
+  producer="$(section "$key" "$images_ci")"
   image_name="$(sed -n 's/^    IMAGE_NAME: "\([^"]*\)"$/\1/p' <<<"$producer")"
-  expected="$(sed -n '/^  rules:$/,$p' <<<"$producer" | sed '1d;s/^  //;s/allow_failure: true$/allow_failure: false/')"
-  if [[ -z "$image_name" || "${image_rules//\$IMAGE_NAME/$image_name}" != "$expected" ]]; then
-    echo "$key must retain its build paths and require a successful build" >&2
+  rules_block="$(sed -n '/^  rules:$/,$p' <<<"$producer")"
+  # shellcheck disable=SC2016 # Compare literal CI variables.
+  expected='  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+      changes:
+        - ci/images/'"$image_name"'/**/*
+        - ci/images/.gitlab-ci.yml
+        - ci/images/build-image.sh
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - ci/images/**/*'
+  if [[ -z "$image_name" || "$rules_block" != "$expected" ]]; then
+    echo "$key must build automatically for any ci/images change on a merge request and for its own files on main" >&2
     fail=1
   fi
 done
+template="$(section .build-ci-image: "$images_ci")"
+for line in '  environment: {name: ci-images, action: prepare}' '    - sh ci/images/build-image.sh'; do
+  if ! grep -qxF -- "$line" <<<"$template"; then
+    echo ".build-ci-image must have: $line" >&2
+    fail=1
+  fi
+done
+# The merge request pipeline pulls from the path build-image.sh pushes to.
+workflow="$(section workflow:)"
+# shellcheck disable=SC2016 # Compare literal CI variables.
+mr_rule='    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - ci/images/**/*
+      variables:
+        CI_IMAGES_REGISTRY: "${CI_REGISTRY_IMAGE}/ci-images/mr-${CI_MERGE_REQUEST_IID}"'
+# shellcheck disable=SC2016 # Match the literal shell assignment.
+if [[ "$workflow" != *"$mr_rule"* ]] ||
+  ! grep -qF 'image="$CI_REGISTRY_IMAGE/ci-images/mr-$CI_MERGE_REQUEST_IID/$IMAGE_NAME"' "$ROOT_DIR/ci/images/build-image.sh"; then
+  echo "a merge request that changes ci/images must pull its images from the path it pushed them to" >&2
+  fail=1
+fi
 
 # Without a needs override the bundle waits for both earlier stages.
 bundle="$(section deploy-bundle:)"

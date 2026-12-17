@@ -15,51 +15,31 @@ stages:
   - pages
   - github
 
-# CI_IMAGES_TAG was bumped to v15 (ci/images/.gitlab-ci.yml) so the
-# refreshed ci-go image (golang 1.27.5 digest) is pulled fresh rather than
-# served from a runner's cached v14. Editing this file makes the
-# build-ci-image-* jobs fire so all four images publish at v15 in the
-# ci-images stage, before the trigger stage spawns child pipelines.
+# The CI images and their tag live in ci/images/.gitlab-ci.yml. Its build
+# jobs run in the ci-images stage, before the trigger stage spawns the child
+# pipelines.
 include:
   - local: ci/images/.gitlab-ci.yml
-
-# GitLab can skip a trigger that needs an unplayed optional manual job.
-# Keep MR image builds manual and require selected builds to pass.
-.image-build-rules: &image-build-rules
-  - if: $CI_COMMIT_BRANCH == "main"
-    changes:
-      - ci/images/$IMAGE_NAME/**/*
-      - ci/images/.gitlab-ci.yml
-      - .gitlab-ci.yml
-  - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-    changes:
-      - ci/images/$IMAGE_NAME/**/*
-      - ci/images/.gitlab-ci.yml
-    when: manual
-    allow_failure: false
-
-build-ci-image-go:
-  rules: *image-build-rules
-
-build-ci-image-node:
-  rules: *image-build-rules
-
-build-ci-image-alpine-tools:
-  rules: *image-build-rules
-
-build-ci-image-docker:
-  rules: *image-build-rules
 
 # A main pipeline diffs only against the push before it, so a cancelled
 # main pipeline leaves its commit untested and the next one can publish it.
 # Main pipelines are therefore never auto-cancelled, and every validation
 # job runs on main without a changes: filter
 # (scripts/test-ci-main-validates.sh).
+#
+# A merge request that changes ci/images builds its images into this
+# project's registry. Every job in its pipeline, and every child pipeline
+# through the trigger jobs, then pulls the images from there.
 workflow:
   rules:
     - if: $CI_COMMIT_BRANCH == "main"
       auto_cancel:
         on_new_commit: none
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - ci/images/**/*
+      variables:
+        CI_IMAGES_REGISTRY: "${CI_REGISTRY_IMAGE}/ci-images/mr-${CI_MERGE_REQUEST_IID}"
     - when: always
 
 # Pipelines run for merge requests, main and v* release tags. On a
