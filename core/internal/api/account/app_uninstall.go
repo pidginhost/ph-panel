@@ -93,6 +93,11 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if h.applyPusher == nil {
+		httputil.RespondError(w, http.StatusServiceUnavailable, "agent_dialer_not_configured")
+		return
+	}
+
 	// keep_files=true removes the app from the panel, its own database and
 	// cron jobs included, and leaves its files where they are. It is the way
 	// out when the panel must not empty the folder: the tenant deletes the
@@ -178,6 +183,10 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 			}
 			return nil
 		})
+		if errors.Is(err, errInstallGone) {
+			httputil.RespondError(w, http.StatusNotFound, "install_not_found")
+			return
+		}
 		if err != nil {
 			slog.Error("app uninstall: folder check failed", // #nosec G706 -- slog JSON handler escapes structured values
 				"install_id", installID, "error", err)
@@ -460,6 +469,8 @@ func (h *Handler) clearInstallFolder(
 	return folder, nil, remove(nodeCtx, folder), nil
 }
 
+var errInstallGone = errors.New("install is gone")
+
 // uninstallFolder locks the account and returns the folder the uninstall of
 // row empties on the node, or the refusal: the folder is not known, or
 // another site or app is, or may be, in it. sub is the install's subdomain,
@@ -471,6 +482,19 @@ func uninstallFolder(ctx context.Context, tx *sql.Tx, row *models.InstalledApp, 
 	}
 	if account == nil {
 		return "", nil, errors.New("account is gone")
+	}
+	// Another uninstall can finish between the initial read and this
+	// lock. Keep the row until removal finishes so its path cannot be
+	// freed and reused while the node is deleting files.
+	var id uuid.UUID
+	err = tx.QueryRowContext(ctx, `SELECT id FROM installed_apps
+		WHERE id = $1 AND account_id = $2 AND domain_id = $3 FOR UPDATE`,
+		row.ID, row.AccountID, row.DomainID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil, errInstallGone
+	}
+	if err != nil {
+		return "", nil, fmt.Errorf("lock install: %w", err)
 	}
 	folder, known := installFolder(row, sub)
 	if known {
@@ -615,8 +639,11 @@ func otherFolders(ctx context.Context, tx *sql.Tx, account *models.Account, row 
 		}
 		user.root = domainDocumentRootOrDefault(domain.DocumentRoot) + db.InstallPath
 		others = append(others, user)
-		if domain.ID == row.DomainID && row.SubdomainID == nil && row.InstallPath == "" {
-			user.root = domainDocumentRootOrDefault(folder) + db.InstallPath
+		if domain.ID == row.DomainID && row.SubdomainID == nil {
+			// A path install records the full folder. WordPress paths
+			// are relative to the site's root, even after a move.
+			root := strings.TrimSuffix(domainDocumentRootOrDefault(folder), row.InstallPath)
+			user.root = root + db.InstallPath
 			others = append(others, user)
 		}
 	}
