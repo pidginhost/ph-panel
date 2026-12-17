@@ -217,6 +217,12 @@ Caller: Owner. Authentication: Session JWT.
 | GET | `/api/admin/security/attackers` | Handles GET /api/admin/security/attackers: findings grouped by attacker across the fleet since a cutoff (default 24h ago). |
 | GET | `/api/admin/security/findings` | Handles GET /api/admin/security/findings. |
 | GET | `/api/admin/security/verdicts` | Handles GET /api/admin/security/verdicts. |
+| GET | `/api/admin/service-clients` | Lists clients and the metadata of their credentials. |
+| POST | `/api/admin/service-clients` | Assigns a billing integration to a reseller and its static plan. |
+| PATCH | `/api/admin/service-clients/{clientID}` | Pauses or resumes calls and changes hourly removal limits. |
+| DELETE | `/api/admin/service-clients/{clientID}` | Removes a client with no account history. |
+| POST | `/api/admin/service-clients/{clientID}/credentials` | Returns the plaintext once, limited to specific source networks. |
+| DELETE | `/api/admin/service-clients/{clientID}/credentials/{credentialID}` | Disables future calls and can also cancel access issued since the incident. |
 | GET | `/api/admin/settings` | Returns all settings matching a prefix (admin only). |
 | PUT | `/api/admin/settings` | Upserts settings from a JSON object of key/value pairs (admin only). |
 | GET | `/api/admin/stats` | Returns global usage statistics. |
@@ -446,6 +452,36 @@ Caller: Account user. Authentication: Session JWT, or an API token with one of t
 | PUT | `/api/account/webhooks/{webhookID}` | `*` | - |
 | DELETE | `/api/account/webhooks/{webhookID}` | `*` | - |
 | GET | `/api/account/webhooks/{webhookID}/deliveries` | `*`, `account:read` | - |
+
+## Billing
+
+Caller: Service client. Authentication: Service credential (phsv_) from an allowed address.
+
+| Method | Path | Summary |
+|---|---|---|
+| GET | `/api/service/v1/accounts/{ref}` | Reads one billing reference, including any outstanding operation. |
+| PUT | `/api/service/v1/accounts/{ref}` | Provisions a static account or returns the original one. |
+| DELETE | `/api/service/v1/accounts/{ref}` | Queues permanent removal of this service account. |
+| POST | `/api/service/v1/accounts/{ref}/activate` | Lifts only the billing hold. |
+| PUT | `/api/service/v1/accounts/{ref}/limits` | Replaces the domain, storage and transfer limits. |
+| GET | `/api/service/v1/accounts/{ref}/sites` | - |
+| GET | `/api/service/v1/accounts/{ref}/sites/{domain}` | - |
+| PUT | `/api/service/v1/accounts/{ref}/sites/{domain}` | - |
+| DELETE | `/api/service/v1/accounts/{ref}/sites/{domain}` | - |
+| GET | `/api/service/v1/accounts/{ref}/sites/{domain}/deploys` | - |
+| POST | `/api/service/v1/accounts/{ref}/sites/{domain}/deploys` | - |
+| GET | `/api/service/v1/accounts/{ref}/sites/{domain}/deploys/{id}` | - |
+| PUT | `/api/service/v1/accounts/{ref}/sites/{domain}/names/{name}` | - |
+| DELETE | `/api/service/v1/accounts/{ref}/sites/{domain}/names/{name}` | - |
+| GET | `/api/service/v1/accounts/{ref}/sites/{domain}/releases` | - |
+| DELETE | `/api/service/v1/accounts/{ref}/sites/{domain}/releases/{id}` | - |
+| POST | `/api/service/v1/accounts/{ref}/sites/{domain}/releases/{id}/activate` | - |
+| GET | `/api/service/v1/accounts/{ref}/sites/{domain}/tokens` | - |
+| POST | `/api/service/v1/accounts/{ref}/sites/{domain}/tokens` | - |
+| DELETE | `/api/service/v1/accounts/{ref}/sites/{domain}/tokens/{id}` | - |
+| POST | `/api/service/v1/accounts/{ref}/suspend` | Places a billing hold on an account. |
+| POST | `/api/service/v1/accounts/{ref}/transfer` | Changes the customer's identifier and revokes existing access. |
+| GET | `/api/service/v1/nodes` | Lists current and retired addresses of eligible static nodes. |
 
 ## Static site deploy
 

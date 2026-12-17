@@ -33,10 +33,10 @@ func InsertAuditLog(ctx context.Context, q DBTX, a *models.AuditLog) error {
 		details = []byte(a.Details)
 	}
 	return q.QueryRowContext(ctx,
-		`INSERT INTO audit_logs (user_id, role, action, resource_type, resource_id, ip_address, details)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7)
+		`INSERT INTO audit_logs (user_id, role, action, resource_type, resource_id, ip_address, details,actor_type,actor_credential_id,on_behalf_of)
+ VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE(NULLIF($8,''),'system'),$9,$10)
 		 RETURNING id, created_at`,
-		a.UserID, a.Role, a.Action, a.ResourceType, a.ResourceID, a.IPAddress, details,
+		a.UserID, a.Role, a.Action, a.ResourceType, a.ResourceID, a.IPAddress, details, a.ActorType, a.ActorCredentialID, a.OnBehalfOf,
 	).Scan(&a.ID, &a.CreatedAt)
 }
 
@@ -66,7 +66,7 @@ func (r *AuditLogRepo) List(ctx context.Context, f AuditFilter, limit, offset in
 	// parameterised by the driver. G201 is satisfied because no
 	// caller-controlled string ever enters the query text.
 	query := fmt.Sprintf( // #nosec G201 -- positional placeholders, no user data in query text
-		`SELECT id, user_id, role, action, resource_type, resource_id, ip_address, details, created_at,
+		`SELECT id, user_id, role, action, resource_type, resource_id, ip_address, details, created_at, actor_type, actor_credential_id, on_behalf_of,
 			COALESCE((SELECT username FROM users WHERE users.id = audit_logs.user_id), ''),
 			COALESCE((SELECT email FROM users WHERE users.id = audit_logs.user_id), '')
 		 FROM audit_logs%s ORDER BY created_at DESC LIMIT $%d OFFSET $%d`,
@@ -85,7 +85,7 @@ func (r *AuditLogRepo) List(ctx context.Context, f AuditFilter, limit, offset in
 		var a models.AuditLog
 		var details []byte
 		if err := rows.Scan(&a.ID, &a.UserID, &a.Role, &a.Action,
-			&a.ResourceType, &a.ResourceID, &a.IPAddress, &details, &a.CreatedAt,
+			&a.ResourceType, &a.ResourceID, &a.IPAddress, &details, &a.CreatedAt, &a.ActorType, &a.ActorCredentialID, &a.OnBehalfOf,
 			&a.Username, &a.UserEmail); err != nil {
 			return nil, 0, err
 		}

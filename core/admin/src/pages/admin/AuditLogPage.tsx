@@ -29,11 +29,13 @@ import i18n from "@phpanel/core-shared/i18n";
 const ACTIONS = [
   "create", "update", "delete", "suspend", "activate",
   "login", "logout", "assign", "enable", "disable",
+  "service.deploy.open", "service.release.delete", "service.release.activate", "service.token.create", "service.token.delete",
+  "service.site.put", "service.site.name", "service.site.delete", "service.ensure", "service.limits", "service.suspend", "service.activate", "service.remove", "service.transfer",
   "impersonate", "impersonate.handoff", "apply", "cancel",
 ];
 
 const RESOURCE_TYPES = [
-  "2fa", "account", "account_migration", "account_php_ini", "account_runtime",
+  "service_client", "service_account", "service_credential", "2fa", "account", "account_migration", "account_php_ini", "account_runtime",
   "alert", "alert_channel", "api_token", "app", "app_connection", "app_install",
   "app_push", "app_registry", "backup", "backup_config", "backup_restore",
   "backup_run_now", "backup_self_restore", "bootstrap", "bootstrap_token",
@@ -94,6 +96,8 @@ const buildColumns = (
         <span className="max-w-[16rem] truncate" title={row.original.user_email || (getValue() as string)}>{(getValue() as string) || "-"}</span>
         <Badge variant="outline" className="text-xs">
           {row.original.role ? enumLabel(t, "topbar.role", row.original.role) : "-"}
+          {row.original.actor_credential_id && <span className="block font-mono">{row.original.actor_type} · {row.original.actor_credential_id}</span>}
+          {row.original.on_behalf_of && <span className="block">{row.original.on_behalf_of}</span>}
         </Badge>
       </span>
     ),
