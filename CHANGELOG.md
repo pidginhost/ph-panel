@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A mistyped CAA record is now refused with the reason in the DNS tab and skipped in cPanel migrations, instead of stopping the domain's DNS updates.
+- The audit log no longer loses the actions of clients with a long IPv6 address.
 
 ## [1.6.0] - 2026-12-17
 
@@ -58,10 +59,6 @@ Paired with server agent 1.6.0. Customers can publish a static site from the dom
 - Invalid preference names no longer overwrite other settings.
 - Spam subject prefixes now match what the mail server receives, even when shortened.
 - A spam subject prefix with hidden control characters can no longer stop spam filtering and DKIM signing for every account on the node.
-
-### Fixed
-
-- The audit log no longer loses the actions of clients with a long IPv6 address. It now stores the client's address without the connection's port.
 
 ## [1.5.0] - 2026-12-09
 
