@@ -930,10 +930,16 @@ of the install, or removes it for an install on a path, but only when the node
 has confirmed that the install finished and wrote its files (status `ready`
 without `wrote_nothing`); for any other install it removes the record, the
 app's own new database and its cron jobs and keeps the files. For an install
-still marked `installing` it asks the node first: it answers 409
+still marked `installing` with a job ID, the panel asks the node first. It answers 409
 `app_install_in_progress` while the install runs and 502
 `app_install_state_unknown` when the node does not answer, and changes nothing.
-It also answers 409 when it must not empty the folder:
+
+Without a job ID, the panel cannot ask the node. For the first 16 minutes
+the status stays `installing` and uninstall returns 409 `install_in_progress`.
+After that, the next status check or uninstall marks the install `unconfirmed`.
+The files stay in place. Only uninstall removes the app's own database.
+
+Uninstall also returns 409 when it must not empty the folder:
 
 - `app_folder_unknown`: the panel does not know the folder.
 - `app_folder_shared`: the folder is also the folder of another live domain or
@@ -953,10 +959,20 @@ the panel, keep the files" after either answer.
 Files that were kept must be deleted before the app is installed there again:
 the node installs nothing where it finds an earlier install, and the record is
 marked `wrote_nothing`. An install that got its own new database then ends as
-failed. The panel asks the node to drop the unused database. If the node
-does not confirm the drop, the database stays linked for uninstall to
-retry. If the account has no node or the agent client is unavailable, the
-status check returns 503 and leaves the install pending.
+failed, and that database is removed. Releases before this one stored an
+install over existing files as a normal one, without the mark, so uninstalling
+such an entry still deletes those files.
+
+`GET` on the same address answers with the status of an install: `installing`,
+or one of the final `ready`, `failed` and `unconfirmed`. Only a failure that the
+node confirms removes the app's own new database. When the node no longer knows
+the install, after a restart of its agent or about an hour after the end, or the
+account has no node, the status is `unconfirmed`: the site may work, so the
+panel deletes nothing. Uninstalling such an entry keeps its files and removes
+its database. This protection holds only when every panel instance runs this
+version: an instance of the previous one still drops the database of an
+`installing` entry whose job the node does not know, and treats an
+`unconfirmed` entry like any other at uninstall, so it may delete its files.
 
 The account stays locked while the node removes the files, for at most 30
 seconds. A removal that takes longer goes on at the node, but the panel no
