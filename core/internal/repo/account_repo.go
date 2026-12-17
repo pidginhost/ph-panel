@@ -414,6 +414,11 @@ func (r *AccountRepo) HardDelete(ctx context.Context, id uuid.UUID) error {
 		if err := LockDNSFleetActivation(ctx, db); err != nil {
 			return err
 		}
+		// The cascade reaches the static sites, whose rows come before the
+		// account's everywhere.
+		if err := NewStaticSiteRepo(db).LockOfAccount(ctx, id); err != nil {
+			return err
+		}
 		// Block new FK-backed catalog inserts before taking the cleanup
 		// snapshot. Inserts already in flight must commit before this read.
 		var lockedID uuid.UUID

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { apiTokens } from "../../lib/api/account";
+import { apiTokens, domains } from "../../lib/api/account";
 import type { APIToken } from "../../lib/api/account";
 import { Button } from "@phpanel/ui/components/button";
 import { IconButton } from "@phpanel/core-shared/components/ui/icon-button";
@@ -40,6 +40,8 @@ const PERMISSION_SCOPES: { value: string; labelKey: string; impliedBy?: string }
   { value: "files:write", labelKey: "apiTokens.scopeFilesWrite" },
   { value: "db:read", labelKey: "apiTokens.scopeDbRead", impliedBy: "db:write" },
   { value: "db:write", labelKey: "apiTokens.scopeDbWrite" },
+  { value: "sites:read", labelKey: "static.read", impliedBy: "sites:deploy" },
+  { value: "sites:deploy", labelKey: "static.deploy" },
   { value: "account:read", labelKey: "apiTokens.scopeAccountRead" },
 ];
 
@@ -51,6 +53,7 @@ const WRITE_IMPLIES_READ: Record<string, string> = {
   "dns:write": "dns:read",
   "files:write": "files:read",
   "db:write": "db:read",
+  "sites:deploy": "sites:read",
 };
 
 function isExpired(iso: string): boolean {
@@ -67,6 +70,19 @@ export function APITokensPage() {
   const [showForm, setShowForm] = useState(false);
   const [name, setName] = useState("");
   const [scopes, setScopes] = useState<string[]>([]);
+  const [onlySite, setOnlySite] = useState(false);
+  const [sites, setSites] = useState<{id:string; name:string}[]>([]);
+  const [siteError, setSiteError] = useState("");
+  useEffect(() => {
+    if (!onlySite) return;
+    let closed = false;
+    domains.staticList().then(({data}) => {
+      if (closed) return;
+      setSites(data ?? []);
+      if (!data?.length) setSiteError(t("static.noSites"));
+    }).catch(err => { if (!closed) setSiteError(err.message || t("errors.domains_list_failed")); });
+    return () => { closed = true; };
+  }, [onlySite, t]);
   const [expiry, setExpiry] = useState("none");
   const [allowedIPsRaw, setAllowedIPsRaw] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -123,6 +139,7 @@ export function APITokensPage() {
   const resetForm = () => {
     setName("");
     setScopes([]);
+    setOnlySite(false);
     setExpiry("none");
     setAllowedIPsRaw("");
     setShowForm(false);
@@ -247,6 +264,7 @@ export function APITokensPage() {
                 <input
                   type="checkbox"
                   id="full-access"
+                  disabled={onlySite}
                   checked={isFullAccess}
                   onChange={toggleFullAccess}
                 />
@@ -261,7 +279,7 @@ export function APITokensPage() {
                       type="checkbox"
                       id={`scope-${s.value}`}
                       checked={scopes.includes(s.value) || isFullAccess}
-                      disabled={isFullAccess || !!(s.impliedBy && scopes.includes(s.impliedBy))}
+                      disabled={onlySite || isFullAccess || !!(s.impliedBy && scopes.includes(s.impliedBy))}
                       onChange={() => toggleScope(s.value)}
                     />
                     <label htmlFor={`scope-${s.value}`} className="text-sm">
@@ -270,6 +288,23 @@ export function APITokensPage() {
                   </div>
                 ))}
               </div>
+              <label className="flex items-center gap-2 text-sm font-medium">
+                <input type="checkbox" checked={onlySite} onChange={event => {
+                  setOnlySite(event.target.checked);
+                  setSites([]);
+                  setSiteError("");
+                  setScopes([]);
+                }} />
+                {t("static.only")}
+              </label>
+              {onlySite && <div className="space-y-2 pl-6">
+                <Label htmlFor="token-site">{t("static.site")}</Label>
+                <Select value={scopes[0]?.slice("sites:domain:".length) ?? ""} onValueChange={value => setScopes(["sites:domain:" + value])}>
+                  <SelectTrigger id="token-site" disabled={!sites.length}><SelectValue placeholder={t("static.site")} /></SelectTrigger>
+                  <SelectContent>{sites.map(site => <SelectItem key={site.id} value={site.id}>{site.name}</SelectItem>)}</SelectContent>
+                </Select>
+                {siteError && <p role="alert">{siteError}</p>}
+              </div>}
               <p className="text-xs text-muted-foreground pl-6">{t("apiTokens.scopesHint")}</p>
               <p className="text-xs text-muted-foreground pl-6">{t("apiTokens.sessionOnlyHint")}</p>
             </div>

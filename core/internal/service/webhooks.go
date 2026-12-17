@@ -51,6 +51,8 @@ var panelWebhookEvents = []EventType{
 	EventBackupFailed,
 	EventBackupRestored,
 	EventSecurityFinding,
+	EventStaticSiteDeployed,
+	EventStaticSiteDeployFailed,
 }
 
 // WebhookEndpointSource lists the endpoints an event fans out to.
@@ -298,6 +300,8 @@ func webhookPayload(e Event) (map[string]any, error) {
 
 func eventResource(e Event) (string, string) {
 	switch {
+	case e.StaticDeploy != nil:
+		return "static_deploy", e.StaticDeploy.ID.String()
 	case e.Domain != nil:
 		return "domain", e.Domain.ID.String()
 	case e.Subdomain != nil:

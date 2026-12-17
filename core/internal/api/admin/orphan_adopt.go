@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"net/http"
 	"strings"
@@ -310,6 +311,12 @@ func (h *Handler) adoptDomain(ctx context.Context, nodeID, accountID uuid.UUID, 
 			return nil, adoptErrf(http.StatusConflict, "domain_already_exists")
 		}
 		return nil, adoptErrf(http.StatusInternalServerError, "create_domain_failed")
+	}
+	// Domains are adopted one at a time, in any order: each adoption links
+	// the parked domains whose site is now known. The domain is in, so a
+	// failure here is logged rather than answered.
+	if _, lerr := h.domains.LinkParkedByFolder(ctx, accountID); lerr != nil {
+		slog.WarnContext(ctx, "link adopted parked domains", "account_id", accountID, "error", lerr)
 	}
 
 	return &adoptOutcome{

@@ -17,6 +17,7 @@ import (
 	"github.com/pidginhost/ph-panel/core/internal/config"
 	"github.com/pidginhost/ph-panel/core/internal/models"
 	"github.com/pidginhost/ph-panel/core/internal/repo"
+	"github.com/pidginhost/ph-panel/core/internal/staticsite"
 )
 
 type routerPKIRepo struct {
@@ -201,6 +202,7 @@ func TestAPITokensAreRefusedOutsideAccountRoutes(t *testing.T) {
 		"/api/auth/2fa/status",
 		"/api/whitelabel/effective",
 		"/api/apps/ping",
+		"/api/static-deploys/" + uuid.NewString(),
 	} {
 		t.Run(path, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, path, nil)
@@ -211,6 +213,19 @@ func TestAPITokensAreRefusedOutsideAccountRoutes(t *testing.T) {
 			if rec.Code != http.StatusUnauthorized {
 				t.Fatalf("expected status 401, got %d: %s", rec.Code, rec.Body.String())
 			}
+		})
+	}
+
+	// A deploy ticket is a credential for its own deploy only: the account
+	// routes refuse it like any unknown bearer value.
+	ticket := staticsite.TicketPrefix + strings.Repeat("A", 43)
+	for _, path := range []string{"/api/account/domains", "/api/account/profile", "/api/auth/me"} {
+		t.Run("ticket "+path, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			req.Header.Set("Authorization", "Bearer "+ticket)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			require.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
 		})
 	}
 }

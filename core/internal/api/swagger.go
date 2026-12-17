@@ -16,6 +16,11 @@ package api
 // @name Authorization
 // @description Enter "Bearer {token}" to authenticate.
 
+// @securityDefinitions.apikey DeployTicket
+// @in header
+// @name Authorization
+// @description Enter "Bearer phsd_..." with the ticket of a static site deploy.
+
 // @tag.name Auth
 // @tag.description Authentication endpoints (login, logout, refresh)
 // @tag.name Admin
@@ -24,5 +29,7 @@ package api
 // @tag.description Reseller endpoints (account management, app config)
 // @tag.name Account
 // @tag.description Account user endpoints (domains, email, apps, preferences)
+// @tag.name StaticDeploys
+// @tag.description Static site upload with a deploy ticket
 // @tag.name Apps
 // @tag.description App integration callbacks (bootstrap, preferences)

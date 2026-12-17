@@ -20,6 +20,7 @@ import (
 	"github.com/pidginhost/ph-panel/core/internal/api/admin"
 	csmAPI "github.com/pidginhost/ph-panel/core/internal/api/csm"
 	resellerAPI "github.com/pidginhost/ph-panel/core/internal/api/reseller"
+	"github.com/pidginhost/ph-panel/core/internal/api/staticdeploy"
 	"github.com/pidginhost/ph-panel/core/internal/ca"
 	"github.com/pidginhost/ph-panel/core/internal/config"
 	"github.com/pidginhost/ph-panel/core/internal/httputil"
@@ -29,6 +30,7 @@ import (
 	"github.com/pidginhost/ph-panel/core/internal/redis_store"
 	"github.com/pidginhost/ph-panel/core/internal/repo"
 	"github.com/pidginhost/ph-panel/core/internal/service"
+	"github.com/pidginhost/ph-panel/core/internal/staticsite"
 	"github.com/pidginhost/ph-panel/pkg/agentclient"
 	"github.com/pidginhost/ph-panel/pkg/metrics"
 )
@@ -98,6 +100,10 @@ type Deps struct {
 	// one worker pool serves both muxes and shutdown closes it. Nil
 	// disables those endpoints (503).
 	Delegation *service.DelegationService
+
+	// WakeStaticDeploys starts the static deploy runner on a deploy that
+	// was just finished. Nil leaves it to the runner's next tick.
+	WakeStaticDeploys func()
 }
 
 // ShutdownHooks is a tiny registry of cleanup callbacks. Goroutine-
@@ -159,6 +165,13 @@ func NewRouter(deps Deps) *chi.Mux {
 	// and let an attacker forge their source IP, bypassing per-API-token
 	// IP allowlists.
 	r.Use(mw.TrustedRealIP(deps.Config.TrustedProxies))
+	// Before the rate limit, so a page of a listed origin can read the
+	// limit's 429 and its Retry-After. Acts on the ticket routes only.
+	uploadOrigins, err := deps.Config.AllowedUploadOrigins()
+	if err != nil {
+		panic("router: " + err.Error())
+	}
+	r.Use(staticdeploy.CrossOrigin(uploadOrigins))
 	r.Use(mw.PerIPRateLimit(deps.Config.IPRateLimitPerMinute, time.Minute))
 	r.Use(mw.RequestLogger(log.New(os.Stdout, "", log.LstdFlags)))
 	r.Use(middleware.Recoverer)
@@ -358,6 +371,15 @@ func NewRouter(deps Deps) *chi.Mux {
 		}
 		r.Get("/branding", systemSettingsHandler.HandleGetBranding)
 
+		// Static site deploy tickets. The ticket is the credential, so
+		// the group sits outside every session group; it has its own
+		// per-address limit and no mutation limit, as an archive is many
+		// slices.
+		staticDeploys := staticsite.NewDeploys(deps.DB,
+			service.NewApplyChangePusher(deps.DB, nil, agentDialTLS).SitesClient, deps.Config.HeartbeatStaleAfter).
+			WithWake(deps.WakeStaticDeploys)
+		r.Route("/static-deploys", staticdeploy.NewHandler(staticDeploys, audit).Routes)
+
 		var csmStore csmAPI.Store
 		if deps.Config.EncryptionKey != "" {
 			csmStore = repo.NewCSMRepo(deps.DB, encKeyring)
@@ -532,6 +554,9 @@ func NewRouter(deps Deps) *chi.Mux {
 				WithRedis(deps.Redis).
 				WithDelegation(deps.Delegation)
 			accountHandler.Routes(r)
+			if deps.OnShutdown != nil {
+				deps.OnShutdown.Add(accountHandler.Shutdown)
+			}
 		})
 
 		// Internal service-to-service endpoints, guarded by the shared

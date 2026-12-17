@@ -63,6 +63,8 @@ func openPusherTestDB(t *testing.T) *sql.DB {
 	if err != nil {
 		t.Skipf("skipping: %v", err)
 	}
+	// Not every caller closes it, and the server runs out of connections.
+	t.Cleanup(func() { _ = db.Close() })
 	if err := db.Ping(); err != nil {
 		t.Skipf("skipping: postgres not available: %v", err)
 	}

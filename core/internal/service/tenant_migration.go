@@ -48,6 +48,7 @@ type TenantMigrationService struct {
 	events        *EventDispatcher
 	guard         DNSClusterGuard
 	dnssec        DNSSECStatusReader
+	staleAfter    time.Duration
 }
 
 func NewTenantMigrationService(
@@ -86,6 +87,23 @@ func NewTenantMigrationService(
 func (s *TenantMigrationService) WithDNSSEC(r DNSSECStatusReader) *TenantMigrationService {
 	s.dnssec = r
 	return s
+}
+
+// WithHeartbeatStaleAfter sets the heartbeat age after which what a node
+// said it can serve no longer counts. Without it, an account with a live
+// static site cannot move.
+func (s *TenantMigrationService) WithHeartbeatStaleAfter(d time.Duration) *TenantMigrationService {
+	s.staleAfter = d
+	return s
+}
+
+// checkStaticSites refuses a destination that cannot serve the account's
+// live static sites.
+func (s *TenantMigrationService) checkStaticSites(ctx context.Context, accountID, destNodeID uuid.UUID) error {
+	if err := CheckStaticSiteNode(ctx, s.db, accountID, destNodeID, s.staleAfter); err != nil {
+		return fmt.Errorf("migration: %w", err)
+	}
+	return nil
 }
 
 // checkClusterMove refuses changing accountID's node while the DNS
@@ -181,6 +199,9 @@ func (s *TenantMigrationService) Start(ctx context.Context, input TenantMigratio
 	if err := s.validateNodePair(ctx, sourceNodeID, input.ToNodeID); err != nil {
 		return nil, err
 	}
+	if err := s.checkStaticSites(ctx, acct.ID, input.ToNodeID); err != nil {
+		return nil, err
+	}
 	// Refusals keep the guard's own text: the API shows it as the reason.
 	if err := s.checkClusterMove(ctx, acct.ID); err != nil {
 		return nil, err
@@ -249,8 +270,12 @@ func (s *TenantMigrationService) Run(ctx context.Context, migration *models.Acco
 		return finish(models.AccountMigrationPhaseValidating,
 			fmt.Errorf("migration: account %s is no longer on source node %s", migration.AccountID, sourceNodeID))
 	}
-	// Admission may predate a stage or a DNSSEC change. Refuse before
-	// suspending or backing up the source, including resumed jobs.
+	// Admission may predate a stage, a DNSSEC change or a first deploy.
+	// Refuse before suspending or backing up the source, including resumed
+	// jobs.
+	if err := s.checkStaticSites(runCtx, acct.ID, destNodeID); err != nil {
+		return finish(models.AccountMigrationPhaseValidating, err)
+	}
 	if err := s.checkClusterMove(runCtx, acct.ID); err != nil {
 		return finish(models.AccountMigrationPhaseValidating, err)
 	}
@@ -323,6 +348,10 @@ func (s *TenantMigrationService) Run(ctx context.Context, migration *models.Acco
 	}
 	if acct == nil {
 		return rollback(models.AccountMigrationPhaseMovingPanelPointer, fmt.Errorf("migration: account disappeared before move"))
+	}
+	// The copy may have taken hours, and the destination may have changed.
+	if err := s.checkStaticSites(runCtx, acct.ID, destNodeID); err != nil {
+		return rollback(models.AccountMigrationPhaseMovingPanelPointer, err)
 	}
 	if err := s.moveOwnership(runCtx, acct.ID, destNodeID); err != nil {
 		return rollback(models.AccountMigrationPhaseMovingPanelPointer, fmt.Errorf("migration: move account pointer: %w", err))

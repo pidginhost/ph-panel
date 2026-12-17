@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -52,6 +53,8 @@ func scopedTestRouter() (*chi.Mux, *mw.ScopedRouter) {
 	s.Get("/domains/{domainID}/dns/records", mw.DNSDomainScope("domainID", false), noContent)
 	s.Post("/domains/{domainID}/dns/records", mw.DNSDomainScope("domainID", true), noContent)
 	s.Get("/files/{name}", mw.AnyScope("files:read"), noContent)
+	s.Get("/domains/{domainID}/static-site", mw.StaticSiteScope("domainID", false), noContent)
+	s.Post("/domains/{domainID}/static-site/deploys", mw.StaticSiteScope("domainID", true), noContent)
 	return router, s
 }
 
@@ -89,6 +92,24 @@ func TestScopedRouterEnforcesDeclaredPolicies(t *testing.T) {
 		{"dns read refused on write", http.MethodPost, "/domains/" + scopeDomainA + "/dns/records", []string{"dns:read"}, http.StatusForbidden, insufficientScopeBody},
 		{"dns write implies read", http.MethodGet, "/domains/" + scopeDomainB + "/dns/records", []string{"dns:write"}, http.StatusNoContent, ""},
 		{"account read refused on dns", http.MethodGet, "/domains/" + scopeDomainA + "/dns/records", []string{"account:read"}, http.StatusForbidden, insufficientScopeBody},
+		{"site scope refused on dns", http.MethodGet, "/domains/" + scopeDomainA + "/dns/records", []string{"sites:deploy", "sites:domain:" + scopeDomainA}, http.StatusForbidden, insufficientScopeBody},
+		{"account read reads site", http.MethodGet, "/domains/" + scopeDomainA + "/static-site", []string{"account:read"}, http.StatusNoContent, ""},
+		{"sites read reads site", http.MethodGet, "/domains/" + scopeDomainA + "/static-site", []string{"sites:read"}, http.StatusNoContent, ""},
+		{"sites deploy reads site", http.MethodGet, "/domains/" + scopeDomainA + "/static-site", []string{"sites:deploy"}, http.StatusNoContent, ""},
+		{"site domain scope reads own site", http.MethodGet, "/domains/" + scopeDomainA + "/static-site", []string{"sites:domain:" + scopeDomainA}, http.StatusNoContent, ""},
+		{"site domain scope refused on other site", http.MethodGet, "/domains/" + scopeDomainB + "/static-site", []string{"sites:domain:" + scopeDomainA}, http.StatusForbidden, insufficientScopeBody},
+		{"dns domain scope refused on site", http.MethodGet, "/domains/" + scopeDomainA + "/static-site", []string{"dns:domain:" + scopeDomainA, "dns:write"}, http.StatusForbidden, insufficientScopeBody},
+		{"files write refused on site", http.MethodGet, "/domains/" + scopeDomainA + "/static-site", []string{"files:write"}, http.StatusForbidden, insufficientScopeBody},
+		{"sites deploy deploys", http.MethodPost, "/domains/" + scopeDomainA + "/static-site/deploys", []string{"sites:deploy"}, http.StatusNoContent, ""},
+		{"site domain scope deploys own site", http.MethodPost, "/domains/" + scopeDomainA + "/static-site/deploys", []string{"sites:domain:" + scopeDomainA}, http.StatusNoContent, ""},
+		{"site domain scope compares ids not spelling", http.MethodPost, "/domains/" + scopeDomainA + "/static-site/deploys", []string{"sites:domain:" + strings.ToUpper(scopeDomainA)}, http.StatusNoContent, ""},
+		{"site domain scope refused deploy on other site", http.MethodPost, "/domains/" + scopeDomainB + "/static-site/deploys", []string{"sites:domain:" + scopeDomainA}, http.StatusForbidden, insufficientScopeBody},
+		{"sites read refused on deploy", http.MethodPost, "/domains/" + scopeDomainA + "/static-site/deploys", []string{"sites:read"}, http.StatusForbidden, insufficientScopeBody},
+		{"account read refused on deploy", http.MethodPost, "/domains/" + scopeDomainA + "/static-site/deploys", []string{"account:read"}, http.StatusForbidden, insufficientScopeBody},
+		{"wildcard deploys", http.MethodPost, "/domains/" + scopeDomainA + "/static-site/deploys", []string{"*"}, http.StatusNoContent, ""},
+		{"site domain scope refused on malformed id", http.MethodPost, "/domains/not-a-uuid/static-site/deploys", []string{"sites:domain:" + scopeDomainA}, http.StatusForbidden, insufficientScopeBody},
+		{"sites deploy admitted on malformed id", http.MethodPost, "/domains/not-a-uuid/static-site/deploys", []string{"sites:deploy"}, http.StatusNoContent, ""},
+		{"sites read admitted on malformed id read", http.MethodGet, "/domains/not-a-uuid/static-site", []string{"sites:read"}, http.StatusNoContent, ""},
 		// chi routes on RawPath when the path carries an escaped slash;
 		// the gate has to resolve the same route or it would deny (or
 		// judge) a request against the wrong pattern.
@@ -117,6 +138,7 @@ func TestScopedRouterPassesJWTRequests(t *testing.T) {
 		{http.MethodPost, "/databases"},
 		{http.MethodPut, "/settings"},
 		{http.MethodPost, "/domains/" + scopeDomainB + "/dns/records"},
+		{http.MethodPost, "/domains/" + scopeDomainB + "/static-site/deploys"},
 		{http.MethodGet, "/undeclared"},
 	} {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
@@ -293,6 +315,10 @@ func TestScopedRouterRejectsInvalidDeclarations(t *testing.T) {
 		{"dns domain without parameter", func(s *mw.ScopedRouter) { s.Get("/x", mw.DNSDomainScope("", false), noContent) }},
 		{"dns domain parameter missing from pattern", func(s *mw.ScopedRouter) {
 			s.Get("/domains/{id}", mw.DNSDomainScope("domainID", false), noContent)
+		}},
+		{"static site without parameter", func(s *mw.ScopedRouter) { s.Get("/x", mw.StaticSiteScope("", false), noContent) }},
+		{"static site parameter missing from pattern", func(s *mw.ScopedRouter) {
+			s.Post("/domains/{id}/static-site/deploys", mw.StaticSiteScope("domainID", true), noContent)
 		}},
 		{"duplicate declaration", func(s *mw.ScopedRouter) {
 			s.Get("/x", mw.AnyScope("account:read"), noContent)

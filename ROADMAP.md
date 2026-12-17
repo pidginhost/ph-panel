@@ -255,6 +255,13 @@ Patroni HA bootstrap (F1-F4) is shipped; parked in front of it are the shared
 Postgres pool/proxy (pgbouncer/pgpool), the pooled-topology HA deployment notes,
 and HA Phase D and later (tenant DB host to VIP cutover).
 
+## Static hosting follow-up
+
+- Validate the static vhost, file worker and HTTP-01 on RHEL-family nodes.
+- Extend versioned hosting to subdomains.
+- Support importing `_redirects` and `_headers` rules. Today only `pidgin.toml`
+  supplies archive rules.
+
 ## Validation plan
 
 Before tagging a public release, CI or documented release validation should

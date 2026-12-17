@@ -349,8 +349,12 @@ func (s *AccountService) TerminateAccount(ctx context.Context, accountID uuid.UU
 		}
 	}()
 	// The zones' removal is recorded with the delete, under the DNS fleet
-	// lock, which comes before the account row lock.
+	// lock, which comes before the account row lock. So do the static sites,
+	// which the delete reaches.
 	if err := repo.LockDNSFleetActivation(ctx, tx); err != nil {
+		return err
+	}
+	if err := repo.NewStaticSiteRepo(tx).LockOfAccount(ctx, accountID); err != nil {
 		return err
 	}
 	account, err := LockAccountForChange(ctx, tx, accountID)

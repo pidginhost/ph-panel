@@ -138,6 +138,7 @@ export interface Account {
 }
 
 export interface Domain {
+  alias_target_domain_id?: string;
   id: string;
   account_id: string;
   name: string;

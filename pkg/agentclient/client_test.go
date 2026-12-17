@@ -239,3 +239,63 @@ func TestServiceAccessorsAreWired(t *testing.T) {
 		t.Fatal("CSM() is nil")
 	}
 }
+
+// stubSites answers GetSite with the domain it was asked about.
+type stubSites struct {
+	agentv1.UnimplementedSiteServiceServer
+}
+
+func (stubSites) GetSite(_ context.Context, req *agentv1.GetSiteRequest) (*agentv1.GetSiteResponse, error) {
+	return &agentv1.GetSiteResponse{Warning: req.GetTenantId() + "/" + req.GetDomain()}, nil
+}
+
+// Sites must reach the agent's SiteService through either constructor.
+func TestSites_RoundTrips(t *testing.T) {
+	lis := bufconn.Listen(1 << 16)
+	srv := grpc.NewServer()
+	agentv1.RegisterSiteServiceServer(srv, stubSites{})
+	serverDone := make(chan struct{})
+	go func() {
+		defer close(serverDone)
+		_ = srv.Serve(lis)
+	}()
+	t.Cleanup(func() {
+		srv.GracefulStop()
+		<-serverDone
+	})
+	bufDialer := grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+		return lis.DialContext(ctx)
+	})
+
+	conn, err := grpc.NewClient("passthrough:///bufnet", bufDialer,
+		grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatalf("dial bufconn: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	dialed, err := agentclient.Dial("passthrough:///bufnet", agentclient.DialOptions{
+		Insecure: true,
+		Extra:    []grpc.DialOption{bufDialer},
+	})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(func() { _ = dialed.Close() })
+
+	for name, client := range map[string]*agentclient.Client{
+		"NewClientFromConn": agentclient.NewClientFromConn(conn),
+		"Dial":              dialed,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			resp, err := client.Sites().GetSite(ctx, &agentv1.GetSiteRequest{TenantId: "t1", Domain: "example.com"})
+			if err != nil {
+				t.Fatalf("get site: %v", err)
+			}
+			if resp.GetWarning() != "t1/example.com" {
+				t.Errorf("request did not reach the SiteService: got %q", resp.GetWarning())
+			}
+		})
+	}
+}

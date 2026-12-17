@@ -361,11 +361,16 @@ func (s *MigrationService) phaseTransferring(ctx context.Context, job *models.Cp
 	}
 	defer closeConn() //nolint:errcheck
 
+	refused, err := leaveOutStaticSites(ctx, s.staticSites, request, plan)
+	if err != nil {
+		return retryPhase(err)
+	}
 	stream, err := client.ApplyData(ctx, request)
 	if err != nil {
 		return fmt.Errorf("cpanel migration: start the node-side apply: %w", err)
 	}
 	outcome, streamErr := collectApplyProgress(stream)
+	outcome.prepend(refused)
 	sanitizeTransferOutcome(outcome, secrets)
 	if err := s.attachTransferOutcome(ctx, job, result, outcome); err != nil {
 		return errors.Join(streamErr, retryPhase(err))

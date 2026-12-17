@@ -496,8 +496,10 @@ not stop it. A second request for the same account gets `409` with
 A refused move answers with a code and no other text; the cause is in the
 panel log. `409`: `restore_in_progress`, `account_already_on_node`,
 `migration_node_unavailable` (the current or the chosen node is missing or
-has no agent address), `node_dns_only`, and `backup_repository_mismatch`,
-which also returns the failed row as `data.migration`. `404`:
+has no agent address), `node_dns_only`, `node_unsupported` (see
+[static sites](#static-sites-in-moves-restores-and-imports)), and
+`backup_repository_mismatch`, which also returns the failed row as
+`data.migration`. `404`:
 `account_not_found`. `503`: `panel_shutting_down`. Anything else is
 `500 account_migration_failed`.
 
@@ -646,6 +648,22 @@ that account until the wipe returns. Closing the browser does not cancel
 committed cleanup or deletion delivery. Failed wipes retain linked databases;
 check the panel logs and clean up remaining data manually. Repeating a delete
 for a removed domain returns 404 and does not retry data removal.
+
+A domain that had a static site also has its versions in `sites/<domain>`.
+Without `keep_files=true` that folder is deleted too, also when static hosting
+was turned off before and the versions were kept. The folder the domain used
+before its first deploy stays, with the databases linked to it. For domains with
+versions, `files` says `scheduled` for a deletion that
+was queued, `shared` when another site of the account serves from the folder,
+and `kept` when it was asked to stay or overlaps the folder from before. The
+panel deletes a queued folder once the server has dropped the domain, and
+tries again after 15 seconds up to every hour until it is gone, also after a
+restart of the panel. While the account is suspended the deletion waits. It is
+dropped, and the files stay, when the domain was added again, when another
+site uses the folder by then, when `sites` is a link, and when a backup of the
+account is restored first. `static_site_removals` holds what is still queued,
+with the last error. Versions uploaded only over SFTP, on a domain whose
+static hosting is off, are not known to the panel and stay.
 Forwarder deletes name both the source and destination. Deploy the companion
 agent support before relying on destination-specific deletion; it also keeps
 multiple recipients in one alias map entry. Queued forwarder creates are
@@ -824,6 +842,15 @@ domain's document root from the domain detail page. The panel accepts
 tenant-relative paths only, rejects absolute paths and `..` traversal, stores
 the normalized path, and emits a domain update so nginx/runtime state on the
 agent is re-rendered.
+
+The panel remembers which domain a parked domain shows. A parked domain added
+on another domain, or pointed at one later with `alias_target_domain_id` on
+`PATCH /domains/{id}/document-root`, follows that domain; a request that also
+sends a `document_root` is refused with `alias_target_or_document_root`. Giving
+the parked domain a folder of its own, removing the domain it shows, or moving
+that domain to another folder ends the link and leaves the parked domain on
+its folder. A cPanel import and an orphan adoption link a parked domain when
+exactly one main or addon domain of the account serves its folder.
 
 Subdomain document roots follow the same rules and are required. A subdomain
 may also be given the absolute path of a directory inside the account's own
@@ -1599,6 +1626,89 @@ grants only on databases with that same engine. Grant changes are pushed as
 `DatabaseUser` updates; grants-only updates preserve the existing agent-side
 password, while password rotations carry a transient credential just like
 database-owner rotations.
+
+## Static sites in moves, restores and imports
+
+An account with a live static site can move only to a server whose agent
+supports static sites and has reported recently. Otherwise the move, and a
+change of the account's server, answers `409 node_unsupported` before anything
+is changed. The same is checked when the job starts and again right before the
+account is switched to the new server; a refusal there ends the migration and
+the account stays on its server. A site that was turned on and never deployed
+does not stop a move.
+
+A full restore brings back the versions and the live one of the snapshot. The
+panel then reads from the server which version is live. When the snapshot has
+no version, the domain and its parked domains go back to their folder from
+before the first deploy, and static hosting stays on. If the server does not
+answer, the restore still succeeds, and the panel log names the account and
+the domain.
+
+A restore of single paths into `sites/<domain>` tells the panel nothing. Make
+a version restored that way live at once, through the account API: the server's
+hourly cleanup removes a version that is not among those a site keeps.
+
+A cPanel import leaves out every document root of a domain whose static
+hosting is on, and every one whose copy would write into that domain's
+folders. Nothing is copied into them. The report lists each as an error with
+the domain and the reason, and the rest is imported. To import the files, turn
+static hosting off for the domain and run the transfer again.
+
+## Publishing a static site
+
+Open **Domains**, choose a main or addon domain, then **Static hosting**.
+This tab only appears on a server that supports static sites. Turn hosting
+on, add an optional version note and drop a ZIP or tar.gz archive onto the
+upload area. Choosing a file starts the upload. Keep the tab open. The
+first successful deploy switches the domain and any parked domains linked
+to it. To link a parked domain, edit its document root and select its target.
+
+The routing option comes from `pidgin.toml` when the archive sets it. Change
+the file and deploy again to override that choice. **Versions** lets you
+publish an earlier version or delete an inactive one. Turning off static
+hosting restores the previous document root and offers to delete the versions.
+
+For a CI job, open **API tokens**, select **Only one site** and pick the
+site. The selector uses `GET /api/account/domains?static_sites=true`, which
+includes a site waiting for its first deploy. **Deploy static sites** grants
+access to all static sites of the account and includes read access.
+
+For archive rules, automation and error handling see the
+[static site guide](static-sites.md). Roll out the agent first and check
+the node reports `static_sites_v1` before troubleshooting a missing tab.
+
+### Validate a static site
+
+Use `scripts/smoke-test-static-sites.sh --help` for the environment. Run
+this only on an isolated validation panel. It moves the entire disposable
+account and removes its addon domain, including mail and subdomains.
+Set the exact domain name in `PHPANEL_STATIC_CONFIRM_DELETE`. Use a fresh
+addon with ACME enabled, two eligible nodes with working backups, and DNS
+that follows the move. Configure HTTP-01 and arrange a renewal during
+the test. The script waits for a new renewal event on the destination.
+It does not force issuance.
+
+The script publishes two archives and checks deep links, redirects and
+headers before and after rollback. It uses the migration's own snapshot
+and restore, checks the restored version and reads its file after
+`keep_files=true` deletion. It leaves the account on the destination.
+Revoke the test token and retire the disposable account after inspection.
+
+## Static site upload limits
+
+The owner can lower these limits in **Settings → Fleet → Static site upload
+limits**. Sizes in this form are in bytes.
+
+A static site deploy takes an archive of at most 512 MiB that unpacks to
+at most 2 GiB and 50,000 entries. An owner can lower these through the
+system settings API (`PUT /api/admin/settings`) with
+`static_sites.max_archive_bytes`, `static_sites.max_extracted_bytes` and
+`static_sites.max_entries`. Each must be a positive whole number no larger
+than its default; anything else is refused with `422 invalid_setting_value`.
+A lower value applies to every upload from then on, and the opening answer
+and the state of each deploy show the limits in force. To let a billing
+portal upload from the customer's browser, list its origin in
+`PHPANEL_UPLOAD_ORIGINS` (see [Security](security.md)).
 
 ## Delete a Git repository
 

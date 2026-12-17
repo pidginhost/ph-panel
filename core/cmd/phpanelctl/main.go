@@ -3571,7 +3571,7 @@ func runMigrateAccount(args []string) error {
 		service.NewAccountService(deps.db, service.NewNodeProvisionService(deps.db), events),
 		events,
 		nil,
-	).WithDNSSEC(applyPusher)
+	).WithDNSSEC(applyPusher).WithHeartbeatStaleAfter(deps.cfg.HeartbeatStaleAfter)
 	// The move lasts as long as a snapshot plus a full restore. Ctrl-C or
 	// SIGTERM cancels it and the migration still rolls back before the
 	// command returns. Agent pushes run inline: the process exits when the
@@ -3854,6 +3854,7 @@ func transferViaAgent(
 		Size:        info.Size(),
 		Plan:        plan,
 		Credentials: creds,
+		StaticSites: cpanel.AccountStaticSites(db),
 	})
 }
 

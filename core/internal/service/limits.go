@@ -193,6 +193,39 @@ func (c *LimitChecker) WithSharedDatabase(ctx context.Context, d *models.Databas
 	})
 }
 
+// ErrStaticSiteEnabled refuses an application on a domain with static
+// hosting turned on: a deploy would move the domain's document root away
+// from it.
+var ErrStaticSiteEnabled = errors.New("static hosting is on for the domain")
+
+// RefuseStaticSite returns ErrStaticSiteEnabled when domainID has static
+// hosting turned on. An install calls it under the account lock in the
+// transaction that inserts its row. Turning the feature on checks for
+// installs and inserts its own row under the same lock, so the two cannot
+// pass each other.
+func RefuseStaticSite(ctx context.Context, db repo.DBTX, domainID uuid.UUID) error {
+	site, err := repo.NewStaticSiteRepo(db).Find(ctx, domainID)
+	if err != nil {
+		return err
+	}
+	if site != nil {
+		return ErrStaticSiteEnabled
+	}
+	return nil
+}
+
+// AddSiteDatabase is AddDatabase for an install at the domain d.DomainID
+// itself, not on one of its subdomains: it also refuses a domain with
+// static hosting turned on.
+func (c *LimitChecker) AddSiteDatabase(ctx context.Context, d *models.Database) error {
+	return c.createWithinLimits(ctx, d.AccountID, []countLimit{databaseLimit}, func(tx *sql.Tx) error {
+		if err := RefuseStaticSite(ctx, tx, *d.DomainID); err != nil {
+			return err
+		}
+		return repo.NewDatabaseRepo(tx).Create(ctx, d)
+	})
+}
+
 // AddDatabaseUser inserts u unless the account is at its database user limit.
 func (c *LimitChecker) AddDatabaseUser(ctx context.Context, u *models.DatabaseUser) error {
 	return c.createWithinLimits(ctx, u.AccountID, []countLimit{databaseUserLimit}, func(tx *sql.Tx) error {
@@ -216,6 +249,14 @@ func (c *LimitChecker) createWithinLimits(ctx context.Context, accountID uuid.UU
 
 func (c *LimitChecker) withAccountLock(ctx context.Context, accountID uuid.UUID, fn func(*sql.Tx, *models.Account) error) error {
 	return c.lockAccount(ctx, accountID, false, fn)
+}
+
+// WithAccountLock runs fn in a transaction that holds the account row lock
+// every plan-limited create takes, and commits when fn returns nil. fn's
+// error comes back unwrapped. fn must use only tx: a query through another
+// connection could wait for a pool that waiting holders have filled.
+func (c *LimitChecker) WithAccountLock(ctx context.Context, accountID uuid.UUID, fn func(*sql.Tx, *models.Account) error) error {
+	return c.withAccountLock(ctx, accountID, fn)
 }
 
 // lockAccount is withAccountLock; with fleet set it takes the DNS fleet
