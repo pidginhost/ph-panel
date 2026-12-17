@@ -58,6 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Customers can no longer add a fleet nameserver or a name below it as a domain.
 - Mail and saved forwarders for a new domain stay off until the account verifies ownership.
 - Mail stops for existing domains that match or contain operator hostnames unless an owner confirms them.
+- PHP, Python and Node.js sites can no longer read other accounts' names or the server's configuration, and can now write large files. Needs the matching server agent.
 
 ## [1.6.0] - 2026-12-17
 
