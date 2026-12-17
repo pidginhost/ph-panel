@@ -4,9 +4,13 @@ import { expect, it, vi } from "vitest";
 import "@phpanel/core-shared/i18n";
 import { ServiceClientsPage } from "./ServiceClientsPage";
 
+vi.mock("@phpanel/core-shared/stores/auth.store", () => ({
+  useAuthStore: () => ({ id: "owner" }),
+}));
+
 const post = vi.hoisted(() => vi.fn());
 vi.mock("../../lib/api/admin", () => ({
-  plans: { list: "plans" }, resellers: { list: "resellers" },
+  nodes: { list: "nodes" }, plans: { list: "plans" }, resellers: { list: "resellers" },
 }));
 vi.mock("@phpanel/core-shared/lib/api/client", () => ({
   apiGet: async () => ({ data: [{
@@ -14,10 +18,16 @@ vi.mock("@phpanel/core-shared/lib/api/client", () => ({
     removals_per_hour: 20, site_removals_per_hour: 100, credentials: [],
   }] }),
   apiPost: post, apiPatch: vi.fn(), apiDelete: vi.fn(),
-  fetchAllPages: async (key: string) => key === "resellers" ? [
+  fetchAllPages: async (key: string) => key === "nodes" ? [
+    { id: "n1", name: "Static one", node_type: "static", status: "active" },
+    { id: "n4", name: "Revoked", node_type: "static", status: "active", revoked_at: "2026-01-01T10:00:00Z" },
+    { id: "n2", name: "Unavailable", node_type: "static", status: "disabled" },
+    { id: "n3", name: "Hosting", node_type: "hosting", status: "active" },
+  ] : key === "resellers" ? [
     { id: "r", username: "active reseller", status: "active" },
     { id: "d", username: "disabled reseller", status: "suspended" },
   ] : [
+    { id: "own", created_by: "owner", kind: "static", name: "Owner plan" },
     { id: "p", created_by: "r", kind: "static", name: "Static" },
     { id: "p2", created_by: "d", kind: "static", name: "Other" },
     { id: "p3", created_by: "r", kind: "hosting", name: "Hosting" },
@@ -28,11 +38,12 @@ it("restricts plans to the chosen active reseller and hides a newly issued crede
   const user = userEvent.setup();
   render(<ServiceClientsPage />);
   await screen.findByText("Portal");
-  const [reseller, plan] = screen.getAllByRole("combobox");
+  await user.selectOptions(screen.getByLabelText("Provider"), "reseller");
+  const [, reseller, plan] = screen.getAllByRole("combobox");
   expect(within(reseller).queryByText("disabled reseller")).toBeNull();
   await user.selectOptions(reseller, "r");
   expect(plan).not.toBeInTheDocument();
-  const options = within(screen.getAllByRole("combobox")[1]).getAllByRole("option");
+  const options = within(screen.getAllByRole("combobox")[2]).getAllByRole("option");
   expect(options.map(o => o.textContent)).toEqual(["—", "Static"]);
   post.mockResolvedValue({ data: { secret: "test-secret" } });
   await user.type(screen.getByPlaceholderText("192.0.2.1/32"), "192.0.2.1, 2001:db8::1");
@@ -43,4 +54,21 @@ it("restricts plans to the chosen active reseller and hides a newly issued crede
   expect(await screen.findByText("test-secret")).toBeVisible();
   await user.click(screen.getByRole("button", { name: "Hide key" }));
   expect(screen.queryByText("test-secret")).toBeNull();
+});
+
+it("submits only an active static node and an owner plan for direct billing", async () => {
+  const user = userEvent.setup();
+  render(<ServiceClientsPage />);
+  await screen.findByText("Portal");
+  const node = screen.getByLabelText("Static node");
+  expect(within(node).getAllByRole("option").map(o => o.textContent)).toEqual(["—", "Static one"]);
+  const plan = screen.getByLabelText("Your static plan");
+  expect(within(plan).getAllByRole("option").map(o => o.textContent)).toEqual(["—", "Owner plan"]);
+  await user.selectOptions(node, "n1");
+  await user.selectOptions(plan, "own");
+  await user.type(screen.getByLabelText("Name"), "Direct");
+  await user.click(screen.getByRole("button", { name: "Create integration" }));
+  expect(post).toHaveBeenCalledWith("/api/admin/service-clients", {
+    name: "Direct", node_id: "n1", plan_id: "own",
+  });
 });

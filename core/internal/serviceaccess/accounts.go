@@ -87,13 +87,22 @@ func Rollback(tx *sql.Tx) {
 	}
 }
 
-// Allocation checks the current reseller, not a copy made at credential issuance.
+// Allocation checks current ownership and returns the node scope and quota ceiling.
 func Allocation(ctx context.Context, db repo.DBTX, c *models.ServiceClient) ([]uuid.UUID, *models.Plan, error) {
-	u, err := repo.NewUserRepo(db).FindByID(ctx, c.ResellerID)
+	direct := c.OwnerID != uuid.Nil
+	hasNode, hasReseller := c.NodeID != uuid.Nil, c.ResellerID != uuid.Nil
+	if direct != hasNode || direct == hasReseller {
+		return nil, nil, Refusal("invalid_provider")
+	}
+	u, err := repo.NewUserRepo(db).FindByID(ctx, c.ProviderID())
 	if err != nil {
 		return nil, nil, err
 	}
-	if u == nil || u.Status != models.StatusActive || u.Role != models.RoleReseller {
+	if direct {
+		if u == nil || u.Status != models.StatusActive || u.Role != models.RoleOwner {
+			return nil, nil, Refusal("invalid_provider")
+		}
+	} else if u == nil || u.Status != models.StatusActive || u.Role != models.RoleReseller {
 		return nil, nil, Refusal("reseller_unavailable")
 	}
 	p, err := repo.NewPlanRepo(db).FindByID(ctx, c.PlanID)
@@ -104,6 +113,11 @@ func Allocation(ctx context.Context, db repo.DBTX, c *models.ServiceClient) ([]u
 		return nil, nil, Refusal("plan_not_assignable")
 	}
 
+	if direct {
+		// Never translate an absent node into an unrestricted allocation.
+		// Placement also checks live capabilities, heartbeat and capacity.
+		return []uuid.UUID{c.NodeID}, p, nil
+	}
 	ids, ok := u.NodeAllocation()
 	if !ok {
 		return nil, nil, NoCapacity
@@ -201,7 +215,7 @@ func (s *Accounts) Ensure(ctx context.Context, c *models.ServiceClient, ref, own
 	for range 4 {
 		// 55 random bits from a lowercase, username-safe alphabet.
 		name := "s" + strings.ToLower(rand.Text()[:11])
-		input := service.CreateAccountInput{Username: name, Email: name + "@service.invalid", Password: rand.Text(), PlanID: &c.PlanID, ResellerID: c.ResellerID, AllowedNodeIDs: ids}
+		input := service.CreateAccountInput{Username: name, Email: name + "@service.invalid", Password: rand.Text(), PlanID: &c.PlanID, ResellerID: c.ProviderID(), AllowedNodeIDs: ids}
 		input.BeforeCommit = func(ctx context.Context, tx *sql.Tx, a *models.Account) error {
 			if a.Kind != models.KindStatic || a.NodeID == nil {
 				return NoCapacity

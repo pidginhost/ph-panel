@@ -1,4 +1,9 @@
 {
+  "billing.provider": "Provider",
+  "billing.direct": "Direct",
+  "billing.node": "Static node",
+  "billing.ownPlan": "Your static plan",
+  "errors.invalid_provider": "Select either a static node for direct billing or a reseller.",
   "errors.reseller_unavailable": "Choose an active reseller.",
   "errors.too_many_credentials": "Two keys are already active. Revoke an unused key before issuing another.",
   "errors.invalid_credential": "Check the allowed IP addresses and the key expiry date.",

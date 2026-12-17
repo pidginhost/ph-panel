@@ -4,7 +4,10 @@ PostgreSQL schema for the PH Panel core application.
 
 ## Service access
 
-Migration 201 binds each `service_clients` row to a reseller and plan.
+Migration 201 introduced `service_clients` for reseller billing. Migration 203
+keeps those rows and also allows an owner with a single static node. A check
+constraint requires exactly one of these scopes. Each client selects a plan
+created by that provider. Downgrade to 202 fails while direct clients exist.
 `service_credentials` holds a digest, the last four characters, source networks,
 expiry and revocation. A client can rotate between two usable credentials.
 `service_accounts` reserves each (client_id, ref) even after removal. Its

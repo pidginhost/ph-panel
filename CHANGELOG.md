@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Owners can sell static hosting directly through their own plan on one selected node. Existing reseller integrations keep their node allocations.
 - Owners can give a billing system access to its own static accounts, sites and deployments, with separate billing holds and a record of each change.
 - Domains get CAA records that allow only Let's Encrypt and ZeroSSL, with a switch on the domain page to turn them off.
 - Operators can add the certificate authority of a custom ACME setup to the CAA records of every domain.

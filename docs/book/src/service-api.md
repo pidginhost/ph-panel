@@ -19,7 +19,7 @@ Successful reads return JSON. A 201 response contains a newly issued credential 
 
 ### `GET /nodes`
 
-List the reseller's static nodes. Use only `addresses` for new DNS records. `former_addresses` lists addresses retired in the last 365 days, including those of removed nodes.
+List the integration's static nodes. A direct provider has one configured node. A reseller uses its current allocation. Use only `addresses` for new DNS records. `former_addresses` lists addresses retired in the last 365 days, including those of removed nodes.
 
 ```bash
 billing -X GET "$base/nodes"
@@ -43,7 +43,7 @@ billing -X GET "$base/accounts/order-42"
 
 ### `PUT /accounts/{ref}/limits`
 
-Replace all three positive limits within the reseller ceiling. Lowering a cap preserves existing data. The account cannot add sites or open deployments while over quota. Raising bandwidth may lift a traffic suspension.
+Replace all three positive limits within the direct provider's static plan limits or the reseller's allocation. A zero ceiling on the panel means unlimited. Lowering a cap preserves existing data. The account cannot add sites or open deployments while over quota. Raising bandwidth may lift a traffic suspension.
 
 ```bash
 billing -X PUT "$base/accounts/order-42/limits" --data '{"sites":3,"disk_mb":1024,"bandwidth_mb":20480}'

@@ -218,7 +218,7 @@ Caller: Owner. Authentication: Session JWT.
 | GET | `/api/admin/security/findings` | Handles GET /api/admin/security/findings. |
 | GET | `/api/admin/security/verdicts` | Handles GET /api/admin/security/verdicts. |
 | GET | `/api/admin/service-clients` | Lists clients and the metadata of their credentials. |
-| POST | `/api/admin/service-clients` | Assigns a billing integration to a reseller and its static plan. |
+| POST | `/api/admin/service-clients` | Binds a billing integration to a reseller or to the authenticated owner. |
 | PATCH | `/api/admin/service-clients/{clientID}` | Pauses or resumes calls and changes hourly removal limits. |
 | DELETE | `/api/admin/service-clients/{clientID}` | Removes a client with no account history. |
 | POST | `/api/admin/service-clients/{clientID}/credentials` | Returns the plaintext once, limited to specific source networks. |

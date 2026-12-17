@@ -43,6 +43,10 @@ type siteFixture struct {
 
 func newSiteFixture(t *testing.T) *siteFixture {
 	t.Helper()
+	return newProviderFixture(t, false)
+}
+func newProviderFixture(t *testing.T, direct bool) *siteFixture {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("skipping integration test")
 	}
@@ -60,11 +64,22 @@ func newSiteFixture(t *testing.T) *siteFixture {
 	require.NoError(t, repo.NewNodeRepo(db).Create(ctx, n))
 	require.NoError(t, repo.NewNodeHealthRepo(db).Upsert(ctx, &models.NodeHealth{NodeID: n.ID, ReceivedAt: time.Now(), Capabilities: []string{"static_sites_v1", "node_profile_static_v1"}}))
 	u := &models.User{Username: marker, Email: marker + "@example.invalid", PasswordHash: "x", Role: "reseller", Status: "active", AllowedNodeIDs: []string{n.ID.String()}}
+	if direct {
+		u.Role = models.RoleOwner
+		u.AllowedNodeIDs = nil
+	}
 	require.NoError(t, repo.NewUserRepo(db).Create(ctx, u))
 	p := &models.Plan{Kind: "static", Name: marker, MaxDomains: 10, CreatedBy: &u.ID}
+	if direct {
+		p.MaxDomains, p.DiskSpaceMB, p.BandwidthMB = 5, 1024, 10240
+	}
 	require.NoError(t, repo.NewPlanRepo(db).Create(ctx, p))
 	c := &models.ServiceClient{ID: uuid.New(), ResellerID: u.ID, PlanID: p.ID}
-	_, err = db.Exec("INSERT INTO service_clients(id,name,reseller_id,plan_id) VALUES($1,$2,$3,$4)", c.ID, marker, u.ID, p.ID)
+	if direct {
+		c, err = (serviceaccess.Management{DB: db}).CreateDirect(ctx, marker, u.ID, n.ID, p.ID)
+	} else {
+		_, err = db.Exec("INSERT INTO service_clients(id,name,reseller_id,plan_id) VALUES($1,$2,$3,$4)", c.ID, marker, u.ID, p.ID)
+	}
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		for _, q := range []struct {
@@ -93,6 +108,46 @@ func newSiteFixture(t *testing.T) *siteFixture {
 	r.Use(mw.ServiceClientAuth(store, nil))
 	h.Routes(r)
 	return &siteFixture{db: db, node: n, client: c, credential: k, raw: raw, handler: h, router: r, domain: marker + ".ro"}
+}
+
+func TestDirectProviderScope(t *testing.T) {
+	f := newProviderFixture(t, true)
+	other := newSiteFixture(t)
+	var nodes []serviceaccess.Destination
+	require.NoError(t, json.Unmarshal(f.call(t, "GET", "/nodes", "", 200).Body.Bytes(), &nodes))
+	require.Len(t, nodes, 1)
+	require.Equal(t, f.node.Hostname, nodes[0].Name)
+	id := f.ensure(t, "direct", "customer", 5)
+	var provider, parent, node uuid.UUID
+	require.NoError(t, f.db.QueryRow(`SELECT a.reseller_id,u.parent_id,a.node_id FROM accounts a JOIN users u ON a.user_id=u.id WHERE a.id=$1`, id).Scan(&provider, &parent, &node))
+	require.Equal(t, f.client.OwnerID, provider)
+	require.Equal(t, provider, parent)
+	require.Equal(t, f.node.ID, node)
+	other.call(t, "GET", "/accounts/direct", "", 404)
+	f.call(t, "GET", "/accounts/direct", "", 200)
+	f.handler.audit = service.NewAuditLogger(f.db)
+	f.call(t, "PUT", "/accounts/direct/sites/"+f.domain, "{}", 200)
+	f.handler.audit.Flush()
+	var auditProvider uuid.UUID
+	require.NoError(t, f.db.QueryRow("SELECT user_id FROM audit_logs WHERE actor_type='service' AND action='service.site.put' AND actor_credential_id=$1", f.credential.ID).Scan(&auditProvider))
+	require.Equal(t, provider, auditProvider)
+	for _, limits := range []string{
+		`{"sites":6,"disk_mb":1024,"bandwidth_mb":10240}`,
+		`{"sites":5,"disk_mb":1025,"bandwidth_mb":10240}`,
+		`{"sites":5,"disk_mb":1024,"bandwidth_mb":10241}`,
+	} {
+		f.call(t, "PUT", "/accounts/direct/limits", limits, 422)
+	}
+	_, err := f.db.Exec("UPDATE service_clients SET reseller_id=$1 WHERE id=$2", other.client.ResellerID, f.client.ID)
+	require.Error(t, err)
+	_, err = f.db.Exec("UPDATE nodes SET max_accounts=1 WHERE id=$1", f.node.ID)
+	require.NoError(t, err)
+	w := f.call(t, "PUT", "/accounts/overflow", `{"owner":"customer","limits":{"sites":1,"disk_mb":100,"bandwidth_mb":1000}}`, 503)
+	require.Equal(t, "no_capacity", siteJSON(t, w)["code"])
+	f.call(t, "GET", "/accounts/overflow", "", 404)
+	_, err = f.db.Exec("UPDATE users SET status='suspended' WHERE id=$1", provider)
+	require.NoError(t, err)
+	f.call(t, "GET", "/nodes", "", 401)
 }
 
 func (f *siteFixture) ensure(t *testing.T, ref, owner string, sites int64) uuid.UUID {

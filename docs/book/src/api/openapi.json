@@ -9394,7 +9394,7 @@
             "BearerJWT": []
           }
         ],
-        "summary": "Assigns a billing integration to a reseller and its static plan.",
+        "summary": "Binds a billing integration to a reseller or to the authenticated owner.",
         "tags": [
           "Owner"
         ],

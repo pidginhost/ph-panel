@@ -2,7 +2,7 @@
 
 The [service API](book/src/service-api.md) lets a billing system provision
 static accounts, change quotas, apply holds, transfer ownership and manage
-sites, tickets, releases and CI tokens. It requires migrations 201 and 202,
+sites, tickets, releases and CI tokens. Direct sales use an owner plan and a single static node. Reseller sales use the reseller’s node allocation. Both require migrations 201 through 203,
 a billing client and a compatible agent on a static node. Package prices,
 customer orders and public sales are configured by the billing operator.
 

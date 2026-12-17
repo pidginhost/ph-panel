@@ -1,18 +1,20 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { apiGet, apiPost, apiPatch, apiDelete, fetchAllPages } from "@phpanel/core-shared/lib/api/client";
-import type { Plan, User } from "@phpanel/core-shared/lib/types";
+import { useAuthStore } from "@phpanel/core-shared/stores/auth.store";
+import type { Node, Plan, User } from "@phpanel/core-shared/lib/types";
 import { Button } from "@phpanel/ui/components/button";
 import { Input } from "@phpanel/ui/components/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@phpanel/ui/components/card";
-import { plans, resellers } from "../../lib/api/admin";
+import { nodes, plans, resellers } from "../../lib/api/admin";
 
 const path = "/api/admin/service-clients";
 type Client = {
   id: string;
   name: string;
   paused: boolean;
-  reseller_id: string;
+  reseller_id?: string;
+  node_id?: string;
   plan_id: string;
   removals_per_hour: number;
   site_removals_per_hour: number;
@@ -24,6 +26,9 @@ export function ServiceClientsPage() {
   const [clients, setClients] = useState<Client[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [packages, setPackages] = useState<Plan[]>([]);
+  const owner = useAuthStore(s => s.user);
+  const [direct, setDirect] = useState(true);
+  const [fleet, setFleet] = useState<Node[]>([]);
   const [reseller, setReseller] = useState("");
   const [busy, setBusy] = useState(false);
   const [secret, setSecret] = useState<{id: string; value: string}>();
@@ -32,9 +37,10 @@ export function ServiceClientsPage() {
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    Promise.all([apiGet<Client[]>(path), fetchAllPages(resellers.list,signal), fetchAllPages(plans.list,signal)])
-      .then(([result, people, list]) => {
+    Promise.all([apiGet<Client[]>(path), fetchAllPages(resellers.list,signal), fetchAllPages(plans.list,signal), fetchAllPages(nodes.list,signal)])
+      .then(([result, people, list, servers]) => {
         if (signal.aborted) return;
+        setFleet(servers.filter(n => n.status === "active" && n.node_type === "static" && !n.revoked_at));
         setClients(result.data ?? []);
         setUsers(people.filter(u => u.status === "active"));
         setPackages(list.filter(p => p.kind === "static"));
@@ -69,16 +75,30 @@ export function ServiceClientsPage() {
           void change(async () => { await apiPost(path, values); form.reset(); setReseller(""); });
         }}>
           <label>{t("billing.name")}<Input name="name" required maxLength={100} /></label>
-          <label>{t("billing.reseller")}
+          <label>{t("billing.provider")}
+            <select className="block h-9 rounded-md border bg-background px-2" value={direct ? "direct" : "reseller"} onChange={event => {
+              setDirect(event.target.value === "direct");
+              setReseller("");
+            }}>
+              <option value="direct">{t("billing.direct")}</option>
+              <option value="reseller">{t("billing.reseller")}</option>
+            </select>
+          </label>
+          {direct ? <label key="node">{t("billing.node")}
+            <select className="block h-9 rounded-md border bg-background px-2" name="node_id" required>
+              <option value="">—</option>
+              {fleet.map(n => <option key={n.id} value={n.id}>{n.name}</option>)}
+            </select>
+          </label> : <label key="reseller">{t("billing.reseller")}
             <select className="block h-9 rounded-md border bg-background px-2" required name="reseller_id" value={reseller} onChange={event => setReseller(event.target.value)}>
               <option value="">—</option>
               {users.map(u => <option key={u.id} value={u.id}>{u.username}</option>)}
             </select>
-          </label>
-          <label>{t("billing.plan")}
-            <select key={reseller} required name="plan_id" className="block h-9 w-full rounded-md border bg-background px-2">
+          </label>}
+          <label>{t(direct ? "billing.ownPlan" : "billing.plan")}
+            <select key={direct ? "owner" : reseller} required name="plan_id" className="block h-9 w-full rounded-md border bg-background px-2">
               <option value="">—</option>
-              {packages.filter(p => p.created_by === reseller).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+              {packages.filter(p => p.created_by && p.created_by === (direct ? owner?.id : reseller)).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
           </label>
           <Button type="submit" disabled={busy}>{t("billing.create")}</Button>
@@ -92,7 +112,7 @@ export function ServiceClientsPage() {
         <CardHeader className="flex items-center justify-between gap-3">
           <div className="space-y-1">
             <CardTitle>{c.name}</CardTitle>
-            <p className="text-sm text-muted-foreground">{users.find(u => u.id === c.reseller_id)?.username ?? c.reseller_id} · {packages.find(p => p.id === c.plan_id)?.name ?? c.plan_id}</p>
+            <p className="text-sm text-muted-foreground">{c.node_id ? t("billing.direct") + " · " + (fleet.find(n => n.id === c.node_id)?.name ?? c.node_id) : (users.find(u => u.id === c.reseller_id)?.username ?? c.reseller_id)} · {packages.find(p => p.id === c.plan_id)?.name ?? c.plan_id}</p>
           </div>
           <Button variant="outline" disabled={busy} onClick={() => {
             if (c.paused || window.confirm(t("billing.confirmPause"))) void change(() => apiPatch(url, { paused: !c.paused }));
