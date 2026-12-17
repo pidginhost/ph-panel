@@ -7,8 +7,19 @@ import (
 	"github.com/lib/pq"
 )
 
+// AccountKind omits the original hosting kind from existing JSON payloads.
+type AccountKind string
+
+func (k AccountKind) IsZero() bool { return k == "" || k == KindHosting }
+
+const (
+	KindHosting = "hosting"
+	KindStatic  = "static"
+)
+
 type Plan struct {
 	ID                  uuid.UUID      `json:"id"`
+	Kind                AccountKind    `json:"kind,omitzero"`
 	Name                string         `json:"name"`
 	Description         string         `json:"description"`
 	DiskSpaceMB         int64          `json:"disk_space_mb"`

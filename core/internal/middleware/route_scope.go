@@ -10,6 +10,9 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+
+	"github.com/pidginhost/ph-panel/core/internal/httputil"
+	"github.com/pidginhost/ph-panel/core/internal/models"
 )
 
 const (
@@ -33,10 +36,41 @@ const (
 // registering a route with it panics, so a route cannot be declared
 // without deciding its scope.
 type ScopePolicy struct {
-	kind   scopePolicyKind
-	scopes []string
-	param  string
-	write  bool
+	hosting, static bool
+	kind            scopePolicyKind
+	scopes          []string
+	param           string
+	write           bool
+}
+
+// ServesKinds applies to sessions and tokens alike. Every account route
+// declares its kinds next to its credential policy.
+func ServesKinds(p ScopePolicy, kinds ...string) ScopePolicy {
+	for _, k := range kinds {
+		switch k {
+		case models.KindHosting:
+			p.hosting = true
+		case models.KindStatic:
+			p.static = true
+		default:
+			panic("invalid account kind")
+		}
+	}
+	if !p.hosting {
+		panic("account routes require hosting policy")
+	}
+	return p
+}
+
+func (s *ScopedRouter) MissingKinds() []string {
+	var missing []string
+	for key, rt := range s.routes {
+		if !rt.policy.hosting {
+			missing = append(missing, key)
+		}
+	}
+	sort.Strings(missing)
+	return missing
 }
 
 // AnyScope admits a token that holds "*" or at least one of scopes.
@@ -72,6 +106,47 @@ func StaticSiteScope(param string, deploy bool) ScopePolicy {
 // domain with HasDomainScope.
 func AnyDNSScope() ScopePolicy {
 	return ScopePolicy{kind: scopePolicyAnyDNS}
+}
+
+// TokenScopes lists the token scopes the policy admits, any one of which
+// is enough; nil means no API token is admitted. A scope bound to the
+// domain in the URL is written with its parameter, as in
+// dns:domain:{domainID}; dns:domain:<id> stands for any domain.
+func (p ScopePolicy) TokenScopes() []string {
+	switch p.kind {
+	case scopePolicyAny:
+		scopes := []string{"*"}
+		for _, s := range p.scopes {
+			if s != "*" {
+				scopes = append(scopes, s)
+			}
+		}
+		return scopes
+	case scopePolicyDNSDomain:
+		if p.write {
+			return []string{"*", "dns:write", "dns:domain:{" + p.param + "}"}
+		}
+		return []string{"*", "dns:read", "dns:write", "dns:domain:{" + p.param + "}"}
+	case scopePolicyAnyDNS:
+		return []string{"*", "dns:read", "dns:write", "dns:domain:<id>"}
+	case scopePolicyStaticSite:
+		if p.write {
+			return []string{"*", "sites:deploy", "sites:domain:{" + p.param + "}"}
+		}
+		return []string{"*", "sites:read", "sites:deploy", "account:read", "sites:domain:{" + p.param + "}"}
+	default:
+		return nil
+	}
+}
+
+// PolicyOf returns the policy and handler of a route registered through a
+// ScopedRouter, as chi.Walk reports it. ok is false for any other handler.
+func PolicyOf(h http.Handler) (policy ScopePolicy, handler http.HandlerFunc, ok bool) {
+	rt, ok := h.(*scopedRoute)
+	if !ok {
+		return ScopePolicy{}, nil, false
+	}
+	return rt.policy, rt.declared, true
 }
 
 func (p ScopePolicy) validate(pattern string) error {
@@ -152,9 +227,10 @@ func (p ScopePolicy) allows(ctx context.Context, params *chi.Context) bool {
 // Registration happens at startup and must finish before Allowed is
 // called or the router serves requests. The policy table is then read-only.
 type ScopedRouter struct {
-	router   chi.Router
-	routes   map[string]*scopedRoute
-	policies func() map[string]ScopePolicy
+	router      chi.Router
+	routes      map[string]*scopedRoute
+	policies    func() map[string]ScopePolicy
+	staticGuard func(http.ResponseWriter, *http.Request) bool
 }
 
 // The handler identity binds a policy to its declaration. A raw chi
@@ -162,9 +238,16 @@ type ScopedRouter struct {
 type scopedRoute struct {
 	policy  ScopePolicy
 	handler http.HandlerFunc
+	// declared is the handler as registered, before any static-site guard.
+	declared http.HandlerFunc
 }
 
 func (rt *scopedRoute) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	kind := AccountKindFromCtx(r.Context())
+	if kind == models.KindStatic && !rt.policy.static {
+		httputil.RespondError(w, http.StatusConflict, "not_available_on_static")
+		return
+	}
 	rt.handler(w, r)
 }
 
@@ -206,6 +289,12 @@ func (s *ScopedRouter) Delete(pattern string, p ScopePolicy, h http.HandlerFunc)
 // handle panics on an invalid or duplicate declaration. Both are
 // programming errors in static route wiring, and chi itself panics on
 // malformed patterns at the same point.
+// GuardStatic runs after the route has matched and its scope and kind
+// checks have passed. Only static accounts need the extra site check.
+func (s *ScopedRouter) GuardStatic(guard func(http.ResponseWriter, *http.Request) bool) {
+	s.staticGuard = guard
+}
+
 func (s *ScopedRouter) handle(method, pattern string, p ScopePolicy, h http.HandlerFunc) {
 	key := routeKey(method, pattern)
 	if err := p.validate(pattern); err != nil {
@@ -214,7 +303,14 @@ func (s *ScopedRouter) handle(method, pattern string, p ScopePolicy, h http.Hand
 	if _, dup := s.routes[key]; dup {
 		panic(fmt.Sprintf("scoped router: %s: declared twice", key))
 	}
-	rt := &scopedRoute{policy: p, handler: h}
+	rt := &scopedRoute{policy: p, handler: h, declared: h}
+	if p.static && s.staticGuard != nil {
+		rt.handler = func(w http.ResponseWriter, r *http.Request) {
+			if AccountKindFromCtx(r.Context()) != models.KindStatic || s.staticGuard(w, r) {
+				h(w, r)
+			}
+		}
+	}
 	s.routes[key] = rt
 	s.router.Method(method, pattern, rt)
 }

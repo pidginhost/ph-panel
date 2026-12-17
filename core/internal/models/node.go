@@ -15,6 +15,7 @@ const (
 	// NodeType* say what a node is for. A dns_only node serves the DNS
 	// fleet and never hosts accounts.
 	NodeTypeHosting = "hosting"
+	NodeTypeStatic  = "static"
 	NodeTypeDNSOnly = "dns_only"
 
 	NodeStatusActive       = "active"
@@ -119,9 +120,23 @@ type Node struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// HostsAccounts reports whether accounts may be placed on the node.
-func (n *Node) HostsAccounts() bool {
-	return n.NodeType != NodeTypeDNSOnly
+// Hosts reports whether this node can host an account of the given kind.
+func (n *Node) Hosts(kind string) bool {
+	return (kind == KindHosting && n.NodeType == NodeTypeHosting) ||
+		(kind == KindStatic && n.NodeType == NodeTypeStatic)
+}
+
+var ErrPlanKindMismatch = errors.New("plan_kind_mismatch")
+var ErrNodeKindMismatch = errors.New("node_kind_mismatch")
+
+func (n *Node) CheckKind(kind string) error {
+	if n.NodeType == NodeTypeDNSOnly {
+		return ErrNodeDNSOnly
+	}
+	if !n.Hosts(kind) {
+		return ErrNodeKindMismatch
+	}
+	return nil
 }
 
 // AgentCertTrust returns the leaves the panel accepts from this node's

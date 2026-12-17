@@ -7,8 +7,9 @@ import (
 )
 
 // TrustedRealIP returns a middleware that overwrites r.RemoteAddr with
-// the first valid client IP found in `X-Forwarded-For` (or `X-Real-IP`),
-// but ONLY when the immediate peer's IP is in trustedCIDRs.
+// the client IP its proxies report in `X-Forwarded-For` (or `X-Real-IP`),
+// but ONLY when the immediate peer's IP is in trustedCIDRs. See forwardedIP
+// for which entry counts.
 //
 // This replaces the unconditional chi `middleware.RealIP`, which trusts
 // any caller that bothers to set the header. An attacker against a
@@ -27,7 +28,7 @@ func TrustedRealIP(trustedCIDRs []string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if len(trusted) > 0 && peerIsTrusted(r.RemoteAddr, trusted) {
-				if forwarded := firstForwardedIP(r.Header); forwarded != "" {
+				if forwarded := forwardedIP(r.Header, trusted); forwarded != "" {
 					// Preserve the port if present so downstream
 					// rate-limit / logging code that splits on `:`
 					// continues to work.
@@ -75,7 +76,10 @@ func peerIsTrusted(remoteAddr string, trusted []*net.IPNet) bool {
 	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
 		host = h
 	}
-	ip := net.ParseIP(host)
+	return ipIsTrusted(net.ParseIP(host), trusted)
+}
+
+func ipIsTrusted(ip net.IP, trusted []*net.IPNet) bool {
 	if ip == nil {
 		return false
 	}
@@ -87,24 +91,39 @@ func peerIsTrusted(remoteAddr string, trusted []*net.IPNet) bool {
 	return false
 }
 
-// firstForwardedIP returns the first parseable client IP from
-// X-Forwarded-For (left-to-right; the original client per the
-// XFF convention), falling back to X-Real-IP if XFF is absent.
-// Returns "" if neither header carries a valid IP.
-func firstForwardedIP(h http.Header) string {
-	if xff := h.Get("X-Forwarded-For"); xff != "" {
-		for _, part := range strings.Split(xff, ",") {
-			candidate := strings.TrimSpace(part)
-			if net.ParseIP(candidate) != nil {
-				return candidate
+// forwardedIP returns the client address the trusted proxies report, or ""
+// when they report none.
+//
+// Each proxy appends the address it saw to X-Forwarded-For, after whatever
+// the client sent. So the list is read from the right: trusted proxies are
+// skipped and the first other address is the client. Everything left of it
+// is the client's own text. When every entry is trusted, the client itself
+// is in a trusted range and the leftmost entry is its address. A malformed
+// entry ends the search with "", because what is left of it cannot be
+// attributed to a proxy.
+//
+// X-Real-IP is read only when X-Forwarded-For is absent: a proxy that sets
+// just X-Forwarded-For may pass the client's own X-Real-IP through.
+func forwardedIP(h http.Header, trusted []*net.IPNet) string {
+	if lines := h.Values("X-Forwarded-For"); len(lines) > 0 {
+		hops := strings.Split(strings.Join(lines, ","), ",")
+		client := ""
+		for i := len(hops) - 1; i >= 0; i-- {
+			hop := strings.TrimSpace(hops[i])
+			ip := net.ParseIP(hop)
+			if ip == nil {
+				return ""
+			}
+			client = hop
+			if !ipIsTrusted(ip, trusted) {
+				break
 			}
 		}
+		return client
 	}
-	if xrip := h.Get("X-Real-IP"); xrip != "" {
-		candidate := strings.TrimSpace(xrip)
-		if net.ParseIP(candidate) != nil {
-			return candidate
-		}
+	candidate := strings.TrimSpace(h.Get("X-Real-IP"))
+	if net.ParseIP(candidate) == nil {
+		return ""
 	}
-	return ""
+	return candidate
 }

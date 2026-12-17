@@ -200,6 +200,8 @@ func exitCodeForError(err error) int {
 
 func dispatch(cmd string, args []string) error {
 	switch cmd {
+	case "service-client":
+		return runServiceClient(args)
 	case "info":
 		return runInfo(args)
 	case "issue-token":
@@ -273,6 +275,7 @@ Usage:
   phpanelctl issue-token <node-id>
   phpanelctl create-owner --email <email> (--password-stdin | --password <pw>) [--username admin] [--force]
   phpanelctl bootstrap <node-id> --token <plaintext>
+  phpanelctl service-client list|create|issue|pause|resume|revoke [options]
   phpanelctl verify-agent-mtls <node-id>
   phpanelctl verify-control-plane --node-id <node-id> [--heartbeat-window 5m] [--require-event cert_renewed]
   phpanelctl tenant-lifecycle-smoke --node-id <node-id> [--owner-id <user-id>] [--plan-id <plan-id>] [--keep] [--yes]
@@ -2437,6 +2440,7 @@ func agentEventDispatcherWithPusher(ctx context.Context, deps *cliDeps, domains 
 	)
 	hooks.WithMailDNS(mailDNS)
 	dnsHooks.WithMailDNS(mailDNS)
+	dnsHooks.WithCAA(service.NewCAAService(deps.db, events))
 	service.RegisterAgentPushHooks(events, hooks)
 	return events, applyPusher, nil
 }
@@ -3101,6 +3105,7 @@ func runTenantLifecycleSmoke(args []string) error {
 	)
 	hooks.WithMailDNS(mailDNS)
 	dnsHooks.WithMailDNS(mailDNS)
+	dnsHooks.WithCAA(service.NewCAAService(deps.db, events))
 	service.RegisterAgentPushHooks(events, hooks)
 
 	users := repo.NewUserRepo(deps.db)

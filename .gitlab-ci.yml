@@ -199,7 +199,7 @@ audit:prod:
   script:
     # Keep the audit CLI independent of package.json's install version.
     # The audit reads the lockfile without installing workspace dependencies.
-    - npx --yes pnpm@12.26.0 audit --prod --audit-level moderate --pm-on-fail=ignore
+    - npx --yes pnpm@12.28.0 audit --prod --audit-level moderate --pm-on-fail=ignore
   rules:
     - *skip-feature-pushes
     # Advisory data changes independently of the lockfile, so this must gate
@@ -364,6 +364,9 @@ core:
     - if: $CI_COMMIT_BRANCH == "main"
     - changes:
         - core/**/*
+        # Generated from the router; test-backend checks them.
+        - docs/book/src/api-reference.md
+        - docs/book/src/api/openapi.json
         - deploy/combined/**/*
         # The combined server links all three proxy app backends.
         - apps/{db-manager,dns-manager,file-manager}/**/*.go

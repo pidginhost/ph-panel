@@ -66,6 +66,23 @@ ls core/migrations/
 
 Migrations are numbered `NNNNNN_name.up.sql` / `.down.sql`. The panel binary applies all pending migrations on startup. Do not rewrite a merged migration — add a new one.
 
+## API routes
+
+The [API Reference](api-reference.md) and its OpenAPI document,
+`docs/book/src/api/openapi.json`, are generated from the router. After
+adding, removing or moving a route, or changing a handler's doc comment or
+an account route's token policy, run:
+
+```bash
+cd core && make apiref
+```
+
+and commit both files. `TestAPIReferenceUpToDate` fails in CI until they
+match the router. A route mounted outside every known surface fails the
+generator; add its caller and credential to `Surfaces` in
+`core/internal/api/apiref/apiref.go`. The first sentence of a handler's doc
+comment becomes its summary.
+
 ## Protobuf
 
 Proto definitions live in the sibling repo (`phpanel-server-agent/api/proto/`). The panel imports the generated Go types from there via `go.work`. Changes flow:

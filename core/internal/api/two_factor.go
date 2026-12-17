@@ -99,12 +99,6 @@ type twoFactorBackupCodesRequest struct {
 }
 
 // HandleGetStatus returns the current 2FA status for the authenticated user.
-// @Summary Get 2FA status
-// @Tags TwoFactor
-// @Produce json
-// @Security BearerAuth
-// @Success 200 {object} jsonResponse{data=twoFactorStatusResponse}
-// @Router /auth/2fa/status [get]
 func (h *TwoFactorHandler) HandleGetStatus(w http.ResponseWriter, r *http.Request) {
 	userID := mw.UserIDFromCtx(r.Context())
 	user, err := h.users.FindByID(r.Context(), userID)
@@ -124,13 +118,6 @@ func (h *TwoFactorHandler) HandleGetStatus(w http.ResponseWriter, r *http.Reques
 // HandleEnable is called. This response is the only place the plaintext
 // secret ever leaves the panel; without ENCRYPTION_KEY enrolment is refused
 // rather than stored in clear.
-// @Summary Setup 2FA
-// @Tags TwoFactor
-// @Produce json
-// @Security BearerAuth
-// @Success 200 {object} jsonResponse{data=twoFactorSetupResponse}
-// @Failure 400 {object} jsonResponse
-// @Router /auth/2fa/setup [post]
 func (h *TwoFactorHandler) HandleSetup(w http.ResponseWriter, r *http.Request) {
 	userID := mw.UserIDFromCtx(r.Context())
 	user, err := h.users.FindByID(r.Context(), userID)
@@ -177,16 +164,6 @@ func (h *TwoFactorHandler) HandleSetup(w http.ResponseWriter, r *http.Request) {
 }
 
 // HandleEnable verifies a TOTP code and enables 2FA for the user.
-// @Summary Enable 2FA
-// @Tags TwoFactor
-// @Accept json
-// @Produce json
-// @Security BearerAuth
-// @Param body body twoFactorEnableRequest true "TOTP verification code"
-// @Success 200 {object} jsonResponse{data=twoFactorEnableResponse}
-// @Failure 400 {object} jsonResponse
-// @Failure 401 {object} jsonResponse
-// @Router /auth/2fa/enable [post]
 func (h *TwoFactorHandler) HandleEnable(w http.ResponseWriter, r *http.Request) {
 	var req twoFactorEnableRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -238,15 +215,6 @@ func (h *TwoFactorHandler) HandleEnable(w http.ResponseWriter, r *http.Request) 
 }
 
 // HandleDisable verifies a TOTP code and disables 2FA.
-// @Summary Disable 2FA
-// @Tags TwoFactor
-// @Accept json
-// @Produce json
-// @Security BearerAuth
-// @Param body body twoFactorDisableRequest true "TOTP verification code"
-// @Success 200 {object} jsonResponse
-// @Failure 401 {object} jsonResponse
-// @Router /auth/2fa/disable [post]
 func (h *TwoFactorHandler) HandleDisable(w http.ResponseWriter, r *http.Request) {
 	var req twoFactorDisableRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -298,15 +266,6 @@ func (h *TwoFactorHandler) HandleDisable(w http.ResponseWriter, r *http.Request)
 }
 
 // HandleRegenerateBackupCodes generates new backup codes (requires current TOTP code).
-// @Summary Regenerate backup codes
-// @Tags TwoFactor
-// @Accept json
-// @Produce json
-// @Security BearerAuth
-// @Param body body twoFactorBackupCodesRequest true "TOTP verification code"
-// @Success 200 {object} jsonResponse{data=twoFactorBackupCodesResponse}
-// @Failure 401 {object} jsonResponse
-// @Router /auth/2fa/backup-codes [post]
 func (h *TwoFactorHandler) HandleRegenerateBackupCodes(w http.ResponseWriter, r *http.Request) {
 	var req twoFactorBackupCodesRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {

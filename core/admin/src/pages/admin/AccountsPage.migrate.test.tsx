@@ -5,13 +5,13 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@phpanel/ui/components/tooltip";
 
 const { api, auth, toast } = vi.hoisted(() => ({
-  api: { accounts: vi.fn(), plans: vi.fn(), nodes: vi.fn(), migrate: vi.fn(), resellerAccounts: vi.fn(), resellerPlans: vi.fn() },
+  api: { moveDNS: vi.fn(), accounts: vi.fn(), plans: vi.fn(), nodes: vi.fn(), migrate: vi.fn(), resellerAccounts: vi.fn(), resellerPlans: vi.fn() },
   auth: { user: { role: "owner" } },
   toast: { success: vi.fn(), error: vi.fn() },
 }));
 
 vi.mock("../../lib/api/admin", () => ({
-  accounts: { listAll: api.accounts, migrate: api.migrate },
+  accounts: { moveDNS: api.moveDNS, listAll: api.accounts, migrate: api.migrate },
   plans: { list: api.plans },
   nodes: { list: api.nodes },
   users: {},
@@ -48,6 +48,7 @@ beforeEach(() => {
       { id: "n1", name: "web1", hostname: "web1.example.test", node_type: "hosting", status: "active" },
       { id: "n2", name: "web2", hostname: "web2.example.test", node_type: "hosting", status: "active" },
       { id: "n3", name: "ns2", hostname: "ns2.example.test", node_type: "dns_only", status: "active" },
+      { id: "n5", name: "sites", hostname: "static.test", node_type: "static", status: "active" },
       { id: "n4", name: "web4", hostname: "web4.example.test", node_type: "hosting", status: "disabled" },
     ],
   });
@@ -134,4 +135,20 @@ describe("AccountsPage move to another node", () => {
     await screen.findByText("acct.example.test");
     expect(screen.queryByRole("button", { name: "Move to another node" })).not.toBeInTheDocument();
   });
+});
+
+it("checks DNS for a static move and offers only static nodes", async () => {
+  api.accounts.mockResolvedValue({ data: [{ ...account, kind: "static" }] });
+  api.moveDNS.mockResolvedValue({ data: { names: ["www.acct.example.test"], unresolved: ["mail.acct.example.test"] } });
+  const user = userEvent.setup();
+  renderPage();
+  const dialog = await openMoveDialog(user);
+  expect(await within(dialog).findByText("www.acct.example.test")).toBeInTheDocument();
+  expect(within(dialog).getByText("mail.acct.example.test")).toBeInTheDocument();
+  expect(api.moveDNS).toHaveBeenCalledWith("a1");
+  await user.click(within(dialog).getByRole("combobox", { name: "Destination node" }));
+  expect(screen.getAllByRole("option").map(o => o.textContent)).toEqual(["sites (static.test)"]);
+  await user.click(screen.getByRole("option", { name: "sites (static.test)" }));
+  await user.click(within(dialog).getByRole("button", { name: "Move account" }));
+  await waitFor(() => expect(api.migrate).toHaveBeenCalledWith("a1", "n5"));
 });

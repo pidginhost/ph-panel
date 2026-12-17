@@ -18,7 +18,7 @@ const (
 )
 
 func BuildMailSpamPolicy(account *models.Account) *agentv1.MailSpamPolicy {
-	if account == nil {
+	if account == nil || account.Kind == models.KindStatic {
 		return nil
 	}
 	mode := NormalizeSpamFilterMode(account.SpamFilterMode)

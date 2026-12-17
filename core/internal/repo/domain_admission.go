@@ -42,6 +42,24 @@ func withDomainNameWrite(ctx context.Context, db DBTX, accountID uuid.UUID, writ
 	return write(db)
 }
 
+// CheckTransferOwnership validates the new owner in the transfer transaction.
+// The caller has already locked this account and staged its new owner.
+func (r *DomainRepo) CheckTransferOwnership(ctx context.Context, id uuid.UUID) error {
+	return withDomainNameWrite(ctx, r.db, id, func(db DBTX) error {
+		domains := NewDomainRepo(db)
+		live, err := domains.ListByAccount(ctx, id)
+		if err != nil {
+			return err
+		}
+		for _, d := range live {
+			if err := domains.CheckNameOwnership(ctx, id, d.Name); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // CheckNameAvailable must be repeated under withDomainNameWrite before insert.
 func (r *DomainRepo) CheckNameAvailable(ctx context.Context, accountID uuid.UUID, name string) error {
 	domains, err := r.FindActiveByNames(ctx, []string{name})
@@ -74,8 +92,13 @@ func (r *DomainRepo) CheckNameOwnership(ctx context.Context, accountID uuid.UUID
 	names := domainname.LookupNames([]string{name})
 	name = names[0]
 	rows, err := r.db.QueryContext(ctx, `
-        SELECT name FROM domains
-        WHERE status != 'deleted' AND account_id != $1
+        SELECT name FROM domains d
+        WHERE NOT EXISTS (
+          SELECT 1 FROM service_accounts mine JOIN service_accounts theirs
+            ON theirs.client_id=mine.client_id AND theirs.owner=mine.owner
+          WHERE mine.account_id=$1 AND theirs.account_id=d.account_id
+            AND mine.wanted!='removed' AND theirs.wanted!='removed')
+          AND status != 'deleted' AND account_id != $1
           AND (lower(rtrim(btrim(name, $4), '.')) = ANY($2)
                OR right(lower(rtrim(btrim(name, $4), '.')), length($3)+1) = '.' || $3
                OR octet_length(name) != char_length(name))`,

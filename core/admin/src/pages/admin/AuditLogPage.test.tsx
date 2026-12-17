@@ -200,7 +200,8 @@ describe("AuditLogPage", () => {
 
     await user.click(screen.getByRole("combobox", { name: "Resource" }));
     const resources = (await screen.findAllByRole("option")).map((option) => option.textContent ?? "");
-    expect(resources).toHaveLength(73);
+    expect(resources).toHaveLength(77);
+    expect(resources).toEqual(expect.arrayContaining(["Billing integration", "Billing credential", "Managed account"]));
     // Raw names are lower case; a translated one starts with a capital, a digit or a brand name.
     expect(resources.filter((label) => /^[a-z]/.test(label) && !/^cPanel/.test(label))).toEqual([]);
     expect(resources.slice(1)).toEqual([...resources.slice(1)].sort((a, b) => a.localeCompare(b, "en")));

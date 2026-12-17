@@ -29,6 +29,7 @@ type appPusher interface {
 
 // Handler aggregates all admin route handlers.
 type Handler struct {
+	agentBinaryPath string
 	db              *sql.DB
 	plans           *repo.PlanRepo
 	users           *repo.UserRepo
@@ -77,6 +78,7 @@ type Handler struct {
 	nsStage         *service.NSStageService
 	dnsHealth       *service.DNSClusterHealthService
 	nsLookup        nameserverLookup
+	caa             *service.CAAService
 	runtimes        *repo.RuntimeRepo
 	reports         *repo.OperationalReportRepo
 	runtimePush     *service.RuntimePushService
@@ -99,6 +101,9 @@ type Handler struct {
 	redis           *redis_store.Store // optional; nil disables impersonation handoff
 	// cpanelMigrations serves the owner half of the cPanel import API.
 	cpanelMigrations *cpanelmig.Handler
+	// caaReconcile wakes the publication worker after an issuer
+	// change; tests replace it so the shared database's zones stay put.
+	caaReconcile func()
 	// dnsClusterContributors add later DNS cluster sections to a node's
 	// DNS cluster status; empty until those stores exist.
 	dnsClusterContributors []dnsClusterStatusContributor
@@ -232,6 +237,8 @@ func NewHandler(db *sql.DB, cfg *config.Config, audit *service.AuditLogger, even
 		agentDialTLS:    agentDialTLS,
 	}
 	h.fleetNS = service.NewFleetNameserverService(h.settings, h.nodes, nil).WithEvents(events).WithCapacityCheck(db).WithStaging()
+	h.caa = service.NewCAAService(db, events)
+	h.caaReconcile = service.RequestCAAPublication
 	h.clusterCapacity = service.NewClusterSnapshotBuilder(nil)
 	h.clusterGuard = &service.DNSClusterGuard{}
 	// The handler only starts, cancels and reads jobs; the runner in main ticks them.
@@ -314,6 +321,7 @@ func (h *Handler) Routes(r chi.Router) {
 	// Nodes
 	r.Get("/nodes", h.ListNodes)
 	r.Post("/nodes", h.CreateNode)
+	r.Get("/nodes/installer", h.NodeInstaller)
 	r.Get("/nodes/{id}", h.GetNode)
 	r.Put("/nodes/{id}", h.UpdateNode)
 	r.Delete("/nodes/{id}", h.DeleteNode)
@@ -413,6 +421,7 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Put("/accounts/{id}/plan", h.ChangeAccountPlan)
 	r.Post("/accounts/{id}/suspend", h.SuspendAccount)
 	r.Post("/accounts/{id}/activate", h.ActivateAccount)
+	r.Get("/accounts/{id}/move-dns", h.MoveDNS)
 	r.Post("/accounts/{id}/migrate", h.MigrateAccount)
 	r.Get("/accounts/{id}/migrations", h.ListAccountMigrationsForAccount)
 	r.Post("/accounts/{id}/db-cluster-migrate", h.MigrateAccountToCluster)
@@ -431,6 +440,8 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Post("/dns/nameservers/apply", h.StartDNSNameserverApply)
 	r.Get("/dns/nameservers/apply", h.GetDNSNameserverApply)
 	r.Post("/dns/nameservers/apply/cancel", h.CancelDNSNameserverApply)
+	r.Get("/dns/caa", h.GetDNSCAAIssuers)
+	r.Put("/dns/caa", h.PutDNSCAAIssuers)
 	r.Post("/dns/promote", h.DNSPromoteZone)
 	r.Get("/dns/dnssec", h.DNSSECStatus)
 	r.Put("/dns/dnssec", h.SetDNSSEC)
@@ -450,6 +461,12 @@ func (h *Handler) Routes(r chi.Router) {
 
 	// Audit logs
 	r.Get("/audit-logs", h.ListAuditLogs)
+	r.Get("/service-clients", h.ListServiceClients)
+	r.Post("/service-clients", h.CreateServiceClient)
+	r.Patch("/service-clients/{clientID}", h.UpdateServiceClient)
+	r.Delete("/service-clients/{clientID}", h.DeleteServiceClient)
+	r.Post("/service-clients/{clientID}/credentials", h.IssueServiceCredential)
+	r.Delete("/service-clients/{clientID}/credentials/{credentialID}", h.RevokeServiceCredential)
 
 	// Generic panel-event webhooks.
 	r.Get("/webhook-events", h.ListWebhookEvents)

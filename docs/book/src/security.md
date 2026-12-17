@@ -207,7 +207,8 @@ The check is default-deny: a token gets `403` on a route that declares no
 policy, on a path that matches no route, and on the session-only routes
 listed below. Browser sessions (JWT) are not limited by scopes. A missing
 scope answers `{"error":"insufficient token scope"}`; a route no token may
-call answers `{"error":"endpoint not available to api tokens"}`.
+call answers `{"error":"endpoint not available to api tokens"}`. The
+[API Reference](api-reference.md) lists the scopes each route accepts.
 
 | Scope | Grants |
 |---|---|
@@ -253,7 +254,22 @@ For developers: register every account route through the scoped router in
 the chi router directly, including a replacement for a declared handler,
 is refused to every token, and `TestAccountRoutesDeclareTokenPolicy` fails
 until it has a policy. Finish registration before serving requests or
-calling `Allowed`; the gate snapshots the final handler bindings once.
+calling `Allowed`; the gate snapshots the final handler bindings once. Then
+run `make apiref` in `core/` so the API reference shows the new policy.
+
+## Static account isolation
+
+The panel checks account kind after token scope. A site deployment token
+cannot add hostnames or change the canonical redirect. A parked alias is
+a name reservation and cannot be managed as a second domain. The panel
+validates each name against public suffixes, protected panel hosts and
+existing ownership. It reloads the vhost under the account lock before
+delivering changes to the node.
+
+The installer and agent restrict the enabled services. Account routes
+for mail, databases, runtimes, DNS hosting, cron and application installs
+are unavailable. Database constraints also reject incompatible placement,
+runtime changes and resource insertion outside the account API.
 
 ## Static site deploy tickets
 
@@ -357,6 +373,15 @@ Set the value to `0` to disable the process-local limiter, for example when an
 edge proxy or CDN already enforces a stricter policy. If the panel is behind a
 reverse proxy, set `PHPANEL_TRUSTED_PROXIES` to the proxy CIDRs so forwarded
 client IPs are trusted; otherwise the limiter keys by the direct peer address.
+The same address is used for API token IP allowlists, the login failure counter,
+the audit log and the session list.
+
+List only addresses of your own proxies, and every proxy in the chain. The panel
+reads `X-Forwarded-For` from the right, skips the proxies listed here and takes
+the first other address, so entries a client adds itself are ignored. A proxy
+must append to the header or replace it, as nginx does with
+`$proxy_add_x_forwarded_for`, and never pass it through unchanged.
+
 This limiter and the login failure counter count an IPv6 client by its /64,
 since one host often holds a whole /64.
 
@@ -474,3 +499,18 @@ deadline. A failed lookup or an incomplete fleet list prevents a connection.
 ## Reporting vulnerabilities
 
 See [`SECURITY.md`](https://github.com/pidginhost/ph-panel/blob/main/SECURITY.md) in the repo root for the reporting channel and disclosure timeline.
+
+## Billing credentials
+
+Use one [service client](service-api.md) per billing integration. A service
+credential is a random 256-bit bearer secret with a `phsv_` prefix. Only its
+SHA-256 digest and final four characters are stored. The service API checks
+the resolved peer address against the credential's allowlist on each request.
+Protect the proxy path and restrict access to the panel listeners.
+
+A client can manage only references it created. Use opaque identifiers.
+The optional `X-On-Behalf-Of` header is an audit label of up to 64 characters.
+It grants no privileges. Service-created accounts have a synthetic mailbox
+under `service.invalid` and no interactive login. A site token grants access
+only to its site's deployment operations. Never share the billing credential
+with a browser, a customer or a build job.
