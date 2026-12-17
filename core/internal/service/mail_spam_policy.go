@@ -161,15 +161,23 @@ func NormalizeSpamFilterMode(mode string) string {
 	}
 }
 
+// NormalizeSpamSubjectPrefix bounds the prefix written into the node's
+// shared rspamd config: no control characters, which would stop rspamd
+// loading its config for every tenant on the node.
 func NormalizeSpamSubjectPrefix(prefix string) string {
-	prefix = strings.NewReplacer("\r", " ", "\n", " ").Replace(prefix)
+	prefix = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, prefix)
 	prefix = strings.TrimSpace(prefix)
 	if prefix == "" {
 		return models.DefaultSpamSubjectPrefix
 	}
 	runes := []rune(prefix)
 	if len(runes) > 32 {
-		prefix = string(runes[:32])
+		prefix = strings.TrimSpace(string(runes[:32]))
 	}
 	return prefix
 }

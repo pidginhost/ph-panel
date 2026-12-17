@@ -128,7 +128,15 @@ with its sign-in time and the time, IP, and browser of its latest refresh.
   reads and saves its own interface preferences at
   `GET` and `PUT /api/auth/me/preferences/{app}`. The user comes from the
   session, never from the request, so these reach no other user's data.
-  Each preference request saves all its changes together.
+  To save, use an app name of 1 to 50 lowercase ASCII letters, digits,
+  hyphens or underscores. Send one UTF-8 JSON object with up to 64 keys
+  of 1 to 100 Unicode characters each. The panel refuses unpaired
+  surrogate escapes and values PostgreSQL cannot store as JSONB.
+  The 16 KiB limit includes whitespace. Oversized requests return `413`.
+  Invalid edits return `400`. Each save applies all changes or none.
+  The limit of 64 stored keys per user applies across all apps, even for
+  simultaneous saves. Users at or above the limit can still change
+  existing settings.
   Tenants also keep `/api/account/sessions` and `/api/account/preferences`.
 - If Redis cannot check revocation, authenticated requests return `503`,
   except that a token a password change invalidated still gets `401`: the

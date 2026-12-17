@@ -146,6 +146,15 @@ func TestDomainNamePolicyRefusesNames(t *testing.T) {
 		// for that tenant's names on the shared nameservers.
 		{"www." + f.taken, service.ErrDomainNameForeignParent},
 		{"Shop.Deep." + f.taken, service.ErrDomainNameForeignParent},
+		// A public suffix is shared by every registrant under it: one
+		// account holding it would block all other names below it.
+		{"co.uk", service.ErrDomainNameReserved},
+		{"COM.RO.", service.ErrDomainNameReserved},
+		{"foo.ck", service.ErrDomainNameReserved},
+		// Private-section suffixes too: an account holding one would
+		// block every other account's names under it the same way.
+		{"github.io", service.ErrDomainNameReserved},
+		{"blogspot.com", service.ErrDomainNameReserved},
 	}
 	for _, tc := range cases {
 		_, err := f.policy.CheckNewDomain(t.Context(), f.owner, tc.name)
@@ -168,6 +177,21 @@ func TestDomainNamePolicyAcceptsAndCanonicalises(t *testing.T) {
 	got, err = f.policy.CheckNewDomain(t.Context(), f.other, "shop."+f.taken)
 	require.NoError(t, err)
 	require.Equal(t, "shop."+f.taken, got)
+
+	// A registrable name under a public suffix is an ordinary domain.
+	got, err = f.policy.CheckNewDomain(t.Context(), f.owner, "site-"+label+".co.uk")
+	require.NoError(t, err)
+	require.Equal(t, "site-"+label+".co.uk", got)
+	for _, suffix := range []string{"github.io", "example", "test", "www.ck"} {
+		name := "site-" + label + "." + suffix
+		got, err := f.policy.CheckNewDomain(t.Context(), f.owner, name)
+		require.NoError(t, err, name)
+		require.Equal(t, name, got)
+	}
+	// The wildcard for .ck has an exception for www.ck itself.
+	got, err = f.policy.Validate(t.Context(), "WWW.CK.")
+	require.NoError(t, err)
+	require.Equal(t, "www.ck", got)
 
 	// The panel's parent domain is not the panel's own hostname.
 	_, err = f.policy.CheckNewDomain(t.Context(), f.owner, f.panelDom)
