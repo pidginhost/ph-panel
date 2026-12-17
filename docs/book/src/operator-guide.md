@@ -663,8 +663,8 @@ restart of the panel. While the account is suspended the deletion waits. It is
 dropped, and the files stay, when the domain was added again, when another
 site uses the folder by then, when `sites` is a link, and when a backup of the
 account is restored first. `static_site_removals` holds what is still queued,
-with the last error. Versions uploaded only over SFTP, on a domain whose
-static hosting is off, are not known to the panel and stay.
+with the last error. Versions copied into the folder with the file manager,
+on a domain whose static hosting is off, are not known to the panel and stay.
 Forwarder deletes name both the source and destination. Deploy the companion
 agent support before relying on destination-specific deletion; it also keeps
 multiple recipients in one alias map entry. Queued forwarder creates are
@@ -1897,12 +1897,12 @@ PH Panel's supported tenant file-management paths are:
 
 - the panel-integrated file-manager app for browser-based browse/read/write,
   search, archive, extract, chmod, move, copy, and delete workflows;
-- SSH/SFTP to the tenant system account for operators and users who need a
-  desktop client or scripted transfers.
+- the account API with a `files:write` token limited to the caller's
+  addresses, for scripted uploads (see [Developer access](developer-access.md));
+- static site deploys and git deploys.
 
-The first OSS release does not expose separate FTP account management. Operators
-should keep FTP disabled by default and use SFTP when a protocol-level file
-transfer path is required.
+Tenant system accounts have a `nologin` shell, and the agent configures no
+SSH, SFTP or FTP access for them. Keep FTP disabled on nodes.
 
 ## Mail client autoconfig
 

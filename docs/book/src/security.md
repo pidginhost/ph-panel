@@ -207,7 +207,8 @@ The check is default-deny: a token gets `403` on a route that declares no
 policy, on a path that matches no route, and on the session-only routes
 listed below. Browser sessions (JWT) are not limited by scopes. A missing
 scope answers `{"error":"insufficient token scope"}`; a route no token may
-call answers `{"error":"endpoint not available to api tokens"}`.
+call answers `{"error":"endpoint not available to api tokens"}`. The
+[API Reference](api-reference.md) lists the scopes each route accepts.
 
 | Scope | Grants |
 |---|---|
@@ -253,7 +254,8 @@ For developers: register every account route through the scoped router in
 the chi router directly, including a replacement for a declared handler,
 is refused to every token, and `TestAccountRoutesDeclareTokenPolicy` fails
 until it has a policy. Finish registration before serving requests or
-calling `Allowed`; the gate snapshots the final handler bindings once.
+calling `Allowed`; the gate snapshots the final handler bindings once. Then
+run `make apiref` in `core/` so the API reference shows the new policy.
 
 ## Static account isolation
 

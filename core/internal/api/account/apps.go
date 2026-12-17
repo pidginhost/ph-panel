@@ -24,11 +24,6 @@ import (
 )
 
 // ListApps returns the apps enabled for this account.
-// @Summary List enabled apps
-// @Tags Account
-// @Security BearerAuth
-// @Success 200 {object} httputil.JSONResponse
-// @Router /account/apps [get]
 func (h *Handler) ListApps(w http.ResponseWriter, r *http.Request) {
 	accountID := mw.AccountIDFromCtx(r.Context())
 
@@ -65,12 +60,6 @@ func (h *Handler) ListApps(w http.ResponseWriter, r *http.Request) {
 }
 
 // GetAppSession generates a bootstrap token for launching an app.
-// @Summary Get app session
-// @Tags Account
-// @Security BearerAuth
-// @Param app path string true "App name"
-// @Success 200 {object} httputil.JSONResponse
-// @Router /account/apps/{app}/session [get]
 func (h *Handler) GetAppSession(w http.ResponseWriter, r *http.Request) {
 	accountID := mw.AccountIDFromCtx(r.Context())
 	userID := mw.UserIDFromCtx(r.Context())
@@ -357,35 +346,16 @@ func NewOwnPreferences(prefs *repo.PreferenceRepo, audit *service.AuditLogger) *
 }
 
 // GetPreferences returns preferences for an app.
-// @Summary Get app preferences
-// @Tags Account
-// @Security BearerAuth
-// @Param app path string true "App name"
-// @Success 200 {object} httputil.JSONResponse
-// @Router /account/preferences/{app} [get]
 func (h *Handler) GetPreferences(w http.ResponseWriter, r *http.Request) {
 	NewOwnPreferences(h.prefs, h.audit).Get(w, r)
 }
 
 // SetPreferences sets preferences for an app.
-// @Summary Set app preferences
-// @Tags Account
-// @Security BearerAuth
-// @Accept json
-// @Param app path string true "App name"
-// @Success 200 {object} httputil.JSONResponse
-// @Router /account/preferences/{app} [put]
 func (h *Handler) SetPreferences(w http.ResponseWriter, r *http.Request) {
 	NewOwnPreferences(h.prefs, h.audit).Set(w, r)
 }
 
 // Get returns the caller's preferences for an app as a key-value map.
-// @Summary Get own app preferences
-// @Tags Auth
-// @Security BearerAuth
-// @Param app path string true "App name"
-// @Success 200 {object} httputil.JSONResponse
-// @Router /auth/me/preferences/{app} [get]
 func (p *OwnPreferences) Get(w http.ResponseWriter, r *http.Request) {
 	userID := mw.UserIDFromCtx(r.Context())
 	app := chi.URLParam(r, "app")
@@ -405,13 +375,6 @@ func (p *OwnPreferences) Get(w http.ResponseWriter, r *http.Request) {
 }
 
 // Set saves the caller's preferences for an app.
-// @Summary Set own app preferences
-// @Tags Auth
-// @Security BearerAuth
-// @Accept json
-// @Param app path string true "App name"
-// @Success 200 {object} httputil.JSONResponse
-// @Router /auth/me/preferences/{app} [put]
 func (p *OwnPreferences) Set(w http.ResponseWriter, r *http.Request) {
 	userID := mw.UserIDFromCtx(r.Context())
 	app := chi.URLParam(r, "app")
