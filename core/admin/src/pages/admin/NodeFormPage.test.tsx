@@ -50,6 +50,10 @@ vi.mock("sonner", () => ({ toast }));
 vi.mock("../../components/NodeDNSClusterCard", () => ({
   NodeDNSClusterCard: ({ nodeId }: { nodeId: string }) => <div>DNS cluster card for {nodeId}</div>,
 }));
+// NodeIPPoolCard.test.tsx covers the pool card.
+vi.mock("../../components/NodeIPPoolCard", () => ({
+  NodeIPPoolCard: ({ nodeId }: { nodeId: string }) => <div>IP pool card for {nodeId}</div>,
+}));
 
 import { NodeFormPage } from "./NodeFormPage";
 import { rawKeys } from "@phpanel/core-shared/test/raw-keys";
@@ -131,6 +135,15 @@ describe("NodeFormPage service form", () => {
     expect(await screen.findByText("DNS cluster card for node-1")).toBeInTheDocument();
     await user.click(screen.getByRole("link", { name: "New node" }));
     await waitFor(() => expect(screen.queryByText(/DNS cluster card for/)).not.toBeInTheDocument());
+  });
+
+  it("shows the dedicated IP pool only for an existing node", async () => {
+    const user = userEvent.setup();
+    renderNodeForm();
+
+    expect(await screen.findByText(/IP pool card for/)).toBeInTheDocument();
+    await user.click(screen.getByRole("link", { name: "New node" }));
+    await waitFor(() => expect(screen.queryByText(/IP pool card for/)).not.toBeInTheDocument());
   });
 
   it("shows no DNS cluster card for a node with DNS off", async () => {

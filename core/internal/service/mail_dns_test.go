@@ -186,6 +186,30 @@ func TestBuildMailRecords_NoIPsSkipsAandSPFip4(t *testing.T) {
 	}
 }
 
+// Mail an account sends from its dedicated addresses passes SPF, while the
+// mail host keeps the node's address.
+func TestBuildMailRecords_AuthorisesDedicatedSenders(t *testing.T) {
+	got := buildMailRecords("example.com", &mailDNSResult{
+		mailIPv4: "203.0.113.10",
+		senders:  []string{"192.0.2.10", "2001:db8::10"},
+	})
+	var spf, mailA string
+	for _, r := range got {
+		if r.Type == "TXT" && strings.Contains(r.Content, "v=spf1") {
+			spf = r.Content
+		}
+		if r.Type == "A" && r.Name == "mail" {
+			mailA = r.Content
+		}
+	}
+	if want := `"v=spf1 a mx ip4:203.0.113.10 ip4:192.0.2.10 ip6:2001:db8::10 ~all"`; spf != want {
+		t.Errorf("SPF = %s, want %s", spf, want)
+	}
+	if mailA != "203.0.113.10" {
+		t.Errorf("mail A = %q, want the node address", mailA)
+	}
+}
+
 // TestBuildMailRecords_MXTargetAlwaysMailSubdomain pins the
 // invariant that the MX target is always mail.<domain> regardless
 // of what the agent reports for itself. We flipped to this after
