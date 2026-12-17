@@ -31,6 +31,7 @@ type EventWiring struct {
 	// through the same agent-only replay as Repair; a node whose agent
 	// comes back schedules it.
 	Resync *NodeResyncer
+	Replay *NodePushService
 }
 
 // WireEvents builds and registers the standard hook set on a fresh dispatcher.
@@ -92,7 +93,7 @@ func WireEvents(db *sql.DB, pusher *ApplyChangePusher, keyring *crypto.Keyring, 
 	))
 
 	return &EventWiring{Events: events, Pusher: pusher, Push: pushHooks, DNS: dnsHooks, MailDNS: mailDNS, CAA: caa, Repair: repair,
-		Resync: NewNodeResyncer(replay.PushNodeState, logger)}
+		Replay: replay, Resync: NewNodeResyncer(replay.PushNodeState, logger)}
 }
 
 func agentRepairEvents(events *EventDispatcher, live *AgentPushHooks) *EventDispatcher {

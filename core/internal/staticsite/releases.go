@@ -143,6 +143,11 @@ func liveOf(releases []Release) *Release {
 // the node is asked. The answer is the version the node serves in the end, which is
 // another one when somebody else changed it meanwhile.
 func (s *Service) Activate(ctx context.Context, d *models.Domain, release uuid.UUID, accepted func()) (*Activated, error) {
+	return s.ActivateWithToken(ctx, d, release, nil, accepted)
+}
+
+// ActivateWithToken checks the API token again under the same site lock as transfer.
+func (s *Service) ActivateWithToken(ctx context.Context, d *models.Domain, release uuid.UUID, token *uuid.UUID, accepted func()) (*Activated, error) {
 	if !eligible(d) {
 		return nil, ErrNotEligible
 	}
@@ -151,7 +156,7 @@ func (s *Service) Activate(ctx context.Context, d *models.Domain, release uuid.U
 		return nil, err
 	}
 	holder := uuid.New()
-	if err := s.claimActivation(ctx, d, release, holder); err != nil {
+	if err := s.claimActivation(ctx, d, release, holder, token); err != nil {
 		end()
 		return nil, err
 	}
@@ -255,10 +260,19 @@ func (s *Service) describe(ctx context.Context, d *models.Domain, release uuid.U
 // claimActivation reserves the site of d for making release live. The row of
 // the site is locked, as it is for a finish: a deploy that is applying is
 // seen here, and one finished later finds the reservation and waits.
-func (s *Service) claimActivation(ctx context.Context, d *models.Domain, release, holder uuid.UUID) error {
+func (s *Service) claimActivation(ctx context.Context, d *models.Domain, release, holder uuid.UUID, token *uuid.UUID) error {
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		if _, err := lockChangeable(ctx, tx, d); err != nil {
 			return err
+		}
+		if token != nil {
+			var user uuid.UUID
+			if err := tx.QueryRowContext(ctx, "SELECT user_id FROM accounts WHERE id=$1", d.AccountID).Scan(&user); err != nil {
+				return err
+			}
+			if err := lockDeployToken(ctx, tx, token, user); err != nil {
+				return err
+			}
 		}
 		busy, err := repo.NewStaticDeployRepo(tx).SiteBusy(ctx, d.ID)
 		if err != nil {
@@ -296,7 +310,7 @@ func lockChangeable(ctx context.Context, tx *sql.Tx, d *models.Domain) (*models.
 		return nil, fmt.Errorf("load account of %s: %w", d.Name, err)
 	case account == nil || account.Status == models.StatusDeleted:
 		return nil, ErrDomainGone
-	case account.Status != models.StatusActive:
+	case account.EffectiveStatus() != models.StatusActive:
 		return nil, ErrAccountSuspended
 	case site == nil:
 		return nil, ErrStaticSiteOff
@@ -464,7 +478,7 @@ func (s *Service) suspended(ctx context.Context, d *models.Domain) bool {
 		slog.WarnContext(ctx, "static site: look whether the account is suspended", "domain", d.Name, "error", err)
 		return false
 	}
-	return account.Status != models.StatusActive && account.Status != models.StatusDeleted
+	return account.EffectiveStatus() != models.StatusActive && account.Status != models.StatusDeleted
 }
 
 // whyLost says what took the site of d away from an activation.
@@ -614,7 +628,7 @@ func (s *Service) finishActivation(ctx context.Context, lost models.StaticActiva
 		if err != nil {
 			return fmt.Errorf("load account of %s: %w", domain.Name, err)
 		}
-		if account != nil && account.Status != models.StatusActive && account.Status != models.StatusDeleted {
+		if account != nil && account.EffectiveStatus() != models.StatusActive && account.Status != models.StatusDeleted {
 			return repo.ErrStaticActivationLost // suspended since it was listed
 		}
 		if served = site.Confirmed; served {

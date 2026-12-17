@@ -40,6 +40,7 @@ type Account struct {
 	MainDomain               string     `json:"main_domain"`
 	HomeDir                  string     `json:"home_dir"`
 	Status                   string     `json:"status"`
+	BillingHold              bool       `json:"billing_hold,omitempty"`
 	SuspensionReason         string     `json:"suspension_reason,omitempty"`
 	DiskUsedMB               int64      `json:"disk_used_mb"`
 	BandwidthUsedMB          int64      `json:"bandwidth_used_mb"`
@@ -72,4 +73,12 @@ type Account struct {
 	SpamScoreThreshold float64           `json:"spam_score_threshold"`
 	CreatedAt          time.Time         `json:"created_at"`
 	UpdatedAt          time.Time         `json:"updated_at"`
+}
+
+// EffectiveStatus keeps a billing hold independent of an operator or traffic suspension.
+func (a Account) EffectiveStatus() string {
+	if a.BillingHold && a.Status == StatusActive {
+		return StatusSuspended
+	}
+	return a.Status
 }
