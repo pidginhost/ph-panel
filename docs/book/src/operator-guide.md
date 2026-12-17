@@ -178,6 +178,16 @@ Rolling back the socket-path migration restores this template for Unix runtimes
 so older panels can still push them. Former custom paths are not recovered;
 runtimes without Unix sockets retain an empty path.
 
+The agent binds every runtime socket itself and hands the listening socket to
+the runtime as file descriptor 3, so a tenant cannot point its site at another
+tenant's application. A runtime's `args` and `env` must therefore serve that
+descriptor and never name the socket path: use `--bind fd://{{.ListenFD}}` for
+gunicorn, and read `PHPANEL_LISTEN_FD` (always `3`) in any other server. PHP
+pools and the built-in Node.js runtime need no change. An agent refuses the
+whole runtime push while any row uses `{{.SocketPath}}` or `{{.SocketDir}}` in
+its `args` or `env`; the panel logs `runtime push failed` with the runtime's
+name and version. Fix the row and push again.
+
 Before deleting a runtime version, use the runtime row's migrate action to move
 all pinned accounts to a supported target version. Move per-domain PHP pins to
 another version or back to the account default as well. The backend blocks the

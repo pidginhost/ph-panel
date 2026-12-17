@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - When the agent refuses a rollback, the rollback log now points operators to both the node profile and DNS cluster state.
 - An app install that the server refuses no longer leaves behind the database created for it. When the server's answer is lost, the install is kept as in progress, and it can be uninstalled once the server's time limit for an install has passed.
+- Custom runtimes must serve the socket the server hands them; a runtime whose arguments name the socket path is refused when pushed. See the operator guide.
 - The panel now records which domain a parked domain shows, also for existing parked domains, and for parked domains created by a cPanel import or an orphan adoption, where only one site uses their folder. The account API can point a parked domain at another site after it was added, and moving a site to another folder stops its parked domains from following it.
 
 ### Fixed
