@@ -113,6 +113,7 @@ func agentRepairEvents(events *EventDispatcher, live *AgentPushHooks) *EventDisp
 	}{
 		{EventAccountCreated, hooks.onAccountCreated},
 		{EventDomainCreated, hooks.onDomainCreated},
+		{EventDomainOwnershipVerified, hooks.onDomainOwnershipVerified},
 		{EventDomainDeleted, hooks.onDomainDeleted},
 		{EventSubdomainCreated, hooks.onSubdomainCreated},
 		{EventEmailForwarderCreated, hooks.onForwarderCreated},

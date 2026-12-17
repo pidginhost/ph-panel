@@ -66,3 +66,14 @@ it("is translated into Romanian", async () => {
     await i18n.changeLanguage("en");
   }
 });
+
+it("keeps the mail warning and allows retry after a load error", async () => {
+  api.get.mockRejectedValueOnce(new Error("offline"));
+  const panel = render(<DomainOwnershipPanel domainId="d1" onVerified={() => {}} />);
+  await act(() => Promise.resolve());
+  expect(screen.getByText(/Mail for this domain stays off/)).toBeInTheDocument();
+  expect(screen.getByRole("alert")).toHaveTextContent("Could not check the domain");
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Retry" })); });
+  expect(screen.getByText("_phpanel-verify.example.test")).toBeInTheDocument();
+  panel.unmount();
+});

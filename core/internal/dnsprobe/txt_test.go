@@ -4,6 +4,7 @@ import (
 	"net/netip"
 	"testing"
 
+	"github.com/miekg/dns"
 	"github.com/stretchr/testify/require"
 
 	"github.com/pidginhost/ph-panel/core/internal/netguard"
@@ -35,4 +36,16 @@ func TestLookupTXT(t *testing.T) {
 	none := NewDelegationChecker([]netip.AddrPort{}, netguard.New(netguard.Options{}), f.exchange)
 	_, err = none.LookupTXT(t.Context(), "_phpanel-verify.example.com")
 	require.ErrorIs(t, err, errNoResolver)
+}
+
+func TestLookupTXTOnlyUsesResolvedOwner(t *testing.T) {
+	f := newFakeDNS(t)
+	f.tamper[f.resolver.Addr()] = func(r *dns.Msg) {
+		r.Answer = append(r.Answer, &dns.TXT{Hdr: dns.RR_Header{
+			Name: "unrelated.example.", Rrtype: dns.TypeTXT, Class: dns.ClassINET,
+		}, Txt: []string{"unrelated"}})
+	}
+	got, err := f.checker().LookupTXT(t.Context(), "_phpanel-verify.example.com")
+	require.NoError(t, err)
+	require.Empty(t, got)
 }

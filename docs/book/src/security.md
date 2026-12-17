@@ -336,8 +336,8 @@ Until then the panel pushes the domain with its mail routed elsewhere and
 flagged unverified, and withholds its forwarders. The agent keeps the domain
 out of local delivery, forwarders, sender permissions and DKIM signing, so a
 tenant cannot receive, redirect, send or sign mail for a domain it only
-claimed. Names under the panel's, the nodes', branded and fleet nameserver
-hostnames never verify automatically. The token is random per domain and
+claimed. Delegation and TXT records cannot verify a panel, node, branded or
+fleet nameserver hostname or any parent of one. The token is random per domain and
 shown only to the account that holds it. Website, DNS and certificate service
 start at once: they only answer for names the domain's real owner points here.
 

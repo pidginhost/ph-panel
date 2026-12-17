@@ -219,7 +219,7 @@ func RegisterAgentPushHooks(d *EventDispatcher, h *AgentPushHooks) {
 	// UPDATE so the agent re-renders the policy host + manifest.
 	d.On(EventDomainMailPolicyChanged, h.onDomainSSLChanged)
 	d.On(EventDomainSSLChanged, h.onDomainSSLChanged)
-	d.On(EventDomainOwnershipVerified, h.onDomainOwnershipVerified)
+	d.On(EventDomainOwnershipVerified, h.resourceHandler(h.onDomainOwnershipVerified))
 	d.On(EventEmailCreated, h.resourceHandler(h.onEmailCreated))
 	d.On(EventEmailUpdated, h.resourceHandler(h.onEmailUpdated))
 	d.On(EventEmailDeleted, h.resourceHandler(h.onEmailDeleted))
@@ -893,6 +893,10 @@ func (h *AgentPushHooks) onDomainSSLChanged(ctx context.Context, e Event) {
 	if !ok {
 		return
 	}
+	h.pushDomainUpdate(ctx, e, nodeID)
+}
+
+func (h *AgentPushHooks) pushDomainUpdate(ctx context.Context, e Event, nodeID uuid.UUID) {
 	dom, ok := h.buildDomainProto(ctx, e.Domain)
 	if !ok {
 		return
@@ -1125,25 +1129,29 @@ func (h *AgentPushHooks) onEmailCreated(ctx context.Context, e Event) {
 		}
 		return
 	}
+	runAfterResourceLock(ctx, func() {
+		h.publishMailDNS(ctx, e.AccountID, e.Email.DomainID, nodeID, mailDomain)
+	})
+}
+
+func (h *AgentPushHooks) publishMailDNS(ctx context.Context, accountID, domainID, nodeID uuid.UUID, mailDomain string) {
 	mailDNS := h.mailDNS
 	if mailDNS == nil || (h.repairReplay && !repairOwesMailDNS(ctx, mailDomain)) {
 		return
 	}
-	runAfterResourceLock(ctx, func() {
-		dnsCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		defer cancel()
-		err := mailDNS.EnsureForDomain(dnsCtx, e.AccountID, e.Email.DomainID, nodeID)
-		recordPushError(ctx, err)
-		if err != nil {
-			h.repairMailDNS(ctx, e.AccountID, mailDomain)
-		} else if h.repairReplay {
-			// DNS rows are committed even if their agent push failed. A later
-			// domain replay sends current rows without recreating tenant deletions.
-			completeRepairMailDNS(ctx, mailDomain)
-		} else {
-			h.repair.completeMailDNS(e.AccountID, mailDomain)
-		}
-	})
+	dnsCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	err := mailDNS.EnsureForDomain(dnsCtx, accountID, domainID, nodeID)
+	recordPushError(ctx, err)
+	if err != nil {
+		h.repairMailDNS(ctx, accountID, mailDomain)
+	} else if h.repairReplay {
+		// DNS rows are committed even if their agent push failed. A later
+		// domain replay sends current rows without recreating tenant deletions.
+		completeRepairMailDNS(ctx, mailDomain)
+	} else {
+		h.repair.completeMailDNS(accountID, mailDomain)
+	}
 }
 
 // repairMailDNS hands a mailbox whose create or mail DNS failed to the
@@ -1284,25 +1292,23 @@ func (h *AgentPushHooks) onSubdomainDeleted(ctx context.Context, e Event) {
 	h.dispatch(ctx, nodeID, req)
 }
 
-// onForwarderCreated fires an ApplyChange(CREATE EmailForwarder).
-// The panel stores source/destination as full RFC addresses so no
-// reassembly is needed — pass them straight through.
-// forwarderWithheld reports whether f's domain is unverified, so the node
-// must not route its mail. A failed read withholds it too; the
-// verification replays the domain's forwarders.
-func (h *AgentPushHooks) forwarderWithheld(ctx context.Context, f *models.EmailForwarder) bool {
+// A failed read must not remove a working route as if the domain
+// were known to be unverified.
+func (h *AgentPushHooks) forwarderVerified(ctx context.Context, f *models.EmailForwarder) (bool, error) {
 	verified, err := h.domains.OwnershipVerified(ctx, f.DomainID)
 	if err != nil {
 		recordPushError(ctx, err)
 		h.logger.Warn("agent push: forwarder domain ownership read failed, skipping push",
 			"domain_id", f.DomainID, "error", err)
-		return true
 	}
-	return !verified
+	return verified, err
 }
 
 func (h *AgentPushHooks) onForwarderCreated(ctx context.Context, e Event) {
-	if e.Forwarder == nil || h.forwarderWithheld(ctx, e.Forwarder) {
+	if e.Forwarder == nil {
+		return
+	}
+	if verified, err := h.forwarderVerified(ctx, e.Forwarder); err != nil || !verified {
 		return
 	}
 	nodeID, ok := h.tenantNode(ctx, e.AccountID)
@@ -1347,7 +1353,15 @@ func (h *AgentPushHooks) onForwarderUpdated(ctx context.Context, e Event) {
 			}},
 		})
 	}
-	if e.Forwarder == nil || h.forwarderWithheld(ctx, e.Forwarder) {
+	if e.Forwarder == nil {
+		removePrevious(ctx)
+		return
+	}
+	verified, err := h.forwarderVerified(ctx, e.Forwarder)
+	if err != nil {
+		return
+	}
+	if !verified {
 		removePrevious(ctx)
 		return
 	}
@@ -1366,50 +1380,46 @@ func (h *AgentPushHooks) onForwarderUpdated(ctx context.Context, e Event) {
 // and publishes its mail DNS once the node holds them. Each forwarder goes
 // through the guarded forwarder hook, so one removed meanwhile stays gone.
 func (h *AgentPushHooks) onDomainOwnershipVerified(ctx context.Context, e Event) {
-	if e.Domain == nil {
-		return
-	}
-	d, err := h.domains.FindByID(ctx, e.Domain.ID)
-	if err != nil {
-		recordPushError(ctx, err)
-		h.logger.Warn("agent push: verified domain load failed", "domain_id", e.Domain.ID, "error", err)
-		return
-	}
-	if d == nil || d.AccountID != e.AccountID || d.Status == models.DomainStatusDeleted {
-		return
-	}
+	d := e.Domain // reloaded under the account and domain locks
 	nodeID, ok := h.tenantNode(ctx, e.AccountID)
 	if !ok {
 		return
 	}
-	dom, ok := h.buildDomainProto(ctx, d)
-	if !ok {
+	if h.repairReplay {
+		// The repair already delivered the domain and its forwarders.
+		runAfterResourceLock(ctx, func() {
+			h.publishMailDNS(ctx, e.AccountID, d.ID, nodeID, d.Name)
+		})
 		return
 	}
-	forwarders, err := h.forwarders.ListByDomain(ctx, d.ID)
-	if err != nil {
+	pushCtx, result := SynchronousAgentPushes(ctx)
+	h.pushDomainUpdate(pushCtx, e, nodeID)
+	if err := result(); err != nil {
 		recordPushError(ctx, err)
-		h.logger.Warn("agent push: verified domain forwarders load failed", "domain_id", d.ID, "error", err)
+		h.repairMailDNS(ctx, e.AccountID, d.Name)
 		return
 	}
-	h.dispatchThen(ctx, nodeID, &agentv1.ChangeRequest{
-		TenantId: e.AccountID.String(),
-		Type:     agentv1.ChangeType_UPDATE,
-		Change:   &agentv1.ChangeRequest_Domain{Domain: dom},
-	}, func(ctx context.Context) {
-		replay := h.resourceHandler(h.onForwarderCreated)
-		for i := range forwarders {
-			replay(ctx, Event{Type: EventEmailForwarderCreated, AccountID: e.AccountID, Forwarder: &forwarders[i]})
-		}
-		if h.mailDNS == nil {
+	// Keep the delivery turn but release the transaction before taking
+	// each forwarder's account lock. Re-entering the gate would deadlock.
+	runAfterResourceLock(ctx, func() {
+		forwarders, err := h.forwarders.ListByDomain(ctx, d.ID)
+		if err != nil {
+			recordPushError(ctx, fmt.Errorf("list verified domain forwarders: %w", err))
+			h.repairMailDNS(ctx, e.AccountID, d.Name)
 			return
 		}
-		dnsCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		defer cancel()
-		if err := h.mailDNS.EnsureForDomain(dnsCtx, e.AccountID, d.ID, nodeID); err != nil {
-			recordPushError(ctx, err)
-			h.logger.Warn("agent push: mail dns after ownership verification failed", "domain_id", d.ID, "error", err)
+		for i := range forwarders {
+			guardResourceEvent(pushCtx, h.accounts, Event{
+				Type: EventEmailForwarderCreated, AccountID: e.AccountID, NodeID: &nodeID,
+				Forwarder: &forwarders[i],
+			}, h.onForwarderCreated)
 		}
+		if err := result(); err != nil {
+			recordPushError(ctx, err)
+			h.repairMailDNS(ctx, e.AccountID, d.Name)
+			return
+		}
+		h.publishMailDNS(ctx, e.AccountID, d.ID, nodeID, d.Name)
 	})
 }
 

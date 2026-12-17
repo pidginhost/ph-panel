@@ -32,9 +32,31 @@ func (c *DelegationChecker) LookupTXT(ctx context.Context, name string) ([]strin
 		}
 		return nil, err
 	}
+	if r.Rcode != dns.RcodeSuccess {
+		return nil, nil
+	}
+	// A recursive reply can contain several owners, in any order.
+	// Only the queried name's CNAME chain can supply its TXT records.
+	aliases := make(map[string]string)
+	for _, rr := range r.Answer {
+		if alias, ok := rr.(*dns.CNAME); ok && alias.Hdr.Class == dns.ClassINET {
+			owner := strings.ToLower(alias.Hdr.Name)
+			target := strings.ToLower(alias.Target)
+			if prev, exists := aliases[owner]; exists && prev != target {
+				return nil, errMalformed
+			}
+			aliases[owner] = target
+		}
+	}
+	for hops := 0; aliases[fqdn] != ""; hops++ {
+		if hops >= len(aliases) {
+			return nil, errMalformed
+		}
+		fqdn = aliases[fqdn]
+	}
 	var out []string
 	for _, rr := range r.Answer {
-		if txt, ok := rr.(*dns.TXT); ok {
+		if txt, ok := rr.(*dns.TXT); ok && txt.Hdr.Class == dns.ClassINET && strings.EqualFold(txt.Hdr.Name, fqdn) {
 			out = append(out, strings.Join(txt.Txt, ""))
 		}
 	}

@@ -391,21 +391,31 @@ func (r *DomainRepo) Create(ctx context.Context, d *models.Domain) error {
 // verified a domain this one sits under. Otherwise d stays unverified.
 func createOwnership(ctx context.Context, query DBTX, d *models.Domain) error {
 	via := d.OwnershipVerifiedVia
-	d.OwnershipVerifiedVia = ""
-	err := query.QueryRowContext(ctx, `
-		UPDATE domains d
-		   SET ownership_verified_at = NOW(), ownership_verified_via = COALESCE(NULLIF($2, ''), 'parent')
-		 WHERE d.id = $1 AND d.status <> 'deleted'
-		   AND ($2 <> '' OR EXISTS (
-		       SELECT 1 FROM domains p
-		        WHERE p.account_id = d.account_id AND p.status <> 'deleted' AND p.id <> d.id
-		          AND p.ownership_verified_at IS NOT NULL
-		          AND right(lower(d.name), length(p.name) + 1) = '.' || lower(p.name)))
-		RETURNING ownership_verified_at, ownership_verified_via`,
-		d.ID, via).Scan(&d.OwnershipVerifiedAt, &d.OwnershipVerifiedVia)
-	if errors.Is(err, sql.ErrNoRows) {
+	d.OwnershipVerifiedVia, d.OwnershipVerifiedAt = "", nil
+	if d.Status == models.DomainStatusDeleted {
 		return nil
 	}
+	if via == "" {
+		// Use the admission lookup for legacy trailing dots and IDNA names.
+		parents := domainname.Ancestors(domainname.LookupNames([]string{d.Name})[0])
+		if len(parents) == 0 {
+			return nil
+		}
+		found, err := canonicalHostnameIn(ctx, query, `
+			SELECT name FROM domains WHERE account_id = $1 AND status <> 'deleted'
+			  AND ownership_verified_at IS NOT NULL FOR SHARE`, parents, d.AccountID)
+		if err != nil {
+			return fmt.Errorf("look up verified parents of %s: %w", d.Name, err)
+		}
+		if !found {
+			return nil
+		}
+		via = models.OwnershipViaParent
+	}
+	err := query.QueryRowContext(ctx, `
+		UPDATE domains SET ownership_verified_at = NOW(), ownership_verified_via = $2
+		 WHERE id = $1 RETURNING ownership_verified_at, ownership_verified_via`,
+		d.ID, via).Scan(&d.OwnershipVerifiedAt, &d.OwnershipVerifiedVia)
 	if err != nil {
 		return fmt.Errorf("record ownership of %s: %w", d.Name, err)
 	}
@@ -444,14 +454,13 @@ func (r *DomainRepo) OwnershipVerified(ctx context.Context, id uuid.UUID) (bool,
 	return verified, nil
 }
 
-// ListOwnershipUnverified returns up to limit live unverified domains:
-// those added in the last 30 days, newest first, or with includeOld all of
-// them in random order, so a backlog over limit is still covered in turn.
-func (r *DomainRepo) ListOwnershipUnverified(ctx context.Context, includeOld bool, limit int) ([]uuid.UUID, error) {
+// ListOwnershipUnverified pages live unverified domains by ID. Rows can
+// leave the result set as workers verify them, so offsets would skip rows.
+func (r *DomainRepo) ListOwnershipUnverified(ctx context.Context, includeOld bool, after uuid.UUID, limit int) ([]uuid.UUID, error) {
 	rows, err := r.db.QueryContext(ctx, `SELECT id FROM domains
 		WHERE ownership_verified_at IS NULL AND status <> 'deleted'
 		  AND ($1 OR created_at > NOW() - INTERVAL '30 days')
-		ORDER BY CASE WHEN $1 THEN random() ELSE 0 END, created_at DESC, id LIMIT $2`, includeOld, limit)
+		  AND id > $2 ORDER BY id LIMIT $3`, includeOld, after, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list unverified domains: %w", err)
 	}

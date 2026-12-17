@@ -569,7 +569,8 @@ a forwarder, `<engine>:<username>` for a database user, and the cron job id.
 Deleting a forwarder orphan removes only that destination of its source.
 Forwarder ownership checks preserve the destination local part's case, and
 adoption requires the agent to return the requested source and destination.
-Soft-deleted rows do not count as panel resources.
+Soft-deleted rows do not count as panel resources. The scan expects
+forwarders only for verified domains.
 
 A resource only the agent holds becomes an `orphan_detected` event; one only
 the panel holds becomes `resource_missing`. Both appear on the admin Drift &
@@ -583,10 +584,10 @@ background cannot reach the agent, or a scan finds a `resource_missing`
 resource, the panel replays the account's current state to its node one minute
 later, then retries after 5, 15 and 30 minutes. The replay only sends changes
 to the agent: it fires no webhooks and does not recreate DNS records the
-tenant removed. The one exception is a mailbox whose create or mail DNS
-never completed, including one a scan finds missing: its domain gets the mail
-records a new mailbox gets. Once published by a repair or live mailbox creation,
-those records are not recreated by retries for other resources. Each delivery
+tenant removed. It finishes pending mail DNS for verified domains after a
+failed verification delivery or mailbox setup, including a mailbox the scan
+finds missing. Once published, those records are not recreated by retries
+for other resources. Each delivery
 checks current state after waiting for live changes, so removed resources stay
 removed and current account status is preserved. A background failure during
 a repair queues another pass. An agent rejection stops that retry sequence.
@@ -990,11 +991,15 @@ A reseller's import and an owner or reseller creating an account do not verify
 the domains they create. The panel checks unverified domains every 10 minutes
 for their first 30 days and hourly afterwards.
 
-Domains under the panel's own hostnames, node hostnames, branded hostnames and
-fleet nameserver names never verify automatically, even when they point at the
-fleet. Only an owner verifies them, and any other domain, with
-`POST /api/admin/domains/{id}/ownership/verify` or the Verify button on the
-admin Domains page. The action is audited.
+Delegation and TXT records cannot verify a domain that equals or is a parent
+of a panel, node, branded or fleet nameserver hostname. A new child still
+inherits verification from a verified parent in the same account. An owner
+can verify any domain with `POST /api/admin/domains/{id}/ownership/verify`
+or the Verify button on the admin Domains page. The action is audited.
+
+After verification the panel updates the domain on the node, sends its
+forwarders and publishes mail DNS. A failed delivery can be retried even
+when the domain has no mailboxes.
 
 Upgrading to this release marks every existing domain verified as `legacy`, so
 no working mail stops. To review legacy domains whose delegation does not point
@@ -1850,8 +1855,9 @@ from DNS alone:
 
 JMAP is not published because the stack exposes no JMAP endpoint.
 
-Mail DNS runs when a domain is created, when a mailbox is added, when the
-MTA-STS mode changes, and on every Push config or account migration replay.
+Mail DNS starts when a domain verifies, including at creation. For verified
+domains it also runs when a mailbox is added, when the MTA-STS mode changes
+and on every Push config or account migration replay.
 Each run only writes rows the panel owns. A row the automation creates is
 marked managed; it is the only kind of row the automation updates (for example
 when the node's mail IP changes) or removes (stale MTA-STS records). Any record

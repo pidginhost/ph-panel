@@ -24,15 +24,22 @@ export function DomainOwnershipPanel({
   const [checking, setChecking] = useState(false);
   const [notFound, setNotFound] = useState(false);
 
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+
   useEffect(() => {
     let active = true;
     ownershipApi.get(domainId).then((r) => {
-      if (active && r.data) setView(r.data);
-    }).catch(() => {});
+      if (!active) return;
+      if (r.data) setView(r.data);
+      else setLoadFailed(true);
+    }).catch(() => {
+      if (active) setLoadFailed(true);
+    });
     return () => {
       active = false;
     };
-  }, [domainId]);
+  }, [domainId, attempt]);
 
   async function checkNow() {
     setChecking(true);
@@ -57,6 +64,20 @@ export function DomainOwnershipPanel({
     }
   }
 
+  if (loadFailed) {
+    return (
+      <Card className="mb-4 border-amber-500/30">
+        <CardContent className="space-y-3 text-sm">
+          <p>{t("ownership.mailOff")}</p>
+          <p role="alert">{t("ownership.checkFailed")}</p>
+          <Button size="sm" variant="outline" onClick={() => {
+            setLoadFailed(false);
+            setAttempt((n) => n + 1);
+          }}>{t("common.retry")}</Button>
+        </CardContent>
+      </Card>
+    );
+  }
   if (!view || view.verified) return null;
 
   return (

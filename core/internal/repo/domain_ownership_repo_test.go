@@ -64,6 +64,10 @@ func TestDomainRepoOwnershipVerification(t *testing.T) {
 	child := create(accountID, "shop.own-"+label+".test", "")
 	require.NotNil(t, child.OwnershipVerifiedAt)
 	require.Equal(t, models.OwnershipViaParent, child.OwnershipVerifiedVia)
+	// Legacy domain spellings use the same canonical lookup as admission.
+	create(accountID, "Legacy-"+label+".test.", models.OwnershipViaLegacy)
+	legacyChild := create(accountID, "shop.legacy-"+label+".test", "")
+	require.Equal(t, models.OwnershipViaParent, legacyChild.OwnershipVerifiedVia)
 	// A name that only ends in the parent's labels is not under it.
 	lookalike := create(accountID, "xown-"+label+".test", "")
 	require.Nil(t, lookalike.OwnershipVerifiedAt)
@@ -72,7 +76,7 @@ func TestDomainRepoOwnershipVerification(t *testing.T) {
 	require.NotNil(t, imported.OwnershipVerifiedAt)
 	require.Equal(t, models.OwnershipViaImport, imported.OwnershipVerifiedVia)
 
-	unverified, err := domains.ListOwnershipUnverified(ctx, true, 10000)
+	unverified, err := domains.ListOwnershipUnverified(ctx, true, uuid.Nil, 10000)
 	require.NoError(t, err)
 	require.Contains(t, unverified, early.ID)
 	require.Contains(t, unverified, lookalike.ID)
@@ -80,7 +84,7 @@ func TestDomainRepoOwnershipVerification(t *testing.T) {
 	require.NotContains(t, unverified, imported.ID)
 	_, err = db.Exec(`UPDATE domains SET created_at = NOW() - INTERVAL '31 days' WHERE id = $1`, early.ID)
 	require.NoError(t, err)
-	recent, err := domains.ListOwnershipUnverified(ctx, false, 10000)
+	recent, err := domains.ListOwnershipUnverified(ctx, false, uuid.Nil, 10000)
 	require.NoError(t, err)
 	require.NotContains(t, recent, early.ID, "older domains wait for the hourly pass")
 	require.Contains(t, recent, lookalike.ID)

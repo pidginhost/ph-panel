@@ -122,6 +122,7 @@ type DelegationService struct {
 	queue   []uuid.UUID
 	queued  map[uuid.UUID]bool // queued or being checked
 	workers int
+	space   chan struct{} // closed when a full queue has room again
 }
 
 // NewDelegationService builds the service. Workers start on demand and
@@ -157,7 +158,9 @@ func (s *DelegationService) WithOwnership(reserved operatorNames, txt txtLookup,
 // Close cancels queued and running background checks and waits for the
 // workers to exit.
 func (s *DelegationService) Close() {
+	s.mu.Lock()
 	s.cancel()
+	s.mu.Unlock()
 	s.wg.Wait()
 }
 
@@ -205,7 +208,11 @@ func (s *DelegationService) CheckNow(ctx context.Context, accountID, domainID uu
 	}
 	checked, err := s.check(ctx, domainID, row.DomainName, fleet)
 	if err != nil {
-		return DelegationView{}, err
+		if checked.CheckedAt == nil {
+			return DelegationView{}, err
+		}
+		// The delegation result remains usable when the separate TXT check fails.
+		s.logger.Warn("ownership verification failed", "domain_id", domainID, "error", err)
 	}
 	return toDelegationView(checked), nil
 }
@@ -241,17 +248,14 @@ func (s *DelegationService) check(ctx context.Context, domainID uuid.UUID, name 
 	if err := s.checks.Store(ctx, &row); err != nil {
 		return repo.DelegationCheck{}, err
 	}
-	if err := s.verifyOwnership(ctx, domainID, res.Status); err != nil {
-		s.logger.Warn("ownership verification failed", "domain_id", domainID, "error", err)
-	}
-	return row, nil
+	return row, s.verifyOwnership(ctx, domainID, row)
 }
 
 // verifyOwnership marks domainID verified when delegation, a delegation
 // status just observed, proves it, or else its TXT record does. It does
 // nothing without WithOwnership, for a verified or removed domain, and for
 // a name reserved for the operator.
-func (s *DelegationService) verifyOwnership(ctx context.Context, domainID uuid.UUID, delegation string) error {
+func (s *DelegationService) verifyOwnership(ctx context.Context, domainID uuid.UUID, delegation repo.DelegationCheck) error {
 	if s.reserved == nil {
 		return nil
 	}
@@ -267,10 +271,17 @@ func (s *DelegationService) verifyOwnership(ctx context.Context, domainID uuid.U
 		return err
 	}
 	via := ""
-	switch delegation {
-	case dnsprobe.DelegationPointed, dnsprobe.DelegationPartial:
-		via = models.OwnershipViaDelegation
-	default:
+	if delegation.Status == dnsprobe.DelegationPointed || delegation.Status == dnsprobe.DelegationPartial {
+		// A check may outlive the settings it compared against.
+		fleet, err := s.fleet.Load(ctx)
+		if err != nil && !errors.Is(err, ErrFleetNameserversUnset) {
+			return err
+		}
+		if err == nil && fleet.Revision == delegation.SettingsRevision {
+			via = models.OwnershipViaDelegation
+		}
+	}
+	if via == "" {
 		view := toOwnershipView(d)
 		values, err := s.txt.LookupTXT(ctx, view.TXTName)
 		if err != nil {
@@ -285,6 +296,13 @@ func (s *DelegationService) verifyOwnership(ctx context.Context, domainID uuid.U
 	}
 	if via == "" {
 		return nil
+	}
+	if via == models.OwnershipViaTXT {
+		// A node, brand or fleet name may have changed during the DNS query.
+		reserved, err = s.reserved.OperatorReserved(ctx, d.Name)
+		if err != nil || reserved {
+			return err
+		}
 	}
 	marked, err := s.domains.MarkOwnershipVerified(ctx, d.ID, via)
 	if err != nil || !marked {
@@ -343,7 +361,7 @@ func (s *DelegationService) VerifyNow(ctx context.Context, accountID, domainID u
 		return toOwnershipView(d), ErrRateLimited{RetryAfter: wait}
 	}
 	if unset {
-		err = s.verifyOwnership(ctx, domainID, "")
+		err = s.verifyOwnership(ctx, domainID, repo.DelegationCheck{})
 	} else {
 		_, err = s.check(ctx, domainID, d.Name, fleet)
 	}
@@ -359,14 +377,30 @@ func (s *DelegationService) SweepOwnership(ctx context.Context, includeOld bool)
 	if s.reserved == nil {
 		return nil
 	}
-	ids, err := s.domains.ListOwnershipUnverified(ctx, includeOld, delegationQueueLimit)
-	if err != nil {
-		return err
+	var after uuid.UUID
+	for {
+		ids, err := s.domains.ListOwnershipUnverified(ctx, includeOld, after, delegationQueueLimit)
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			// Interactive views may drop a refresh. A sweep must wait for
+			// capacity without holding a database connection or the mutex.
+			for space := s.enqueue(id); space != nil; space = s.enqueue(id) {
+				select {
+				case <-space:
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-s.ctx.Done():
+					return s.ctx.Err()
+				}
+			}
+		}
+		if len(ids) < delegationQueueLimit {
+			return nil
+		}
+		after = ids[len(ids)-1]
 	}
-	for _, id := range ids {
-		s.enqueue(id)
-	}
-	return nil
 }
 
 // StartOwnershipSweep runs SweepOwnership every ten minutes, including
@@ -413,11 +447,18 @@ func toDelegationView(row repo.DelegationCheck) DelegationView {
 
 // enqueue queues a background check of domainID unless one is queued or
 // running, and starts a worker if fewer than delegationWorkers run.
-func (s *DelegationService) enqueue(domainID uuid.UUID) {
+// Only a full queue returns a channel, to signal when to retry.
+func (s *DelegationService) enqueue(domainID uuid.UUID) <-chan struct{} {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.ctx.Err() != nil || s.queued[domainID] || len(s.queued) >= delegationQueueLimit {
-		return
+	if s.ctx.Err() != nil || s.queued[domainID] {
+		return nil
+	}
+	if len(s.queued) >= delegationQueueLimit {
+		if s.space == nil {
+			s.space = make(chan struct{})
+		}
+		return s.space
 	}
 	s.queued[domainID] = true
 	s.queue = append(s.queue, domainID)
@@ -426,6 +467,7 @@ func (s *DelegationService) enqueue(domainID uuid.UUID) {
 		s.wg.Add(1)
 		go s.work()
 	}
+	return nil
 }
 
 func (s *DelegationService) work() {
@@ -446,6 +488,10 @@ func (s *DelegationService) work() {
 		}
 		s.mu.Lock()
 		delete(s.queued, domainID)
+		if s.space != nil {
+			close(s.space)
+			s.space = nil
+		}
 		s.mu.Unlock()
 	}
 }
@@ -461,7 +507,7 @@ func (s *DelegationService) refresh(domainID uuid.UUID) error {
 	fleet, err := s.fleet.Load(s.ctx)
 	if errors.Is(err, ErrFleetNameserversUnset) {
 		// No delegation to compare; a TXT record can still verify.
-		return s.verifyOwnership(s.ctx, domainID, "")
+		return s.verifyOwnership(s.ctx, domainID, repo.DelegationCheck{})
 	}
 	if err != nil {
 		return err

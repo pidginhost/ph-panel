@@ -228,3 +228,107 @@ func TestDelegationOwnershipHidesOtherAccountsDomains(t *testing.T) {
 	require.ErrorIs(t, err, service.ErrDelegationDomainNotFound)
 	require.Zero(t, e.checker.callsFor(d.Name))
 }
+
+func TestOwnershipSweepCoversBacklog(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	e := newOwnershipEnv(t)
+	useFleetNameservers(t)
+	account := seedBandwidthAccount(t, e.db, 1000, nil)
+	const total = 1005
+	suffix := "." + account.String() + ".example.org"
+	_, err := e.db.Exec(`INSERT INTO domains (account_id,name,document_root)
+		SELECT $1, n::text || $3, 'public_html'
+		FROM generate_series(1,$2) n`, account, total, suffix)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := e.db.Exec("DELETE FROM domains WHERE account_id=$1", account)
+		require.NoError(t, err)
+	})
+	var mu sync.Mutex
+	seen := make(map[string]bool)
+	txt := txtFunc(func(_ context.Context, name string) ([]string, error) {
+		if strings.HasSuffix(name, suffix) {
+			mu.Lock()
+			seen[name] = true
+			mu.Unlock()
+		}
+		return nil, nil
+	})
+	svc := service.NewDelegationService(e.db, e.checker, nil).WithOwnership(service.NewDomainNamePolicy(e.db, nil), txt, nil)
+	t.Cleanup(svc.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	require.NoError(t, svc.SweepOwnership(ctx, false))
+	require.Eventually(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(seen) == total
+	}, time.Minute, 20*time.Millisecond)
+}
+
+func TestOwnershipCheckReportsLookupFailure(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	e := newOwnershipEnv(t)
+	e.checker.result = dnsprobe.DelegationResult{Status: dnsprobe.DelegationNotPointed}
+	account := seedBandwidthAccount(t, e.db, 1000, nil)
+	d := e.domain(t, account)
+	txt := txtFunc(func(context.Context, string) ([]string, error) {
+		return nil, context.DeadlineExceeded
+	})
+	svc := service.NewDelegationService(e.db, e.checker, nil).WithOwnership(service.NewDomainNamePolicy(e.db, nil), txt, nil)
+	t.Cleanup(svc.Close)
+	_, err := svc.VerifyNow(t.Context(), account, d.ID)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Empty(t, e.via(t, d.ID))
+}
+
+func TestOwnershipRejectsSupersededDelegation(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	e := newOwnershipEnv(t)
+	account := seedBandwidthAccount(t, e.db, 1000, nil)
+	d := e.domain(t, account)
+	checker := delegationCheckFunc(func(context.Context, string, []string) dnsprobe.DelegationResult {
+		useFleetNameservers(t, "ns1.changed.test", "ns2.changed.test")
+		bumpFleetRevision(t, e.db)
+		return e.checker.result
+	})
+	svc := service.NewDelegationService(e.db, checker, nil).WithOwnership(service.NewDomainNamePolicy(e.db, nil), e.txt, nil)
+	t.Cleanup(svc.Close)
+	view, err := svc.VerifyNow(t.Context(), account, d.ID)
+	require.NoError(t, err)
+	require.False(t, view.Verified)
+	require.Empty(t, e.via(t, d.ID))
+}
+
+type txtFunc func(context.Context, string) ([]string, error)
+
+func (f txtFunc) LookupTXT(ctx context.Context, name string) ([]string, error) {
+	return f(ctx, name)
+}
+
+func TestOwnershipRechecksReservationAfterTXT(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	e := newOwnershipEnv(t)
+	e.checker.result = dnsprobe.DelegationResult{Status: dnsprobe.DelegationNotPointed}
+	account := seedBandwidthAccount(t, e.db, 1000, nil)
+	d := e.domain(t, account)
+	txt := txtFunc(func(context.Context, string) ([]string, error) {
+		useFleetNameservers(t, "ns1."+d.Name, "ns2."+d.Name)
+		bumpFleetRevision(t, e.db)
+		return []string{models.OwnershipTXTPrefix + d.OwnershipToken}, nil
+	})
+	svc := service.NewDelegationService(e.db, e.checker, nil).WithOwnership(service.NewDomainNamePolicy(e.db, nil), txt, nil)
+	t.Cleanup(svc.Close)
+	view, err := svc.VerifyNow(t.Context(), account, d.ID)
+	require.NoError(t, err)
+	require.False(t, view.Verified)
+	require.Empty(t, e.via(t, d.ID))
+}
