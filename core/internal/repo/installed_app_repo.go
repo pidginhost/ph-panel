@@ -197,18 +197,17 @@ func (r *InstalledAppRepo) FindByID(ctx context.Context, id uuid.UUID) (*models.
 	return a, nil
 }
 
-// Update persists changes to status, url, agent_job_id, wrote_nothing, and updated_at
-// for an existing installed_apps row (identified by id). document_root is
-// never changed: it records where the install went. Task 4 calls
-// this to transition installing→ready/failed and record the final URL.
+// Update changes an installing row only. A late failure must not undo
+// another caller's terminal result. sql.ErrNoRows means the caller lost
+// the race and must not roll back the install's database.
 func (r *InstalledAppRepo) Update(ctx context.Context, a *models.InstalledApp) error {
 	if a == nil {
 		return errors.New("repo: nil InstalledApp")
 	}
-	_, err := r.db.ExecContext(ctx,
+	res, err := r.db.ExecContext(ctx,
 		`UPDATE installed_apps
 		    SET status = $1, url = $2, agent_job_id = $3, wrote_nothing = $4, updated_at = NOW()
-		  WHERE id = $5`,
+		  WHERE id = $5 AND status = 'installing'`,
 		a.Status, a.URL,
 		sql.NullString{String: a.AgentJobID, Valid: a.AgentJobID != ""},
 		a.WroteNothing, a.ID,
@@ -216,7 +215,7 @@ func (r *InstalledAppRepo) Update(ctx context.Context, a *models.InstalledApp) e
 	if err != nil {
 		return fmt.Errorf("update installed_app: %w", err)
 	}
-	return nil
+	return requireOneRow(res, sql.ErrNoRows)
 }
 
 // MarkReady transitions an installed_apps row from installing→ready and sets

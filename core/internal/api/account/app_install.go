@@ -577,21 +577,11 @@ func (h *Handler) InstallStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if account.NodeID == nil {
-		// No node — cannot poll; mark failed immediately.
-		row.Status = "failed"
-		if row.DatabaseOwned && row.DatabaseID != nil {
-			// Account had a node when the install fired (install requires a node), so the
-			// physical DB was provisioned. Without a node now we cannot push the DELETE;
-			// log a warning so an operator can clean it up manually.
-			slog.Warn("install status: no-node rollback — cannot drop physical DB, node removed after install; delete panel row only",
-				"install_id", installID, "db_id", *row.DatabaseID) // #nosec G706 -- slog JSON handler escapes structured values
-			if delErr := h.databases.Delete(r.Context(), *row.DatabaseID); delErr != nil {
-				slog.Warn("install status: no-node rollback db row failed", "install_id", installID, "db_id", *row.DatabaseID, "error", delErr) // #nosec G706 -- slog JSON handler escapes structured values
-			}
-		}
-		_ = h.installedApps.Update(r.Context(), row)
-		row, _ = h.installedApps.FindByID(r.Context(), installID)
-		httputil.RespondJSON(w, http.StatusOK, row)
+		httputil.RespondError(w, http.StatusServiceUnavailable, "account_has_no_node")
+		return
+	}
+	if h.applyPusher == nil {
+		httputil.RespondError(w, http.StatusServiceUnavailable, "agent_dialer_not_configured")
 		return
 	}
 
@@ -617,13 +607,6 @@ func (h *Handler) InstallStatus(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// Re-fetch for DB-stamped updated_at regardless of who won the race.
-		if fresh, ferr := h.installedApps.FindByID(r.Context(), installID); ferr == nil && fresh != nil {
-			row = fresh
-		}
-		httputil.RespondJSON(w, http.StatusOK, row)
-		return
-
 	default:
 		// FAILED, not found on the agent (found=false lands here via SUCCEEDED guard — M1
 		// defensive fix), or any other non-running terminal state — finalize as failed.
@@ -635,21 +618,29 @@ func (h *Handler) InstallStatus(w http.ResponseWriter, r *http.Request) {
 			slog.Warn("install status: the folder already holds an install of the app; nothing was installed", "install_id", installID, "slug", row.AppSlug) // #nosec G706 -- slog JSON handler escapes structured values
 		}
 		row.Status = "failed"
-		// Roll back the database ONLY if this install created it (create-new branch,
-		// DatabaseOwned=true). Use-existing and shared-db rows are pre-existing tenant
-		// data — never delete them on rollback.
-		if row.DatabaseOwned && row.DatabaseID != nil {
+		// Only the request that stored the failure may roll back the
+		// database. A concurrent uninstall or poll may have won instead.
+		err := h.installedApps.Update(r.Context(), row)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			slog.Error("install status: store failure", "install_id", installID, "error", err)
+			httputil.RespondError(w, http.StatusInternalServerError, "install_update_failed")
+			return
+		}
+		if err == nil && row.DatabaseOwned && row.DatabaseID != nil {
 			h.rollbackInstallDatabase(r.Context(), accountID, *account.NodeID, *row.DatabaseID, installID)
 		}
-		if err := h.installedApps.Update(r.Context(), row); err != nil {
-			slog.Error("install status: update to failed failed", "install_id", installID, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
-		}
-		// Re-fetch for fresh updated_at.
-		if fresh, ferr := h.installedApps.FindByID(r.Context(), installID); ferr == nil && fresh != nil {
-			row = fresh
-		}
-		httputil.RespondJSON(w, http.StatusOK, row)
 	}
+
+	fresh, err := h.installedApps.FindByID(r.Context(), installID)
+	if err != nil {
+		httputil.RespondError(w, http.StatusInternalServerError, "install_lookup_failed")
+		return
+	}
+	if fresh == nil {
+		httputil.RespondError(w, http.StatusNotFound, "install_not_found")
+		return
+	}
+	httputil.RespondJSON(w, http.StatusOK, fresh)
 }
 
 // installSucceeded reports whether the node has finished the install of row.
@@ -672,10 +663,15 @@ func (h *Handler) markInstallReady(ctx context.Context, account *models.Account,
 		return errCode
 	}
 
-	// Finalize: attempt a conditional transition installing→ready.
-	// MarkReady returns false if another concurrent poll already finalized the row,
-	// making cron provisioning exactly-once under concurrent status polls (M2).
-	ok, err := h.installedApps.MarkReady(ctx, row.ID, st.GetUrl(), st.GetAlreadyInstalled())
+	// A concurrent uninstall must never see ready before the jobs it
+	// needs to remove. The conditional update elects one writer.
+	tx, err := h.db.BeginTx(ctx, nil)
+	if err != nil {
+		slog.Error("install status: begin finalization", "install_id", row.ID, "error", err)
+		return "install_update_failed"
+	}
+	defer tx.Rollback() //nolint:errcheck
+	ok, err := repo.NewInstalledAppRepo(tx).MarkReady(ctx, row.ID, st.GetUrl(), st.GetAlreadyInstalled())
 	if err != nil {
 		slog.Error("install status: MarkReady failed", "install_id", row.ID, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
 		return "install_update_failed"
@@ -683,12 +679,30 @@ func (h *Handler) markInstallReady(ctx context.Context, account *models.Account,
 	if !ok {
 		return ""
 	}
-	// This caller won the race — provision manifest cron jobs exactly once.
+	crons := h.cronJobsInTx(tx)
+	created := jobs[:0]
 	for _, job := range jobs {
-		if err := h.cronJobs.Create(ctx, job); err != nil {
+		// Individual manifest entries are best effort. Isolate an insert
+		// error so it cannot abort the rest of the transaction.
+		if _, err := tx.ExecContext(ctx, "SAVEPOINT cron_entry"); err != nil {
+			slog.Error("install status: save cron entry", "install_id", row.ID, "error", err)
+			return "install_update_failed"
+		}
+		if err := crons.Create(ctx, job); err != nil {
 			slog.Warn("install status: cron job create failed", "install_id", row.ID, "slug", row.AppSlug, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
+			if _, err := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT cron_entry"); err != nil {
+				slog.Error("install status: roll back cron entry", "install_id", row.ID, "error", err)
+				return "install_update_failed"
+			}
 			continue
 		}
+		created = append(created, job)
+	}
+	if err := tx.Commit(); err != nil {
+		slog.Error("install status: commit finalization", "install_id", row.ID, "error", err)
+		return "install_update_failed"
+	}
+	for _, job := range created {
 		h.events.Emit(ctx, service.Event{Type: service.EventCronJobCreated, AccountID: row.AccountID, CronJob: job})
 	}
 	return ""
@@ -731,12 +745,13 @@ func (h *Handler) manifestCronJobs(ctx context.Context, account *models.Account,
 		siteURL = scheme + "://" + sub.Prefix + "." + domain.Name
 	}
 	docroot, known := installFolder(row, sub)
-	if !known || docroot == "" {
+	if !known {
 		slog.Warn("install status: folder of the install unknown; skipping manifest cron entries", "install_id", row.ID, "slug", row.AppSlug) // #nosec G706 -- slog JSON handler escapes structured values
 		return nil, ""
 	}
 	// Cron's working directory is not the tenant home.
-	if sub != nil && !path.IsAbs(docroot) {
+	docroot = domainDocumentRootOrDefault(docroot)
+	if !path.IsAbs(docroot) {
 		docroot = path.Join(account.HomeDir, docroot)
 	}
 	var jobs []*models.CronJob
@@ -1052,9 +1067,11 @@ func (h *Handler) rollbackInstallDatabase(ctx context.Context, accountID, nodeID
 			Username: dbRow.Username,
 		}},
 	}
-	if _, pushErr := h.applyPusher.PushWithRetry(dbDelCtx, nodeID, dbDelReq, service.DefaultRetryPolicy()); pushErr != nil {
-		slog.Warn("install status: rollback db push failed (physical DB may be orphaned)",
+	result, pushErr := h.applyPusher.PushWithRetry(dbDelCtx, nodeID, dbDelReq, service.DefaultRetryPolicy())
+	if pushErr != nil || !result.GetSuccess() {
+		slog.Warn("install status: rollback not confirmed, retaining database for retry",
 			"install_id", installID, "db_id", dbID, "db_name", dbRow.Name, "error", pushErr) // #nosec G706 -- slog JSON handler escapes structured values
+		return
 	}
 	if delErr := h.databases.Delete(ctx, dbID); delErr != nil {
 		slog.Warn("install status: rollback db row failed", "install_id", installID, "db_id", dbID, "error", delErr) // #nosec G706 -- slog JSON handler escapes structured values

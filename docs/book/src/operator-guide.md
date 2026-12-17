@@ -858,9 +858,10 @@ home (for example `/home/<user>/public_html/blog`); the panel stores it in the
 same home-relative form. Any other absolute path, the home directory itself
 (including `.` and `./`), and `..` traversal are rejected. The agent enforces
 the same boundary again before it renders nginx, PHP-FPM, or ACME paths.
-App installs on subdomains expand the stored root against the account home
-when rendering scheduled commands, so cron does not depend on its working
-directory. Existing absolute roots from imports are preserved.
+For scheduled commands, the panel resolves relative folders under the
+account home. An empty domain root means `public_html`. Absolute roots
+from imports keep their original paths. The panel saves the scheduled
+jobs and the ready status together so uninstall can find every job.
 
 Each app install records the folder it was sent to
 (`installed_apps.document_root`): the domain's root at that moment plus the
@@ -870,16 +871,17 @@ stays allowed, does not move them. API answers do not show it. A subdomain
 install without a recorded folder uses the subdomain's root, which cannot
 change.
 
-Installs from before the column existed were filled in by migration 000196:
-subdomain installs from the subdomain's root, domain installs only from the
-domain's current root, and only when the audit log shows no root change since
-one hour before the install and one of these holds: the last change before that
-set exactly the current root; or there is no change and the current root is an
-absolute path inside the account's home, as main and imported domains have (a
-root change never stores one), or a root the panel gives a new domain
-(`public_html`, `public_html/<domain>`, or empty). All others stay unknown
-(NULL), as do installs stored by a panel of the previous version while an
-upgrade rolls out.
+Migration 000202 fills in the folder for older installs as follows.
+Subdomain installs use the subdomain's nonempty root. Domain installs use
+the current root only if the audit log shows no root change since one hour
+before installation and either condition holds.
+
+- The last recorded change set the current root.
+- There is no recorded change and the root is an absolute path inside the
+  account home or a default (`public_html`, `public_html/<domain>`, or empty).
+
+Other folders stay unknown (NULL), including those of installs stored by
+the previous panel version during an upgrade.
 
 One risk remains: audit entries can be missing, so when a root was changed
 after the install, the entry of that change was lost, and the current root is
@@ -915,7 +917,10 @@ the panel, keep the files" after either answer.
 Files that were kept must be deleted before the app is installed there again:
 the node installs nothing where it finds an earlier install, and the record is
 marked `wrote_nothing`. An install that got its own new database then ends as
-failed, and that database is removed.
+failed. The panel asks the node to drop the unused database. If the node
+does not confirm the drop, the database stays linked for uninstall to
+retry. If the account has no node or the agent client is unavailable, the
+status check returns 503 and leaves the install pending.
 
 The account stays locked while the node removes the files, for at most 30
 seconds. A removal that takes longer goes on at the node, but the panel no
