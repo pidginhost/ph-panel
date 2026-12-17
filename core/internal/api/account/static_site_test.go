@@ -1118,7 +1118,7 @@ func TestStaticSiteInstallWithoutJobIDUntilUninstalled(t *testing.T) {
 	// would fail.
 	assert.Equal(t, "installing", poll(f.site, insert(f.site, "/young", 10*time.Second)))
 	assert.Equal(t, "installing", poll(f.site, insert(f.site, "/mid", 10*time.Minute)))
-	assert.Equal(t, "failed", poll(f.site, insert(f.site, "/old", late)))
+	assert.Equal(t, "unconfirmed", poll(f.site, insert(f.site, "/old", late)))
 
 	folder := "abandoned-" + uuid.NewString()[:8]
 	d := f.addDomain(t, models.DomainTypeAddon, folder, nil)
@@ -1361,7 +1361,7 @@ func TestStaticSiteUninstallARowWithoutJobID(t *testing.T) {
 	requireStatus(t, poll, http.StatusOK)
 	var polled models.InstalledApp
 	decodeData(t, poll.Body.Bytes(), &polled)
-	assert.Equal(t, "failed", polled.Status)
+	assert.Equal(t, "unconfirmed", polled.Status)
 	assert.Equal(t, 1, countRows(t, f.db, `SELECT COUNT(*) FROM databases WHERE domain_id=$1`, f.site.ID),
 		"an ended row keeps its database until it is uninstalled")
 

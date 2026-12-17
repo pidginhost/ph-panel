@@ -1095,7 +1095,7 @@ func TestInstallStatusKeepsTheDatabaseOfAnUnknownOutcome(t *testing.T) {
 		{"node does not know the job it calls failed", nodeAnswer{state: agentv1.InstallJobState_FAILED}, ""},
 		{"node does not know the job it calls finished", nodeAnswer{state: agentv1.InstallJobState_SUCCEEDED, already: true}, ""},
 		{"job without a state", nodeAnswer{found: true}, ""},
-		{"no job id", nodeForgot, "UPDATE installed_apps SET agent_job_id = NULL WHERE id = $1"},
+		{"no job id", nodeForgot, "UPDATE installed_apps SET agent_job_id = NULL, created_at = NOW() - interval '1 day' WHERE id = $1"},
 		{"account without a node", nodeForgot, "UPDATE accounts SET node_id = NULL WHERE id = (SELECT account_id FROM installed_apps WHERE id = $1)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -263,12 +263,12 @@ func (r *InstalledAppRepo) SetJobID(ctx context.Context, id uuid.UUID, jobID str
 	return requireOneRow(res, sql.ErrNoRows)
 }
 
-// EndAbandoned marks the row failed when it is installing without a job id
+// EndAbandoned marks the row unconfirmed when it is installing without a job id
 // and older than models.InstallStartTimeout, and reports whether it did.
 // Rows with a job id are left to the status poll, however long the install
 // runs.
 func (r *InstalledAppRepo) EndAbandoned(ctx context.Context, id uuid.UUID) (bool, error) {
-	res, err := r.db.ExecContext(ctx, `UPDATE installed_apps SET status='failed', updated_at=NOW()
+	res, err := r.db.ExecContext(ctx, `UPDATE installed_apps SET status='unconfirmed', updated_at=NOW()
 		WHERE id=$1 AND status='installing' AND agent_job_id IS NULL AND created_at < NOW() - $2::interval`,
 		id, intervalArg(models.InstallStartTimeout))
 	if err != nil {

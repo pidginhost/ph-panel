@@ -308,7 +308,7 @@ func TestInstalledAppRepoMarkEnded(t *testing.T) {
 	}
 }
 
-// An install row without a job id ends as failed only once the node's own
+// An install row without a job id ends as unconfirmed only once the node's own
 // limit on an install has passed. A row with a job id, or a younger one,
 // is left as it is; only the row asked for is ended.
 func TestInstalledAppEndAbandoned(t *testing.T) {
@@ -348,7 +348,7 @@ func TestInstalledAppEndAbandoned(t *testing.T) {
 		require.False(t, ended, a.InstallPath)
 	}
 
-	for id, want := range map[uuid.UUID]string{abandoned.ID: "failed", other.ID: "installing", starting.ID: "installing", running.ID: "installing"} {
+	for id, want := range map[uuid.UUID]string{abandoned.ID: "unconfirmed", other.ID: "installing", starting.ID: "installing", running.ID: "installing"} {
 		got, err := r.FindByID(t.Context(), id)
 		require.NoError(t, err)
 		require.Equal(t, want, got.Status)
@@ -373,7 +373,7 @@ func TestInstalledAppSetJobID(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "job-7", got.AgentJobID)
 
-	got.Status = "failed"
-	require.NoError(t, r.Update(t.Context(), got))
+	_, err = r.MarkEnded(t.Context(), a.ID, "failed", false)
+	require.NoError(t, err)
 	require.ErrorIs(t, r.SetJobID(t.Context(), a.ID, "job-8"), sql.ErrNoRows)
 }
