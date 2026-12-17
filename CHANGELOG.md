@@ -28,7 +28,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- The API reference clarifies which token scopes are alternatives, and the deployment example uses a separate archive for each job.
 - Uninstalling an app installed on a subdomain now clears the subdomain's folder instead of its parent domain's.
 
 ### Fixed
