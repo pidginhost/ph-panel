@@ -60,6 +60,11 @@ type countLimit struct {
 }
 
 var (
+	siteLimit = countLimit{"max_domains", "site", func(ctx context.Context, tx *sql.Tx, id uuid.UUID) (int, error) {
+		var count int
+		err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM domains WHERE account_id=$1 AND type <> 'parked' AND status <> 'deleted'", id).Scan(&count)
+		return count, err
+	}}
 	domainLimit = countLimit{"max_domains", "domain", func(ctx context.Context, tx *sql.Tx, id uuid.UUID) (int, error) {
 		return repo.NewDomainRepo(tx).CountByAccount(ctx, id)
 	}}
@@ -100,6 +105,12 @@ func (c *LimitChecker) AddDomain(ctx context.Context, d *models.Domain) error {
 	}
 	// The DNS fleet lock comes before the account row lock.
 	return c.lockAccount(ctx, d.AccountID, true, func(tx *sql.Tx, account *models.Account) error {
+		if account.Kind == models.KindStatic {
+			if err := checkCountLimits(ctx, tx, account, []countLimit{siteLimit}); err != nil {
+				return err
+			}
+			return insertStaticDomain(ctx, tx, d, models.StaticSPAModeAuto)
+		}
 		if err := checkCountLimits(ctx, tx, account, limits); err != nil {
 			return err
 		}
@@ -144,6 +155,9 @@ func (c *LimitChecker) AddEmailForwarder(ctx context.Context, f *models.EmailFor
 // Every row belongs to accountID; generated fields are populated on success.
 func (c *LimitChecker) AddEmailForwarders(ctx context.Context, accountID uuid.UUID, forwarders []models.EmailForwarder) error {
 	return c.withAccountLock(ctx, accountID, func(tx *sql.Tx, account *models.Account) error {
+		if account.Kind == models.KindStatic {
+			return ErrNotOnStatic
+		}
 		for i := range forwarders {
 			if err := checkCountLimits(ctx, tx, account, []countLimit{emailForwarderLimit}); err != nil {
 				return err
@@ -170,6 +184,9 @@ func (c *LimitChecker) AddDatabase(ctx context.Context, d *models.Database) erro
 // prevents a failed first install from removing a concurrent install's row.
 func (c *LimitChecker) WithSharedDatabase(ctx context.Context, d *models.Database, use func(*sql.Tx) error) error {
 	return c.withAccountLock(ctx, d.AccountID, func(tx *sql.Tx, account *models.Account) error {
+		if account.Kind == models.KindStatic {
+			return ErrNotOnStatic
+		}
 		databases := repo.NewDatabaseRepo(tx)
 		rows, err := databases.ListByAccount(ctx, account.ID)
 		if err != nil {
@@ -240,6 +257,9 @@ func (c *LimitChecker) AddDatabaseUser(ctx context.Context, u *models.DatabaseUs
 // requests can never insert past the limit.
 func (c *LimitChecker) createWithinLimits(ctx context.Context, accountID uuid.UUID, limits []countLimit, create func(tx *sql.Tx) error) error {
 	return c.withAccountLock(ctx, accountID, func(tx *sql.Tx, account *models.Account) error {
+		if account.Kind == models.KindStatic {
+			return ErrNotOnStatic
+		}
 		if err := checkCountLimits(ctx, tx, account, limits); err != nil {
 			return err
 		}

@@ -74,6 +74,11 @@ export function PlansPage() {
       cell: ({ row }) => <span className="font-medium">{row.getValue("name")}</span>,
     },
     {
+      accessorKey: "kind",
+      header: t("planForm.kind"),
+      cell: ({ row }) => t(row.original.kind === "static" ? "nodeForm.nodeTypeStatic" : "nodeForm.nodeTypeHosting"),
+    },
+    {
       accessorKey: "disk_space_mb",
       header: ({ column }) => <ColumnHeader column={column} title={t("plans.disk")} />,
       cell: ({ row }) => row.original.disk_space_mb === 0 ? t("quota.unlimited") : formatMB(row.original.disk_space_mb),
@@ -86,7 +91,7 @@ export function PlansPage() {
     {
       accessorKey: "max_email_accounts",
       header: ({ column }) => <ColumnHeader column={column} title={t("plans.email")} />,
-      cell: ({ row }) => limit(row.original.max_email_accounts),
+      cell: ({ row }) => row.original.kind === "static" ? "-" : limit(row.original.max_email_accounts),
     },
     {
       accessorKey: "is_default",

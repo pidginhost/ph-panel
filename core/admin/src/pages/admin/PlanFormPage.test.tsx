@@ -161,3 +161,16 @@ describe("PlanFormPage history jump", () => {
     expect(screen.getByLabelText("Name")).toHaveValue("");
   });
 });
+
+it("creates a static plan with only disk, bandwidth and site limits", async () => {
+  const user = userEvent.setup();
+  api.create.mockResolvedValue({ data: {} });
+  render(<MemoryRouter><PlanFormPage /></MemoryRouter>);
+  await user.click(screen.getByRole("radio", { name: "Static" }));
+  expect(screen.getAllByRole("spinbutton")).toHaveLength(3);
+  expect(screen.queryByText(/Redis/)).not.toBeInTheDocument();
+  await user.type(screen.getByLabelText(i18n.t("planForm.name")), "Sites");
+  await user.click(screen.getByRole("button", { name: "Create plan" }));
+  expect(api.create).toHaveBeenCalledWith(expect.objectContaining({ kind: "static", max_domains: 1 }));
+  expect(api.create.mock.calls[0][0]).not.toHaveProperty("max_databases");
+});

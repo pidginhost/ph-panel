@@ -7,6 +7,22 @@ The wire-level gRPC contract lives in the agent repo under `api/proto/`. The pan
 - `bootstrap/` — the one-time handshake (see [Operator Guide](operator-guide.md)).
 - `grpcsrv/` — the gRPC server wrapper agents dial into.
 
+## Dedicated static nodes
+
+Static placement requires a fresh heartbeat with both `static_sites_v1`
+and `node_profile_static_v1`. A hosting agent that advertises only the
+first capability may still serve optional static sites on hosting plans.
+The installer reads the Linux amd64 agent release stamp from Go build
+metadata. It checks the binary again when computing the installer digest.
+
+A dedicated tenant uses runtime `static` with an empty version. Each site
+is one Domain with a StaticSite, root `sites/<domain>/current`, and the
+site's extra names in `aliases`. The canonical name is empty, the primary
+name or an alias. Until first publish, `placeholder=true` and the release
+ID is empty. The panel checks `vhost_loaded` during the first switch.
+A failed switch restores the placeholder. Reconciliation rebuilds the
+same representation without a separate vhost for each parked name.
+
 ## Services
 
 ### `ControlService` (hosted by the panel)

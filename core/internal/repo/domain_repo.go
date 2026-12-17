@@ -161,7 +161,8 @@ func (r *DomainRepo) listByAccount(ctx context.Context, accountID uuid.UUID, sta
 func (r *DomainRepo) ListWithoutZone(ctx context.Context) ([]models.Domain, error) {
 	rows, err := r.db.QueryContext(ctx, fmt.Sprintf(`SELECT %s FROM domains
 		WHERE status != 'deleted'
-		  AND NOT EXISTS (SELECT 1 FROM dns_zones WHERE dns_zones.domain_id = domains.id)
+		  AND NOT EXISTS (SELECT 1 FROM accounts WHERE accounts.id=domains.account_id AND accounts.kind='static')
+ AND NOT EXISTS (SELECT 1 FROM dns_zones WHERE dns_zones.domain_id = domains.id)
 		ORDER BY created_at, id`, domainColumns))
 	if err != nil {
 		return nil, fmt.Errorf("list domains without a DNS zone: %w", err)

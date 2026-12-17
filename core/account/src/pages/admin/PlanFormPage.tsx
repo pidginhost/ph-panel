@@ -1,3 +1,5 @@
+import { PlanKindField } from "@phpanel/core-shared/components/PlanKindField";
+import type { AccountKind } from "@phpanel/core-shared/lib/account-kind";
 import { useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import { useTranslation } from "react-i18next";
@@ -41,6 +43,7 @@ function PlanForm() {
   const navigate = useNavigate();
   const isEdit = !!id;
 
+  const [kind, setKind] = useState<AccountKind>("hosting");
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [diskSpaceMb, setDiskSpaceMb] = useState(1024);
@@ -86,6 +89,7 @@ function PlanForm() {
       if (stale) return;
       if (r.data) {
         const p = r.data;
+        setKind(p.kind ?? "hosting");
         setName(p.name);
         setDescription(p.description || "");
         setDiskSpaceMb(p.disk_space_mb);
@@ -127,20 +131,22 @@ function PlanForm() {
     setError("");
     setSubmitting(true);
     const data = {
-      name, description,
+      name, description, kind, max_domains: maxDomains,
       disk_space_mb: diskSpaceMb, bandwidth_mb: bandwidthMb,
-      memory_mb: memoryMb, cpu_cores: cpuCores,
-      max_domains: maxDomains, max_subdomains: maxSubdomains,
-      max_parked_domains: maxParkedDomains,
-      max_email_accounts: maxEmailAccounts, max_email_forwarders: maxEmailForwarders,
-      max_email_lists: maxEmailLists, email_quota_mb: emailQuotaMb,
-      outbound_mail_per_hour: outboundMailPerHour,
-      max_databases: maxDatabases, max_database_users: maxDatabaseUsers,
       is_default: isDefault,
-      cpu_limit: cpuLimit, pmem_mb: pmemMb, vmem_mb: vmemMb,
-      max_entry_procs: maxEntryProcs, nproc, io_limit: ioLimit, iops_limit: iopsLimit,
-      inodes_soft: inodesSoft, inodes_hard: inodesHard,
-      mysql_cpu_limit: mysqlCpuLimit, mysql_io_limit: mysqlIoLimit,
+      ...(kind === "hosting" && {
+        memory_mb: memoryMb, cpu_cores: cpuCores,
+        max_subdomains: maxSubdomains,
+        max_parked_domains: maxParkedDomains,
+        max_email_accounts: maxEmailAccounts, max_email_forwarders: maxEmailForwarders,
+        max_email_lists: maxEmailLists, email_quota_mb: emailQuotaMb,
+        outbound_mail_per_hour: outboundMailPerHour,
+        max_databases: maxDatabases, max_database_users: maxDatabaseUsers,
+        cpu_limit: cpuLimit, pmem_mb: pmemMb, vmem_mb: vmemMb,
+        max_entry_procs: maxEntryProcs, nproc, io_limit: ioLimit, iops_limit: iopsLimit,
+        inodes_soft: inodesSoft, inodes_hard: inodesHard,
+        mysql_cpu_limit: mysqlCpuLimit, mysql_io_limit: mysqlIoLimit,
+      }),
     };
     try {
       if (isEdit) {
@@ -189,6 +195,7 @@ function PlanForm() {
             {error && (
               <div className="text-sm text-destructive bg-destructive/10 rounded-md p-2">{error}</div>
             )}
+            <PlanKindField value={kind} onChange={setKind} disabled={isEdit} />
             <div className="space-y-1.5">
               <Label htmlFor="name">{t("planForm.name")}</Label>
               <Input id="name" value={name} onChange={(e) => setName(e.target.value)} required />
@@ -202,37 +209,41 @@ function PlanForm() {
             <div className="grid grid-cols-2 gap-4">
               <NumberField id="diskSpaceMb" label={t("planForm.diskSpace")} value={diskSpaceMb} onChange={setDiskSpaceMb} />
               <NumberField id="bandwidthMb" label={t("planForm.bandwidth")} value={bandwidthMb} onChange={setBandwidthMb} />
-              <NumberField id="memoryMb" label={t("planForm.memoryMb")} value={memoryMb} onChange={setMemoryMb} />
-              <NumberField id="cpuCores" label={t("planForm.cpuCores")} value={cpuCores} onChange={setCpuCores} />
               <NumberField id="maxDomains" label={t("planForm.maxDomains")} value={maxDomains} onChange={setMaxDomains} />
-              <NumberField id="maxSubdomains" label={t("planForm.maxSubdomains")} value={maxSubdomains} onChange={setMaxSubdomains} />
-              <NumberField id="maxParkedDomains" label={t("planForm.maxParkedDomains")} value={maxParkedDomains} onChange={setMaxParkedDomains} />
-              <NumberField id="maxEmailAccounts" label={t("planForm.maxEmailAccounts")} value={maxEmailAccounts} onChange={setMaxEmailAccounts} />
-              <NumberField id="maxEmailForwarders" label={t("planForm.maxEmailForwarders")} value={maxEmailForwarders} onChange={setMaxEmailForwarders} />
-              <NumberField id="maxEmailLists" label={t("planForm.maxEmailLists")} value={maxEmailLists} onChange={setMaxEmailLists} />
-              <NumberField id="emailQuotaMb" label={t("planForm.emailQuotaMb")} value={emailQuotaMb} onChange={setEmailQuotaMb} />
-              <NumberField id="outboundMailPerHour" label={t("planForm.outboundMailPerHour")} value={outboundMailPerHour} onChange={setOutboundMailPerHour} />
-              <NumberField id="maxDatabases" label={t("planForm.maxDatabases")} value={maxDatabases} onChange={setMaxDatabases} />
-              <NumberField id="maxDatabaseUsers" label={t("planForm.maxDatabaseUsers")} value={maxDatabaseUsers} onChange={setMaxDatabaseUsers} />
+              {kind === "hosting" && <>
+                <NumberField id="memoryMb" label={t("planForm.memoryMb")} value={memoryMb} onChange={setMemoryMb} />
+                <NumberField id="cpuCores" label={t("planForm.cpuCores")} value={cpuCores} onChange={setCpuCores} />
+                <NumberField id="maxSubdomains" label={t("planForm.maxSubdomains")} value={maxSubdomains} onChange={setMaxSubdomains} />
+                <NumberField id="maxParkedDomains" label={t("planForm.maxParkedDomains")} value={maxParkedDomains} onChange={setMaxParkedDomains} />
+                <NumberField id="maxEmailAccounts" label={t("planForm.maxEmailAccounts")} value={maxEmailAccounts} onChange={setMaxEmailAccounts} />
+                <NumberField id="maxEmailForwarders" label={t("planForm.maxEmailForwarders")} value={maxEmailForwarders} onChange={setMaxEmailForwarders} />
+                <NumberField id="maxEmailLists" label={t("planForm.maxEmailLists")} value={maxEmailLists} onChange={setMaxEmailLists} />
+                <NumberField id="emailQuotaMb" label={t("planForm.emailQuotaMb")} value={emailQuotaMb} onChange={setEmailQuotaMb} />
+                <NumberField id="outboundMailPerHour" label={t("planForm.outboundMailPerHour")} value={outboundMailPerHour} onChange={setOutboundMailPerHour} />
+                <NumberField id="maxDatabases" label={t("planForm.maxDatabases")} value={maxDatabases} onChange={setMaxDatabases} />
+                <NumberField id="maxDatabaseUsers" label={t("planForm.maxDatabaseUsers")} value={maxDatabaseUsers} onChange={setMaxDatabaseUsers} />
+              </>}
             </div>
 
-            <Separator />
+            {kind === "hosting" && <>
+              <Separator />
 
-            <h3 className="font-medium text-sm">{t("planForm.lveSettings")}</h3>
-            <p className="text-xs text-muted-foreground -mt-2">{t("planForm.zeroDefault")}</p>
-            <div className="grid grid-cols-2 gap-4">
-              <NumberField id="cpuLimit" label={t("planForm.cpuLimit")} value={cpuLimit} onChange={setCpuLimit} />
-              <NumberField id="pmemMb" label={t("planForm.pmemMb")} value={pmemMb} onChange={setPmemMb} />
-              <NumberField id="vmemMb" label={t("planForm.vmemMb")} value={vmemMb} onChange={setVmemMb} />
-              <NumberField id="maxEntryProcs" label={t("planForm.maxEntryProcs")} value={maxEntryProcs} onChange={setMaxEntryProcs} />
-              <NumberField id="nproc" label={t("planForm.nproc")} value={nproc} onChange={setNproc} />
-              <NumberField id="ioLimit" label={t("planForm.ioLimit")} value={ioLimit} onChange={setIoLimit} />
-              <NumberField id="iopsLimit" label={t("planForm.iopsLimit")} value={iopsLimit} onChange={setIopsLimit} />
-              <NumberField id="inodesSoft" label={t("planForm.inodesSoft")} value={inodesSoft} onChange={setInodesSoft} />
-              <NumberField id="inodesHard" label={t("planForm.inodesHard")} value={inodesHard} onChange={setInodesHard} />
-              <NumberField id="mysqlCpuLimit" label={t("planForm.mysqlCpuLimit")} value={mysqlCpuLimit} onChange={setMysqlCpuLimit} />
-              <NumberField id="mysqlIoLimit" label={t("planForm.mysqlIoLimit")} value={mysqlIoLimit} onChange={setMysqlIoLimit} />
-            </div>
+              <h3 className="font-medium text-sm">{t("planForm.lveSettings")}</h3>
+              <p className="text-xs text-muted-foreground -mt-2">{t("planForm.zeroDefault")}</p>
+              <div className="grid grid-cols-2 gap-4">
+                <NumberField id="cpuLimit" label={t("planForm.cpuLimit")} value={cpuLimit} onChange={setCpuLimit} />
+                <NumberField id="pmemMb" label={t("planForm.pmemMb")} value={pmemMb} onChange={setPmemMb} />
+                <NumberField id="vmemMb" label={t("planForm.vmemMb")} value={vmemMb} onChange={setVmemMb} />
+                <NumberField id="maxEntryProcs" label={t("planForm.maxEntryProcs")} value={maxEntryProcs} onChange={setMaxEntryProcs} />
+                <NumberField id="nproc" label={t("planForm.nproc")} value={nproc} onChange={setNproc} />
+                <NumberField id="ioLimit" label={t("planForm.ioLimit")} value={ioLimit} onChange={setIoLimit} />
+                <NumberField id="iopsLimit" label={t("planForm.iopsLimit")} value={iopsLimit} onChange={setIopsLimit} />
+                <NumberField id="inodesSoft" label={t("planForm.inodesSoft")} value={inodesSoft} onChange={setInodesSoft} />
+                <NumberField id="inodesHard" label={t("planForm.inodesHard")} value={inodesHard} onChange={setInodesHard} />
+                <NumberField id="mysqlCpuLimit" label={t("planForm.mysqlCpuLimit")} value={mysqlCpuLimit} onChange={setMysqlCpuLimit} />
+                <NumberField id="mysqlIoLimit" label={t("planForm.mysqlIoLimit")} value={mysqlIoLimit} onChange={setMysqlIoLimit} />
+              </div>
+            </>}
 
             <Separator />
 

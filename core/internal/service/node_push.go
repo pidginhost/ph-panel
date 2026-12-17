@@ -310,6 +310,10 @@ func (s *NodePushService) loadAccountState(ctx context.Context, acct models.Acco
 		return r, fmt.Errorf("list domains: %w", err)
 	}
 	for _, d := range domains {
+		// A dedicated site owns one vhost, including all its aliases.
+		if acct.Kind == models.KindStatic && d.Type == models.DomainTypeParked {
+			continue
+		}
 		dr := domainResync{domain: d}
 		if dr.subdomains, err = s.subdomains.ListByDomain(ctx, d.ID); err != nil {
 			return r, fmt.Errorf("list subdomains of %s: %w", d.Name, err)

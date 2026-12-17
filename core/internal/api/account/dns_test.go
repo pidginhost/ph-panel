@@ -277,6 +277,8 @@ func (c *dnsSerialFailureConn) QueryContext(_ context.Context, query string, _ [
 				time.Now().UTC(),
 			},
 		), nil
+	case strings.Contains(query, "SELECT EXISTS(SELECT 1 FROM accounts WHERE id=$1 AND kind='static')"):
+		return oneRow([]string{"exists"}, []driver.Value{false}), nil
 	case strings.Contains(query, "FROM dns_zones WHERE domain_id=$1"):
 		return emptyRows([]string{"id"}), nil
 	case strings.Contains(query, "SELECT id FROM dns_zones WHERE id=$1 FOR UPDATE"):

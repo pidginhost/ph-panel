@@ -3,6 +3,7 @@ package cpanel
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -303,4 +304,35 @@ func setLegacyImportDomainName(t *testing.T, db *sql.DB, username, name string) 
 	count, err := result.RowsAffected()
 	require.NoError(t, err)
 	require.EqualValues(t, 1, count)
+}
+
+func TestImportPublicSuffixAndStaticPlan(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration")
+	}
+	db := openImportTestDB(t)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	owner, node, cleanup := seedImportOwnerAndNode(t, db)
+	t.Cleanup(cleanup)
+	im := NewImporter(db, service.NewEventDispatcher(), service.NewDomainNamePolicy(db, nil))
+	username := "suffix" + uuid.NewString()[:6]
+	opts := ImportOptions{ResellerID: owner, NodeID: &node}
+	p := &MigrationPlan{Username: username, MainDomain: username + ".example.test"}
+	for _, name := range []string{"co.uk", "com.ro", "github.io", "x.com.ro"} {
+		p.Domains = append(p.Domains, DomainEntry{Name: name, Type: DomainAddon})
+	}
+	res, err := im.Import(t.Context(), p, opts)
+	require.NoError(t, err)
+	require.Len(t, p.Domains, 4)
+	require.Equal(t, 3, res.Summary["skip"])
+	for _, entry := range p.Domains[:3] {
+		require.Contains(t, res.Actions, Action{Kind: "domain", Name: entry.Name, Status: "skip", Detail: "public_suffix"})
+	}
+	require.Contains(t, fmt.Sprint(res.Actions), "x.com.ro")
+	plan := &models.Plan{Name: username, Kind: "static"}
+	require.NoError(t, repo.NewPlanRepo(db).Create(t.Context(), plan))
+	t.Cleanup(func() { _, err := db.Exec("DELETE FROM plans WHERE id=$1", plan.ID); require.NoError(t, err) })
+	opts.PlanID = &plan.ID
+	_, err = im.Import(t.Context(), p, opts)
+	require.ErrorIs(t, err, models.ErrPlanKindMismatch)
 }

@@ -1,3 +1,4 @@
+import type { AccountKind } from "@phpanel/core-shared/lib/account-kind";
 import { apiDelete, apiGet, apiGetBlob, apiPatch, apiPost, apiPostForm, apiPut } from "@phpanel/core-shared/lib/api/client";
 import type {
   Domain,
@@ -42,6 +43,8 @@ export const profile = {
   update: (data: { display_name?: string; email?: string; password?: string; current_password?: string }) =>
     apiPut("/api/auth/me", data),
 };
+
+export const accountProfile = () => apiGet<{ id: string; kind?: AccountKind }>("/api/account/profile");
 
 export interface QuotaUsage {
   used: number;
