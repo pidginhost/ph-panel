@@ -28,6 +28,7 @@ vi.mock("../lib/api/account", () => ({
 const toastMocks = vi.hoisted(() => ({
   success: vi.fn(),
   error: vi.fn(),
+  warning: vi.fn(),
 }));
 
 vi.mock("sonner", () => ({
@@ -294,6 +295,84 @@ describe("AppInstallForm submission", () => {
     });
     await waitFor(() => expect(onFailed).toHaveBeenCalledTimes(1));
     expect(onInstalled).not.toHaveBeenCalled();
+  });
+
+  it("keeps polling until an install without a job ID can be marked unconfirmed", async () => {
+    vi.useFakeTimers();
+    const pending = { id: "no-job", status: "installing" };
+    apiMocks.installApp.mockResolvedValue({ data: pending });
+    apiMocks.installStatus.mockResolvedValueOnce({ data: pending })
+      .mockResolvedValueOnce({ data: { ...pending, status: "unconfirmed" } });
+    const onFailed = vi.fn();
+    render(
+      <TooltipProvider>
+        <AppInstallForm app={{ ...fixtureApp, inputs: [] }} domainId="domain-42" onFailed={onFailed} />
+      </TooltipProvider>,
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /install/i }));
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000);
+    });
+    expect(apiMocks.installStatus).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      vi.setSystemTime(Date.now() + 16 * 60_000);
+      await vi.advanceTimersByTimeAsync(3_000);
+    });
+    expect(apiMocks.installStatus).toHaveBeenCalledTimes(2);
+    expect(toastMocks.warning).toHaveBeenCalledTimes(1);
+    expect(toastMocks.error).not.toHaveBeenCalled();
+    expect(onFailed).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["with its own database", true],
+    ["without one", false],
+  ])("says that an unconfirmed install may work, %s", async (_, owned) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    apiMocks.installApp.mockResolvedValue({ data: { id: "inst-7", status: "installing" } });
+    apiMocks.installStatus.mockResolvedValue({
+      data: { id: "inst-7", status: "unconfirmed", database_owned: owned, database_id: owned ? "db-1" : undefined },
+    });
+    const onFailed = vi.fn();
+    renderForm(vi.fn(), onFailed);
+    fireEvent.change(screen.getByLabelText(/site title/i), { target: { value: "My Blog" } });
+    fireEvent.change(screen.getByLabelText(/admin password/i), { target: { value: "s3cr3t!" } });
+    fireEvent.click(screen.getByRole("button", { name: /install/i }));
+    await waitFor(() => expect(screen.getByRole("status")).toBeInTheDocument());
+    await act(async () => {
+      vi.advanceTimersByTime(3_100);
+    });
+
+    await waitFor(() => expect(toastMocks.warning).toHaveBeenCalledTimes(1));
+    const text = String(toastMocks.warning.mock.calls[0]?.[0]);
+    expect(text).toMatch(/could not confirm.+may work.+uninstall/i);
+    expect(/deletes the database/i.test(text)).toBe(owned);
+    expect(toastMocks.error).not.toHaveBeenCalled();
+    expect(onFailed).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      vi.advanceTimersByTime(10_000);
+    });
+    expect(apiMocks.installStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not say that an app already in the folder was installed", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    apiMocks.installApp.mockResolvedValue({ data: { id: "inst-8", status: "installing" } });
+    apiMocks.installStatus.mockResolvedValue({ data: { id: "inst-8", status: "ready", wrote_nothing: true } });
+    const onInstalled = vi.fn();
+    renderForm(onInstalled);
+    fireEvent.change(screen.getByLabelText(/site title/i), { target: { value: "My Blog" } });
+    fireEvent.change(screen.getByLabelText(/admin password/i), { target: { value: "s3cr3t!" } });
+    fireEvent.click(screen.getByRole("button", { name: /install/i }));
+    await waitFor(() => expect(screen.getByRole("status")).toBeInTheDocument());
+    await act(async () => {
+      vi.advanceTimersByTime(3_100);
+    });
+    await waitFor(() => expect(onInstalled).toHaveBeenCalledTimes(1));
+    expect(toastMocks.success).toHaveBeenCalledWith(expect.stringMatching(/was already in this folder.+now lists it/i));
   });
 
   it("stops polling and reports the error when the install is gone", async () => {

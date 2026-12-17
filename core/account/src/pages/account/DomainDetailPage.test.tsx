@@ -1336,18 +1336,21 @@ describe("DomainDetailPage app uninstall the panel refuses", () => {
     ["ready", {}, "domainDetail.uninstallAppReady"],
     ["installing", { status: "installing" }, "domainDetail.uninstallAppInstalling"],
     ["failed", { status: "failed" }, "domainDetail.uninstallAppFailed"],
+    ["unconfirmed", { status: "unconfirmed" }, "domainDetail.uninstallAppUnconfirmed"],
     ["failed, wrote nothing", { status: "failed", wrote_nothing: true }, "domainDetail.uninstallAppNothing"],
     ["ready, wrote nothing", { wrote_nothing: true }, "domainDetail.uninstallAppNothing"],
   ] as const)("says before the confirmation what happens to the files: %s", async (_, overrides, key) => {
     const { dialog } = await openUninstall(installedApp(overrides));
-    const texts = ["Ready", "Installing", "Failed", "Nothing"].map((state) => `domainDetail.uninstallApp${state}` as keyof typeof en);
+    const texts = ["Ready", "Installing", "Failed", "Unconfirmed", "Nothing"].map((state) => `domainDetail.uninstallApp${state}` as keyof typeof en);
     for (const text of texts) {
       expect(en[text]).toBeTruthy();
       expect(ro[text]).toBeTruthy();
       if (text === key) expect(within(dialog).getByText(en[text])).toBeInTheDocument();
       else expect(within(dialog).queryByText(en[text])).not.toBeInTheDocument();
     }
-    expect(within(dialog).getByText(en["domainDetail.appKeepFilesRemoves"])).toBeInTheDocument();
+    // A site may work while its install is not confirmed, so the loss of its database is spelled out.
+    const mayWork = "status" in overrides && (overrides.status === "installing" || overrides.status === "unconfirmed");
+    expect(within(dialog).getByText(en[mayWork ? "domainDetail.uninstallAppRemovesDatabase" : "domainDetail.appKeepFilesRemoves"])).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: /^delete$/i })).toBeEnabled();
   });
 
@@ -1355,6 +1358,44 @@ describe("DomainDetailPage app uninstall the panel refuses", () => {
     const { dialog } = await openUninstall(installedApp({ status: "failed", database_id: undefined }));
     expect(within(dialog).getByText(en["domainDetail.appKeepFilesRemovesNoDatabase"])).toBeInTheDocument();
     expect(within(dialog).queryByText(/its database/i)).not.toBeInTheDocument();
+  });
+
+  it("says that only a confirmed install loses its files", () => {
+    expect(en["domainDetail.uninstallAppInstalling"]).toMatch(/if the server confirms that the app was installed/i);
+    expect(ro["domainDetail.uninstallAppInstalling"]).toMatch(/dacă serverul confirmă că aplicația a fost instalată/i);
+  });
+
+  it("tells in the list that an unconfirmed install may work", async () => {
+    const { dialog } = await openUninstall(installedApp({ status: "unconfirmed", database_owned: false }));
+    expect(screen.getByText(en["domainDetail.appStatus.unconfirmed"])).toBeInTheDocument();
+    expect(screen.getByText(en["domainDetail.appUnconfirmedHint"])).toBeInTheDocument();
+    expect(within(dialog).getByText(en["domainDetail.appKeepFilesRemovesNoDatabase"])).toBeInTheDocument();
+  });
+
+  it.each([
+    ["an install on a path", false, {}, "http://example.com/shop"],
+    ["a domain with a certificate", true, { install_path: "" }, "https://example.com"],
+    ["an install on a subdomain", true, { install_path: "", subdomain_id: "sub-1" }, "https://blog.example.com"],
+  ])("links an unconfirmed install to its site: %s", async (_, ssl, overrides, url) => {
+    apiMocks.domainsGet.mockResolvedValue({
+      data: {
+        domain: { ...baseDomain, ssl_enabled: ssl },
+        subdomains: [{ id: "sub-1", domain_id: "domain-1", prefix: "blog", document_root: "public_html/blog", status: "active" }],
+        emails: [], forwarders: [], redirects: [], dns_supported: true,
+      },
+    });
+    await openUninstall(installedApp({ status: "unconfirmed", url: "", ...overrides }));
+    expect(screen.getByText(url).closest("a")).toHaveAttribute("href", url);
+  });
+
+  it("shows no link for an unconfirmed install on a subdomain that is gone", async () => {
+    await openUninstall(installedApp({ status: "unconfirmed", url: "", install_path: "", subdomain_id: "gone" }));
+    expect(screen.queryByText(/^https?:\/\//)).not.toBeInTheDocument();
+  });
+
+  it("says that the scheduled tasks of an unconfirmed install were not set up", () => {
+    expect(en["domainDetail.appUnconfirmedHint"]).toMatch(/if the app uses scheduled tasks \(cron jobs\), they were not set up/i);
+    expect(ro["domainDetail.appUnconfirmedHint"]).toMatch(/dacă aplicația folosește sarcini programate \(cron\), acestea nu au fost configurate/i);
   });
 
   it("says afterwards that the files were kept", async () => {

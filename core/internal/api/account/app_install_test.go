@@ -130,6 +130,8 @@ type installAgentStub struct {
 	installStatusAlready bool
 	// installStatusErr, when non-nil, is returned by InstallAppStatus.
 	installStatusErr error
+	// installStatusHook, when non-nil, runs while the node handles InstallAppStatus.
+	installStatusHook func()
 	// jobIDCounter increments per InstallApp call so each call gets a unique id.
 	jobIDCounter int
 	// uninstallErr, when non-nil, is returned by UninstallApp so tests can
@@ -143,6 +145,8 @@ type installAgentStub struct {
 	// It lets uninstall tests exercise an agent business rejection, which is a
 	// response with Success=false and no transport error.
 	deleteDatabaseResult *agentv1.ChangeResult
+	// deleteDatabaseHook, when non-nil, runs while the node handles a Database DELETE.
+	deleteDatabaseHook func()
 	// agentDatabases mirrors the real agent's desired-state database list so
 	// uninstall retry tests exercise already-absent deletes accurately.
 	agentDatabases map[string]*agentv1.Database
@@ -182,6 +186,9 @@ func (s *installAgentStub) ApplyChange(_ context.Context, req *agentv1.ChangeReq
 	case agentv1.ChangeType_CREATE:
 		s.agentDatabases[database.GetName()] = database
 	case agentv1.ChangeType_DELETE:
+		if s.deleteDatabaseHook != nil {
+			s.deleteDatabaseHook()
+		}
 		if s.deleteDatabaseResult != nil {
 			if s.deleteDatabaseResult.GetSuccess() {
 				delete(s.agentDatabases, database.GetName())
@@ -234,6 +241,9 @@ func (s *installAgentStub) InstallApp(_ context.Context, req *agentv1.InstallApp
 func (s *installAgentStub) InstallAppStatus(_ context.Context, req *agentv1.InstallAppStatusRequest) (*agentv1.InstallAppStatusResponse, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.installStatusHook != nil {
+		s.installStatusHook()
+	}
 	if s.installStatusErr != nil {
 		return nil, s.installStatusErr
 	}

@@ -197,27 +197,6 @@ func (r *InstalledAppRepo) FindByID(ctx context.Context, id uuid.UUID) (*models.
 	return a, nil
 }
 
-// Update changes an installing row only. A late failure must not undo
-// another caller's terminal result. sql.ErrNoRows means the caller lost
-// the race and must not roll back the install's database.
-func (r *InstalledAppRepo) Update(ctx context.Context, a *models.InstalledApp) error {
-	if a == nil {
-		return errors.New("repo: nil InstalledApp")
-	}
-	res, err := r.db.ExecContext(ctx,
-		`UPDATE installed_apps
-		    SET status = $1, url = $2, agent_job_id = $3, wrote_nothing = $4, updated_at = NOW()
-		  WHERE id = $5 AND status = 'installing'`,
-		a.Status, a.URL,
-		sql.NullString{String: a.AgentJobID, Valid: a.AgentJobID != ""},
-		a.WroteNothing, a.ID,
-	)
-	if err != nil {
-		return fmt.Errorf("update installed_app: %w", err)
-	}
-	return requireOneRow(res, sql.ErrNoRows)
-}
-
 // MarkReady transitions an installed_apps row from installing→ready and sets
 // the final URL. The WHERE clause guards on status='installing' so the update
 // is a no-op when a concurrent poll has already finalized the row. Returns
@@ -241,6 +220,28 @@ func (r *InstalledAppRepo) MarkReady(ctx context.Context, id uuid.UUID, url stri
 	return n > 0, nil
 }
 
+// MarkEnded stores how an install ended that did not become ready: failed, or
+// unconfirmed when nobody can tell. Like MarkReady it changes only a row that
+// is still installing, and returns false when another request was first. A
+// failure, which is certain, also replaces unconfirmed. Nothing here changes
+// document_root: it records where the install went.
+func (r *InstalledAppRepo) MarkEnded(ctx context.Context, id uuid.UUID, status string, wroteNothing bool) (bool, error) {
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE installed_apps
+		    SET status = $2::text, wrote_nothing = $3, updated_at = NOW()
+		  WHERE id = $1 AND (status = 'installing' OR (status = 'unconfirmed' AND $2::text = 'failed'))`,
+		id, status, wroteNothing,
+	)
+	if err != nil {
+		return false, fmt.Errorf("mark installed_app %s: %w", status, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("mark installed_app %s: rows affected: %w", status, err)
+	}
+	return n > 0, nil
+}
+
 // Delete removes an installed_app row. Missing rows are NOT an error —
 // repeated deletes are idempotent, matching agent-side DELETE semantics.
 func (r *InstalledAppRepo) Delete(ctx context.Context, id uuid.UUID) error {
@@ -254,7 +255,7 @@ func (r *InstalledAppRepo) Delete(ctx context.Context, id uuid.UUID) error {
 // SetJobID stores the node's job id on a row still installing. It returns
 // sql.ErrNoRows when the row is gone or has already ended.
 func (r *InstalledAppRepo) SetJobID(ctx context.Context, id uuid.UUID, jobID string) error {
-	res, err := r.db.ExecContext(ctx, `UPDATE installed_apps SET agent_job_id=$2, updated_at=NOW()
+	res, err := r.db.ExecContext(ctx, `UPDATE installed_apps SET agent_job_id=NULLIF($2, ''), updated_at=NOW()
 		WHERE id=$1 AND status='installing'`, id, jobID)
 	if err != nil {
 		return fmt.Errorf("store install job id: %w", err)
@@ -262,13 +263,13 @@ func (r *InstalledAppRepo) SetJobID(ctx context.Context, id uuid.UUID, jobID str
 	return requireOneRow(res, sql.ErrNoRows)
 }
 
-// EndAbandoned marks the row failed when it is installing without a job id
+// EndAbandoned marks the row unconfirmed when it is installing without a job id
 // and older than models.InstallStartTimeout, and reports whether it did.
 // Rows with a job id are left to the status poll, however long the install
 // runs.
 func (r *InstalledAppRepo) EndAbandoned(ctx context.Context, id uuid.UUID) (bool, error) {
-	res, err := r.db.ExecContext(ctx, `UPDATE installed_apps SET status='failed', updated_at=NOW()
-		WHERE id=$1 AND status='installing' AND agent_job_id IS NULL AND created_at < NOW() - $2::interval`,
+	res, err := r.db.ExecContext(ctx, `UPDATE installed_apps SET status='unconfirmed', updated_at=NOW()
+		WHERE id=$1 AND status='installing' AND NULLIF(agent_job_id, '') IS NULL AND created_at < NOW() - $2::interval`,
 		id, intervalArg(models.InstallStartTimeout))
 	if err != nil {
 		return false, fmt.Errorf("end abandoned install: %w", err)
