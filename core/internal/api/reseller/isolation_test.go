@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
 
 	"github.com/pidginhost/ph-panel/core/internal/models"
 	"github.com/pidginhost/ph-panel/core/internal/repo"
@@ -827,4 +828,47 @@ func TestResellerPlanNameTakenAnswersStableCode(t *testing.T) {
 			t.Fatalf("expected 500 plan_create_failed, got %d: %s", rec.Code, rec.Body.String())
 		}
 	})
+}
+
+func TestResellerStaticPlanCaps(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration")
+	}
+	router, db, _ := setupRouter(t)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	owner := seedReseller(t, db)
+	capPlan := assignResellerCapPlan(t, db, owner, 4)
+	capPlan.DiskSpaceMB, capPlan.MaxEmailAccounts, capPlan.MaxDatabases, capPlan.MaxSubdomains, capPlan.VmemMB, capPlan.InodesHard = 100, 5, 2, 4, 256, 1000
+	require.NoError(t, repo.NewPlanRepo(db).Update(t.Context(), capPlan))
+	token := makeToken(t, owner, "reseller")
+	name := "Static " + uuid.NewString()[:8]
+	submit := func(id, kind string, domains, disk, status int) models.Plan {
+		t.Helper()
+		method := "POST"
+		if id != "" {
+			method = "PUT"
+			id = "/" + id
+		}
+		body, err := json.Marshal(map[string]any{"name": name, "kind": kind, "max_domains": domains, "disk_space_mb": disk})
+		require.NoError(t, err)
+		req := httptest.NewRequest(method, "/plans"+id, bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		require.Equal(t, status, rec.Code, rec.Body.String())
+		var data struct {
+			Data models.Plan `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &data))
+		return data.Data
+	}
+	plan := submit("", "static", 2, 80, 201)
+	t.Cleanup(func() { _, err := db.Exec("DELETE FROM plans WHERE id=$1", plan.ID); require.NoError(t, err) })
+	require.Equal(t, 256, plan.EnforcedMemoryMB())
+	require.Equal(t, 1000, plan.InodesHard)
+	submit(plan.ID.String(), "", 3, 85, 200)
+	submit(plan.ID.String(), "static", 5, 85, 422)
+	submit(plan.ID.String(), "static", 2, 101, 422)
+	submit(plan.ID.String(), "hosting", 2, 85, 409)
 }

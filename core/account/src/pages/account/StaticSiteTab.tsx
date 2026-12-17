@@ -1,3 +1,4 @@
+import { useAccountKind } from "@phpanel/core-shared/lib/account-kind";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { useTranslation } from "react-i18next";
@@ -92,6 +93,7 @@ export function StaticSiteTab({ id, status, onChange }: Props) {
   const [deleteAll, setDeleteAll] = useState(false);
   const active = useRef<AbortController | null>(null);
   const picker = useRef<HTMLInputElement>(null);
+  const kind = useAccountKind();
   const { enabled, settings, limits, live } = status;
   const fromFile = settings?.spa.source === "file";
   const applying = deploy?.state === "applying";
@@ -272,7 +274,7 @@ export function StaticSiteTab({ id, status, onChange }: Props) {
               )}
             </>
           )}
-          {!!status.unlinked_parked?.length && <ParkedLinks names={status.unlinked_parked} />}
+          {kind === "hosting" && !!status.unlinked_parked?.length && <ParkedLinks names={status.unlinked_parked} />}
         </CardContent>
       </Card>
       {enabled && (
@@ -399,7 +401,7 @@ export function StaticSiteTab({ id, status, onChange }: Props) {
               )}
             </CardContent>
           </Card>
-          <Button
+          {kind === "hosting" && <Button
             variant="outline"
             disabled={busy}
             onClick={() => {
@@ -408,7 +410,7 @@ export function StaticSiteTab({ id, status, onChange }: Props) {
             }}
           >
             {t("static.disable")}
-          </Button>
+          </Button>}
           <AlertDialog
             open={!!confirmation}
             onOpenChange={(open) => {

@@ -17,6 +17,7 @@ import (
 	"github.com/pidginhost/ph-panel/core/internal/httputil"
 	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
 	"github.com/pidginhost/ph-panel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
 	"github.com/pidginhost/ph-panel/core/internal/service"
 	"github.com/pidginhost/ph-panel/core/internal/staticsite"
 )
@@ -125,8 +126,20 @@ func (h *Handler) Shutdown() {
 
 func respondStaticSiteError(w http.ResponseWriter, r *http.Request, domain *models.Domain, err error) {
 	switch {
+	case errors.Is(err, staticsite.ErrTooManyNames):
+		httputil.RespondError(w, http.StatusUnprocessableEntity, "too_many_names")
+	case errors.Is(err, staticsite.ErrInvalidCanonical):
+		httputil.RespondError(w, http.StatusUnprocessableEntity, "invalid_canonical_name")
+	case errors.Is(err, staticsite.ErrNameMissing):
+		httputil.RespondError(w, http.StatusNotFound, "site_name_not_found")
+	case errors.Is(err, staticsite.ErrAccountSuspended):
+		httputil.RespondError(w, http.StatusForbidden, "account_suspended")
+	case repo.IsDomainNameConflict(err):
+		httputil.RespondError(w, http.StatusConflict, service.ErrDomainNameTaken.Error())
 	case errors.Is(err, staticsite.ErrInvalidSPAMode):
 		httputil.RespondError(w, http.StatusUnprocessableEntity, "invalid_spa_mode")
+	case errors.Is(err, staticsite.ErrStaticAccount):
+		httputil.RespondError(w, http.StatusConflict, "static_account")
 	case errors.Is(err, staticsite.ErrNotEligible):
 		httputil.RespondError(w, http.StatusUnprocessableEntity, "domain_not_eligible")
 	case errors.Is(err, staticsite.ErrNodeUnsupported):
@@ -376,4 +389,68 @@ func respondRefusedRelease(w http.ResponseWriter, why staticsite.DeployError) {
 	default:
 		httputil.RespondErrorData(w, status, "deploy_refused", data)
 	}
+}
+
+// StaticNames includes the node addresses for external DNS.
+func (h *Handler) StaticNames(w http.ResponseWriter, r *http.Request) {
+	d, ok := h.staticSiteDomain(w, r)
+	if !ok {
+		return
+	}
+	names, err := h.staticSites.Names(r.Context(), d)
+	if err != nil {
+		respondStaticSiteError(w, r, d, err)
+		return
+	}
+	httputil.RespondJSON(w, http.StatusOK, names)
+}
+
+func (h *Handler) ChangeStaticName(w http.ResponseWriter, r *http.Request) {
+	d, ok := h.staticSiteDomain(w, r)
+	if !ok {
+		return
+	}
+	name := chi.URLParam(r, "name")
+	var err error
+	if r.Method == http.MethodDelete {
+		err = h.staticSites.RemoveName(r.Context(), d, name)
+	} else {
+		err = h.staticSites.AddName(r.Context(), d, name)
+	}
+	if err != nil {
+		if status, _ := service.DomainNameErrorResponse(err); status != http.StatusInternalServerError {
+			respondDomainNameError(w, err)
+			return
+		}
+		if respondZoneAdmission(w, err) {
+			return
+		}
+		respondStaticSiteError(w, r, d, err)
+		return
+	}
+	h.audit.Log(r, models.AuditUpdate, "static_site", d.ID.String(), map[string]string{"name": name, "method": r.Method})
+	httputil.RespondJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (h *Handler) SetStaticCanonical(w http.ResponseWriter, r *http.Request) {
+	d, ok := h.staticSiteDomain(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Name *string `json:"name"`
+	}
+	if !decodeJSONBody(w, r, &body) {
+		return
+	}
+	if body.Name == nil {
+		httputil.RespondError(w, http.StatusBadRequest, "invalid_canonical_name")
+		return
+	}
+	if err := h.staticSites.SetCanonical(r.Context(), d, *body.Name); err != nil {
+		respondStaticSiteError(w, r, d, err)
+		return
+	}
+	h.audit.Log(r, models.AuditUpdate, "static_site", d.ID.String(), map[string]string{"canonical": *body.Name})
+	httputil.RespondJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

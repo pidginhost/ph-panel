@@ -1283,3 +1283,22 @@ func TestRenderAgentInstaller_RejectsUnknownNodeType(t *testing.T) {
 		t.Fatalf("err = %v, want a node_type error", err)
 	}
 }
+
+func TestRenderAgentInstaller_StaticProfile(t *testing.T) {
+	in := goldenInstallerInputs()
+	in.NodeType = "static"
+	body, err := service.RenderAgentInstaller(in)
+	require.NoError(t, err)
+	var got map[string]any
+	require.NoError(t, yaml.Unmarshal([]byte(writtenAgentYAML(t, string(body), "node1.example.com")), &got))
+	assert.Equal(t, "static", got["profile"])
+	assert.Equal(t, map[string]any{"home_base": "/home"}, got["tenants"])
+	assert.NotContains(t, got, "runtimes")
+	assert.NotContains(t, got, "dav")
+	p := got["provisioners"].(map[string]any)
+	assert.Equal(t, "nginx", p["web"])
+	assert.Contains(t, p, "security")
+	assert.Len(t, p, 2)
+	assert.Contains(t, got, "control")
+	assert.Equal(t, in.ACMEEmail, got["ssl"].(map[string]any)["acme"].(map[string]any)["email"])
+}

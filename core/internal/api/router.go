@@ -316,7 +316,17 @@ func NewRouter(deps Deps) *chi.Mux {
 				// its downloads and refuse a corrupt or unexpected agent.
 				binSHA := make(map[string]string, len(agentBinaries))
 				for _, bin := range agentBinaries {
-					sum, err := service.FileSHA256(bin.path)
+					var sum string
+					var err error
+					if bin.name == "phpanel-agent" && node.NodeType == models.NodeTypeStatic {
+						sum, err = service.StaticAgentSHA256(bin.path)
+						if err != nil {
+							http.Error(w, "agent_too_old", http.StatusConflict)
+							return
+						}
+					} else {
+						sum, err = service.FileSHA256(bin.path)
+					}
 					if err != nil {
 						slog.ErrorContext(r.Context(), "agent installer: checksum binary", "binary", bin.name, "error", err)
 						http.Error(w, "agent binary unavailable: "+bin.name, http.StatusServiceUnavailable)
@@ -485,6 +495,7 @@ func NewRouter(deps Deps) *chi.Mux {
 			r.Use(authenticate)
 			r.Use(mw.RequireRole(models.RoleOwner))
 			adminHandler := admin.NewHandler(deps.DB, deps.Config, audit, events, deps.CA, deps.Providers).
+				WithAgentBinary(deps.AgentBinaryPath).
 				WithMirrors(deps.MirrorApt, deps.MirrorRPM).
 				WithBackups(deps.BackupConfigs, deps.Backups, deps.BackupService, deps.BackupScheduler).
 				WithJobs(deps.Jobs).

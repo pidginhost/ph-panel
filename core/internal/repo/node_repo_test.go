@@ -552,7 +552,7 @@ func TestNodeRepo_NodeTypeAndIPv6RoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, models.NodeTypeDNSOnly, got.NodeType)
 	assert.Equal(t, "2001:db8::53", got.IPv6Address)
-	assert.False(t, got.HostsAccounts())
+	assert.False(t, got.Hosts(models.KindHosting))
 }
 
 // seedDNSOnlyTestUsers inserts an account owner and reseller that the

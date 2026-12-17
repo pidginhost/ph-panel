@@ -99,7 +99,17 @@ func (s *TenantMigrationService) WithHeartbeatStaleAfter(d time.Duration) *Tenan
 
 // checkStaticSites refuses a destination that cannot serve the account's
 // live static sites.
-func (s *TenantMigrationService) checkStaticSites(ctx context.Context, accountID, destNodeID uuid.UUID) error {
+func (s *TenantMigrationService) checkStaticSites(ctx context.Context, acct *models.Account, destNodeID uuid.UUID) error {
+	accountID := acct.ID
+	if acct.Kind == models.KindStatic {
+		dest, err := s.nodes.FindByID(ctx, destNodeID)
+		if err != nil {
+			return fmt.Errorf("migration: read destination: %w", err)
+		}
+		if err := CheckPlacement(ctx, s.db, dest, models.KindStatic); err != nil {
+			return fmt.Errorf("migration: check static destination: %w", err)
+		}
+	}
 	if err := CheckStaticSiteNode(ctx, s.db, accountID, destNodeID, s.staleAfter); err != nil {
 		return fmt.Errorf("migration: %w", err)
 	}
@@ -120,7 +130,7 @@ func (s *TenantMigrationService) checkClusterMove(ctx context.Context, accountID
 
 // moveOwnership points the account at nodeID under the fleet lock, after
 // the cluster check, so a stage cannot start between check and move.
-func (s *TenantMigrationService) moveOwnership(ctx context.Context, accountID, nodeID uuid.UUID) error {
+func (s *TenantMigrationService) moveOwnership(ctx context.Context, accountID, nodeID uuid.UUID, reserveStatic bool) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("migration: begin account move: %w", err)
@@ -128,6 +138,11 @@ func (s *TenantMigrationService) moveOwnership(ctx context.Context, accountID, n
 	defer tx.Rollback() //nolint:errcheck
 	if err := s.guard.CheckAccountMove(ctx, tx, accountID); err != nil {
 		return err
+	}
+	if reserveStatic {
+		if err := ReserveStaticSlot(ctx, tx, nodeID); err != nil {
+			return err
+		}
 	}
 	if err := repo.NewAccountRepo(tx).MoveSuspendedAccount(ctx, accountID, nodeID); err != nil {
 		return err
@@ -199,7 +214,7 @@ func (s *TenantMigrationService) Start(ctx context.Context, input TenantMigratio
 	if err := s.validateNodePair(ctx, sourceNodeID, input.ToNodeID); err != nil {
 		return nil, err
 	}
-	if err := s.checkStaticSites(ctx, acct.ID, input.ToNodeID); err != nil {
+	if err := s.checkStaticSites(ctx, acct, input.ToNodeID); err != nil {
 		return nil, err
 	}
 	// Refusals keep the guard's own text: the API shows it as the reason.
@@ -273,7 +288,7 @@ func (s *TenantMigrationService) Run(ctx context.Context, migration *models.Acco
 	// Admission may predate a stage, a DNSSEC change or a first deploy.
 	// Refuse before suspending or backing up the source, including resumed
 	// jobs.
-	if err := s.checkStaticSites(runCtx, acct.ID, destNodeID); err != nil {
+	if err := s.checkStaticSites(runCtx, acct, destNodeID); err != nil {
 		return finish(models.AccountMigrationPhaseValidating, err)
 	}
 	if err := s.checkClusterMove(runCtx, acct.ID); err != nil {
@@ -350,10 +365,10 @@ func (s *TenantMigrationService) Run(ctx context.Context, migration *models.Acco
 		return rollback(models.AccountMigrationPhaseMovingPanelPointer, fmt.Errorf("migration: account disappeared before move"))
 	}
 	// The copy may have taken hours, and the destination may have changed.
-	if err := s.checkStaticSites(runCtx, acct.ID, destNodeID); err != nil {
+	if err := s.checkStaticSites(runCtx, acct, destNodeID); err != nil {
 		return rollback(models.AccountMigrationPhaseMovingPanelPointer, err)
 	}
-	if err := s.moveOwnership(runCtx, acct.ID, destNodeID); err != nil {
+	if err := s.moveOwnership(runCtx, acct.ID, destNodeID, acct.Kind == models.KindStatic); err != nil {
 		return rollback(models.AccountMigrationPhaseMovingPanelPointer, fmt.Errorf("migration: move account pointer: %w", err))
 	}
 	acct.NodeID = &destNodeID
@@ -472,8 +487,8 @@ func (s *TenantMigrationService) validateNodePair(ctx context.Context, sourceNod
 	if dest == nil || strings.TrimSpace(dest.AgentURL) == "" {
 		return fmt.Errorf("%w: destination node %s missing or has no agent_url", ErrMigrationNodeUnavailable, destNodeID)
 	}
-	if !dest.HostsAccounts() {
-		return fmt.Errorf("migration: destination node %s: %w", destNodeID, models.ErrNodeDNSOnly)
+	if err := CheckPlacement(ctx, s.db, dest, source.NodeType); err != nil {
+		return fmt.Errorf("migration: destination node %s: %w", destNodeID, err)
 	}
 	return nil
 }
@@ -537,7 +552,7 @@ func (s *TenantMigrationService) rollbackAfterMigrationFailure(
 			}
 		}
 	case destinationProvisioned:
-		if err := s.moveOwnership(ctx, acct.ID, sourceNodeID); err != nil {
+		if err := s.moveOwnership(ctx, acct.ID, sourceNodeID, false); err != nil {
 			if errors.Is(err, ErrClusterMoveUnavailable) || errors.Is(err, ErrZoneDeletionPending) {
 				return fmt.Errorf("%w; copies retained for operator recovery", err)
 			}

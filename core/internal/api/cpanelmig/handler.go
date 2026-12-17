@@ -218,7 +218,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 // own, so an import cannot attach a system plan or another reseller's plan by
 // id.
 func (h *Handler) authorizePlan(w http.ResponseWriter, r *http.Request, caller scope, planID *uuid.UUID) bool {
-	if caller.owner {
+	if planID == nil && caller.owner {
 		return true
 	}
 	if planID == nil {
@@ -230,8 +230,12 @@ func (h *Handler) authorizePlan(w http.ResponseWriter, r *http.Request, caller s
 		httputil.RespondError(w, http.StatusNotFound, "plan_not_found")
 		return false
 	}
-	if plan.CreatedBy == nil || *plan.CreatedBy != caller.operator {
+	if !caller.owner && (plan.CreatedBy == nil || *plan.CreatedBy != caller.operator) {
 		httputil.RespondError(w, http.StatusForbidden, "plan_not_assignable")
+		return false
+	}
+	if plan.Kind == models.KindStatic {
+		httputil.RespondError(w, 409, "plan_kind_mismatch")
 		return false
 	}
 	return true
@@ -246,8 +250,8 @@ func (h *Handler) authorizeNode(w http.ResponseWriter, r *http.Request, caller s
 			httputil.RespondError(w, http.StatusNotFound, "node_not_found")
 			return false
 		}
-		if !node.HostsAccounts() {
-			httputil.RespondError(w, http.StatusConflict, models.ErrNodeDNSOnly.Error())
+		if err := node.CheckKind(models.KindHosting); err != nil {
+			httputil.RespondError(w, http.StatusConflict, err.Error())
 			return false
 		}
 	}

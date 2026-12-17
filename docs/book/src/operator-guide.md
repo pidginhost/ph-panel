@@ -1467,16 +1467,17 @@ a name to a different node, is refused with 409
 `publisher_retirement_unavailable`: removing a nameserver requires the later
 publisher retirement feature.
 
-The Nameservers card shows a stage as "Staging <names>: <n> of <total>
-zones copied" with what it waits for, and a "Cancel staging" button. After
+The Nameservers card shows `Staging <names>: <n> of <total> zones copied`,
+what the stage is waiting for and a **Cancel staging** button. After
 activation it shows the names as published until every node has applied the
 new list. Unsaved edits stay visible; reload the published list before saving
 again. A refused cancellation keeps its explanation after status refreshes.
 
 To cancel a stage that is not active yet, cancel it from the nameserver
-card. The card shows "Canceling <names>" until the cleanup below is
-confirmed, then "Staging of <names> canceled". The active list and its zones are not touched. The candidate loses its
-copies and peers stop trusting it; the card keeps showing "Canceling <names>"
+card. The card shows `Canceling <names>` until the cleanup below is
+confirmed, then `Staging of <names> canceled`. The active list and its zones
+stay unchanged. The candidate loses its copies and peers stop trusting it.
+The card keeps showing `Canceling <names>`
 until the candidate has applied the removal and reports standalone, and
 peers have acknowledged revoking its access. A lost apply reply also keeps
 the stage canceling until the peer's state is known and access is revoked.
@@ -1627,6 +1628,40 @@ grants only on databases with that same engine. Grant changes are pushed as
 password, while password rotations carry a transient credential just like
 database-owner rotations.
 
+## Add a dedicated static node
+
+1. Deploy a panel with migrations 197 and 198 and a matching agent bundle.
+   Check `GET /api/admin/nodes/installer` as an administrator. The response
+   must include `data.static=true`. A missing, unstamped or older Linux
+   amd64 agent blocks enrollment with `agent_too_old`. The minimum agent
+   version is 1.6.0. Use a release that includes the static profile.
+2. Start with a clean Debian or Ubuntu host and nginx 1.21.1 or later.
+   In **Nodes**, choose **Static**. Use the generated one-time installer
+   on that host. Provider provisioning also takes the selected node type.
+   The generated agent configuration sets `profile: "static"`. Run
+   `phpanel-agent --validate-bootstrap` on the node and check the result.
+3. Before placing an account, verify a recent heartbeat with both
+   `node_profile_static_v1` and `static_sites_v1`. The node must be
+   active, reachable by the panel, unrevoked and below its account limit.
+   Start with one pilot account. The agent's `scripts/load-static-node.sh
+   --dry-run 1000 2` previews the sizing fixture. Its live mode replaces
+   all desired state. Reserve that test for an empty disposable host.
+   No production capacity has been established.
+4. Create a **Static** plan with finite site, disk and transfer limits.
+   Create an account on the pilot node. For a reseller, include the node
+   in its allocation. Leave the account on the same kind of plan when
+   changing limits. Hosting and DNS-only nodes cannot receive this account.
+5. Add a test domain and a second name under **Names**. Follow the
+   [static site guide](static-sites.md) to set external DNS, publish twice
+   and activate the earlier version. Check the placeholder first, then
+   HTTP and HTTPS, the redirect path and query, asset bytes and a nested
+   route. Test restoration from a backup on a second compatible host.
+
+If a load balancer fronts the pilot, send only the pilot names to that
+site's owning node. Preserve the Host header and route ACME challenges
+to that node. A second node does not share the release directory. Check
+the origin directly before changing DNS or admitting customer traffic.
+
 ## Static sites in moves, restores and imports
 
 An account with a live static site can move only to a server whose agent
@@ -1634,8 +1669,11 @@ supports static sites and has reported recently. Otherwise the move, and a
 change of the account's server, answers `409 node_unsupported` before anything
 is changed. The same is checked when the job starts and again right before the
 account is switched to the new server; a refusal there ends the migration and
-the account stays on its server. A site that was turned on and never deployed
-does not stop a move.
+the account stays on its server. On a hosting plan, an unpublished site does not
+stop a move. A dedicated static account always requires a ready static
+destination, including before the first deployment. Check the names that
+still resolve to the old node, verify unresolved names manually and update
+external DNS or the load balancer after the move.
 
 A full restore brings back the versions and the live one of the snapshot. The
 panel then reads from the server which version is live. When the snapshot has

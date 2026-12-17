@@ -16,7 +16,7 @@ export function CpanelMigrationsPage() {
     const planList = await fetchAllPages(plans.list, signal);
     return {
       nodes: [],
-      plans: planList.map((p) => ({ id: p.id, name: p.name })),
+      plans: planList.filter(p => (p.kind ?? "hosting") === "hosting").map((p) => ({ id: p.id, name: p.name })),
       // The server refuses a reseller migration that names no plan.
       planRequired: true,
     };

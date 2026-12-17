@@ -34,7 +34,7 @@ import (
 func (h *Handler) ListDomains(w http.ResponseWriter, r *http.Request) {
 	accountID := mw.AccountIDFromCtx(r.Context())
 	list := h.domains.ListByAccount
-	if r.URL.Query().Get("static_sites") == "true" {
+	if mw.AccountKindFromCtx(r.Context()) == models.KindStatic || r.URL.Query().Get("static_sites") == "true" {
 		list = h.domains.ListStaticSites
 	}
 	domains, err := list(r.Context(), accountID)
@@ -132,6 +132,8 @@ func respondAddDomainError(w http.ResponseWriter, err error) {
 		return
 	}
 	switch {
+	case errors.Is(err, service.ErrNotOnStatic):
+		httputil.RespondError(w, http.StatusConflict, "not_available_on_static")
 	case errors.Is(err, service.ErrDomainNameForeignParent),
 		errors.Is(err, service.ErrDomainNameTooLong):
 		respondDomainNameError(w, err)
@@ -182,6 +184,30 @@ func (h *Handler) resolveDomainDocumentRoot(ctx context.Context, accountID uuid.
 	}
 	root, errCode := normalizeTenantDocumentRoot(requested)
 	return root, nil, errCode
+}
+
+// A static alias is part of its target vhost. Its row is only a name
+// reservation and must never be treated as an independent site.
+func (h *Handler) guardStaticDomain(w http.ResponseWriter, r *http.Request) bool {
+	raw := chi.URLParam(r, "domainID")
+	if raw == "" {
+		return true
+	}
+	id, err := uuid.Parse(raw)
+	if err != nil {
+		httputil.RespondError(w, 400, "invalid_domain_id")
+		return false
+	}
+	domain, err := h.domains.FindByID(r.Context(), id)
+	if err != nil {
+		httputil.RespondError(w, 500, "domain_lookup_failed")
+		return false
+	}
+	if domain == nil || domain.AccountID != mw.AccountIDFromCtx(r.Context()) || domain.Status == models.DomainStatusDeleted || domain.Type == models.DomainTypeParked {
+		httputil.RespondError(w, 404, "domain_not_found")
+		return false
+	}
+	return true
 }
 
 // GetDomain returns a single domain with its subdomains and email counts.
@@ -814,6 +840,10 @@ func (h *Handler) RemoveDomain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if mw.AccountKindFromCtx(r.Context()) == models.KindStatic && domain.Type == models.DomainTypeParked {
+		httputil.RespondError(w, http.StatusConflict, "static_account")
+		return
+	}
 	keepFiles := r.URL.Query().Get("keep_files") == "true"
 
 	forwarders := repo.NewEmailForwarderRepo(tx)

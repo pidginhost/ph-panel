@@ -64,6 +64,10 @@ func (h *Handler) GetAppSession(w http.ResponseWriter, r *http.Request) {
 	accountID := mw.AccountIDFromCtx(r.Context())
 	userID := mw.UserIDFromCtx(r.Context())
 	appName := chi.URLParam(r, "app")
+	if mw.AccountKindFromCtx(r.Context()) == models.KindStatic && appName != "file-manager" {
+		httputil.RespondError(w, http.StatusConflict, "not_available_on_static")
+		return
+	}
 
 	// Every panel URL in a launch token comes from configuration, never from
 	// the request Host: the app servers send a fresh panel bearer token to

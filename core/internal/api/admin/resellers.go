@@ -119,7 +119,7 @@ func (h *Handler) allowListHostsAccounts(w http.ResponseWriter, r *http.Request,
 			httputil.RespondError(w, http.StatusInternalServerError, "node_lookup_failed")
 			return false
 		}
-		if node != nil && !node.HostsAccounts() {
+		if node != nil && node.NodeType == models.NodeTypeDNSOnly {
 			httputil.RespondError(w, http.StatusConflict, models.ErrNodeDNSOnly.Error())
 			return false
 		}

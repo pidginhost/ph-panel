@@ -257,6 +257,20 @@ until it has a policy. Finish registration before serving requests or
 calling `Allowed`; the gate snapshots the final handler bindings once. Then
 run `make apiref` in `core/` so the API reference shows the new policy.
 
+## Static account isolation
+
+The panel checks account kind after token scope. A site deployment token
+cannot add hostnames or change the canonical redirect. A parked alias is
+a name reservation and cannot be managed as a second domain. The panel
+validates each name against public suffixes, protected panel hosts and
+existing ownership. It reloads the vhost under the account lock before
+delivering changes to the node.
+
+The installer and agent restrict the enabled services. Account routes
+for mail, databases, runtimes, DNS hosting, cron and application installs
+are unavailable. Database constraints also reject incompatible placement,
+runtime changes and resource insertion outside the account API.
+
 ## Static site deploy tickets
 
 Opening a static site deploy
