@@ -38,12 +38,6 @@ func (h *Handler) staticSiteDomain(w http.ResponseWriter, r *http.Request) (*mod
 
 // GetStaticSite reports static hosting on a domain: whether the node can
 // serve it, whether it is on, and what the node serves.
-// @Summary Get static hosting of a domain
-// @Tags Account
-// @Security BearerAuth
-// @Param domainID path string true "Domain ID"
-// @Success 200 {object} httputil.JSONResponse
-// @Router /account/domains/{domainID}/static-site [get]
 func (h *Handler) GetStaticSite(w http.ResponseWriter, r *http.Request) {
 	domain, ok := h.staticSiteDomain(w, r)
 	if !ok {
@@ -60,12 +54,6 @@ func (h *Handler) GetStaticSite(w http.ResponseWriter, r *http.Request) {
 
 // PutStaticSite turns static hosting on for a domain, or sets the
 // client-side routing of a site that has it on.
-// @Summary Turn on static hosting of a domain
-// @Tags Account
-// @Security BearerAuth
-// @Param domainID path string true "Domain ID"
-// @Success 200 {object} httputil.JSONResponse
-// @Router /account/domains/{domainID}/static-site [put]
 func (h *Handler) PutStaticSite(w http.ResponseWriter, r *http.Request) {
 	domain, ok := h.staticSiteDomain(w, r)
 	if !ok {
@@ -101,13 +89,6 @@ func (h *Handler) PutStaticSite(w http.ResponseWriter, r *http.Request) {
 // the document root it had before its first deploy. With
 // delete_releases=true the node also deletes every version; when it does
 // not, the feature is still off and releases_deleted is false.
-// @Summary Turn off static hosting of a domain
-// @Tags Account
-// @Security BearerAuth
-// @Param domainID path string true "Domain ID"
-// @Param delete_releases query bool false "Delete every version from the node"
-// @Success 200 {object} httputil.JSONResponse
-// @Router /account/domains/{domainID}/static-site [delete]
 func (h *Handler) DeleteStaticSite(w http.ResponseWriter, r *http.Request) {
 	domain, ok := h.staticSiteDomain(w, r)
 	if !ok {
@@ -190,12 +171,6 @@ type openedDeploy struct {
 // and answers its one-time ticket. The ticket uploads the archive at
 // upload_url for an hour, from any machine, without the caller's
 // credentials. An empty body is an empty note.
-// @Summary Open a static site deploy
-// @Tags Account
-// @Security BearerAuth
-// @Param domainID path string true "Domain ID"
-// @Success 201 {object} httputil.JSONResponse
-// @Router /account/domains/{domainID}/static-site/deploys [post]
 func (h *Handler) OpenStaticDeploy(w http.ResponseWriter, r *http.Request) {
 	domain, ok := h.staticSiteDomain(w, r)
 	if !ok {
@@ -242,13 +217,6 @@ func (h *Handler) OpenStaticDeploy(w http.ResponseWriter, r *http.Request) {
 
 // GetStaticDeploy reports a deploy of the domain: the same state its
 // ticket reads.
-// @Summary Read a static site deploy
-// @Tags Account
-// @Security BearerAuth
-// @Param domainID path string true "Domain ID"
-// @Param id path string true "Deploy ID"
-// @Success 200 {object} httputil.JSONResponse
-// @Router /account/domains/{domainID}/static-site/deploys/{id} [get]
 func (h *Handler) GetStaticDeploy(w http.ResponseWriter, r *http.Request) {
 	domain, ok := h.staticSiteDomain(w, r)
 	if !ok {
@@ -299,12 +267,6 @@ func respondStaticDeployError(w http.ResponseWriter, r *http.Request, domain *mo
 // ListStaticReleases lists the versions of a static site that are on the
 // node, newest first. A version that is being made live, or could not
 // become the site's first one, has an activation with its state and error.
-// @Summary List the versions of a static site
-// @Tags Account
-// @Security BearerAuth
-// @Param domainID path string true "Domain ID"
-// @Success 200 {object} httputil.JSONResponse
-// @Router /account/domains/{domainID}/static-site/releases [get]
 func (h *Handler) ListStaticReleases(w http.ResponseWriter, r *http.Request) {
 	domain, ok := h.staticSiteDomain(w, r)
 	if !ok {
@@ -322,14 +284,6 @@ func (h *Handler) ListStaticReleases(w http.ResponseWriter, r *http.Request) {
 // It answers the version the node serves in the end, or, when a site's
 // first version takes longer than a request may, 202 and the version with a
 // running activation; the list of versions tells the outcome.
-// @Summary Make a version of a static site live
-// @Tags Account
-// @Security BearerAuth
-// @Param domainID path string true "Domain ID"
-// @Param id path string true "Version ID"
-// @Success 200 {object} httputil.JSONResponse
-// @Success 202 {object} httputil.JSONResponse
-// @Router /account/domains/{domainID}/static-site/releases/{id}/activate [post]
 func (h *Handler) ActivateStaticRelease(w http.ResponseWriter, r *http.Request) {
 	domain, release, ok := h.staticRelease(w, r)
 	if !ok {
@@ -356,13 +310,6 @@ func respondActivated(w http.ResponseWriter, out *staticsite.Activated) {
 // DeleteStaticRelease deletes a version that is not live from the node.
 // On a site without a live version, the one that was live last is deleted
 // only after the others.
-// @Summary Delete a version of a static site
-// @Tags Account
-// @Security BearerAuth
-// @Param domainID path string true "Domain ID"
-// @Param id path string true "Version ID"
-// @Success 204
-// @Router /account/domains/{domainID}/static-site/releases/{id} [delete]
 func (h *Handler) DeleteStaticRelease(w http.ResponseWriter, r *http.Request) {
 	domain, release, ok := h.staticRelease(w, r)
 	if !ok {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
+	"github.com/pidginhost/ph-panel/core/internal/models"
 )
 
 const (
@@ -331,4 +333,79 @@ func TestScopedRouterRejectsInvalidDeclarations(t *testing.T) {
 			assert.Panics(t, func() { tt.register(s) })
 		})
 	}
+}
+
+// TokenScopes is what the API reference publishes for each route, so it
+// must name exactly the scopes the gate admits: every listed scope alone
+// passes, and a token without any of them is refused.
+func TestScopePolicyTokenScopesMatchGate(t *testing.T) {
+	router, _ := scopedTestRouter()
+	want := map[string][]string{
+		"GET /databases":                               {"*", "db:read", "db:write"},
+		"POST /databases":                              {"*", "db:write"},
+		"PUT /settings":                                {"*"},
+		"PATCH /settings":                              {"*"},
+		"DELETE /settings":                             {"*"},
+		"POST /api-tokens":                             nil,
+		"GET /dns/zones":                               {"*", "dns:read", "dns:write", "dns:domain:<id>"},
+		"GET /files/{name}":                            {"*", "files:read"},
+		"GET /domains/{domainID}/dns/records":          {"*", "dns:read", "dns:write", "dns:domain:{domainID}"},
+		"POST /domains/{domainID}/dns/records":         {"*", "dns:write", "dns:domain:{domainID}"},
+		"GET /domains/{domainID}/static-site":          {"*", "sites:read", "sites:deploy", "account:read", "sites:domain:{domainID}"},
+		"POST /domains/{domainID}/static-site/deploys": {"*", "sites:deploy", "sites:domain:{domainID}"},
+	}
+	concrete := strings.NewReplacer("{domainID}", scopeDomainA, "{name}", "a.txt")
+	scopeIDs := strings.NewReplacer("{domainID}", scopeDomainA, "<id>", scopeDomainA)
+
+	seen := 0
+	err := chi.Walk(router, func(method, route string, h http.Handler, _ ...func(http.Handler) http.Handler) error {
+		key := method + " " + route
+		p, handler, ok := mw.PolicyOf(h)
+		require.True(t, ok, key)
+		require.NotNil(t, handler, key)
+		expected, known := want[key]
+		require.True(t, known, key)
+		assert.Equal(t, expected, p.TokenScopes(), key)
+		seen++
+
+		path := concrete.Replace(route)
+		for _, scope := range p.TokenScopes() {
+			req := withToken(httptest.NewRequest(method, path, nil), scopeIDs.Replace(scope))
+			assert.Equal(t, http.StatusNoContent, serve(router, req).Code, "%s with %s", key, scope)
+		}
+		// A scope bound to the URL's domain must not admit another domain.
+		others := []string{"mail:read"}
+		for _, scope := range p.TokenScopes() {
+			if strings.Contains(scope, "{domainID}") {
+				others = append(others, strings.ReplaceAll(scope, "{domainID}", scopeDomainB))
+			}
+		}
+		req := withToken(httptest.NewRequest(method, path, nil), others...)
+		assert.Equal(t, http.StatusForbidden, serve(router, req).Code, "%s without a listed scope", key)
+		return nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, len(want), seen)
+}
+
+// PolicyOf names the handler a route was declared with, also when the
+// static-site guard wraps it for serving: the API reference reads its doc
+// comment through that name.
+func TestPolicyOfReturnsTheDeclaredHandler(t *testing.T) {
+	router := chi.NewRouter()
+	s := mw.NewScopedRouter(router)
+	s.GuardStatic(func(http.ResponseWriter, *http.Request) bool { return true })
+	s.Get("/both", mw.ServesKinds(mw.AnyScope("*"), models.KindHosting, models.KindStatic), noContent)
+	err := chi.Walk(router, func(_, _ string, h http.Handler, _ ...func(http.Handler) http.Handler) error {
+		_, handler, ok := mw.PolicyOf(h)
+		require.True(t, ok)
+		assert.Equal(t, reflect.ValueOf(noContent).Pointer(), reflect.ValueOf(handler).Pointer())
+		return nil
+	})
+	require.NoError(t, err)
+}
+
+func TestPolicyOfIgnoresPlainHandlers(t *testing.T) {
+	_, _, ok := mw.PolicyOf(http.HandlerFunc(noContent))
+	assert.False(t, ok)
 }
