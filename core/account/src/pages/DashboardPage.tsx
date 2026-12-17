@@ -1,3 +1,4 @@
+import { useAccountKind } from "@phpanel/core-shared/lib/account-kind";
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { useTranslation } from "react-i18next";
@@ -279,6 +280,7 @@ function ResellerDashboard() {
 
 export function DashboardPage() {
   const user = useAuthStore((s) => s.user);
+  const kind = useAccountKind();
   const uiMode = usePreferencesStore((s) => s.uiMode);
   const loaded = usePreferencesStore((s) => s.loaded);
   const waitingForMode = !!user && user.role !== "reseller" && !loaded;
@@ -293,6 +295,6 @@ export function DashboardPage() {
   // Drawing before the saved mode is known flashes the wrong dashboard.
   if (waitingForMode) return <PageLoader />;
 
-  if (uiMode === "simple") return <SimpleDashboardPage />;
+  if (kind === "static" || uiMode === "simple") return <SimpleDashboardPage />;
   return <AccountDashboard />;
 }

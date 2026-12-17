@@ -4,6 +4,36 @@ Build your site on your computer or in CI. Upload the finished pages,
 stylesheets, scripts and images as a ZIP or tar.gz archive.
 Keep secrets, source code and local configuration out of the archive.
 
+## On a static plan
+
+Each domain starts with an unpublished page. To add another site, add a
+domain. To serve the same site under another name, open **Names**. You
+can add up to ten names per site. Only sites count against the domain
+limit. Choose the canonical name to redirect the others, or serve every
+name directly. Removing the canonical alias restores the original domain.
+
+You can add a domain to a static plan while its node is offline. The panel
+saves the site and sends its placeholder when the node reconnects. Wait
+for the node to come back before publishing.
+
+Set the A and, when available, AAAA records at your DNS provider. Use the
+addresses shown on the site, or the addresses your operator supplies for
+a load balancer. Check every name before requesting a certificate.
+
+Static hosting is already on. Start at step 3 below. To publish from CI,
+create a site-scoped token, save it as a masked `SITE_TOKEN` environment
+variable and copy the site's deploy URL into `DEPLOY_URL`. Use the URL
+from your trusted panel.
+
+```sh
+phctl static deploy dist --deploy-url "$DEPLOY_URL" --note "First build"
+phctl static releases --deploy-url "$DEPLOY_URL"
+phctl static activate "$RELEASE_ID" --deploy-url "$DEPLOY_URL"
+```
+
+Set `RELEASE_ID` to a version from the list. Add `--force` for unattended
+publishing only after confirming the destination.
+
 ## Publish from the panel
 
 1. Open **Domains** and choose a main or addon domain. **Static hosting**

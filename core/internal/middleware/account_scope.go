@@ -12,6 +12,12 @@ import (
 )
 
 const CtxAccountID contextKey = "account_id"
+const CtxAccountKind contextKey = "account_kind"
+
+func AccountKindFromCtx(ctx context.Context) string {
+	kind, _ := ctx.Value(CtxAccountKind).(string)
+	return kind
+}
 
 // AccountIDFromCtx returns the account ID from the request context.
 func AccountIDFromCtx(ctx context.Context) uuid.UUID {
@@ -52,6 +58,7 @@ func AccountScope(db *sql.DB) func(http.Handler) http.Handler {
 				return
 			}
 			ctx := context.WithValue(r.Context(), CtxAccountID, account.ID)
+			ctx = context.WithValue(ctx, CtxAccountKind, string(account.Kind))
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}

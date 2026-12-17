@@ -1,3 +1,4 @@
+import { NodeTypeField } from "../../components/NodeTypeField";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import { useTranslation } from "react-i18next";
@@ -363,15 +364,23 @@ function NodeForm({ id }: { id: string | undefined }) {
   async function handleSave() {
     setSaving(true);
     setSaveError("");
+    const capabilities = {
+      dns_enabled: nodeType !== "static" && dnsEnabled,
+      mail_enabled: nodeType !== "static" && mailEnabled,
+      apps_enabled: nodeType !== "static" && appsEnabled,
+      redis_enabled: nodeType !== "static" && redisEnabled,
+      postgresql_enabled: nodeType !== "static" && postgresqlEnabled,
+      mysql_enabled: nodeType !== "static" && mysqlEnabled,
+    };
     try {
       if (isEdit) {
-        await nodesApi.update(id!, { name, hostname, ip_address: ipAddress, status: status as "active" | "provisioning" | "disabled", notes, agent_url: agentUrl, dns_enabled: dnsEnabled, mail_enabled: mailEnabled, apps_enabled: appsEnabled, redis_enabled: redisEnabled, postgresql_enabled: postgresqlEnabled, mysql_enabled: mysqlEnabled, node_type: nodeType, ipv6_address: ipv6Address.trim() });
+        await nodesApi.update(id!, { name, hostname, ip_address: ipAddress, status: status as "active" | "provisioning" | "disabled", notes, agent_url: agentUrl, ...capabilities, node_type: nodeType, ipv6_address: ipv6Address.trim() });
         serverNode.current = { status, ipAddress, agentUrl };
         savedAt.current = performance.now();
-        setSavedDnsEnabled(dnsEnabled);
+        setSavedDnsEnabled(capabilities.dns_enabled);
         toast.success(t("nodeForm.nodeUpdated"));
       } else {
-        const r = await nodesApi.create({ name, hostname, ip_address: ipAddress, notes, agent_url: agentUrl, dns_enabled: dnsEnabled, mail_enabled: mailEnabled, apps_enabled: appsEnabled, redis_enabled: redisEnabled, postgresql_enabled: postgresqlEnabled, mysql_enabled: mysqlEnabled, node_type: nodeType, ipv6_address: ipv6Address.trim() });
+        const r = await nodesApi.create({ name, hostname, ip_address: ipAddress, notes, agent_url: agentUrl, ...capabilities, node_type: nodeType, ipv6_address: ipv6Address.trim() });
         toast.success(t("nodeForm.nodeCreated"));
         navigate(`/nodes/${r.data?.id}`);
       }
@@ -478,17 +487,7 @@ function NodeForm({ id }: { id: string | undefined }) {
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="space-y-2">
-              <Label htmlFor="nodeType">{t("nodeForm.nodeType")}</Label>
-              <Select value={nodeType} onValueChange={(v) => setNodeType(v as Node["node_type"])}>
-                <SelectTrigger id="nodeType"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="hosting">{t("nodeForm.nodeTypeHosting")}</SelectItem>
-                  <SelectItem value="dns_only">{t("nodeForm.nodeTypeDnsOnly")}</SelectItem>
-                </SelectContent>
-              </Select>
-              <p className="text-xs text-muted-foreground">{t("nodeForm.nodeTypeHint")}</p>
-            </div>
+            <NodeTypeField value={nodeType} onChange={setNodeType} />
             <div className="space-y-2">
               <Label htmlFor="ipv6Address">{t("nodeForm.ipv6Address")}</Label>
               <Input id="ipv6Address" value={ipv6Address} onChange={(e) => setIpv6Address(e.target.value)} placeholder="2001:db8::10" />
@@ -497,59 +496,61 @@ function NodeForm({ id }: { id: string | undefined }) {
           </div>
 
           {/* Node capabilities — second */}
-          <div className="space-y-3">
-            <Label className="text-sm font-medium">{t("nodeForm.capabilities")}</Label>
+          {nodeType !== "static" && (
+            <div className="space-y-3">
+              <Label className="text-sm font-medium">{t("nodeForm.capabilities")}</Label>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <label className="flex items-center gap-2.5 px-3 py-2.5 rounded-md border cursor-pointer hover:bg-accent/50 transition-colors">
-                <Switch checked={dnsEnabled} onCheckedChange={setDnsEnabled} />
-                <div>
-                  <span className="text-sm font-medium">{t("nodeForm.dnsEnabled")}</span>
-                  <p className="text-xs text-muted-foreground">{t("nodeForm.dnsEnabledHint")}</p>
-                </div>
-              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="flex items-center gap-2.5 px-3 py-2.5 rounded-md border cursor-pointer hover:bg-accent/50 transition-colors">
+                  <Switch checked={dnsEnabled} onCheckedChange={setDnsEnabled} />
+                  <div>
+                    <span className="text-sm font-medium">{t("nodeForm.dnsEnabled")}</span>
+                    <p className="text-xs text-muted-foreground">{t("nodeForm.dnsEnabledHint")}</p>
+                  </div>
+                </label>
 
-              <label className="flex items-center gap-2.5 px-3 py-2.5 rounded-md border cursor-pointer hover:bg-accent/50 transition-colors">
-                <Switch checked={mailEnabled} onCheckedChange={setMailEnabled} />
-                <div>
-                  <span className="text-sm font-medium">{t("nodeForm.mailEnabled")}</span>
-                  <p className="text-xs text-muted-foreground">{t("nodeForm.mailEnabledHint")}</p>
-                </div>
-              </label>
+                <label className="flex items-center gap-2.5 px-3 py-2.5 rounded-md border cursor-pointer hover:bg-accent/50 transition-colors">
+                  <Switch checked={mailEnabled} onCheckedChange={setMailEnabled} />
+                  <div>
+                    <span className="text-sm font-medium">{t("nodeForm.mailEnabled")}</span>
+                    <p className="text-xs text-muted-foreground">{t("nodeForm.mailEnabledHint")}</p>
+                  </div>
+                </label>
 
-              <label className="flex items-center gap-2.5 px-3 py-2.5 rounded-md border cursor-pointer hover:bg-accent/50 transition-colors">
-                <Switch checked={appsEnabled} onCheckedChange={setAppsEnabled} />
-                <div>
-                  <span className="text-sm font-medium">{t("nodeForm.appsEnabled")}</span>
-                  <p className="text-xs text-muted-foreground">{t("nodeForm.appsEnabledHint")}</p>
-                </div>
-              </label>
+                <label className="flex items-center gap-2.5 px-3 py-2.5 rounded-md border cursor-pointer hover:bg-accent/50 transition-colors">
+                  <Switch checked={appsEnabled} onCheckedChange={setAppsEnabled} />
+                  <div>
+                    <span className="text-sm font-medium">{t("nodeForm.appsEnabled")}</span>
+                    <p className="text-xs text-muted-foreground">{t("nodeForm.appsEnabledHint")}</p>
+                  </div>
+                </label>
 
-              <label className={`flex items-center gap-2.5 px-3 py-2.5 rounded-md border transition-colors ${appsEnabled ? "cursor-pointer hover:bg-accent/50" : "opacity-40 cursor-not-allowed"}`}>
-                <Switch checked={mysqlEnabled} onCheckedChange={setMysqlEnabled} disabled={!appsEnabled} />
-                <div>
-                  <span className="text-sm font-medium">{t("nodeForm.mysqlEnabled")}</span>
-                  <p className="text-xs text-muted-foreground">{t("nodeForm.mysqlEnabledHint")}</p>
-                </div>
-              </label>
+                <label className={`flex items-center gap-2.5 px-3 py-2.5 rounded-md border transition-colors ${appsEnabled ? "cursor-pointer hover:bg-accent/50" : "opacity-40 cursor-not-allowed"}`}>
+                  <Switch checked={mysqlEnabled} onCheckedChange={setMysqlEnabled} disabled={!appsEnabled} />
+                  <div>
+                    <span className="text-sm font-medium">{t("nodeForm.mysqlEnabled")}</span>
+                    <p className="text-xs text-muted-foreground">{t("nodeForm.mysqlEnabledHint")}</p>
+                  </div>
+                </label>
 
-              <label className={`flex items-center gap-2.5 px-3 py-2.5 rounded-md border transition-colors ${appsEnabled ? "cursor-pointer hover:bg-accent/50" : "opacity-40 cursor-not-allowed"}`}>
-                <Switch checked={postgresqlEnabled} onCheckedChange={setPostgresqlEnabled} disabled={!appsEnabled} />
-                <div>
-                  <span className="text-sm font-medium">{t("nodeForm.postgresqlEnabled")}</span>
-                  <p className="text-xs text-muted-foreground">{t("nodeForm.postgresqlEnabledHint")}</p>
-                </div>
-              </label>
+                <label className={`flex items-center gap-2.5 px-3 py-2.5 rounded-md border transition-colors ${appsEnabled ? "cursor-pointer hover:bg-accent/50" : "opacity-40 cursor-not-allowed"}`}>
+                  <Switch checked={postgresqlEnabled} onCheckedChange={setPostgresqlEnabled} disabled={!appsEnabled} />
+                  <div>
+                    <span className="text-sm font-medium">{t("nodeForm.postgresqlEnabled")}</span>
+                    <p className="text-xs text-muted-foreground">{t("nodeForm.postgresqlEnabledHint")}</p>
+                  </div>
+                </label>
 
-              <label className={`flex items-center gap-2.5 px-3 py-2.5 rounded-md border transition-colors ${appsEnabled ? "cursor-pointer hover:bg-accent/50" : "opacity-40 cursor-not-allowed"}`}>
-                <Switch checked={redisEnabled} onCheckedChange={setRedisEnabled} disabled={!appsEnabled} />
-                <div>
-                  <span className="text-sm font-medium">{t("nodeForm.redisEnabled")}</span>
-                  <p className="text-xs text-muted-foreground">{t("nodeForm.redisEnabledHint")}</p>
-                </div>
-              </label>
+                <label className={`flex items-center gap-2.5 px-3 py-2.5 rounded-md border transition-colors ${appsEnabled ? "cursor-pointer hover:bg-accent/50" : "opacity-40 cursor-not-allowed"}`}>
+                  <Switch checked={redisEnabled} onCheckedChange={setRedisEnabled} disabled={!appsEnabled} />
+                  <div>
+                    <span className="text-sm font-medium">{t("nodeForm.redisEnabled")}</span>
+                    <p className="text-xs text-muted-foreground">{t("nodeForm.redisEnabledHint")}</p>
+                  </div>
+                </label>
+              </div>
             </div>
-          </div>
+          )}
 
           {/* Nothing detects these: the operator names the node on create. */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -863,7 +864,7 @@ function NodeForm({ id }: { id: string | undefined }) {
         </Card>
       )}
 
-      {isEdit && (
+      {isEdit && nodeType !== "static" && (
         <Card>
           <CardHeader>
             <div className="flex items-center justify-between">

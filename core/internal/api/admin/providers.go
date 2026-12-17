@@ -232,6 +232,9 @@ func (h *Handler) CreateProviderNode(w http.ResponseWriter, r *http.Request) {
 		httputil.RespondError(w, http.StatusBadRequest, "name_required")
 		return
 	}
+	if !h.allowInstaller(w, req.Spec.NodeType) {
+		return
+	}
 	res, err := h.provisioner.Start(r.Context(), req.Name, req.Spec)
 	if errors.Is(err, service.ErrPanelURLNotConfigured) {
 		httputil.RespondError(w, http.StatusServiceUnavailable, "public_url_not_configured")

@@ -171,7 +171,7 @@ export function NodesPage() {
       header: t("nodes.type"),
       cell: ({ row }) => (
         <Badge variant="outline" className="text-xs">
-          {row.original.node_type === "dns_only" ? t("nodeForm.nodeTypeDnsOnly") : t("nodeForm.nodeTypeHosting")}
+          {row.original.node_type === "static" ? t("nodeForm.nodeTypeStatic") : row.original.node_type === "dns_only" ? t("nodeForm.nodeTypeDnsOnly") : t("nodeForm.nodeTypeHosting")}
         </Badge>
       ),
       filterFn: "equals",
@@ -332,7 +332,7 @@ export function NodesPage() {
             columnKey: "node_type",
             label: t("nodes.type"),
             allLabel: t("nodes.allTypes"),
-            formatValue: (v) => (v === "dns_only" ? t("nodeForm.nodeTypeDnsOnly") : t("nodeForm.nodeTypeHosting")),
+            formatValue: (v) => (v === "static" ? t("nodeForm.nodeTypeStatic") : v === "dns_only" ? t("nodeForm.nodeTypeDnsOnly") : t("nodeForm.nodeTypeHosting")),
           }]}
           keepPage
         />

@@ -66,3 +66,5 @@ func (h *NodeHealth) IsStale(now time.Time, window time.Duration) bool {
 	}
 	return now.Sub(h.ReceivedAt) > window
 }
+
+const StaticProfileCapability = "node_profile_static_v1"

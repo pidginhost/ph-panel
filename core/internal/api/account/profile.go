@@ -68,7 +68,10 @@ func (h *Handler) GetProfile(w http.ResponseWriter, r *http.Request) {
 		httputil.RespondError(w, http.StatusNotFound, "user_not_found")
 		return
 	}
-	httputil.RespondJSON(w, http.StatusOK, user)
+	httputil.RespondJSON(w, http.StatusOK, struct {
+		*models.User
+		Kind models.AccountKind `json:"kind,omitzero"`
+	}{user, models.AccountKind(mw.AccountKindFromCtx(r.Context()))})
 }
 
 // UpdateProfile updates the authenticated user's profile. Changing the
@@ -106,6 +109,9 @@ func (h *Handler) GetUsage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if account.Kind == models.KindStatic {
+		counts.Domains -= counts.ParkedDomains
+	}
 	// Resolve plan limits
 	var plan *models.Plan
 	if account.PlanID != nil {

@@ -12,6 +12,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+
+	"github.com/pidginhost/ph-panel/core/internal/models"
 )
 
 // AccountLookup is the narrow DB interface NodeIDFromAccountURL
@@ -115,6 +117,11 @@ func NodeIDFromAccountURLOrSkip(db AccountLookup, paramName string) NodeResolver
 // node to target, or they target multiple.
 func NodeIDFromAccountCtx(db AccountLookup) NodeResolver {
 	return func(r *http.Request) (uuid.UUID, error) {
+		// Dedicated site creation commits a placeholder in the panel. The
+		// node can receive it on resync after a heartbeat gap.
+		if r.Method == http.MethodPost && r.URL.Path == "/api/account/domains" && AccountKindFromCtx(r.Context()) == models.KindStatic {
+			return uuid.Nil, ErrNodeGateSkip
+		}
 		acctID := AccountIDFromCtx(r.Context())
 		if acctID == uuid.Nil {
 			return uuid.Nil, ErrNodeGateSkip

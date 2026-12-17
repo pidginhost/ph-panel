@@ -1,3 +1,4 @@
+import { useAccountKind } from "@phpanel/core-shared/lib/account-kind";
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { useTranslation } from "react-i18next";
@@ -50,6 +51,7 @@ export function DomainsPage() {
   const [runtimeVersion, setRuntimeVersion] = useState("");
   const [runtimeFailed, setRuntimeFailed] = useState(false);
   // null until nameservers are configured: the column stays hidden.
+  const kind = useAccountKind();
   const nameservers = useNameservers();
   const delegation = nameservers?.configured
     ? new Map(nameservers.domains.map((v) => [v.domain_id, v]))
@@ -97,8 +99,8 @@ export function DomainsPage() {
 
   useEffect(() => {
     loadDomains();
-    loadRuntime();
-  }, []);
+    if (kind === "hosting") loadRuntime();
+  }, [kind]);
 
   async function handleDelete() {
     if (!deleteTarget || deleting) return;
@@ -155,10 +157,10 @@ export function DomainsPage() {
         <div className="flex items-center justify-between gap-3">
           <h2 className="text-2xl font-bold">{t("domains.title")}</h2>
           <div className="flex gap-2">
-            <Button size="sm" variant="outline" onClick={launchDnsManager} disabled={launchingDns}>
+            {kind === "hosting" && <Button size="sm" variant="outline" onClick={launchDnsManager} disabled={launchingDns}>
               <Globe className="h-4 w-4 mr-1" />
               {launchingDns ? t("domains.dnsLaunching") : t("domains.manageDns")}
-            </Button>
+            </Button>}
             {domainsAtLimit ? (
               <Button size="sm" disabled title={remainingLabel("domains")}>
                 <Plus className="h-4 w-4 mr-1" />
@@ -259,7 +261,7 @@ export function DomainsPage() {
         <AlertDialogContent size="sm">
           <AlertDialogHeader>
             <AlertDialogTitle>{t("domains.removeTitle", { name: deleteTarget?.name })}</AlertDialogTitle>
-            <AlertDialogDescription>{t("domains.removeCascadeWarning", { name: deleteTarget?.name })}</AlertDialogDescription>
+            <AlertDialogDescription>{t(kind === "static" ? "static.removeDomain" : "domains.removeCascadeWarning", { name: deleteTarget?.name })}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel disabled={deleting}>{t("common.cancel")}</AlertDialogCancel>
