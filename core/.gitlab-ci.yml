@@ -65,6 +65,9 @@ variables:
   - "deploy/combined/**/*.go"
   - "deploy/combined/go.mod"
   - "deploy/combined/go.sum"
+  # Generated from the router; TestAPIReferenceUpToDate checks them.
+  - "docs/book/src/api-reference.md"
+  - "docs/book/src/api/openapi.json"
 
 .frontend_changes: &frontend_changes
   - "core/admin/**/*"

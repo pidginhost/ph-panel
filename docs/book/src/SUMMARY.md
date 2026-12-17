@@ -20,6 +20,7 @@
 
 # Reference
 
+- [API Reference](api-reference.md)
 - [Panel ↔ Agent Contract](panel-agent-contract.md)
 - [phpanelctl CLI](phpanelctl.md)
 - [Release Process](release-process.md)

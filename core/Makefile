@@ -1,4 +1,4 @@
-.PHONY: dev dev-backend dev-frontend dev-admin dev-account build lint sec vuln fmt fmt-check vet test ci tools clean migrate
+.PHONY: dev dev-backend dev-frontend dev-admin dev-account build lint sec vuln fmt fmt-check vet test ci tools clean migrate apiref
 
 VERSION ?= dev
 
@@ -82,3 +82,7 @@ clean:
 
 migrate:
 	PHPANEL_DEV_MODE=1 go run ./cmd/phpanel
+
+# Regenerates the API reference in docs/book from the router.
+apiref:
+	go test ./internal/api/apiref -run '^TestAPIReferenceUpToDate$$' -count=1 -update

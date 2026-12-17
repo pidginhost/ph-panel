@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The documentation now has an API reference and an OpenAPI file listing every panel route, who may call it, and the token scopes it accepts.
 - Each GitHub release now includes its release notes, deploy bundle and checksum, and release candidates are marked as prereleases.
 - Static hosting can be turned on and off for a main or addon domain through the account API. Turning it on is refused while an application or WordPress lives in the domain's folder, and while it is on the panel refuses new installs on the domain and changes to its folder. Turning it off gives the domain and the parked domains that follow it their previous folder back, and can delete every uploaded version.
 - The account API can open a deploy of a static site and returns a one-time ticket that uploads the site's archive in parts, resumes an interrupted upload, and finishes it, from a CI job or from a listed billing page in the customer's browser. Operators can lower the size limits of an upload.

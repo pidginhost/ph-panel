@@ -46,6 +46,7 @@ Status legend: SHIPPED (in `main`), PARTIAL (some sub-work remains), N/A.
 | JWT login/refresh/logout, serialized browser refresh, fail-closed session revoke | yes | n/a | SHIPPED |
 | Two-factor auth (TOTP) with backup codes | yes | n/a | SHIPPED |
 | API tokens with per-route scopes (default deny) and allowed-IP checks | yes | n/a | SHIPPED |
+| API reference in the book and an OpenAPI 3.1 document, generated from the router with caller, credential and token scopes per route; CI fails when it is stale. No request or response body schemas yet | yes | n/a | SHIPPED |
 | Whitelabel per user, audit logs, security headers, per-IP rate limit | yes | n/a | SHIPPED |
 | JWT/encryption-key dual-key rotation (no forced logout) | yes | n/a | SHIPPED |
 | Panel Postgres backup (daily timer with host/database-scoped retention on bare-VM installs), restore, and backup verification | yes | n/a | SHIPPED |
