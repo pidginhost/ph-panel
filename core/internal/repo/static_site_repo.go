@@ -85,7 +85,7 @@ func (r *StaticSiteRepo) FindLive(ctx context.Context, accountID, domainID uuid.
 	err := r.db.QueryRowContext(ctx, `
 		SELECT d.name, d.type, COALESCE(d.document_root, ''), COALESCE(a.home_dir, ''), s.spa_mode,
             COALESCE(s.active_release,'00000000-0000-0000-0000-000000000000'::uuid),
-            s.canonical_name,s.active_release IS NULL,
+            a.kind,s.canonical_name,s.active_release IS NULL,
             ARRAY(SELECT p.name FROM domains p WHERE a.kind='static' AND p.account_id=a.id
                   AND p.alias_target_domain_id=d.id AND p.status<>'deleted' AND p.type='parked' ORDER BY p.name)
         FROM static_sites s
@@ -93,7 +93,8 @@ func (r *StaticSiteRepo) FindLive(ctx context.Context, accountID, domainID uuid.
 		JOIN accounts a ON a.id = d.account_id
 		WHERE s.domain_id = $1 AND d.account_id = $2 AND d.status <> 'deleted' AND (s.active_release IS NOT NULL OR a.kind='static')`,
 		domainID, accountID,
-	).Scan(&s.Name, &s.Type, &s.DocumentRoot, &s.HomeDir, &s.SPAMode, &s.ActiveRelease, &s.CanonicalName, &s.Placeholder, pq.Array(&s.Aliases))
+	).Scan(&s.Name, &s.Type, &s.DocumentRoot, &s.HomeDir, &s.SPAMode, &s.ActiveRelease,
+		&s.AccountKind, &s.CanonicalName, &s.Placeholder, pq.Array(&s.Aliases))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

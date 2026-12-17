@@ -61,6 +61,10 @@ const KIND_LABELS: Record<string, string> = {
   forwarder: "cpanelMigrations.kind.forwarder",
   dns_zone: "cpanelMigrations.kind.dns_zone",
   dns: "cpanelMigrations.kind.dns",
+  redirect: "cpanelMigrations.kind.redirect",
+  ip_rule: "cpanelMigrations.kind.ip_rule",
+  site_rule: "cpanelMigrations.kind.site_rule",
+  site_setting: "cpanelMigrations.kind.site_setting",
 };
 
 /**

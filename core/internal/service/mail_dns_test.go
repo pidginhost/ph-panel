@@ -1,8 +1,12 @@
 package service
 
 import (
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
 
 	"github.com/pidginhost/ph-panel/core/internal/models"
 
@@ -183,6 +187,30 @@ func TestBuildMailRecords_NoIPsSkipsAandSPFip4(t *testing.T) {
 				t.Errorf("SPF includes ip4: with no source IP: %q", r.Content)
 			}
 		}
+	}
+}
+
+// Mail an account sends from its dedicated addresses passes SPF, while the
+// mail host keeps the node's address.
+func TestBuildMailRecords_AuthorisesDedicatedSenders(t *testing.T) {
+	got := buildMailRecords("example.com", &mailDNSResult{
+		mailIPv4: "203.0.113.10",
+		senders:  []string{"192.0.2.10", "2001:db8::10"},
+	})
+	var spf, mailA string
+	for _, r := range got {
+		if r.Type == "TXT" && strings.Contains(r.Content, "v=spf1") {
+			spf = r.Content
+		}
+		if r.Type == "A" && r.Name == "mail" {
+			mailA = r.Content
+		}
+	}
+	if want := `"v=spf1 a mx ip4:203.0.113.10 ip4:192.0.2.10 ip6:2001:db8::10 ~all"`; spf != want {
+		t.Errorf("SPF = %s, want %s", spf, want)
+	}
+	if mailA != "203.0.113.10" {
+		t.Errorf("mail A = %q, want the node address", mailA)
 	}
 }
 
@@ -368,9 +396,17 @@ func TestPanelDiscoveryHost(t *testing.T) {
 
 func TestBuildMailDiscoveryRecordsUsesPanelHost(t *testing.T) {
 	got := buildMailDiscoveryRecords("example.com", "panel.example.net", nil)
-	if len(got) != 2 {
-		t.Fatalf("got %d records, want 2: %+v", len(got), got)
+	if len(got) != 3 {
+		t.Fatalf("got %d records, want 3: %+v", len(got), got)
 	}
+	// Outlook follows the SRV target and checks the panel's own
+	// certificate, which autodiscover.<domain> over HTTPS would not match.
+	srv := got[len(got)-1]
+	if srv.Type != "SRV" || srv.Name != "_autodiscover._tcp" || srv.Priority != 0 ||
+		srv.TTL != 3600 || srv.Content != "0 443 panel.example.net." {
+		t.Errorf("autodiscover SRV = %+v", srv)
+	}
+	got = got[:len(got)-1]
 	wantNames := map[string]bool{"autoconfig": false, "autodiscover": false}
 	for _, record := range got {
 		if record.Type != "CNAME" {
@@ -397,9 +433,68 @@ func TestBuildMailDiscoveryRecordsUsesPanelHost(t *testing.T) {
 func TestBuildMailDiscoveryRecordsSkipsExistingOrSelfReferentialOwners(t *testing.T) {
 	current := []models.DnsRecord{
 		{Type: "A", Name: "autoconfig", Content: "203.0.113.5"},
+		{Type: "SRV", Name: "_autodiscover._tcp.example.com.", Content: "0 443 autodiscover.outlook.com."},
 	}
 	got := buildMailDiscoveryRecords("example.com", "autodiscover.example.com", current)
 	if len(got) != 0 {
 		t.Fatalf("got %d records, want 0: %+v", len(got), got)
+	}
+}
+
+func TestMailDiscoveryReconcilesManagedTargets(t *testing.T) {
+	const domain = "example.com"
+	var current []models.DnsRecord
+	for _, want := range buildMailDiscoveryRecords(domain, "old.example.net", nil) {
+		action, record := planMailRecord(domain, current, want)
+		require.Equal(t, mailRecordCreate, action)
+		require.True(t, record.Managed)
+		record.ID = uuid.New()
+		current = append(current, record)
+	}
+	require.Len(t, current, 3)
+
+	desired := buildMailDiscoveryRecords(domain, "new.example.net", current)
+	require.Len(t, desired, 3)
+	for _, want := range desired {
+		action, updated := planMailRecord(domain, current, want)
+		require.Equal(t, mailRecordUpdate, action, want.Name)
+		require.True(t, updated.Managed)
+		idx := slices.IndexFunc(current, func(r models.DnsRecord) bool { return r.Name == want.Name })
+		require.GreaterOrEqual(t, idx, 0)
+		require.Equal(t, current[idx].ID, updated.ID)
+		current[idx] = updated
+
+		action, _ = planMailRecord(domain, current, want)
+		require.Equal(t, mailRecordKeep, action, want.Name)
+	}
+
+	data := make(map[string]string)
+	for _, record := range DnsRecordsToProto(current) {
+		data[record.Name] = record.Data
+	}
+	require.Equal(t, map[string]string{
+		"autoconfig":         "new.example.net.",
+		"autodiscover":       "new.example.net.",
+		"_autodiscover._tcp": "0 0 443 new.example.net.",
+	}, data)
+}
+
+func TestAutodiscoverRespectsZoneRelativeOwners(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		publish bool
+	}{
+		{"_autodiscover._tcp", false},
+		{"_AUTODISCOVER._TCP.Example.com.", false},
+		{"_autodiscover._tcp.example.com", true}, // relative, under example.com.example.com
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			current := []models.DnsRecord{{Type: "TXT", Name: tc.name, Content: `"tenant"`}}
+			desired := buildMailDiscoveryRecords("example.com", "panel.example.net", current)
+			published := slices.ContainsFunc(desired, func(r models.DnsRecord) bool {
+				return r.Name == "_autodiscover._tcp"
+			})
+			require.Equal(t, tc.publish, published)
+		})
 	}
 }

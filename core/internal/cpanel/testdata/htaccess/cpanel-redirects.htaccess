@@ -1,0 +1,20 @@
+
+# php -- BEGIN cPanel-generated handler, do not edit
+# Set the "ea-php81" package as the default "PHP" programming language.
+<IfModule mime_module>
+  AddHandler application/x-httpd-ea-php81 .php .php8 .phtml
+</IfModule>
+# php -- END cPanel-generated handler, do not edit
+
+RewriteEngine on
+RewriteCond %{HTTP_HOST} ^example\.com$ [OR]
+RewriteCond %{HTTP_HOST} ^www\.example\.com$
+RewriteRule ^old\-page$ "https\:\/\/example\.com\/new\-page" [R=301,L]
+
+RewriteCond %{HTTP_HOST} ^example\.com$ [OR]
+RewriteCond %{HTTP_HOST} ^www\.example\.com$
+RewriteRule ^shop\/?(.*)$ "https\:\/\/store\.example\.net\/$1" [R=302,L]
+
+Redirect 301 /about.html https://example.com/about/
+RedirectMatch 301 ^/legacy$ https://example.com/current
+RedirectMatch 301 ^/news/(.*)$ https://example.com/blog/$1

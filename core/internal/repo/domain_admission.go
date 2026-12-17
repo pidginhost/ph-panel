@@ -35,11 +35,18 @@ func withDomainNameWrite(ctx context.Context, db DBTX, accountID uuid.UUID, writ
 	if _, err := NewAccountRepo(db).FindByIDForUpdate(ctx, accountID); err != nil {
 		return fmt.Errorf("lock domain account: %w", err)
 	}
+	if err := lockDomainNames(ctx, db); err != nil {
+		return err
+	}
+	return write(db)
+}
+
+func lockDomainNames(ctx context.Context, db DBTX) error {
 	const lockKey int64 = 0x7068646f6d61696e // "phdomain"
 	if _, err := db.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, lockKey); err != nil {
 		return fmt.Errorf("lock domain admission: %w", err)
 	}
-	return write(db)
+	return nil
 }
 
 // CheckTransferOwnership validates the new owner in the transfer transaction.
@@ -75,6 +82,15 @@ func (r *DomainRepo) CheckNameAvailable(ctx context.Context, accountID uuid.UUID
 	}
 	if exists {
 		return fmt.Errorf("%w: %s is a subdomain", domainname.ErrTaken, name)
+	}
+	alias, err := canonicalHostnameIn(ctx, r.db, `SELECT 'www.' || btrim(d.name, $1)
+      FROM domain_site_rules s JOIN domains d ON d.id=s.domain_id
+      WHERE s.kind='canonical_name' AND d.status!='deleted'`, []string{name}, mailDomainWhitespace)
+	if err != nil {
+		return fmt.Errorf("look up preferred names: %w", err)
+	}
+	if alias {
+		return fmt.Errorf("%w: %s is served by its parent domain", domainname.ErrTaken, name)
 	}
 	pending, err := ZoneDeletionPending(ctx, r.db, name)
 	if err != nil {
@@ -139,6 +155,27 @@ func canonicalHostnameIn(ctx context.Context, db DBTX, query string, names []str
 			return false, err
 		}
 		if wanted[domainname.LookupNames([]string{name})[0]] {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
+
+// canonicalHostnameCoveredBy reports whether a canonical name returned by
+// query equals name or sits under it.
+func canonicalHostnameCoveredBy(ctx context.Context, db DBTX, query, name string) (bool, error) {
+	parent := []string{domainname.LookupNames([]string{name})[0]}
+	rows, err := db.QueryContext(ctx, query)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close() //nolint:errcheck
+	for rows.Next() {
+		var host string
+		if err := rows.Scan(&host); err != nil {
+			return false, err
+		}
+		if domainname.Covers(parent, domainname.LookupNames([]string{host})[0]) {
 			return true, nil
 		}
 	}

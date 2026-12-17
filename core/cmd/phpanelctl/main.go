@@ -3657,7 +3657,9 @@ func runImportCpanel(args []string) error {
 		return nil
 	}
 
-	opts := cpanel.ImportOptions{Apply: *apply}
+	// The operator runs phpanelctl on the panel host, so the domains it
+	// imports are as trusted as an owner-run import's.
+	opts := cpanel.ImportOptions{Apply: *apply, TrustDomains: true}
 	if *apply {
 		if *resellerFlag == "" {
 			return fmt.Errorf("--reseller-id <uuid> is required with --apply")
@@ -3694,7 +3696,7 @@ func runImportCpanel(args []string) error {
 	if err != nil {
 		return err
 	}
-	importer := cpanel.NewImporter(deps.db, events, service.NewDomainNamePolicy(deps.db, deps.cfg.PanelHostnames()))
+	importer := cpanel.NewImporter(deps.db, events, service.NewDomainNamePolicy(deps.db, deps.cfg.PanelHostnames())).WithKeyring(deps.keyring)
 
 	var importResult *cpanel.ImportResult
 	if *apply {
@@ -3958,6 +3960,17 @@ func printCpanelPlan(plan *cpanel.MigrationPlan) {
 
 	fmt.Printf("\n  dns zones (%d): %s\n", len(plan.DNSZones), strings.Join(plan.DNSZones, ", "))
 	fmt.Printf("  dns records parsed: %d\n", len(plan.DNSRecords))
+
+	if len(plan.Htaccess) > 0 {
+		fmt.Printf("\n  .htaccess rules (%d):\n", len(plan.Htaccess))
+		for _, f := range plan.Htaccess {
+			at := f.File
+			if f.Line > 0 {
+				at = fmt.Sprintf("%s:%d", f.File, f.Line)
+			}
+			fmt.Printf("    %-24s %-11s %-40s %s\n", f.Domain, f.Status, at, cpanel.HtaccessFeatureText(f.Feature))
+		}
+	}
 
 	if len(plan.Warnings) > 0 {
 		fmt.Printf("\n  warnings (%d):\n", len(plan.Warnings))

@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
 	agentv1 "github.com/pidginhost/ph-panel-agent/gen/proto/agent/v1"
@@ -97,6 +98,65 @@ func (f *staticPushFixture) pushed(t *testing.T, typ service.EventType, d *model
 	require.Len(t, reqs, 1)
 	require.NotNil(t, reqs[0].GetDomain())
 	return reqs[0].GetDomain()
+}
+
+func TestStaticHostingKeepsDomainSettings(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	db := openPusherTestDB(t)
+	f := newStaticPushFixture(t, db)
+	root := models.StaticDocumentRoot("site.example")
+	site := f.domain(t, "site.example", models.DomainTypeAddon, root, nil)
+	parked := f.domain(t, "parked.example", models.DomainTypeParked, root, &site.ID)
+	release := uuid.New()
+	f.site(t, site.ID, models.StaticSPAModeAuto, &release)
+	rules := repo.NewDomainSiteRuleRepo(db)
+	for _, d := range []*models.Domain{site, parked} {
+		require.NoError(t, rules.Create(t.Context(), &models.DomainSiteRule{
+			AccountID: f.accountID, DomainID: d.ID, Kind: models.SiteRuleDeny, Path: "/" + d.Name,
+		}))
+	}
+	for _, tc := range []struct {
+		setting, canonical string
+		aliases            []string
+	}{
+		{models.CanonicalWWW, "www.site.example", []string{"www.site.example"}},
+		{models.CanonicalApex, "site.example", []string{"www.site.example"}},
+		{"", "", nil},
+	} {
+		t.Run("preferred="+tc.setting, func(t *testing.T) {
+			require.NoError(t, rules.SetSetting(t.Context(), f.accountID, site.ID, models.SiteRuleCanonicalName, tc.setting))
+			got := f.pushed(t, service.EventDomainUpdated, site)
+			require.Equal(t, release.String(), got.GetStaticSite().GetReleaseId())
+			require.Equal(t, []string{"/site.example"}, got.GetSiteRules().GetDenyPaths())
+			require.Equal(t, tc.canonical, got.GetCanonicalName())
+			require.Equal(t, tc.aliases, got.GetAliases())
+			var legacy []byte
+			if tc.canonical != "" {
+				legacy = protowire.AppendString(protowire.AppendTag(nil, 5, protowire.BytesType), tc.canonical)
+			}
+			require.Equal(t, legacy, []byte(got.GetStaticSite().ProtoReflect().GetUnknown()))
+
+			other := f.pushed(t, service.EventDomainUpdated, parked)
+			require.Equal(t, site.Name, other.GetStaticSite().GetSite())
+			require.Equal(t, []string{"/parked.example"}, other.GetSiteRules().GetDenyPaths())
+			require.Empty(t, other.GetAliases())
+			require.Empty(t, other.GetCanonicalName())
+			require.Empty(t, other.GetStaticSite().ProtoReflect().GetUnknown())
+		})
+	}
+
+	t.Run("failed rule read", func(t *testing.T) {
+		stub := &recordingProvisioning{}
+		hooks := f.hooks(t, stub)
+		hooks.UseReaderDB("site rules", closedDB(t))
+		errs := emitSynchronously(t, hooks, []service.Event{
+			{Type: service.EventDomainUpdated, AccountID: f.accountID, Domain: site},
+		})
+		require.ErrorIs(t, errs[0], service.ErrAgentPush)
+		require.Empty(t, stub.snapshotRequests())
+	})
 }
 
 func TestDomainProtoStaticSite(t *testing.T) {

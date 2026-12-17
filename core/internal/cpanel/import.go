@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/pidginhost/ph-panel/core/internal/auth"
+	"github.com/pidginhost/ph-panel/core/internal/crypto"
 	"github.com/pidginhost/ph-panel/core/internal/dbident"
 	"github.com/pidginhost/ph-panel/core/internal/domainname"
 	"github.com/pidginhost/ph-panel/core/internal/models"
@@ -48,6 +49,8 @@ type Importer struct {
 	forwarders *repo.EmailForwarderRepo
 	dnsZones   *repo.DnsZoneRepo
 	dnsRecords *repo.DnsRecordRepo
+	db         *sql.DB
+	keyring    *crypto.Keyring
 	// zoneCreator is the only path that creates zones.
 	zoneCreator *service.ZoneCreator
 	caa         *service.CAAService
@@ -78,6 +81,7 @@ func NewImporter(db *sql.DB, events *service.EventDispatcher, names *service.Dom
 		forwarders:  repo.NewEmailForwarderRepo(db),
 		dnsZones:    repo.NewDnsZoneRepo(db),
 		dnsRecords:  repo.NewDnsRecordRepo(db),
+		db:          db,
 		zoneCreator: service.NewZoneCreator(db),
 		caa:         service.NewCAAService(db, events),
 		accountSvc:  service.NewAccountService(db, service.NewNodeProvisionService(db), events),
@@ -113,6 +117,10 @@ type ImportOptions struct {
 	// Apply switches from dry-run (the default — nothing is written)
 	// to actually creating resources and emitting agent push events.
 	Apply bool
+	// TrustDomains marks the domains the import creates as verified: the
+	// owner ran it. Otherwise each domain's mail waits for its own
+	// verification.
+	TrustDomains bool
 }
 
 // Action records what the importer did (or would do) for one resource.
@@ -148,6 +156,13 @@ func (r *ImportResult) record(kind, name, status, detail string) {
 }
 
 func (r *ImportResult) warn(msg string) { r.Warnings = append(r.Warnings, msg) }
+
+// WithKeyring lets the import read an uploaded certificate before it sets a
+// preferred name.
+func (im *Importer) WithKeyring(k *crypto.Keyring) *Importer {
+	im.keyring = k
+	return im
+}
 
 // Import provisions (or, in dry-run, plans) the account and its
 // resources. A pinned account can resume only when its identity and ownership
@@ -233,12 +248,13 @@ func (im *Importer) Import(ctx context.Context, plan *MigrationPlan, opts Import
 	}
 
 	if opts.Apply && accountID != uuid.Nil {
-		im.importDomains(ctx, plan, accountID, res, domainIDs)
+		im.importDomains(ctx, plan, accountID, res, domainIDs, ownershipVia(opts))
 		im.importSubdomains(ctx, plan, accountID, res, domainIDs)
 		im.importDatabases(ctx, plan, accountID, res)
 		im.importMailboxes(ctx, plan, accountID, res, domainIDs)
 		im.importForwarders(ctx, plan, accountID, res, domainIDs)
 		im.importDNS(ctx, plan, accountID, res, domainIDs)
+		im.importHtaccessRules(ctx, plan, accountID, res, domainIDs)
 	} else {
 		im.planResources(plan, res)
 	}
@@ -253,6 +269,24 @@ func (im *Importer) Import(ctx context.Context, plan *MigrationPlan, opts Import
 		return res, fmt.Errorf("import completed with %d resource error(s)", res.Summary["error"])
 	}
 	return res, nil
+}
+
+// ownershipVia is how the domains an import creates are verified: by the
+// import itself when the owner runs it, otherwise not yet.
+func ownershipVia(opts ImportOptions) string {
+	if opts.TrustDomains {
+		return models.OwnershipViaImport
+	}
+	return ""
+}
+
+// ownerRun reports whether userID, who created an import job, is the owner.
+func (im *Importer) ownerRun(ctx context.Context, userID uuid.UUID) (bool, error) {
+	user, err := im.users.FindByID(ctx, userID)
+	if err != nil {
+		return false, fmt.Errorf("look up import creator %s: %w", userID, err)
+	}
+	return user != nil && user.Role == models.RoleOwner, nil
 }
 
 // A public suffix cannot identify the account. Report and skip extra
@@ -375,6 +409,7 @@ func (im *Importer) importAccount(ctx context.Context, plan *MigrationPlan, opts
 		NodeID:             opts.NodeID,
 		ResellerID:         opts.ResellerID,
 		MainDomain:         plan.MainDomain,
+		MainDomainVerified: ownershipVia(opts),
 		AllowedNodeIDs:     opts.AllowedNodeIDs,
 		NodeLocalDatabases: opts.AccountID != nil,
 	})
@@ -399,7 +434,7 @@ func (im *Importer) importAccount(ctx context.Context, plan *MigrationPlan, opts
 	return account.ID, nil
 }
 
-func (im *Importer) importDomains(ctx context.Context, plan *MigrationPlan, accountID uuid.UUID, res *ImportResult, domainIDs map[string]uuid.UUID) {
+func (im *Importer) importDomains(ctx context.Context, plan *MigrationPlan, accountID uuid.UUID, res *ImportResult, domainIDs map[string]uuid.UUID, verifiedVia string) {
 	homePrefix := "/home/" + plan.Username
 	for _, d := range plan.Domains {
 		if d.Type == DomainMain {
@@ -446,6 +481,8 @@ func (im *Importer) importDomains(ctx context.Context, plan *MigrationPlan, acco
 			DocumentRoot: docRootAbs(homePrefix, d.DocumentRoot),
 			Status:       models.StatusActive,
 			SSLEnabled:   true,
+			// Recorded with the row, before its creation is pushed.
+			OwnershipVerifiedVia: verifiedVia,
 		}
 		if err := im.limits.AddDomain(ctx, dom); err != nil {
 			res.record("domain", d.Name, "error", err.Error())
@@ -1047,6 +1084,7 @@ func (im *Importer) planResources(plan *MigrationPlan, res *ImportResult) {
 		}
 		res.record("dns", rec.Type+" "+rec.Name, "create", rec.Content)
 	}
+	planHtaccessRules(plan, res)
 }
 
 func importedGrantDatabases(user DatabaseUserEntry, dbNames map[string]bool, res *ImportResult) []string {

@@ -342,6 +342,21 @@ Deleted subdomains cannot be used as installation targets.
 A row owned by someone else gets the same `404` as a row
 that does not exist, so ids cannot be probed for existence.
 
+## Domain ownership
+
+Adding a domain proves nothing about who controls it, so a domain's mail
+stays off until the panel verifies the account owns it: by delegation to the
+fleet nameservers, by a TXT record holding the domain's token, by a verified
+parent domain of the same account, by an owner-run import, or by an owner.
+Until then the panel pushes the domain with its mail routed elsewhere and
+flagged unverified, and withholds its forwarders. The agent keeps the domain
+out of local delivery, forwarders, sender permissions and DKIM signing, so a
+tenant cannot receive, redirect, send or sign mail for a domain it only
+claimed. Delegation and TXT records cannot verify a panel, node, branded or
+fleet nameserver hostname or any parent of one. The token is random per domain and
+shown only to the account that holds it. Website, DNS and certificate service
+start at once: they only answer for names the domain's real owner points here.
+
 ## Tenant usernames
 
 A tenant's username becomes a Unix account that the agent creates and acts

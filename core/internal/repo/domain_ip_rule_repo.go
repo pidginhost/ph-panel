@@ -11,10 +11,10 @@ import (
 )
 
 type DomainIPRuleRepo struct {
-	db *sql.DB
+	db DBTX
 }
 
-func NewDomainIPRuleRepo(db *sql.DB) *DomainIPRuleRepo {
+func NewDomainIPRuleRepo(db DBTX) *DomainIPRuleRepo {
 	return &DomainIPRuleRepo{db: db}
 }
 

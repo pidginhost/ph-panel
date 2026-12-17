@@ -197,7 +197,16 @@ func (s *NodePushService) replayAccount(ctx context.Context, nodeID uuid.UUID, r
 	if err != nil {
 		failures = append(failures, fmt.Errorf("node push: look for removed domains of account %s: %w", r.account.ID, err))
 	}
-	for _, event := range r.events(nodeID, removed) {
+	events := r.events(nodeID, removed)
+	// Verification can owe mail DNS even without a mailbox. Finish it
+	// after forwarder delivery, unless a mailbox already did so.
+	for i := range r.domains {
+		d := &r.domains[i].domain
+		if repairOwesMailDNS(ctx, d.Name) {
+			events = append(events, Event{Type: EventDomainOwnershipVerified, AccountID: r.account.ID, NodeID: &nodeID, Domain: d})
+		}
+	}
+	for _, event := range events {
 		event.Replay = true
 		pushCtx, result := SynchronousAgentPushes(ctx)
 		s.events.Emit(pushCtx, event)

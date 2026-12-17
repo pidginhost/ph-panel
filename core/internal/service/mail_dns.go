@@ -169,6 +169,11 @@ func (a *MailDNSAutoConfig) ensure(ctx context.Context, accountID, domainID, nod
 	if err != nil || domain == nil {
 		return fmt.Errorf("domain lookup: %w", err)
 	}
+	if domain.OwnershipVerifiedAt == nil {
+		// The node takes no mail for the domain and holds no DKIM key for
+		// it yet; the verification publishes its mail DNS.
+		return nil
+	}
 	zone, err := a.dnsZones.FindByDomainID(ctx, domainID)
 	if err != nil {
 		return fmt.Errorf("zone lookup: %w", err)
@@ -193,7 +198,6 @@ func (a *MailDNSAutoConfig) ensure(ctx context.Context, accountID, domainID, nod
 	if err != nil {
 		return fmt.Errorf("agent mail dns: %w", err)
 	}
-
 	var changed bool
 	err = a.dnsRecords.WithZoneLock(ctx, zone.ID, func(records *repo.DnsRecordRepo) error {
 		var err error
@@ -209,6 +213,9 @@ func (a *MailDNSAutoConfig) ensure(ctx context.Context, accountID, domainID, nod
 		// have completed while this result was in flight or waiting to write.
 		if currentNodeID == nil || *currentNodeID != nodeID {
 			return nil
+		}
+		if mailDNS.senders, err = dedicatedSenders(ctx, records.Nodes().IPPool(), domain.AccountID, nodeID); err != nil {
+			return fmt.Errorf("dedicated addresses: %w", err)
 		}
 		current, err := records.ListByZone(ctx, zone.ID)
 		if err != nil {
@@ -252,6 +259,8 @@ type mailDNSResult struct {
 	mailIPv4 string
 	mailIPv6 string
 	dkim     *agentv1.DKIMRecord
+	// senders are the account's dedicated addresses its mail leaves from.
+	senders []string
 }
 
 // fetchMailDNS dials the agent and asks for the DKIM record + the
@@ -303,6 +312,25 @@ func (a *MailDNSAutoConfig) fetchMailDNS(ctx context.Context, nodeID uuid.UUID, 
 	}
 }
 
+// dedicatedSenders lists the account's dedicated addresses on nodeID that
+// its mail leaves from, using the same HELO decision as the agent payload.
+func dedicatedSenders(ctx context.Context, ips *repo.NodeIPRepo, accountID, nodeID uuid.UUID) ([]string, error) {
+	held, err := ips.ForAccount(ctx, accountID, false)
+	if err != nil {
+		return nil, err
+	}
+	if dedicatedHELO(held) == "" {
+		return nil, nil
+	}
+	var out []string
+	for _, a := range held {
+		if a.NodeID == nodeID {
+			out = append(out, a.Address)
+		}
+	}
+	return out, nil
+}
+
 // hostFromAgentURL strips scheme + port from a panel-stored agent
 // URL. "https://1.2.3.4:9090" → "1.2.3.4"; an empty or malformed
 // input returns "" so the caller can decide whether to fall back
@@ -348,6 +376,8 @@ func panelDiscoveryHost(publicURL string) string {
 	return host
 }
 
+const autodiscoverSRVOwner = "_autodiscover._tcp"
+
 func buildMailDiscoveryRecords(domain, panelHost string, current []models.DnsRecord) []models.DnsRecord {
 	domain = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(domain)), ".")
 	panelHost = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(panelHost)), ".")
@@ -355,9 +385,9 @@ func buildMailDiscoveryRecords(domain, panelHost string, current []models.DnsRec
 		return nil
 	}
 
-	out := make([]models.DnsRecord, 0, 2)
+	out := make([]models.DnsRecord, 0, 3)
 	for _, owner := range []string{"autoconfig", "autodiscover"} {
-		if panelHost == owner+"."+domain || hasDNSOwner(current, domain, owner) {
+		if panelHost == owner+"."+domain || hasDNSOwner(current, domain, owner, "CNAME") {
 			continue
 		}
 		out = append(out, models.DnsRecord{
@@ -367,16 +397,23 @@ func buildMailDiscoveryRecords(domain, panelHost string, current []models.DnsRec
 			Content: panelHost + ".",
 		})
 	}
+	// Outlook can use the panel host's certificate when it follows the SRV target.
+	if !hasDNSOwner(current, domain, autodiscoverSRVOwner, "SRV") {
+		out = append(out, models.DnsRecord{
+			Type:    "SRV",
+			Name:    autodiscoverSRVOwner,
+			TTL:     3600,
+			Content: "0 443 " + panelHost + ".",
+		})
+	}
 	return out
 }
 
-func hasDNSOwner(records []models.DnsRecord, domain, owner string) bool {
-	domain = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(domain)), ".")
-	owner = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(owner)), ".")
-	fqdn := owner + "." + domain
+// Only the matching managed row can follow a panel hostname change.
+// Any other record at the owner reserves the name, regardless of type.
+func hasDNSOwner(records []models.DnsRecord, domain, owner, typ string) bool {
 	for _, record := range records {
-		name := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(record.Name)), ".")
-		if name == owner || name == fqdn {
+		if zoneOwner(record.Name, domain) == owner && (!record.Managed || dnsRecordType(record.Type) != typ) {
 			return true
 		}
 	}
@@ -481,8 +518,9 @@ func buildMailRecords(domain string, m *mailDNSResult) []models.DnsRecord {
 	// `mx` mechanism is redundant when the MX target is on the
 	// same IP, but defensive — it covers the case where an
 	// operator points MX elsewhere later. ip4: / ip6: cover the
-	// host's actual sending IPs (Postfix's smtp_bind_address).
-	spf := buildSPF(m.mailIPv4, m.mailIPv6)
+	// node's shared sending addresses and the account's dedicated
+	// addresses its mail leaves from.
+	spf := buildSPF(m.mailIPv4, m.mailIPv6, m.senders...)
 	out = append(out, models.DnsRecord{
 		Type: "TXT", Name: "@", TTL: 3600,
 		Content: quoteTXT(spf),
@@ -536,7 +574,7 @@ var mailDiscoverySRVOwners = []string{
 // mailDiscoverySRVOwnerSet identifies the protocol slots shared by panel
 // defaults and tenant service-discovery records.
 var mailDiscoverySRVOwnerSet = func() map[string]struct{} {
-	m := make(map[string]struct{}, len(mailDiscoverySRVOwners))
+	m := map[string]struct{}{autodiscoverSRVOwner: {}}
 	for _, o := range mailDiscoverySRVOwners {
 		m[o] = struct{}{}
 	}
@@ -627,13 +665,20 @@ func buildMailServiceDiscoveryRecords(domain string) []models.DnsRecord {
 // authorised, then ip4:/ip6: for the agent's sending IPs. ~all
 // (soft-fail) gives a graceful failure mode for the inevitable
 // SPF surprises on first deployment.
-func buildSPF(ipv4, ipv6 string) string {
+func buildSPF(ipv4, ipv6 string, senders ...string) string {
 	parts := []string{"v=spf1", "a", "mx"}
 	if ipv4 != "" {
 		parts = append(parts, "ip4:"+ipv4)
 	}
 	if ipv6 != "" {
 		parts = append(parts, "ip6:"+ipv6)
+	}
+	for _, ip := range senders {
+		if strings.Contains(ip, ":") {
+			parts = append(parts, "ip6:"+ip)
+		} else {
+			parts = append(parts, "ip4:"+ip)
+		}
 	}
 	parts = append(parts, "~all")
 	return strings.Join(parts, " ")
@@ -722,7 +767,7 @@ const (
 //
 //  1. A CNAME owns its name exclusively (RFC 1034 3.6.2), so nothing is
 //     written when the desired record and an existing row at the same
-//     name disagree on being a CNAME, or are two different CNAMEs.
+//     name disagree on being a CNAME, or occupy different CNAME slots.
 //  2. A managed row in the slot is the panel's own: it is updated to the
 //     desired content, TTL and priority when they drift.
 //  3. Any other row in the slot is the tenant's. The panel neither
@@ -856,6 +901,9 @@ func mailRecordToken(r models.DnsRecord) string {
 	typ, name := dnsRecordType(r.Type), dnsRecordOwner(r.Name)
 	if typ == "MX" {
 		return "mx"
+	}
+	if typ == "CNAME" && (name == "autoconfig" || name == "autodiscover") {
+		return "cname:" + name
 	}
 	if (typ == "A" || typ == "AAAA") && (name == "mail" || name == mtaSTSHostLabel) {
 		return strings.ToLower(typ) + ":" + name

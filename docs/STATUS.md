@@ -73,11 +73,14 @@ Status legend: SHIPPED (in `main`), PARTIAL (some sub-work remains), N/A.
 | DNS cluster phase 2: every published zone copied to every nameserver by zone transfer over TLS with pinned node keys and a TSIG key per primary; added nameservers staged until every zone is copied, with cancel, from the admin Nameservers card; zone deletions held until every node confirms. Account moves while clustered, nameserver removal, TSIG and pin rotation and node address replacement are refused with 409 | yes | yes | PARTIAL |
 | MariaDB and PostgreSQL databases, users, grants, password rotation; account-prefixed names, one account per name, server and HA names refused | yes | yes | SHIPPED |
 | SQL dump export/import through agent, SQL workbench, slow-query view | yes | yes | SHIPPED |
+| [Dedicated IP addresses](book/src/operator-guide.md#dedicated-ip-addresses): per-node pool with on-node, reverse DNS and blocklist checks; one IPv4 and an optional IPv6 per account on a dedicated-IP plan, followed by sites, DNS and mail (mail only with a reverse DNS name); moves and plan changes refused without a free address | yes | yes | UNRELEASED: requires the companion agent update |
 | Mail: Postfix/Dovecot/OpenDKIM/rspamd, mailboxes, password reset | yes | yes | SHIPPED |
+| Domain ownership verification: a new domain's mail (delivery, forwarders, sending, DKIM) stays off until fleet delegation, a TXT token, a verified parent, an owner-run import or the owner verifies it; sweep and Check now; existing domains marked legacy | yes | yes | SHIPPED: requires the companion agent update |
 | Forwarders with multiple destinations and catch-all, autoresponders (Sieve), filters (Sieve); forwarded mail rewritten with SRS on the node hostname (agent, Debian family), with a preflight warning when SPF authorization cannot be confirmed | yes | yes | SHIPPED: SRS requires the companion agent update |
 | Destination-specific forwarder deletion; queued creates skip removed forwarders and domains | yes | yes | SHIPPED: requires the companion agent update |
 | Per-tenant spam controls: mode, allow/block sender lists, score override (rspamd) | yes | yes | SHIPPED |
 | Per-domain mail routing (local/remote), mail DNS automation, MTA-STS | yes | yes | SHIPPED |
+| Outlook discovery through the panel hostname | yes | yes | UNRELEASED |
 | Mailbox import/export (Maildir archive) | yes | yes | SHIPPED |
 | [Dedicated static nodes](book/src/operator-guide.md#add-a-dedicated-static-node), plans, aliases and placement | yes | yes | UNRELEASED. Needs paired release, sizing and live validation. |
 | [Versioned static site uploads](book/src/static-sites.md), rollback, scoped deploy tokens and upload limits | yes | yes | UNRELEASED: requires `static_sites_v1` |
@@ -100,6 +103,7 @@ Status legend: SHIPPED (in `main`), PARTIAL (some sub-work remains), N/A.
 | Error pages (custom 403/404/500, 64 KiB cap) | yes | yes | SHIPPED |
 | Protected directories (HTTP Basic auth per directory) | yes | yes | SHIPPED |
 | Site controls: hotlink protection, IP allow/deny, directory index (whole-site + per-directory rules) | yes | yes | SHIPPED |
+| Site rules: folder and same-site redirects, headers, blocked paths, PHP app folders, browser caching, preferred www or bare name | yes | yes | SHIPPED |
 | Git version control: init, HTTPS-only clone/pull, deploy, delete; legacy clone notices describe history, not current remote state (runs as tenant) | yes | yes | SHIPPED |
 | Visitor analytics (access-log stats: visitors, bandwidth, pages, referrers) | yes | yes | SHIPPED |
 | Email deliverability checker (per-domain SPF/DKIM/DMARC/MX/MTA-STS published-DNS status) | yes | n/a | SHIPPED |
@@ -123,6 +127,7 @@ received across an account switch. Other API clients can ignore the optional det
 | Restic per-tenant backup/restore/forget, retention coordinated with backups and full restores, snapshot cleanup after account termination, atomic node handoff preserving retention, granular restore, tenant self-service archive download | yes | yes | SHIPPED |
 | PostgreSQL HA bootstrap: etcd, Patroni, HAProxy + keepalived VIP (F1-F4) | yes | yes | SHIPPED |
 | cPanel migration importer (`phpanelctl` CLI: dry-run, provision, data transfer) | yes | yes | SHIPPED |
+| cPanel import `.htaccess` report: each site's rules marked covered, exact equivalent, set up by hand or unsupported, in the review step and the CLI | yes | yes | SHIPPED |
 | cPanel account import API (owner + reseller mounts, probe/create/review/cancel/one-shot credentials) | yes | yes | SHIPPED |
 | cPanel import job runner (leased, one phase per tick, re-entrant across a panel restart); the node still reads the archive once per document root, database and mailbox (single-pass read not built) | yes | partial | PARTIAL |
 | cPanel migration wizard in the owner and reseller panels, with resumable archive upload; a live-source fetch (FTPS) needs CSM `tcp_out_allow` for the source's passive ports on the node | yes | yes | PARTIAL |
@@ -273,6 +278,8 @@ is parked.
 - Git clone/pull/deploy as a tenant on a real node.
 - Access-log parsing (visitor analytics) on a live node.
 - Webmail Phase 8 burn-in on the validation VMs.
+- Dedicated IP addresses: sites, DNS and mail sent from an added address on a
+  real node, and a move between two nodes with pools.
 
 ## Release readiness
 

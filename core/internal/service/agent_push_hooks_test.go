@@ -488,13 +488,15 @@ func TestAgentPushHooks_NilDomain_IsIgnored(t *testing.T) {
 }
 
 // seedDomainForAccount creates a domain row the email hook can look
-// up to resolve local_part → full address.
+// up to resolve local_part → full address. Like every domain that
+// predates ownership verification, it is verified as legacy.
 func seedDomainForAccount(t *testing.T, accountID uuid.UUID, name string) uuid.UUID {
 	t.Helper()
 	db := openPusherTestDB(t)
 	domainID := uuid.New()
-	_, err := db.Exec(`INSERT INTO domains (id, account_id, name, type, status, document_root)
-		VALUES ($1, $2, $3, 'addon', 'active', '/srv/home')`,
+	_, err := db.Exec(`INSERT INTO domains (id, account_id, name, type, status, document_root,
+			ownership_verified_at, ownership_verified_via)
+		VALUES ($1, $2, $3, 'addon', 'active', '/srv/home', NOW(), 'legacy')`,
 		domainID, accountID, name)
 	require.NoError(t, err, "seed domain")
 	t.Cleanup(func() {
@@ -2317,4 +2319,61 @@ func TestAgentPushHooks_LogsAgentRejection(t *testing.T) {
 		"a Success=false response must surface as a 'rejected' warn log, not be silently swallowed")
 	assert.Contains(t, logged, "tenant not found",
 		"the agent's rejection message must appear in the warn log so operators can diagnose without re-running")
+}
+
+func TestAgentPushHooks_DomainUpdateCarriesSiteRules(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	db := openPusherTestDB(t)
+	defer db.Close() //nolint:errcheck
+
+	nodeID := seedNode(t, db)
+	accountID := seedAccountOnNode(t, nodeID)
+	domainID := seedDomainForAccount(t, accountID, "rules.example")
+	rules := repo.NewDomainSiteRuleRepo(db)
+	for _, rule := range []models.DomainSiteRule{
+		{Kind: models.SiteRuleHeader, Path: "/*", Name: "X-Frame-Options", Value: "DENY"},
+		{Kind: models.SiteRuleDeny, Path: "/private/*"},
+		{Kind: models.SiteRuleHeader, Path: "/media/*", Name: "X-A", Value: "1"},
+		{Kind: models.SiteRuleHeader, Path: "/*", Name: "X-B", Value: "2"},
+		{Kind: models.SiteRuleFrontController, Path: "/blog", Value: "/blog/index.php"},
+	} {
+		rule.AccountID, rule.DomainID = accountID, domainID
+		require.NoError(t, rules.Create(t.Context(), &rule))
+	}
+	require.NoError(t, rules.SetSetting(t.Context(), accountID, domainID, models.SiteRuleAssetCache, "on"))
+	require.NoError(t, rules.SetSetting(t.Context(), accountID, domainID, models.SiteRuleCanonicalName, models.CanonicalWWW))
+
+	stub := &recordingProvisioning{}
+	dialer := startRecordingStub(t, stub)
+	pusher := service.NewApplyChangePusher(db, quietLogger(), nil)
+	pusher.WithDialer(dialer)
+	hooks := service.NewAgentPushHooks(pusher, db, nil, quietLogger())
+	var wg sync.WaitGroup
+	hooks.WithSpawn(service.InlineSpawn(&wg))
+	events := service.NewEventDispatcher()
+	service.RegisterAgentPushHooks(events, hooks)
+
+	events.Emit(t.Context(), service.Event{Type: service.EventDomainUpdated, AccountID: accountID, Domain: &models.Domain{
+		ID: domainID, AccountID: accountID, Name: "rules.example", DocumentRoot: "/srv/home",
+		Type: models.DomainTypeAddon, Status: models.DomainStatusActive,
+	}})
+	wg.Wait()
+	reqs := stub.snapshotRequests()
+	require.Len(t, reqs, 1)
+	got := reqs[0].Change.(*agentv1.ChangeRequest_Domain).Domain
+	assert.Equal(t, "www.rules.example", got.CanonicalName)
+	assert.Equal(t, []string{"www.rules.example"}, got.Aliases)
+	sr := got.SiteRules
+	require.NotNil(t, sr)
+	assert.True(t, sr.AssetCache)
+	assert.Equal(t, []string{"/private/*"}, sr.DenyPaths)
+	require.Len(t, sr.FrontControllers, 1)
+	assert.Equal(t, "/blog/index.php", sr.FrontControllers[0].Script)
+	require.Len(t, sr.Headers, 2)
+	assert.Equal(t, "/*", sr.Headers[0].Path)
+	require.Len(t, sr.Headers[0].Values, 2)
+	assert.Equal(t, "X-B", sr.Headers[0].Values[1].Name)
+	assert.Equal(t, "/media/*", sr.Headers[1].Path)
 }

@@ -11,10 +11,10 @@ import (
 )
 
 type ProtectedDirectoryRepo struct {
-	db *sql.DB
+	db DBTX
 }
 
-func NewProtectedDirectoryRepo(db *sql.DB) *ProtectedDirectoryRepo {
+func NewProtectedDirectoryRepo(db DBTX) *ProtectedDirectoryRepo {
 	return &ProtectedDirectoryRepo{db: db}
 }
 
@@ -29,6 +29,21 @@ func scanProtectedDirectory(row interface {
 }
 
 func (r *ProtectedDirectoryRepo) ListByDomain(ctx context.Context, accountID, domainID uuid.UUID) ([]models.ProtectedDirectory, error) {
+	dirs, err := r.ListPathsByDomain(ctx, accountID, domainID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range dirs {
+		dirs[i].Users, err = r.ListUsers(ctx, dirs[i].ID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return dirs, nil
+}
+
+// ListPathsByDomain omits user data for folder conflict checks.
+func (r *ProtectedDirectoryRepo) ListPathsByDomain(ctx context.Context, accountID, domainID uuid.UUID) ([]models.ProtectedDirectory, error) {
 	rows, err := r.db.QueryContext(ctx,
 		fmt.Sprintf(`SELECT %s FROM protected_directories WHERE account_id=$1 AND domain_id=$2 ORDER BY path`, protectedDirectoryColumns),
 		accountID, domainID)
@@ -43,11 +58,6 @@ func (r *ProtectedDirectoryRepo) ListByDomain(ctx context.Context, accountID, do
 		if err != nil {
 			return nil, err
 		}
-		users, err := r.ListUsers(ctx, p.ID)
-		if err != nil {
-			return nil, err
-		}
-		p.Users = users
 		out = append(out, *p)
 	}
 	return out, rows.Err()
@@ -96,55 +106,49 @@ func (r *ProtectedDirectoryRepo) FindByID(ctx context.Context, id uuid.UUID) (*m
 }
 
 func (r *ProtectedDirectoryRepo) Create(ctx context.Context, p *models.ProtectedDirectory, users []models.ProtectedDirectoryUser) error {
-	tx, err := r.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback() //nolint:errcheck
-	if err := tx.QueryRowContext(ctx,
-		`INSERT INTO protected_directories (account_id, domain_id, path, realm)
+	return inTx(ctx, r.db, func(tx DBTX) error {
+		if err := tx.QueryRowContext(ctx,
+			`INSERT INTO protected_directories (account_id, domain_id, path, realm)
 		 VALUES ($1, $2, $3, $4)
 		 RETURNING id, created_at, updated_at`,
-		p.AccountID, p.DomainID, p.Path, p.Realm,
-	).Scan(&p.ID, &p.CreatedAt, &p.UpdatedAt); err != nil {
-		return err
-	}
-	for i := range users {
-		users[i].ProtectedDirectoryID = p.ID
-		if err := insertProtectedDirectoryUser(ctx, tx, &users[i]); err != nil {
+			p.AccountID, p.DomainID, p.Path, p.Realm,
+		).Scan(&p.ID, &p.CreatedAt, &p.UpdatedAt); err != nil {
 			return err
 		}
-	}
-	p.Users = users
-	return tx.Commit()
+		for i := range users {
+			users[i].ProtectedDirectoryID = p.ID
+			if err := insertProtectedDirectoryUser(ctx, tx, &users[i]); err != nil {
+				return err
+			}
+		}
+		p.Users = users
+		return nil
+	})
 }
 
 func (r *ProtectedDirectoryRepo) Update(ctx context.Context, p *models.ProtectedDirectory, users []models.ProtectedDirectoryUser) error {
-	tx, err := r.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback() //nolint:errcheck
-	if err := tx.QueryRowContext(ctx,
-		`UPDATE protected_directories
+	return inTx(ctx, r.db, func(tx DBTX) error {
+		if err := tx.QueryRowContext(ctx,
+			`UPDATE protected_directories
 		 SET path=$2, realm=$3, updated_at=NOW()
 		 WHERE id=$1
 		 RETURNING created_at, updated_at`,
-		p.ID, p.Path, p.Realm,
-	).Scan(&p.CreatedAt, &p.UpdatedAt); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM protected_directory_users WHERE protected_directory_id=$1`, p.ID); err != nil {
-		return err
-	}
-	for i := range users {
-		users[i].ProtectedDirectoryID = p.ID
-		if err := insertProtectedDirectoryUser(ctx, tx, &users[i]); err != nil {
+			p.ID, p.Path, p.Realm,
+		).Scan(&p.CreatedAt, &p.UpdatedAt); err != nil {
 			return err
 		}
-	}
-	p.Users = users
-	return tx.Commit()
+		if _, err := tx.ExecContext(ctx, `DELETE FROM protected_directory_users WHERE protected_directory_id=$1`, p.ID); err != nil {
+			return err
+		}
+		for i := range users {
+			users[i].ProtectedDirectoryID = p.ID
+			if err := insertProtectedDirectoryUser(ctx, tx, &users[i]); err != nil {
+				return err
+			}
+		}
+		p.Users = users
+		return nil
+	})
 }
 
 func (r *ProtectedDirectoryRepo) Delete(ctx context.Context, id uuid.UUID) error {

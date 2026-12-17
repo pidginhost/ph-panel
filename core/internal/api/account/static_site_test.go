@@ -1078,7 +1078,7 @@ func TestStaticSiteInstallRefusedByTheNodeLeavesNothing(t *testing.T) {
 
 // A row the panel stored but never gave a job id, because it stopped
 // before asking the node, could not store the answer, or got no clear
-// answer, ends as failed after the node's own limit on an install: in the
+// answer, ends as unconfirmed after the node's own limit on an install: in the
 // status poll, and when it is uninstalled. Until then uninstall refuses
 // it, since the install may still write its files. Whatever its state,
 // the row keeps static hosting off until it is uninstalled.
@@ -1114,11 +1114,9 @@ func TestStaticSiteInstallWithoutJobIDUntilUninstalled(t *testing.T) {
 	late := models.InstallStartTimeout + time.Minute
 	assert.Greater(t, models.InstallStartTimeout, 15*time.Minute, "the node may run an install for 15 minutes")
 
-	// The stub node does not answer status polls: a poll that asked it
-	// would fail.
 	assert.Equal(t, "installing", poll(f.site, insert(f.site, "/young", 10*time.Second)))
 	assert.Equal(t, "installing", poll(f.site, insert(f.site, "/mid", 10*time.Minute)))
-	assert.Equal(t, "failed", poll(f.site, insert(f.site, "/old", late)))
+	assert.Equal(t, "unconfirmed", poll(f.site, insert(f.site, "/old", late)))
 
 	folder := "abandoned-" + uuid.NewString()[:8]
 	d := f.addDomain(t, models.DomainTypeAddon, folder, nil)
@@ -1341,9 +1339,8 @@ func TestStaticSiteInstallOutlivesItsClient(t *testing.T) {
 	assert.Equal(t, "job-1", stored.AgentJobID)
 }
 
-// A row that never got a job id is uninstalled like any other, whether or
-// not the node finished the install: the files and its database go, and
-// the path is free again.
+// Uninstalling an entry without a job id keeps the files, removes the
+// app's own database and frees the path.
 func TestStaticSiteUninstallARowWithoutJobID(t *testing.T) {
 	f := setupStaticSite(t)
 	slug := seedDBApp(t, f, "static-orphan")
@@ -1361,7 +1358,7 @@ func TestStaticSiteUninstallARowWithoutJobID(t *testing.T) {
 	requireStatus(t, poll, http.StatusOK)
 	var polled models.InstalledApp
 	decodeData(t, poll.Body.Bytes(), &polled)
-	assert.Equal(t, "failed", polled.Status)
+	assert.Equal(t, "unconfirmed", polled.Status)
 	assert.Equal(t, 1, countRows(t, f.db, `SELECT COUNT(*) FROM databases WHERE domain_id=$1`, f.site.ID),
 		"an ended row keeps its database until it is uninstalled")
 
