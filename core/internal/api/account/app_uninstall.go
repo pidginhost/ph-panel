@@ -472,6 +472,21 @@ func (h *Handler) clearInstallFolder(
 	}
 	defer tx.Rollback() //nolint:errcheck
 	folder, refusal, err = uninstallFolder(ctx, tx, row, sub, documentRootInUse)
+	if err == nil {
+		// Another uninstall can finish between the first read and the
+		// account lock. Keep the row until the removal ends, so its path
+		// cannot be freed and reused while the node deletes files.
+		var id uuid.UUID
+		lerr := tx.QueryRowContext(ctx, `SELECT id FROM installed_apps
+			WHERE id = $1 AND account_id = $2 AND domain_id = $3 FOR UPDATE`,
+			row.ID, row.AccountID, row.DomainID).Scan(&id)
+		if errors.Is(lerr, sql.ErrNoRows) {
+			return "", nil, nil, errInstallGone
+		}
+		if lerr != nil {
+			return "", nil, nil, fmt.Errorf("lock install: %w", lerr)
+		}
+	}
 	if err != nil || refusal != nil || keepFiles {
 		return "", refusal, nil, err
 	}
@@ -498,19 +513,6 @@ func uninstallFolder(
 	}
 	if account == nil {
 		return "", nil, errors.New("account is gone")
-	}
-	// Another uninstall can finish between the initial read and this
-	// lock. Keep the row until removal finishes so its path cannot be
-	// freed and reused while the node is deleting files.
-	var id uuid.UUID
-	err = tx.QueryRowContext(ctx, `SELECT id FROM installed_apps
-		WHERE id = $1 AND account_id = $2 AND domain_id = $3 FOR UPDATE`,
-		row.ID, row.AccountID, row.DomainID).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil, errInstallGone
-	}
-	if err != nil {
-		return "", nil, fmt.Errorf("lock install: %w", err)
 	}
 	folder, known := installFolder(row, sub)
 	if known {
