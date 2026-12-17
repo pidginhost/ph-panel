@@ -431,12 +431,13 @@ func createOwnership(ctx context.Context, query DBTX, d *models.Domain) error {
 }
 
 // MarkOwnershipVerified records that the account owns domain id, proved by
-// via. It reports false when the domain was already verified or is gone,
-// so a caller acts on a verification once.
+// via. Only explicit owner confirmation may replace a legacy verification.
+// Repeated confirmations and removed domains leave the row unchanged.
 func (r *DomainRepo) MarkOwnershipVerified(ctx context.Context, id uuid.UUID, via string) (bool, error) {
 	res, err := r.db.ExecContext(ctx, `UPDATE domains
 		SET ownership_verified_at = NOW(), ownership_verified_via = $2, updated_at = NOW()
-		WHERE id = $1 AND ownership_verified_at IS NULL AND status <> 'deleted'`, id, via)
+		WHERE id = $1 AND status <> 'deleted'
+		  AND (ownership_verified_at IS NULL OR (ownership_verified_via = 'legacy' AND $2 = 'owner'))`, id, via)
 	if err != nil {
 		return false, fmt.Errorf("mark ownership of %s verified: %w", id, err)
 	}
@@ -494,7 +495,7 @@ func (r *DomainRepo) ListOwnershipLegacy(ctx context.Context, after uuid.UUID, l
 func (r *DomainRepo) WithdrawLegacyOwnership(ctx context.Context, id uuid.UUID) (bool, error) {
 	res, err := r.db.ExecContext(ctx, `UPDATE domains
 		SET ownership_verified_at = NULL, ownership_verified_via = NULL, updated_at = NOW()
-		WHERE id = $1 AND ownership_verified_via = 'legacy'`, id)
+		WHERE id = $1 AND ownership_verified_via = 'legacy' AND status <> 'deleted'`, id)
 	if err != nil {
 		return false, fmt.Errorf("withdraw legacy ownership of %s: %w", id, err)
 	}

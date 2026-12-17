@@ -984,7 +984,8 @@ A domain verifies when one of these is true:
   Check now button. The API is `GET /api/account/domains/{id}/ownership` and
   `POST /api/account/domains/{id}/ownership/check`, which shares the
   delegation check's rate limits.
-- It is created under a verified domain of the same account.
+- It is created under a verified domain of the same account. A parent marked
+  `legacy` does not count.
 - An owner-run cPanel import created it, or `phpanelctl import-cpanel` did.
 
 A reseller's import and an owner or reseller creating an account do not verify
@@ -992,22 +993,22 @@ the domains they create. The panel checks unverified domains every 10 minutes
 for their first 30 days and hourly afterwards.
 
 Delegation and TXT records cannot verify a domain that equals or is a parent
-of a panel, node, branded or fleet nameserver hostname. A new child inherits
-verification from a parent in the same account that was verified any way but
-`legacy`. An owner
-can verify any domain with `POST /api/admin/domains/{id}/ownership/verify`
-or the Verify button on the admin Domains page. The action is audited.
+of a panel, node, branded or fleet nameserver hostname. An owner can verify
+an unverified domain with the Verify button on the admin Domains page.
+The owner API, `POST /api/admin/domains/{id}/ownership/verify`, can also
+confirm a domain still marked `legacy`. The action is audited.
 
 After verification the panel updates the domain on the node, sends its
 forwarders and publishes mail DNS. A failed delivery can be retried even
 when the domain has no mailboxes.
 
-Upgrading to this release marks every existing domain verified as `legacy`, so
-no working mail stops. The hourly check withdraws that from a domain that
-equals or is a parent of a panel, node, branded or fleet nameserver hostname
-and pushes it to the node again; an owner can verify it if the account really
-owns it. To review legacy domains whose delegation does not point
-at the fleet:
+The upgrade marks existing domains as `legacy`. At startup and hourly, the
+panel withdraws only this verification for names that equal or are parents
+of operator hostnames. It sends the domain to the node with mail disabled.
+An owner can restore mail by confirming the domain. A failed lookup does
+not prevent checks of other domains.
+
+To review legacy domains whose delegation does not point at the fleet:
 
 ```sql
 SELECT d.name, u.username, COALESCE(c.status, 'unchecked') AS delegation
@@ -1021,16 +1022,15 @@ WHERE d.status <> 'deleted'
 ORDER BY d.name;
 ```
 
-To withdraw a verification, clear both columns and push the node's state again
-with `POST /api/admin/nodes/{id}/push`:
+To withdraw legacy verification manually, clear both columns. If the update
+changes a row, push the node's state again with `POST /api/admin/nodes/{id}/push`.
 
 ```sql
 UPDATE domains SET ownership_verified_at = NULL, ownership_verified_via = NULL
-WHERE id = '<domain id>';
+WHERE id = '<domain id>' AND status <> 'deleted' AND ownership_verified_via = 'legacy';
 ```
 
-A verification is not withdrawn on its own. When a domain's registration
-lapses or its delegation moves away, its mail stays on until you withdraw it.
+Registration expiry and delegation changes alone do not withdraw verification.
 
 ## DNS cluster health
 

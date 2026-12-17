@@ -98,3 +98,47 @@ func TestDomainRepoOwnershipVerification(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, missing)
 }
+
+func TestWithdrawLegacyOwnershipRechecksLiveVerification(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	db := openTestDB(t)
+	defer db.Close() //nolint:errcheck
+	account, cleanup := seedDomainRepoAccount(t, db)
+	defer cleanup()
+	domains := repo.NewDomainRepo(db)
+	ctx := t.Context()
+	for _, via := range []string{
+		models.OwnershipViaOwner, models.OwnershipViaTXT, models.OwnershipViaDelegation,
+		models.OwnershipViaParent, models.OwnershipViaImport, models.OwnershipViaLegacy,
+	} {
+		t.Run(via, func(t *testing.T) {
+			d := &models.Domain{AccountID: account, Name: uuid.NewString() + ".test", Type: models.DomainTypeAddon,
+				DocumentRoot: "public_html", Status: models.DomainStatusActive, OwnershipVerifiedVia: models.OwnershipViaLegacy}
+			require.NoError(t, domains.Create(ctx, d))
+			switch via {
+			case models.OwnershipViaLegacy:
+				require.NoError(t, domains.Delete(ctx, d.ID))
+			case models.OwnershipViaOwner:
+				marked, err := domains.MarkOwnershipVerified(ctx, d.ID, via)
+				require.NoError(t, err)
+				require.True(t, marked, "an owner's confirmation must supersede the upgrade")
+				marked, err = domains.MarkOwnershipVerified(ctx, d.ID, via)
+				require.NoError(t, err)
+				require.False(t, marked, "a repeat confirmation must not trigger delivery again")
+			default:
+				_, err := db.Exec("UPDATE domains SET ownership_verified_via = $2 WHERE id = $1", d.ID, via)
+				require.NoError(t, err)
+			}
+			withdrawn, err := domains.WithdrawLegacyOwnership(ctx, d.ID)
+			require.NoError(t, err)
+			require.False(t, withdrawn)
+			got, err := domains.FindByID(ctx, d.ID)
+			require.NoError(t, err)
+			require.NotNil(t, got)
+			require.Equal(t, via, got.OwnershipVerifiedVia)
+			require.NotNil(t, got.OwnershipVerifiedAt)
+		})
+	}
+}

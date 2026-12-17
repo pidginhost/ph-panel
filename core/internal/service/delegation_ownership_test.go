@@ -10,6 +10,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	agentv1 "github.com/pidginhost/ph-panel-agent/gen/proto/agent/v1"
+
 	"github.com/pidginhost/ph-panel/core/internal/dnsprobe"
 	"github.com/pidginhost/ph-panel/core/internal/models"
 	"github.com/pidginhost/ph-panel/core/internal/repo"
@@ -380,4 +382,92 @@ func TestOwnershipSweepWithdrawsReservedLegacy(t *testing.T) {
 	mu.Lock()
 	require.ElementsMatch(t, []uuid.UUID{panel.ID, fleet.ID}, updated)
 	mu.Unlock()
+}
+
+type reservationFunc func(context.Context, string) (bool, error)
+
+func (f reservationFunc) OperatorReserved(ctx context.Context, name string) (bool, error) {
+	return f(ctx, name)
+}
+
+func TestOwnershipSweepContinuesAfterLegacyError(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	e := newOwnershipEnv(t)
+	useFleetNameservers(t)
+	account := seedBandwidthAccount(t, e.db, 1000, nil)
+	old := e.domain(t, account)
+	e.txt.set(models.OwnershipTXTLabel+"."+old.Name, models.OwnershipTXTPrefix+old.OwnershipToken)
+	_, err := e.db.Exec("UPDATE domains SET created_at = NOW() - INTERVAL '31 days' WHERE id = $1", old.ID)
+	require.NoError(t, err)
+	first := e.domain(t, account)
+	second := e.domain(t, account)
+	if first.ID.String() > second.ID.String() {
+		first, second = second, first
+	}
+	_, err = e.db.Exec("UPDATE domains SET ownership_verified_at = NOW(), ownership_verified_via = 'legacy' WHERE id IN ($1, $2)", first.ID, second.ID)
+	require.NoError(t, err)
+	checkingOld := make(chan struct{})
+	signal := sync.OnceFunc(func() { close(checkingOld) })
+	policy := reservationFunc(func(ctx context.Context, name string) (bool, error) {
+		switch name {
+		case old.Name:
+			signal()
+		case first.Name:
+			select {
+			case <-checkingOld:
+				return false, context.DeadlineExceeded
+			case <-ctx.Done():
+				return false, ctx.Err()
+			}
+		}
+		return name == second.Name, nil
+	})
+	svc := service.NewDelegationService(e.db, e.checker, nil).WithOwnership(policy, e.txt, nil)
+	t.Cleanup(svc.Close)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	require.ErrorIs(t, svc.SweepOwnership(ctx, true), context.DeadlineExceeded)
+	require.NoError(t, ctx.Err(), "a blocked legacy lookup must not stall the queue")
+	require.Equal(t, models.OwnershipViaLegacy, e.via(t, first.ID))
+	require.Empty(t, e.via(t, second.ID), "a failed lookup must not block later withdrawals")
+	require.Eventually(t, func() bool {
+		return e.via(t, old.ID) == models.OwnershipViaTXT
+	}, 5*time.Second, 20*time.Millisecond, "older domains still need their hourly check")
+}
+
+func TestOwnershipSweepPushesWithdrawnDomain(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	e := newOwnershipEnv(t)
+	useFleetNameservers(t)
+	account := seedAccountOnNode(t, seedNode(t, e.db))
+	id := seedDomainForAccount(t, account, e.panelDom)
+	stub := &recordingProvisioning{}
+	pusher := service.NewApplyChangePusher(e.db, quietLogger(), nil)
+	pusher.WithDialer(startRecordingStub(t, stub))
+	hooks := service.NewAgentPushHooks(pusher, e.db, nil, quietLogger())
+	hooks.WithSpawn(service.InlineSpawn(nil))
+	events := service.NewEventDispatcher()
+	service.RegisterAgentPushHooks(events, hooks)
+	policy := service.NewDomainNamePolicy(e.db, []string{"panel." + e.panelDom})
+	svc := service.NewDelegationService(e.db, e.checker, nil).WithOwnership(policy, e.txt, events)
+	t.Cleanup(svc.Close)
+
+	require.NoError(t, svc.SweepOwnership(t.Context(), true))
+	require.Empty(t, e.via(t, id))
+	requests := stub.snapshotRequests()
+	require.Len(t, requests, 1)
+	req := requests[0]
+	require.Equal(t, account.String(), req.TenantId)
+	require.Equal(t, agentv1.ChangeType_UPDATE, req.Type)
+	domain := req.GetDomain()
+	require.NotNil(t, domain)
+	require.Equal(t, e.panelDom, domain.Name)
+	require.Equal(t, "/srv/home", domain.DocumentRoot)
+	require.True(t, domain.MailUnverified)
+	require.Equal(t, agentv1.MailRouting_MAIL_ROUTING_REMOTE, domain.MailRouting)
 }

@@ -378,11 +378,18 @@ func (s *DelegationService) SweepOwnership(ctx context.Context, includeOld bool)
 	if s.reserved == nil {
 		return nil
 	}
-	if includeOld {
-		if err := s.withdrawReservedLegacy(ctx); err != nil {
-			return err
-		}
+	if !includeOld {
+		return s.queueUnverified(ctx, false)
 	}
+	// Neither a slow legacy lookup nor a full DNS queue should hold up
+	// the other pass. Report both failures without cancelling either.
+	withdrawal := make(chan error, 1)
+	go func() { withdrawal <- s.withdrawReservedLegacy(ctx) }()
+	queueErr := s.queueUnverified(ctx, true)
+	return errors.Join(queueErr, <-withdrawal)
+}
+
+func (s *DelegationService) queueUnverified(ctx context.Context, includeOld bool) error {
 	var after uuid.UUID
 	for {
 		ids, err := s.domains.ListOwnershipUnverified(ctx, includeOld, after, delegationQueueLimit)
@@ -415,33 +422,37 @@ func (s *DelegationService) SweepOwnership(ctx context.Context, includeOld bool)
 // verify such a domain again.
 func (s *DelegationService) withdrawReservedLegacy(ctx context.Context) error {
 	var after uuid.UUID
+	var firstErr error
 	for {
 		page, err := s.domains.ListOwnershipLegacy(ctx, after, delegationQueueLimit)
 		if err != nil {
-			return err
+			return errors.Join(firstErr, err)
 		}
 		for _, d := range page {
+			if err := ctx.Err(); err != nil {
+				return errors.Join(firstErr, err)
+			}
 			reserved, err := s.reserved.OperatorReserved(ctx, d.Name)
-			if err != nil {
-				return err
+			var withdrawn bool
+			if err == nil && reserved {
+				withdrawn, err = s.domains.WithdrawLegacyOwnership(ctx, d.ID)
 			}
-			if !reserved {
-				continue
-			}
-			withdrawn, err := s.domains.WithdrawLegacyOwnership(ctx, d.ID)
-			if err != nil {
-				return err
+			// A bad row must not hide later operator names. Bound the
+			// error report even when the policy lookup fails for every row.
+			if err != nil && firstErr == nil {
+				firstErr = fmt.Errorf("review legacy ownership of %s: %w", d.ID, err)
 			}
 			if !withdrawn {
 				continue
 			}
 			s.logger.Warn("legacy domain ownership withdrawn: operator hostname", "domain_id", d.ID, "domain", d.Name)
 			if s.events != nil {
-				s.events.Emit(ctx, Event{Type: EventDomainUpdated, AccountID: d.AccountID, Domain: &models.Domain{ID: d.ID}})
+				s.events.Emit(ctx, Event{Type: EventDomainUpdated, AccountID: d.AccountID,
+					Domain: &models.Domain{ID: d.ID, AccountID: d.AccountID}})
 			}
 		}
 		if len(page) < delegationQueueLimit {
-			return nil
+			return firstErr
 		}
 		after = page[len(page)-1].ID
 	}
