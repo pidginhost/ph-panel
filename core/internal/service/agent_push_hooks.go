@@ -765,8 +765,10 @@ func (h *AgentPushHooks) loadDomainProto(ctx context.Context, d *models.Domain) 
 	}
 	staticSite := staticSiteProto(d, live)
 	var aliases []string
-	if staticSite != nil && len(live.Aliases) > 0 {
+	canonical := ""
+	if staticSite != nil {
 		aliases = live.Aliases
+		canonical = live.CanonicalName
 	}
 	return &agentv1.Domain{
 		Aliases:              aliases,
@@ -788,6 +790,7 @@ func (h *AgentPushHooks) loadDomainProto(ctx context.Context, d *models.Domain) 
 		Ssl:                  ssl,
 		SoaMname:             soaMname,
 		StaticSite:           staticSite,
+		CanonicalName:        canonical,
 	}, nil
 }
 
@@ -843,11 +846,10 @@ func staticSiteProto(d *models.Domain, site *models.LiveStaticSite) *agentv1.Sta
 		release = ""
 	}
 	return &agentv1.StaticSite{
-		CanonicalName: site.CanonicalName,
-		Placeholder:   site.Placeholder,
-		SpaMode:       site.SPAMode,
-		ReleaseId:     release,
-		Site:          site.Name,
+		Placeholder: site.Placeholder,
+		SpaMode:     site.SPAMode,
+		ReleaseId:   release,
+		Site:        site.Name,
 	}
 }
 
