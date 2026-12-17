@@ -1537,16 +1537,17 @@ a name to a different node, is refused with 409
 `publisher_retirement_unavailable`: removing a nameserver requires the later
 publisher retirement feature.
 
-The Nameservers card shows a stage as "Staging <names>: <n> of <total>
-zones copied" with what it waits for, and a "Cancel staging" button. After
+The Nameservers card shows `Staging <names>: <n> of <total> zones copied`,
+what the stage is waiting for and a **Cancel staging** button. After
 activation it shows the names as published until every node has applied the
 new list. Unsaved edits stay visible; reload the published list before saving
 again. A refused cancellation keeps its explanation after status refreshes.
 
 To cancel a stage that is not active yet, cancel it from the nameserver
-card. The card shows "Canceling <names>" until the cleanup below is
-confirmed, then "Staging of <names> canceled". The active list and its zones are not touched. The candidate loses its
-copies and peers stop trusting it; the card keeps showing "Canceling <names>"
+card. The card shows `Canceling <names>` until the cleanup below is
+confirmed, then `Staging of <names> canceled`. The active list and its zones
+stay unchanged. The candidate loses its copies and peers stop trusting it.
+The card keeps showing `Canceling <names>`
 until the candidate has applied the removal and reports standalone, and
 peers have acknowledged revoking its access. A lost apply reply also keeps
 the stage canceling until the peer's state is known and access is revoked.
