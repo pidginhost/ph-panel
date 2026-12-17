@@ -245,6 +245,7 @@
   "provision.check.dnsA": "DNS A record",
   "provision.check.reverseDns": "Reverse DNS",
   "provision.check.mailDnsbl": "Mail blocklists (DNSBL)",
+  "provision.check.srsSpf": "Forwarded mail SPF (SRS)",
   "provision.check.agentReachable": "Agent reachable",
   "provision.check.providerVm": "Provider VM state",
   "provision.checkStatus.ok": "Passed",
