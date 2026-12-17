@@ -149,6 +149,13 @@ func (r *ImportResult) record(kind, name, status, detail string) {
 
 func (r *ImportResult) warn(msg string) { r.Warnings = append(r.Warnings, msg) }
 
+// WithKeyring lets the import read an uploaded certificate before it sets a
+// preferred name.
+func (im *Importer) WithKeyring(k *crypto.Keyring) *Importer {
+	im.keyring = k
+	return im
+}
+
 // Import provisions (or, in dry-run, plans) the account and its
 // resources. A pinned account can resume only when its identity and ownership
 // match the job. Archive-only CLI runs still refuse an existing username.

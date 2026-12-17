@@ -445,8 +445,7 @@ func NewMigrationRunnerService(
 	jobs := repo.NewCpanelMigrationRepo(db)
 	nodes := repo.NewNodeRepo(db)
 	placer := service.NewPlacer(nodes, repo.NewNodeHealthRepo(db), 0)
-	importer := NewImporter(db, events, names)
-	importer.keyring = keyring
+	importer := NewImporter(db, events, names).WithKeyring(keyring)
 	return NewMigrationService(MigrationDeps{
 		Store:               jobs,
 		Directory:           jobs,

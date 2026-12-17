@@ -3688,7 +3688,7 @@ func runImportCpanel(args []string) error {
 	if err != nil {
 		return err
 	}
-	importer := cpanel.NewImporter(deps.db, events, service.NewDomainNamePolicy(deps.db, deps.cfg.PanelHostnames()))
+	importer := cpanel.NewImporter(deps.db, events, service.NewDomainNamePolicy(deps.db, deps.cfg.PanelHostnames())).WithKeyring(deps.keyring)
 
 	var importResult *cpanel.ImportResult
 	if *apply {
