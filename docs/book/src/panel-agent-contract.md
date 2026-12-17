@@ -23,6 +23,12 @@ ID is empty. The panel checks `vhost_loaded` during the first switch.
 A failed switch restores the placeholder. Reconciliation rebuilds the
 same representation without a separate vhost for each parked name.
 
+On a dedicated node, the inventory compares only the names of standalone
+sites. Aliases still reserve their names for ownership checks. If a node
+missed the removal of a site and its name is now an alias of another site
+on that account, replay removes the old vhost before sending the new site.
+A live standalone replacement keeps its vhost.
+
 ## Services
 
 ### `ControlService` (hosted by the panel)

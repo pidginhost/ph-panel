@@ -113,6 +113,17 @@ func TestStaticNodePlacementAndProvisioning(t *testing.T) {
 	}
 	require.ErrorIs(t, ss.AddName(ctx, d, marker+".extra.example.com"), staticsite.ErrTooManyNames)
 	alias := "a0." + marker + ".example.com"
+	// The agent lists only standalone vhosts. Aliases still reserve their names.
+	refs := repo.NewResourceRefRepo(db)
+	inventory, err := refs.ListByNode(ctx, n.ID)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []repo.ResourceRef{
+		{AccountID: acct.ID, ResourceType: "tenant", ResourceID: acct.ID.String()},
+		{AccountID: acct.ID, ResourceType: "domain", ResourceID: d.Name},
+	}, inventory)
+	owners, err := refs.Owners(ctx, "domain", alias)
+	require.NoError(t, err)
+	require.Equal(t, []uuid.UUID{acct.ID}, owners)
 	require.NoError(t, ss.SetCanonical(ctx, d, alias))
 	req, err = hooks.TenantCreateRequest(ctx, acct.ID, acct, marker, d)
 	require.NoError(t, err)

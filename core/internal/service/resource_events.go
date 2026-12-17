@@ -185,7 +185,7 @@ func currentResourceEvent(ctx context.Context, db repo.DBTX, e Event) (*Event, e
 		if domain == nil || domain.AccountID != e.AccountID || domain.Status != models.DomainStatusDeleted {
 			return nil, nil
 		}
-		replaced, err := liveWebNameExists(ctx, db, domain.Name)
+		replaced, err := liveWebNameExists(ctx, db, domain.Name, e.AccountID)
 		if err != nil {
 			return nil, fmt.Errorf("check replacement domain: %w", err)
 		}
@@ -315,7 +315,7 @@ func currentResourceEvent(ctx context.Context, db repo.DBTX, e Event) (*Event, e
 			}
 			// The same full hostname can be recreated with a different
 			// parent and prefix (www.blog + example.com -> www + blog.example.com).
-			replaced, err := liveWebNameExists(ctx, db, sub.Prefix+"."+strings.TrimSpace(parent.Name))
+			replaced, err := liveWebNameExists(ctx, db, sub.Prefix+"."+strings.TrimSpace(parent.Name), uuid.Nil)
 			if err != nil {
 				return nil, fmt.Errorf("check replacement subdomain: %w", err)
 			}
@@ -347,13 +347,24 @@ func currentResourceEvent(ctx context.Context, db repo.DBTX, e Event) (*Event, e
 }
 
 // Domains and subdomains share the node's web-server hostname namespace.
-func liveWebNameExists(ctx context.Context, db repo.DBTX, name string) (bool, error) {
+// Only a domain DELETE may retire a standalone vhost whose name is now
+// an alias on another site of the same dedicated account.
+func liveWebNameExists(ctx context.Context, db repo.DBTX, name string, deletingAccount uuid.UUID) (bool, error) {
 	domains, err := repo.NewDomainRepo(db).FindActiveByNames(ctx, []string{name})
 	if err != nil {
 		return false, err
 	}
-	if len(domains) != 0 {
-		return true, nil
+	for _, d := range domains {
+		if d.AccountID != deletingAccount || d.Type != models.DomainTypeParked {
+			return true, nil
+		}
+		account, err := repo.NewAccountRepo(db).FindByID(ctx, deletingAccount)
+		if err != nil {
+			return false, err
+		}
+		if account == nil || account.Kind != models.KindStatic {
+			return true, nil
+		}
 	}
 	return repo.NewSubdomainRepo(db).ActiveFQDNExists(ctx, name)
 }

@@ -12,6 +12,10 @@ can add up to ten names per site. Only sites count against the domain
 limit. Choose the canonical name to redirect the others, or serve every
 name directly. Removing the canonical alias restores the original domain.
 
+You can add a domain to a static plan while its node is offline. The panel
+saves the site and sends its placeholder when the node reconnects. Wait
+for the node to come back before publishing.
+
 Set the A and, when available, AAAA records at your DNS provider. Use the
 addresses shown on the site, or the addresses your operator supplies for
 a load balancer. Check every name before requesting a certificate.

@@ -299,15 +299,21 @@ func (r *DomainRepo) findByNames(ctx context.Context, names []string, includeDel
 	return domains, rows.Err()
 }
 
-// ListRemovedByNames returns, for each of names that accountID had and has
-// no more, its last removed domain.
+// ListRemovedByNames returns the last removed vhost for each name the
+// account no longer serves independently. Dedicated aliases reserve names
+// on a target vhost and never create or replace a standalone vhost.
 func (r *DomainRepo) ListRemovedByNames(ctx context.Context, accountID uuid.UUID, names []string) ([]models.Domain, error) {
 	// #nosec G202 -- domainColumns is a constant; every value is a bind parameter
 	rows, err := r.db.QueryContext(ctx, `
-		SELECT DISTINCT ON (lower(name)) `+domainColumns+` FROM domains d
-		 WHERE account_id = $1 AND status = 'deleted' AND lower(name) = ANY($2)
-		   AND NOT EXISTS (SELECT 1 FROM domains n
-		                    WHERE n.account_id = $1 AND n.status <> 'deleted' AND lower(n.name) = lower(d.name))
+		WITH vhosts AS (
+		    SELECT * FROM domains
+		     WHERE account_id = $1 AND lower(name) = ANY($2)
+		       AND (type <> 'parked' OR NOT EXISTS (SELECT 1 FROM accounts WHERE id = $1 AND kind = 'static'))
+		)
+		SELECT DISTINCT ON (lower(name)) `+domainColumns+` FROM vhosts d
+		 WHERE status = 'deleted'
+		   AND NOT EXISTS (SELECT 1 FROM vhosts n
+		                    WHERE n.status <> 'deleted' AND lower(n.name) = lower(d.name))
 		 ORDER BY lower(name), created_at DESC`, accountID, pq.Array(lowerAll(names)))
 	if err != nil {
 		return nil, fmt.Errorf("list removed domains of account %s: %w", accountID, err)

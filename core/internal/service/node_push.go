@@ -215,7 +215,7 @@ func (s *NodePushService) replayAccount(ctx context.Context, nodeID uuid.UUID, r
 // has and the panel does not; with any, r.domains has the order of
 // orderForStaticSites.
 func (r *accountResync) events(nodeID uuid.UUID, removed []models.Domain) []Event {
-	first, later := removalEvents(r.account.ID, nodeID, removed)
+	first, later := removalEvents(&r.account, nodeID, removed)
 	var events []Event
 	events = append(events, Event{
 		Type:      EventAccountCreated,
