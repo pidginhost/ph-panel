@@ -894,9 +894,76 @@ home (for example `/home/<user>/public_html/blog`); the panel stores it in the
 same home-relative form. Any other absolute path, the home directory itself
 (including `.` and `./`), and `..` traversal are rejected. The agent enforces
 the same boundary again before it renders nginx, PHP-FPM, or ACME paths.
-App installs on subdomains expand the stored root against the account home
-when rendering scheduled commands, so cron does not depend on its working
-directory. Existing absolute roots from imports are preserved.
+For scheduled commands, the panel resolves relative folders under the
+account home. An empty domain root means `public_html`. Absolute roots
+from imports keep their original paths. The panel saves the scheduled
+jobs and the ready status together so uninstall can find every job.
+
+Each app install records the folder it was sent to
+(`installed_apps.document_root`): the domain's root at that moment plus the
+install path, or the subdomain's root. Uninstall and the cron jobs added when
+the install finishes use that folder, so changing a domain's root later, which
+stays allowed, does not move them. API answers do not show it. A subdomain
+install without a recorded folder uses the subdomain's root, which cannot
+change.
+
+Migration 000203 fills in the folder for older installs as follows.
+Subdomain installs use the subdomain's nonempty root. Domain installs use
+the current root only if the audit log shows no root change since one hour
+before installation and either condition holds.
+
+- The last recorded change set the current root.
+- There is no recorded change and the root is an absolute path inside the
+  account home or a default (`public_html`, `public_html/<domain>`, or empty).
+
+Other folders stay unknown (NULL), including those of installs stored by
+the previous panel version during an upgrade.
+
+One risk remains: audit entries can be missing, so when a root was changed
+after the install, the entry of that change was lost, and the current root is
+`public_html`, `public_html/<domain>` or the root of the last recorded change,
+the recorded folder is the new one. If you know of such a domain, set
+`document_root` of its installs to NULL before anyone uninstalls them.
+
+`DELETE /api/account/domains/{id}/apps/installs/{installID}` empties the folder
+of the install, or removes it for an install on a path, but only when the node
+has confirmed that the install finished and wrote its files (status `ready`
+without `wrote_nothing`); for any other install it removes the record, the
+app's own new database and its cron jobs and keeps the files. For an install
+still marked `installing` it asks the node first: it answers 409
+`app_install_in_progress` while the install runs and 502
+`app_install_state_unknown` when the node does not answer, and changes nothing.
+It also answers 409 when it must not empty the folder:
+
+- `app_folder_unknown`: the panel does not know the folder.
+- `app_folder_shared`: the folder is also the folder of another live domain or
+  subdomain of the account or of another installed app, WordPress included, or
+  contains one, or another app of the account is in an unknown folder.
+  `data.blocked_by` names the first one found, when the panel is certain what
+  it is: `kind` (`site`, `app` or `app_unknown_folder`), `name`, and `app`. An
+  install inside another site's folder is normal and is not refused. Parked
+  domains that show the same site and apps of deleted domains do not count.
+
+After these two answers, `?keep_files=true` removes the record, the app's own
+database and its cron jobs and leaves every file in place, for the tenant to
+delete with the File Manager; for an install whose files the panel can delete
+it answers 409 `app_keep_files_not_needed`. The domain page offers "Remove from
+the panel, keep the files" after either answer.
+
+Files that were kept must be deleted before the app is installed there again:
+the node installs nothing where it finds an earlier install, and the record is
+marked `wrote_nothing`. An install that got its own new database then ends as
+failed. The panel asks the node to drop the unused database. If the node
+does not confirm the drop, the database stays linked for uninstall to
+retry. If the account has no node or the agent client is unavailable, the
+status check returns 503 and leaves the install pending.
+
+The account stays locked while the node removes the files, for at most 30
+seconds. A removal that takes longer goes on at the node, but the panel no
+longer waits: it answers 502 `uninstall_incomplete_retry` and keeps the record.
+Until the uninstall has been repeated with success, do not create a site in
+that folder. The audit entry of an uninstall has the folder sent to the node
+(`document_root`) and `keep_files`.
 
 Deleting a subdomain or a mailbox keeps its row, marked deleted, for history
 and frees the name: a new subdomain with the same prefix, or a new mailbox with

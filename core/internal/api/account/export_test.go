@@ -9,6 +9,9 @@ import (
 // UseUserReader lets installer tests simulate a user removed after account lookup.
 func (h *Handler) UseUserReader(db repo.DBTX) { h.users = repo.NewUserRepo(db) }
 
+// UseSubdomainReader lets uninstall tests simulate a subdomain that cannot be read.
+func (h *Handler) UseSubdomainReader(db repo.DBTX) { h.subdomains = repo.NewSubdomainRepo(db) }
+
 // SetInstallCallTimeout shortens the limit of the node's InstallApp call,
 // so a test can let it pass; the returned function restores it.
 func SetInstallCallTimeout(d time.Duration) func() {
