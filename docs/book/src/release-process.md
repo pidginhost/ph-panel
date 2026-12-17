@@ -353,6 +353,17 @@ the job before it publishes the draft.
 
 ## Signing
 
+Release artifacts are signed in CI, never on a maintainer's machine. The
+agent's `publish` job signs `SHA256SUMS`, and `repo:publish` verifies that
+signature before it signs the apt repository. Both use the release key
+(fingerprint `78E8FD62D85C3A8DE0D5BFF2A3713ECE9EDB31F5`) from the protected
+file variable `PHPANEL_GPG_SIGNING_KEY` in the agent project. The GitHub
+release jobs use the protected `GITHUB_TOKEN` variable. Protected variables
+reach only pipelines of protected `v*` tags, which only maintainers can push.
+
+Any maintainer of both projects can cut a release by pushing the tags. Nobody
+needs a copy of the release key, and CI does not check tag signatures.
+
 Sign tags with a maintainer GPG or Sigstore identity. Package repositories must
 be signed:
 
