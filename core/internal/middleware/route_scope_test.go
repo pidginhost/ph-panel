@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
+	"github.com/pidginhost/ph-panel/core/internal/models"
 )
 
 const (
@@ -384,6 +386,23 @@ func TestScopePolicyTokenScopesMatchGate(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, len(want), seen)
+}
+
+// PolicyOf names the handler a route was declared with, also when the
+// static-site guard wraps it for serving: the API reference reads its doc
+// comment through that name.
+func TestPolicyOfReturnsTheDeclaredHandler(t *testing.T) {
+	router := chi.NewRouter()
+	s := mw.NewScopedRouter(router)
+	s.GuardStatic(func(http.ResponseWriter, *http.Request) bool { return true })
+	s.Get("/both", mw.ServesKinds(mw.AnyScope("*"), models.KindHosting, models.KindStatic), noContent)
+	err := chi.Walk(router, func(_, _ string, h http.Handler, _ ...func(http.Handler) http.Handler) error {
+		_, handler, ok := mw.PolicyOf(h)
+		require.True(t, ok)
+		assert.Equal(t, reflect.ValueOf(noContent).Pointer(), reflect.ValueOf(handler).Pointer())
+		return nil
+	})
+	require.NoError(t, err)
 }
 
 func TestPolicyOfIgnoresPlainHandlers(t *testing.T) {

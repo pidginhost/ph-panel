@@ -3686,6 +3686,42 @@
         ]
       }
     },
+    "/api/account/domains/{domainID}/static-site/canonical": {
+      "put": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "domainID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response format depends on the operation."
+          }
+        },
+        "security": [
+          {
+            "BearerJWT": []
+          },
+          {
+            "APIToken": []
+          }
+        ],
+        "tags": [
+          "Account"
+        ],
+        "x-roles": [
+          "account"
+        ],
+        "x-token-scopes": [
+          "*"
+        ]
+      }
+    },
     "/api/account/domains/{domainID}/static-site/deploys": {
       "post": {
         "parameters": [
@@ -3771,6 +3807,133 @@
           "sites:deploy",
           "account:read",
           "sites:domain:{domainID}"
+        ]
+      }
+    },
+    "/api/account/domains/{domainID}/static-site/names": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "domainID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response format depends on the operation."
+          }
+        },
+        "security": [
+          {
+            "BearerJWT": []
+          },
+          {
+            "APIToken": []
+          }
+        ],
+        "summary": "Includes the node addresses for external DNS.",
+        "tags": [
+          "Account"
+        ],
+        "x-roles": [
+          "account"
+        ],
+        "x-token-scopes": [
+          "*",
+          "sites:read",
+          "sites:deploy",
+          "account:read",
+          "sites:domain:{domainID}"
+        ]
+      }
+    },
+    "/api/account/domains/{domainID}/static-site/names/{name}": {
+      "delete": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "domainID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response format depends on the operation."
+          }
+        },
+        "security": [
+          {
+            "BearerJWT": []
+          },
+          {
+            "APIToken": []
+          }
+        ],
+        "tags": [
+          "Account"
+        ],
+        "x-roles": [
+          "account"
+        ],
+        "x-token-scopes": [
+          "*"
+        ]
+      },
+      "put": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "domainID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response format depends on the operation."
+          }
+        },
+        "security": [
+          {
+            "BearerJWT": []
+          },
+          {
+            "APIToken": []
+          }
+        ],
+        "tags": [
+          "Account"
+        ],
+        "x-roles": [
+          "account"
+        ],
+        "x-token-scopes": [
+          "*"
         ]
       }
     },
@@ -5916,6 +6079,37 @@
         ]
       }
     },
+    "/api/admin/accounts/{id}/move-dns": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response format depends on the operation."
+          }
+        },
+        "security": [
+          {
+            "BearerJWT": []
+          }
+        ],
+        "summary": "Checks external DNS before a static tenant changes nodes.",
+        "tags": [
+          "Owner"
+        ],
+        "x-roles": [
+          "owner"
+        ]
+      }
+    },
     "/api/admin/accounts/{id}/plan": {
       "put": {
         "parameters": [
@@ -7570,6 +7764,26 @@
         ]
       },
       "post": {
+        "responses": {
+          "default": {
+            "description": "Response format depends on the operation."
+          }
+        },
+        "security": [
+          {
+            "BearerJWT": []
+          }
+        ],
+        "tags": [
+          "Owner"
+        ],
+        "x-roles": [
+          "owner"
+        ]
+      }
+    },
+    "/api/admin/nodes/installer": {
+      "get": {
         "responses": {
           "default": {
             "description": "Response format depends on the operation."

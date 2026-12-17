@@ -91,6 +91,7 @@ Caller: Owner. Authentication: Session JWT.
 | POST | `/api/admin/accounts/{id}/db-cluster-migrate` | Accepts a move of an account's PostgreSQL databases onto a Patroni cluster and answers 202 once the migration row is claimed. |
 | POST | `/api/admin/accounts/{id}/migrate` | Accepts a suspended backup/restore move to a destination node with compatible backup repository access. |
 | GET | `/api/admin/accounts/{id}/migrations` | - |
+| GET | `/api/admin/accounts/{id}/move-dns` | Checks external DNS before a static tenant changes nodes. |
 | PUT | `/api/admin/accounts/{id}/plan` | - |
 | POST | `/api/admin/accounts/{id}/suspend` | Transitions the account to `suspended`. |
 | GET | `/api/admin/apps` | Returns all app catalog entries sorted by name. |
@@ -160,6 +161,7 @@ Caller: Owner. Authentication: Session JWT.
 | POST | `/api/admin/mail/queue/learn` | Sends one queued message to rspamd learn_spam / learn_ham on the node that owns the sampled queue entry. |
 | GET | `/api/admin/nodes` | - |
 | POST | `/api/admin/nodes` | - |
+| GET | `/api/admin/nodes/installer` | - |
 | GET | `/api/admin/nodes/{id}` | - |
 | PUT | `/api/admin/nodes/{id}` | - |
 | DELETE | `/api/admin/nodes/{id}` | - |
@@ -378,8 +380,12 @@ Caller: Account user. Authentication: Session JWT, or an API token with one of t
 | GET | `/api/account/domains/{domainID}/static-site` | `*`, `sites:read`, `sites:deploy`, `account:read`, `sites:domain:{domainID}` | Reports static hosting on a domain: whether the node can serve it, whether it is on, and what the node serves. |
 | PUT | `/api/account/domains/{domainID}/static-site` | `*` | Turns static hosting on for a domain, or sets the client-side routing of a site that has it on. |
 | DELETE | `/api/account/domains/{domainID}/static-site` | `*` | Turns static hosting off for a domain and gives it back the document root it had before its first deploy. |
+| PUT | `/api/account/domains/{domainID}/static-site/canonical` | `*` | - |
 | POST | `/api/account/domains/{domainID}/static-site/deploys` | `*`, `sites:deploy`, `sites:domain:{domainID}` | Opens a deploy of a domain that has static hosting on and answers its one-time ticket. |
 | GET | `/api/account/domains/{domainID}/static-site/deploys/{id}` | `*`, `sites:read`, `sites:deploy`, `account:read`, `sites:domain:{domainID}` | Reports a deploy of the domain: the same state its ticket reads. |
+| GET | `/api/account/domains/{domainID}/static-site/names` | `*`, `sites:read`, `sites:deploy`, `account:read`, `sites:domain:{domainID}` | Includes the node addresses for external DNS. |
+| PUT | `/api/account/domains/{domainID}/static-site/names/{name}` | `*` | - |
+| DELETE | `/api/account/domains/{domainID}/static-site/names/{name}` | `*` | - |
 | GET | `/api/account/domains/{domainID}/static-site/releases` | `*`, `sites:read`, `sites:deploy`, `account:read`, `sites:domain:{domainID}` | Lists the versions of a static site that are on the node, newest first. |
 | DELETE | `/api/account/domains/{domainID}/static-site/releases/{id}` | `*` | Deletes a version that is not live from the node. |
 | POST | `/api/account/domains/{domainID}/static-site/releases/{id}/activate` | `*`, `sites:deploy`, `sites:domain:{domainID}` | Makes a version that is on the node the live one. |

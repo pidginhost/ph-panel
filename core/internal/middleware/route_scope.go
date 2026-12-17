@@ -146,7 +146,7 @@ func PolicyOf(h http.Handler) (policy ScopePolicy, handler http.HandlerFunc, ok 
 	if !ok {
 		return ScopePolicy{}, nil, false
 	}
-	return rt.policy, rt.handler, true
+	return rt.policy, rt.declared, true
 }
 
 func (p ScopePolicy) validate(pattern string) error {
@@ -238,6 +238,8 @@ type ScopedRouter struct {
 type scopedRoute struct {
 	policy  ScopePolicy
 	handler http.HandlerFunc
+	// declared is the handler as registered, before any static-site guard.
+	declared http.HandlerFunc
 }
 
 func (rt *scopedRoute) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -301,7 +303,7 @@ func (s *ScopedRouter) handle(method, pattern string, p ScopePolicy, h http.Hand
 	if _, dup := s.routes[key]; dup {
 		panic(fmt.Sprintf("scoped router: %s: declared twice", key))
 	}
-	rt := &scopedRoute{policy: p, handler: h}
+	rt := &scopedRoute{policy: p, handler: h, declared: h}
 	if p.static && s.staticGuard != nil {
 		rt.handler = func(w http.ResponseWriter, r *http.Request) {
 			if AccountKindFromCtx(r.Context()) != models.KindStatic || s.staticGuard(w, r) {
