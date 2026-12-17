@@ -889,7 +889,7 @@ stays allowed, does not move them. API answers do not show it. A subdomain
 install without a recorded folder uses the subdomain's root, which cannot
 change.
 
-Migration 000202 fills in the folder for older installs as follows.
+Migration 000203 fills in the folder for older installs as follows.
 Subdomain installs use the subdomain's nonempty root. Domain installs use
 the current root only if the audit log shows no root change since one hour
 before installation and either condition holds.
