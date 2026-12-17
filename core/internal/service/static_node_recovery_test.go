@@ -113,7 +113,7 @@ func TestOfflineStaticSiteCreationAndRecovery(t *testing.T) {
 	for _, domain := range r.node.accounts[r.accountID.String()] {
 		if domain.Name == name {
 			require.True(t, domain.GetStaticSite().GetPlaceholder())
-			require.Equal(t, name, domain.GetStaticSite().GetCanonicalName())
+			require.Equal(t, name, domain.GetCanonicalName())
 			return
 		}
 	}
