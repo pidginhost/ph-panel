@@ -3,9 +3,11 @@ package repo_test
 import (
 	"database/sql"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	_ "github.com/lib/pq"
+	"github.com/stretchr/testify/require"
 
 	"github.com/pidginhost/ph-panel/core/internal/models"
 	"github.com/pidginhost/ph-panel/core/internal/repo"
@@ -209,7 +211,6 @@ func TestInstalledAppDocumentRoot(t *testing.T) {
 	}
 	db := openTestDB(t)
 	defer db.Close() //nolint:errcheck
-
 	accountID, domainID, cleanup := seedInstalledAppAccount(t, db)
 	defer cleanup()
 
@@ -262,4 +263,74 @@ func TestInstalledAppDocumentRoot(t *testing.T) {
 	if got.DocumentRoot != nil || got.WroteNothing {
 		t.Errorf("document root = %v, wrote_nothing = %v, want nil and false", got.DocumentRoot, got.WroteNothing)
 	}
+}
+
+// An install row without a job id ends as failed only once the node's own
+// limit on an install has passed. A row with a job id, or a younger one,
+// is left as it is; only the row asked for is ended.
+func TestInstalledAppEndAbandoned(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	db := openTestDB(t)
+	defer db.Close() //nolint:errcheck
+	accountID, domainID, cleanup := seedInstalledAppAccount(t, db)
+	defer cleanup()
+	r := repo.NewInstalledAppRepo(db)
+
+	create := func(path, job string, age time.Duration) *models.InstalledApp {
+		a := &models.InstalledApp{AccountID: accountID, DomainID: domainID, AppSlug: "blog", AppVersion: "1",
+			InstallPath: path, Status: "installing", AgentJobID: job}
+		require.NoError(t, r.Create(t.Context(), a))
+		_, err := db.Exec(`UPDATE installed_apps SET created_at = NOW() - make_interval(secs => $2) WHERE id = $1`,
+			a.ID, age.Seconds())
+		require.NoError(t, err)
+		return a
+	}
+	abandoned := create("/a", "", models.InstallStartTimeout+time.Minute)
+	other := create("/b", "", models.InstallStartTimeout+time.Minute)
+	// Inside the node's own limit on an install, which is 15 minutes.
+	starting := create("/c", "", 14*time.Minute)
+	running := create("/d", "job-1", 24*time.Hour)
+
+	ended, err := r.EndAbandoned(t.Context(), abandoned.ID)
+	require.NoError(t, err)
+	require.True(t, ended)
+	ended, err = r.EndAbandoned(t.Context(), abandoned.ID)
+	require.NoError(t, err)
+	require.False(t, ended, "already ended")
+	for _, a := range []*models.InstalledApp{starting, running} {
+		ended, err := r.EndAbandoned(t.Context(), a.ID)
+		require.NoError(t, err)
+		require.False(t, ended, a.InstallPath)
+	}
+
+	for id, want := range map[uuid.UUID]string{abandoned.ID: "failed", other.ID: "installing", starting.ID: "installing", running.ID: "installing"} {
+		got, err := r.FindByID(t.Context(), id)
+		require.NoError(t, err)
+		require.Equal(t, want, got.Status)
+	}
+}
+
+// The job id is stored only on a row still installing.
+func TestInstalledAppSetJobID(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	db := openTestDB(t)
+	defer db.Close() //nolint:errcheck
+	accountID, domainID, cleanup := seedInstalledAppAccount(t, db)
+	defer cleanup()
+	r := repo.NewInstalledAppRepo(db)
+	a := &models.InstalledApp{AccountID: accountID, DomainID: domainID, AppSlug: "blog", AppVersion: "1", Status: "installing"}
+	require.NoError(t, r.Create(t.Context(), a))
+
+	require.NoError(t, r.SetJobID(t.Context(), a.ID, "job-7"))
+	got, err := r.FindByID(t.Context(), a.ID)
+	require.NoError(t, err)
+	require.Equal(t, "job-7", got.AgentJobID)
+
+	got.Status = "failed"
+	require.NoError(t, r.Update(t.Context(), got))
+	require.ErrorIs(t, r.SetJobID(t.Context(), a.ID, "job-8"), sql.ErrNoRows)
 }

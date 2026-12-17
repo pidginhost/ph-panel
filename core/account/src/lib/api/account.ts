@@ -1,3 +1,4 @@
+import type { AccountKind } from "@phpanel/core-shared/lib/account-kind";
 import { apiDelete, apiGet, apiGetBlob, apiPatch, apiPost, apiPostForm, apiPut } from "@phpanel/core-shared/lib/api/client";
 import type {
   Domain,
@@ -42,6 +43,8 @@ export const profile = {
   update: (data: { display_name?: string; email?: string; password?: string; current_password?: string }) =>
     apiPut("/api/auth/me", data),
 };
+
+export const accountProfile = () => apiGet<{ id: string; kind?: AccountKind }>("/api/account/profile");
 
 export interface QuotaUsage {
   used: number;
@@ -123,6 +126,9 @@ export const mailSettings = {
 };
 
 export const domains = {
+  staticList: () => apiGet<Domain[]>("/api/account/domains?static_sites=true"),
+  follow: (id: string, target: string) =>
+    apiPatch<Domain>(`/api/account/domains/${id}/document-root`, { alias_target_domain_id: target }),
   list: () => apiGet<Domain[]>("/api/account/domains"),
   get: (id: string) => apiGet<{
     domain: Domain;
@@ -146,11 +152,13 @@ export const domains = {
   updateMTASTSMode: (id: string, mode: "none" | "testing" | "enforce") =>
     apiPatch<Domain>(`/api/account/domains/${id}/mta-sts`, { mta_sts_mode: mode }),
   remove: (id: string, opts?: { keepFiles?: boolean }) =>
-    apiDelete<{ status: string; files?: "wiped" | "shared" | "kept" | "failed" }>(
+    apiDelete<{ status: string; files?: "wiped" | "scheduled" | "shared" | "kept" | "failed" }>(
       opts?.keepFiles
         ? `/api/account/domains/${id}?keep_files=true`
         : `/api/account/domains/${id}`,
     ),
+  setCAA: (id: string, enabled: boolean) =>
+    apiPatch<Domain>(`/api/account/domains/${id}/caa`, { enabled }),
   setSSL: (id: string, enabled: boolean) =>
     apiPatch<Domain>(`/api/account/domains/${id}/ssl`, { enabled }),
   // Custom SSL pin (GitLab #30). Replaces the ACME-issued cert for
@@ -416,6 +424,8 @@ export interface DnsRecord {
   ttl: number;
   priority: number;
   comment: string;
+  // True for a row the panel publishes and keeps up to date itself.
+  managed?: boolean;
   created_at: string;
   updated_at: string;
 }

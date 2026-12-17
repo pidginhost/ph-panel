@@ -25,11 +25,12 @@ const (
 )
 
 type Account struct {
-	ID         uuid.UUID  `json:"id"`
-	UserID     uuid.UUID  `json:"user_id"`
-	ResellerID uuid.UUID  `json:"reseller_id"`
-	PlanID     *uuid.UUID `json:"plan_id,omitempty"`
-	NodeID     *uuid.UUID `json:"node_id,omitempty"`
+	ID         uuid.UUID   `json:"id"`
+	Kind       AccountKind `json:"kind,omitzero"`
+	UserID     uuid.UUID   `json:"user_id"`
+	ResellerID uuid.UUID   `json:"reseller_id"`
+	PlanID     *uuid.UUID  `json:"plan_id,omitempty"`
+	NodeID     *uuid.UUID  `json:"node_id,omitempty"`
 	// DbClusterID points the account's databases at a Patroni HA cluster
 	// (per-account, v1). NULL = legacy node-local placement: databases
 	// live on NodeID. Engine-gated at the push boundary, so an account
@@ -59,7 +60,7 @@ type Account struct {
 	RedisUsedMB int64 `json:"redis_used_mb"`
 	// RuntimeName / RuntimeVersion select the stack the agent spawns
 	// for this account's domains. Maps to RuntimeConfig in the agent
-	// proto. New rows default to php / 8.5.
+	// proto. Hosting defaults to php / 8.5. Static has no version.
 	RuntimeName    string `json:"runtime_name"`
 	RuntimeVersion string `json:"runtime_version"`
 	// PHPIniOverrides rides via RuntimeConfig.settings to the agent (GL #40).

@@ -127,3 +127,40 @@ func TestDomainRepoCreatePersistsWAFMode(t *testing.T) {
 	require.NotNil(t, got)
 	assert.Equal(t, models.WAFModeDetect, got.WAFMode)
 }
+
+func TestListRemovedByNames(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	db := openTestDB(t)
+	defer db.Close() //nolint:errcheck
+	accountID, cleanup := seedDomainRepoAccount(t, db)
+	defer cleanup()
+	otherID, cleanupOther := seedDomainRepoAccount(t, db)
+	defer cleanupOther()
+	domains := repo.NewDomainRepo(db)
+	suffix := "-" + uuid.NewString()[:8] + ".removed.test"
+	add := func(account uuid.UUID, name string, removed bool) uuid.UUID {
+		d := &models.Domain{AccountID: account, Name: name + suffix, Type: models.DomainTypeAddon,
+			Status: models.DomainStatusActive, DocumentRoot: "public_html/" + name}
+		require.NoError(t, domains.Create(t.Context(), d))
+		if removed {
+			require.NoError(t, domains.Delete(t.Context(), d.ID))
+		}
+		return d.ID
+	}
+	add(accountID, "twice", true)
+	twice := add(accountID, "twice", true)
+	add(accountID, "again", true)
+	add(accountID, "again", false)
+	add(accountID, "live", false)
+	add(accountID, "unasked", true)
+	add(otherID, "other", true)
+
+	got, err := domains.ListRemovedByNames(t.Context(), accountID,
+		[]string{"Twice" + suffix, "again" + suffix, "live" + suffix, "other" + suffix, "never" + suffix})
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, twice, got[0].ID, "the one removed last")
+	assert.Equal(t, accountID, got[0].AccountID)
+}

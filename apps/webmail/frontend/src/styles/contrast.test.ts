@@ -336,7 +336,10 @@ describe("plain text mail surface", () => {
   });
 
   it.each([
-    ["signed", ".wm-pgp-status--signed"],
+    ["verified", ".wm-pgp-status--verified"],
+    ["invalid signature", ".wm-pgp-status--invalid"],
+    ["unknown signer", ".wm-pgp-status--unknown"],
+    ["checking", ".wm-pgp-status--checking"],
     ["encrypted", ".wm-pgp-status--encrypted"],
     ["decrypted", ".wm-pgp-status--decrypted"],
   ])("keeps %s PGP badges readable on their own fill", (_, selector) => {

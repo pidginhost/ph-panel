@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -11,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
+	"github.com/pidginhost/ph-panel/core/internal/models"
 )
 
 const (
@@ -52,6 +55,8 @@ func scopedTestRouter() (*chi.Mux, *mw.ScopedRouter) {
 	s.Get("/domains/{domainID}/dns/records", mw.DNSDomainScope("domainID", false), noContent)
 	s.Post("/domains/{domainID}/dns/records", mw.DNSDomainScope("domainID", true), noContent)
 	s.Get("/files/{name}", mw.AnyScope("files:read"), noContent)
+	s.Get("/domains/{domainID}/static-site", mw.StaticSiteScope("domainID", false), noContent)
+	s.Post("/domains/{domainID}/static-site/deploys", mw.StaticSiteScope("domainID", true), noContent)
 	return router, s
 }
 
@@ -89,6 +94,24 @@ func TestScopedRouterEnforcesDeclaredPolicies(t *testing.T) {
 		{"dns read refused on write", http.MethodPost, "/domains/" + scopeDomainA + "/dns/records", []string{"dns:read"}, http.StatusForbidden, insufficientScopeBody},
 		{"dns write implies read", http.MethodGet, "/domains/" + scopeDomainB + "/dns/records", []string{"dns:write"}, http.StatusNoContent, ""},
 		{"account read refused on dns", http.MethodGet, "/domains/" + scopeDomainA + "/dns/records", []string{"account:read"}, http.StatusForbidden, insufficientScopeBody},
+		{"site scope refused on dns", http.MethodGet, "/domains/" + scopeDomainA + "/dns/records", []string{"sites:deploy", "sites:domain:" + scopeDomainA}, http.StatusForbidden, insufficientScopeBody},
+		{"account read reads site", http.MethodGet, "/domains/" + scopeDomainA + "/static-site", []string{"account:read"}, http.StatusNoContent, ""},
+		{"sites read reads site", http.MethodGet, "/domains/" + scopeDomainA + "/static-site", []string{"sites:read"}, http.StatusNoContent, ""},
+		{"sites deploy reads site", http.MethodGet, "/domains/" + scopeDomainA + "/static-site", []string{"sites:deploy"}, http.StatusNoContent, ""},
+		{"site domain scope reads own site", http.MethodGet, "/domains/" + scopeDomainA + "/static-site", []string{"sites:domain:" + scopeDomainA}, http.StatusNoContent, ""},
+		{"site domain scope refused on other site", http.MethodGet, "/domains/" + scopeDomainB + "/static-site", []string{"sites:domain:" + scopeDomainA}, http.StatusForbidden, insufficientScopeBody},
+		{"dns domain scope refused on site", http.MethodGet, "/domains/" + scopeDomainA + "/static-site", []string{"dns:domain:" + scopeDomainA, "dns:write"}, http.StatusForbidden, insufficientScopeBody},
+		{"files write refused on site", http.MethodGet, "/domains/" + scopeDomainA + "/static-site", []string{"files:write"}, http.StatusForbidden, insufficientScopeBody},
+		{"sites deploy deploys", http.MethodPost, "/domains/" + scopeDomainA + "/static-site/deploys", []string{"sites:deploy"}, http.StatusNoContent, ""},
+		{"site domain scope deploys own site", http.MethodPost, "/domains/" + scopeDomainA + "/static-site/deploys", []string{"sites:domain:" + scopeDomainA}, http.StatusNoContent, ""},
+		{"site domain scope compares ids not spelling", http.MethodPost, "/domains/" + scopeDomainA + "/static-site/deploys", []string{"sites:domain:" + strings.ToUpper(scopeDomainA)}, http.StatusNoContent, ""},
+		{"site domain scope refused deploy on other site", http.MethodPost, "/domains/" + scopeDomainB + "/static-site/deploys", []string{"sites:domain:" + scopeDomainA}, http.StatusForbidden, insufficientScopeBody},
+		{"sites read refused on deploy", http.MethodPost, "/domains/" + scopeDomainA + "/static-site/deploys", []string{"sites:read"}, http.StatusForbidden, insufficientScopeBody},
+		{"account read refused on deploy", http.MethodPost, "/domains/" + scopeDomainA + "/static-site/deploys", []string{"account:read"}, http.StatusForbidden, insufficientScopeBody},
+		{"wildcard deploys", http.MethodPost, "/domains/" + scopeDomainA + "/static-site/deploys", []string{"*"}, http.StatusNoContent, ""},
+		{"site domain scope refused on malformed id", http.MethodPost, "/domains/not-a-uuid/static-site/deploys", []string{"sites:domain:" + scopeDomainA}, http.StatusForbidden, insufficientScopeBody},
+		{"sites deploy admitted on malformed id", http.MethodPost, "/domains/not-a-uuid/static-site/deploys", []string{"sites:deploy"}, http.StatusNoContent, ""},
+		{"sites read admitted on malformed id read", http.MethodGet, "/domains/not-a-uuid/static-site", []string{"sites:read"}, http.StatusNoContent, ""},
 		// chi routes on RawPath when the path carries an escaped slash;
 		// the gate has to resolve the same route or it would deny (or
 		// judge) a request against the wrong pattern.
@@ -117,6 +140,7 @@ func TestScopedRouterPassesJWTRequests(t *testing.T) {
 		{http.MethodPost, "/databases"},
 		{http.MethodPut, "/settings"},
 		{http.MethodPost, "/domains/" + scopeDomainB + "/dns/records"},
+		{http.MethodPost, "/domains/" + scopeDomainB + "/static-site/deploys"},
 		{http.MethodGet, "/undeclared"},
 	} {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
@@ -294,6 +318,10 @@ func TestScopedRouterRejectsInvalidDeclarations(t *testing.T) {
 		{"dns domain parameter missing from pattern", func(s *mw.ScopedRouter) {
 			s.Get("/domains/{id}", mw.DNSDomainScope("domainID", false), noContent)
 		}},
+		{"static site without parameter", func(s *mw.ScopedRouter) { s.Get("/x", mw.StaticSiteScope("", false), noContent) }},
+		{"static site parameter missing from pattern", func(s *mw.ScopedRouter) {
+			s.Post("/domains/{id}/static-site/deploys", mw.StaticSiteScope("domainID", true), noContent)
+		}},
 		{"duplicate declaration", func(s *mw.ScopedRouter) {
 			s.Get("/x", mw.AnyScope("account:read"), noContent)
 			s.Get("/x", mw.AnyScope("*"), noContent)
@@ -305,4 +333,79 @@ func TestScopedRouterRejectsInvalidDeclarations(t *testing.T) {
 			assert.Panics(t, func() { tt.register(s) })
 		})
 	}
+}
+
+// TokenScopes is what the API reference publishes for each route, so it
+// must name exactly the scopes the gate admits: every listed scope alone
+// passes, and a token without any of them is refused.
+func TestScopePolicyTokenScopesMatchGate(t *testing.T) {
+	router, _ := scopedTestRouter()
+	want := map[string][]string{
+		"GET /databases":                               {"*", "db:read", "db:write"},
+		"POST /databases":                              {"*", "db:write"},
+		"PUT /settings":                                {"*"},
+		"PATCH /settings":                              {"*"},
+		"DELETE /settings":                             {"*"},
+		"POST /api-tokens":                             nil,
+		"GET /dns/zones":                               {"*", "dns:read", "dns:write", "dns:domain:<id>"},
+		"GET /files/{name}":                            {"*", "files:read"},
+		"GET /domains/{domainID}/dns/records":          {"*", "dns:read", "dns:write", "dns:domain:{domainID}"},
+		"POST /domains/{domainID}/dns/records":         {"*", "dns:write", "dns:domain:{domainID}"},
+		"GET /domains/{domainID}/static-site":          {"*", "sites:read", "sites:deploy", "account:read", "sites:domain:{domainID}"},
+		"POST /domains/{domainID}/static-site/deploys": {"*", "sites:deploy", "sites:domain:{domainID}"},
+	}
+	concrete := strings.NewReplacer("{domainID}", scopeDomainA, "{name}", "a.txt")
+	scopeIDs := strings.NewReplacer("{domainID}", scopeDomainA, "<id>", scopeDomainA)
+
+	seen := 0
+	err := chi.Walk(router, func(method, route string, h http.Handler, _ ...func(http.Handler) http.Handler) error {
+		key := method + " " + route
+		p, handler, ok := mw.PolicyOf(h)
+		require.True(t, ok, key)
+		require.NotNil(t, handler, key)
+		expected, known := want[key]
+		require.True(t, known, key)
+		assert.Equal(t, expected, p.TokenScopes(), key)
+		seen++
+
+		path := concrete.Replace(route)
+		for _, scope := range p.TokenScopes() {
+			req := withToken(httptest.NewRequest(method, path, nil), scopeIDs.Replace(scope))
+			assert.Equal(t, http.StatusNoContent, serve(router, req).Code, "%s with %s", key, scope)
+		}
+		// A scope bound to the URL's domain must not admit another domain.
+		others := []string{"mail:read"}
+		for _, scope := range p.TokenScopes() {
+			if strings.Contains(scope, "{domainID}") {
+				others = append(others, strings.ReplaceAll(scope, "{domainID}", scopeDomainB))
+			}
+		}
+		req := withToken(httptest.NewRequest(method, path, nil), others...)
+		assert.Equal(t, http.StatusForbidden, serve(router, req).Code, "%s without a listed scope", key)
+		return nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, len(want), seen)
+}
+
+// PolicyOf names the handler a route was declared with, also when the
+// static-site guard wraps it for serving: the API reference reads its doc
+// comment through that name.
+func TestPolicyOfReturnsTheDeclaredHandler(t *testing.T) {
+	router := chi.NewRouter()
+	s := mw.NewScopedRouter(router)
+	s.GuardStatic(func(http.ResponseWriter, *http.Request) bool { return true })
+	s.Get("/both", mw.ServesKinds(mw.AnyScope("*"), models.KindHosting, models.KindStatic), noContent)
+	err := chi.Walk(router, func(_, _ string, h http.Handler, _ ...func(http.Handler) http.Handler) error {
+		_, handler, ok := mw.PolicyOf(h)
+		require.True(t, ok)
+		assert.Equal(t, reflect.ValueOf(noContent).Pointer(), reflect.ValueOf(handler).Pointer())
+		return nil
+	})
+	require.NoError(t, err)
+}
+
+func TestPolicyOfIgnoresPlainHandlers(t *testing.T) {
+	_, _, ok := mw.PolicyOf(http.HandlerFunc(noContent))
+	assert.False(t, ok)
 }

@@ -251,3 +251,32 @@ func (r *InstalledAppRepo) Delete(ctx context.Context, id uuid.UUID) error {
 	}
 	return nil
 }
+
+// SetJobID stores the node's job id on a row still installing. It returns
+// sql.ErrNoRows when the row is gone or has already ended.
+func (r *InstalledAppRepo) SetJobID(ctx context.Context, id uuid.UUID, jobID string) error {
+	res, err := r.db.ExecContext(ctx, `UPDATE installed_apps SET agent_job_id=$2, updated_at=NOW()
+		WHERE id=$1 AND status='installing'`, id, jobID)
+	if err != nil {
+		return fmt.Errorf("store install job id: %w", err)
+	}
+	return requireOneRow(res, sql.ErrNoRows)
+}
+
+// EndAbandoned marks the row failed when it is installing without a job id
+// and older than models.InstallStartTimeout, and reports whether it did.
+// Rows with a job id are left to the status poll, however long the install
+// runs.
+func (r *InstalledAppRepo) EndAbandoned(ctx context.Context, id uuid.UUID) (bool, error) {
+	res, err := r.db.ExecContext(ctx, `UPDATE installed_apps SET status='failed', updated_at=NOW()
+		WHERE id=$1 AND status='installing' AND agent_job_id IS NULL AND created_at < NOW() - $2::interval`,
+		id, intervalArg(models.InstallStartTimeout))
+	if err != nil {
+		return false, fmt.Errorf("end abandoned install: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("end abandoned install: %w", err)
+	}
+	return n > 0, nil
+}

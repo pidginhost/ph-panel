@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"golang.org/x/net/publicsuffix"
 
 	"github.com/pidginhost/ph-panel/core/internal/domainname"
 	"github.com/pidginhost/ph-panel/core/internal/models"
@@ -20,6 +21,7 @@ import (
 var (
 	ErrDomainNameInvalid       = errors.New("invalid_domain_name")
 	ErrDomainNameReserved      = errors.New("reserved_domain_name")
+	ErrPublicSuffix            = errors.New("public_suffix")
 	ErrDomainNameTooLong       = domainname.ErrTooLong
 	ErrDomainNameTaken         = domainname.ErrTaken
 	ErrDomainNameForeignParent = domainname.ErrForeignOwner
@@ -70,9 +72,9 @@ func (p *DomainNamePolicy) CheckNewDomain(ctx context.Context, accountID uuid.UU
 }
 
 // Validate canonicalises raw and refuses a name that is not a valid
-// hostname, sits under a special-use TLD, or belongs to the panel: its
-// public hostnames, a reseller's branded panel hostname, a node's
-// hostname, or any name under one of those.
+// hostname, sits under a special-use TLD, is a public suffix, or belongs
+// to the panel: its public hostnames, a reseller's branded panel
+// hostname, a node's hostname, or any name under one of those.
 func (p *DomainNamePolicy) Validate(ctx context.Context, raw string) (string, error) {
 	name, err := domainname.Normalize(raw)
 	switch {
@@ -80,6 +82,12 @@ func (p *DomainNamePolicy) Validate(ctx context.Context, raw string) (string, er
 		return "", fmt.Errorf("%w: %v", ErrDomainNameReserved, err)
 	case err != nil:
 		return "", fmt.Errorf("%w: %v", ErrDomainNameInvalid, err)
+	}
+	// Every registrant under a public suffix such as co.uk or github.io
+	// shares it: one account holding it would block all names below it.
+	// Unlisted TLDs fall to a one-label suffix, never a whole name.
+	if suffix, _ := publicsuffix.PublicSuffix(name); suffix == name {
+		return "", fmt.Errorf("%w: %s is a public suffix (%w)", ErrPublicSuffix, name, ErrDomainNameReserved)
 	}
 	if err := p.checkPanelHosts(ctx, name); err != nil {
 		return "", err
@@ -143,6 +151,7 @@ func DomainNameErrorResponse(err error) (int, string) {
 		status int
 	}{
 		{ErrDomainNameInvalid, http.StatusUnprocessableEntity},
+		{ErrPublicSuffix, http.StatusUnprocessableEntity},
 		{ErrDomainNameReserved, http.StatusUnprocessableEntity},
 		{ErrDomainNameTooLong, http.StatusUnprocessableEntity},
 		{ErrDomainNameTaken, http.StatusConflict},

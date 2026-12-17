@@ -22,6 +22,8 @@ type EventWiring struct {
 	Push    *AgentPushHooks
 	DNS     *DNSHooks
 	MailDNS *MailDNSAutoConfig
+	// CAA owns the panel's CAA records; main runs its publication worker.
+	CAA *CAAService
 	// Repair re-sends an account's current state; failed background
 	// pushes and the orphan scan schedule it.
 	Repair *AccountRepairer
@@ -69,6 +71,8 @@ func WireEvents(db *sql.DB, pusher *ApplyChangePusher, keyring *crypto.Keyring, 
 	// no-DKIM-wait variant; the push-hooks side keeps the wait, because the
 	// email push and DKIM key generation race.
 	dnsHooks.WithMailDNS(mailDNS)
+	caa := NewCAAService(db, events)
+	dnsHooks.WithCAA(caa)
 	RegisterAgentPushHooks(events, pushHooks)
 	// A repair replays only the agent pushes. The panel-side subscribers
 	// (DNS seeding, customer webhooks) ran when the change was made; an
@@ -77,7 +81,7 @@ func WireEvents(db *sql.DB, pusher *ApplyChangePusher, keyring *crypto.Keyring, 
 	repairEvents := agentRepairEvents(events, pushHooks)
 	// The guarded account event creates the tenant. A direct preflight push
 	// would bypass both the delivery gate and the current-state checks.
-	replay := NewNodePushService(db, keyring, repairEvents)
+	replay := NewNodePushService(db, keyring, repairEvents).WithInventory(pusher)
 	repair := NewAccountRepairer(replay.PushAccountState, logger)
 	pushHooks.WithRepair(repair)
 	RegisterWebhookDispatcher(events, NewWebhookDispatcher(
@@ -87,7 +91,7 @@ func WireEvents(db *sql.DB, pusher *ApplyChangePusher, keyring *crypto.Keyring, 
 		logger,
 	))
 
-	return &EventWiring{Events: events, Pusher: pusher, Push: pushHooks, DNS: dnsHooks, MailDNS: mailDNS, Repair: repair,
+	return &EventWiring{Events: events, Pusher: pusher, Push: pushHooks, DNS: dnsHooks, MailDNS: mailDNS, CAA: caa, Repair: repair,
 		Resync: NewNodeResyncer(replay.PushNodeState, logger)}
 }
 
@@ -113,6 +117,7 @@ func agentRepairEvents(events *EventDispatcher, live *AgentPushHooks) *EventDisp
 	}{
 		{EventAccountCreated, hooks.onAccountCreated},
 		{EventDomainCreated, hooks.onDomainCreated},
+		{EventDomainDeleted, hooks.onDomainDeleted},
 		{EventSubdomainCreated, hooks.onSubdomainCreated},
 		{EventEmailForwarderCreated, hooks.onForwarderCreated},
 		{EventEmailCreated, hooks.onEmailCreated},

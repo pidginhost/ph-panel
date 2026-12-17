@@ -56,11 +56,6 @@ type quotaSummary struct {
 }
 
 // GetProfile returns the authenticated user's profile.
-// @Summary Get profile
-// @Tags Account
-// @Security BearerAuth
-// @Success 200 {object} httputil.JSONResponse
-// @Router /account/profile [get]
 func (h *Handler) GetProfile(w http.ResponseWriter, r *http.Request) {
 	userID := mw.UserIDFromCtx(r.Context())
 	user, err := h.users.FindByID(r.Context(), userID)
@@ -68,30 +63,20 @@ func (h *Handler) GetProfile(w http.ResponseWriter, r *http.Request) {
 		httputil.RespondError(w, http.StatusNotFound, "user_not_found")
 		return
 	}
-	httputil.RespondJSON(w, http.StatusOK, user)
+	httputil.RespondJSON(w, http.StatusOK, struct {
+		*models.User
+		Kind models.AccountKind `json:"kind,omitzero"`
+	}{user, models.AccountKind(mw.AccountKindFromCtx(r.Context()))})
 }
 
 // UpdateProfile updates the authenticated user's profile. Changing the
 // login email or password needs the current password; see
 // OwnProfileUpdater.
-// @Summary Update profile
-// @Tags Account
-// @Security BearerAuth
-// @Accept json
-// @Success 200 {object} httputil.JSONResponse
-// @Failure 403 {object} httputil.JSONResponse
-// @Failure 422 {object} httputil.JSONResponse
-// @Router /account/profile [put]
 func (h *Handler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 	NewOwnProfileUpdater(h.users, h.redis, h.audit).ServeHTTP(w, r)
 }
 
 // GetUsage returns the account's resource usage vs plan limits.
-// @Summary Get usage
-// @Tags Account
-// @Security BearerAuth
-// @Success 200 {object} httputil.JSONResponse
-// @Router /account/usage [get]
 func (h *Handler) GetUsage(w http.ResponseWriter, r *http.Request) {
 	accountID := mw.AccountIDFromCtx(r.Context())
 	account, err := h.accounts.FindByID(r.Context(), accountID)
@@ -106,6 +91,9 @@ func (h *Handler) GetUsage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if account.Kind == models.KindStatic {
+		counts.Domains -= counts.ParkedDomains
+	}
 	// Resolve plan limits
 	var plan *models.Plan
 	if account.PlanID != nil {

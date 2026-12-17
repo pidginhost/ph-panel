@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/pidginhost/ph-panel/core/internal/httputil"
 	"github.com/pidginhost/ph-panel/core/internal/repo"
 	"github.com/pidginhost/ph-panel/core/internal/service"
+	"github.com/pidginhost/ph-panel/core/internal/staticsite"
 )
 
 // fleetPusher is the narrow interface SystemSettingsHandler needs to
@@ -104,6 +106,8 @@ func (h *SystemSettingsHandler) HandleGetSettings(w http.ResponseWriter, r *http
 	httputil.RespondJSON(w, http.StatusOK, pairs)
 }
 
+const staticSitesSettingPrefix = "static_sites."
+
 // HandleUpdateSettings upserts settings from a JSON object of key/value pairs (admin only).
 // Keys must start with an allowed prefix.
 func (h *SystemSettingsHandler) HandleUpdateSettings(w http.ResponseWriter, r *http.Request) {
@@ -124,8 +128,21 @@ func (h *SystemSettingsHandler) HandleUpdateSettings(w http.ResponseWriter, r *h
 			strings.HasPrefix(k, "ssl.acme."),
 			strings.HasPrefix(k, "agent.update."):
 			// allowed
+		case strings.HasPrefix(k, staticSitesSettingPrefix):
+			if errors.Is(staticsite.ValidateSetting(k, ""), staticsite.ErrUnknownSetting) {
+				httputil.RespondError(w, http.StatusBadRequest, "invalid_setting_key")
+				return
+			}
 		default:
 			httputil.RespondError(w, http.StatusBadRequest, "invalid_setting_key")
+			return
+		}
+	}
+	// The static site limits only lower what the node enforces anyway,
+	// so a value above the default would promise uploads the node refuses.
+	for k, v := range pairs {
+		if strings.HasPrefix(k, staticSitesSettingPrefix) && staticsite.ValidateSetting(k, v) != nil {
+			httputil.RespondError(w, http.StatusUnprocessableEntity, "invalid_setting_value")
 			return
 		}
 	}

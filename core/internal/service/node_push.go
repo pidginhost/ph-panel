@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -40,9 +41,12 @@ type NodePushService struct {
 	emails     *repo.EmailAccountRepo
 	forwarders *repo.EmailForwarderRepo
 	cronJobs   *repo.CronJobRepo
+	statics    *repo.StaticSiteRepo
 	events     *EventDispatcher
 	pusher     *ApplyChangePusher
-	builders   *AgentPushHooks
+	// inventory asks a node which domains it holds; nil asks nothing.
+	inventory *ApplyChangePusher
+	builders  *AgentPushHooks
 	// accountLimit bounds the accounts one resync covers. A node past it
 	// fails the resync rather than re-sending part of its accounts.
 	accountLimit int
@@ -65,6 +69,13 @@ type domainResync struct {
 	domain     models.Domain
 	subdomains []models.Subdomain
 	forwarders []models.EmailForwarder
+	// static is set when the domain's message names a static site.
+	static bool
+}
+
+// ordinary reports a main or addon domain that serves no static site.
+func (d *domainResync) ordinary() bool {
+	return !d.static && d.domain.Type != models.DomainTypeParked
 }
 
 // NewNodePushService preflights tenant and domain payloads using the same
@@ -82,6 +93,7 @@ func NewNodePushService(db *sql.DB, keyring *crypto.Keyring, events *EventDispat
 		emails:       repo.NewEmailAccountRepo(db),
 		forwarders:   repo.NewEmailForwarderRepo(db),
 		cronJobs:     repo.NewCronJobRepo(db),
+		statics:      repo.NewStaticSiteRepo(db),
 		events:       events,
 		builders:     builders,
 		accountLimit: nodePushAccountLimit,
@@ -92,6 +104,13 @@ func NewNodePushService(db *sql.DB, keyring *crypto.Keyring, events *EventDispat
 // Event replay follows only after the agent accepts the parent.
 func (s *NodePushService) WithPusher(pusher *ApplyChangePusher) *NodePushService {
 	s.pusher = pusher
+	return s.WithInventory(pusher)
+}
+
+// WithInventory lets a replay ask the node which domains it holds, so that
+// it also sends the removals the node missed.
+func (s *NodePushService) WithInventory(pusher *ApplyChangePusher) *NodePushService {
+	s.inventory = pusher
 	return s
 }
 
@@ -163,25 +182,40 @@ func (s *NodePushService) PushAccountState(ctx context.Context, accountID uuid.U
 }
 
 // replayAccount sends one preflighted account, stopping at its first failed
-// delivery because its later events build on the earlier ones.
+// delivery because its later events build on the earlier ones. The removal
+// of a domain the panel no longer has is the exception: the rest goes on
+// without it where the node allows that, and the failure is returned at the
+// end, so that the replay is repeated.
 func (s *NodePushService) replayAccount(ctx context.Context, nodeID uuid.UUID, r *accountResync) error {
 	if s.pusher != nil {
 		if err := s.pushTenantSync(ctx, nodeID, r.tenant); err != nil {
 			return fmt.Errorf("node push: create tenant %s: %w", r.account.ID, err)
 		}
 	}
-	for _, event := range r.events(nodeID) {
+	var failures []error
+	removed, err := s.missedRemovals(ctx, nodeID, r.account.ID)
+	if err != nil {
+		failures = append(failures, fmt.Errorf("node push: look for removed domains of account %s: %w", r.account.ID, err))
+	}
+	for _, event := range r.events(nodeID, removed) {
 		event.Replay = true
 		pushCtx, result := SynchronousAgentPushes(ctx)
 		s.events.Emit(pushCtx, event)
 		if err := result(); err != nil {
-			return fmt.Errorf("node push: %s for account %s: %w", event.Type, r.account.ID, err)
+			failures = append(failures, fmt.Errorf("node push: %s for account %s: %w", event.Type, r.account.ID, err))
+			if event.Type != EventDomainDeleted {
+				break
+			}
 		}
 	}
-	return nil
+	return errors.Join(failures...)
 }
 
-func (r *accountResync) events(nodeID uuid.UUID) []Event {
+// events lists what a replay sends. removed are the domains the node still
+// has and the panel does not; with any, r.domains has the order of
+// orderForStaticSites.
+func (r *accountResync) events(nodeID uuid.UUID, removed []models.Domain) []Event {
+	first, later := removalEvents(&r.account, nodeID, removed)
 	var events []Event
 	events = append(events, Event{
 		Type:      EventAccountCreated,
@@ -190,9 +224,13 @@ func (r *accountResync) events(nodeID uuid.UUID) []Event {
 		Account:   &r.account,
 		User:      r.user,
 	})
+	events = append(events, first...)
 
 	for j := range r.domains {
 		d := &r.domains[j]
+		if d.ordinary() {
+			events, later = append(events, later...), nil
+		}
 		events = append(events, Event{
 			Type:      EventDomainCreated,
 			AccountID: r.account.ID,
@@ -216,6 +254,7 @@ func (r *accountResync) events(nodeID uuid.UUID) []Event {
 			})
 		}
 	}
+	events = append(events, later...)
 
 	for j := range r.emails {
 		events = append(events, Event{
@@ -271,6 +310,10 @@ func (s *NodePushService) loadAccountState(ctx context.Context, acct models.Acco
 		return r, fmt.Errorf("list domains: %w", err)
 	}
 	for _, d := range domains {
+		// A dedicated site owns one vhost, including all its aliases.
+		if acct.Kind == models.KindStatic && d.Type == models.DomainTypeParked {
+			continue
+		}
 		dr := domainResync{domain: d}
 		if dr.subdomains, err = s.subdomains.ListByDomain(ctx, d.ID); err != nil {
 			return r, fmt.Errorf("list subdomains of %s: %w", d.Name, err)
@@ -295,11 +338,55 @@ func (s *NodePushService) loadAccountState(ctx context.Context, acct models.Acco
 	// DNS seeding. Sending them in the initial tenant could start ACME before
 	// the domain's records exist and stop recovery before seeding can run.
 	for i := range r.domains {
-		if _, err := s.builders.loadDomainProto(ctx, &r.domains[i].domain); err != nil {
+		dom, err := s.builders.loadDomainProto(ctx, &r.domains[i].domain)
+		if err != nil {
 			return r, fmt.Errorf("load domain %s: %w", r.domains[i].domain.Name, err)
 		}
+		r.domains[i].static = dom.GetStaticSite() != nil
+	}
+	if err := s.orderForStaticSites(ctx, &r); err != nil {
+		return r, err
 	}
 	return r, nil
+}
+
+// orderForStaticSites orders the domains of an account that has or had a
+// static site so that each message is valid on the node, which refuses a
+// domain naming a site that is not a static domain of the account in the
+// state the message leaves, and the replay stops at the first refusal. The
+// node may still hold an earlier state, so parked domains that no longer
+// name a site go first, then the sites, then the parked domains that name
+// them, then the other domains, whose parked domains no longer name them.
+//
+// Other accounts keep the type order (main, addon, parked): on a node that
+// lacks the account, the PHP pool takes its directory from the first
+// ordinary domain the node gets.
+func (s *NodePushService) orderForStaticSites(ctx context.Context, r *accountResync) error {
+	static := slices.ContainsFunc(r.domains, func(d domainResync) bool { return d.static })
+	if !static {
+		var err error
+		if static, err = s.statics.AccountHasAny(ctx, r.account.ID); err != nil {
+			return err
+		}
+	}
+	if !static {
+		return nil
+	}
+	rank := func(d domainResync) int {
+		parked := d.domain.Type == models.DomainTypeParked
+		switch {
+		case parked && !d.static:
+			return 0
+		case d.static && !parked:
+			return 1
+		case parked:
+			return 2
+		default:
+			return 3
+		}
+	}
+	slices.SortStableFunc(r.domains, func(a, b domainResync) int { return rank(a) - rank(b) })
+	return nil
 }
 
 // tenantSyncPayload shares plan/runtime construction with account creation.

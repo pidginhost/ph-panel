@@ -27,17 +27,17 @@ import (
 	"github.com/pidginhost/ph-panel/core/internal/models"
 	"github.com/pidginhost/ph-panel/core/internal/repo"
 	"github.com/pidginhost/ph-panel/core/internal/service"
+	"github.com/pidginhost/ph-panel/core/internal/staticsite"
 )
 
 // ListDomains returns domains for the authenticated account.
-// @Summary List domains
-// @Tags Account
-// @Security BearerAuth
-// @Success 200 {object} httputil.JSONResponse
-// @Router /account/domains [get]
 func (h *Handler) ListDomains(w http.ResponseWriter, r *http.Request) {
 	accountID := mw.AccountIDFromCtx(r.Context())
-	domains, err := h.domains.ListByAccount(r.Context(), accountID)
+	list := h.domains.ListByAccount
+	if mw.AccountKindFromCtx(r.Context()) == models.KindStatic || r.URL.Query().Get("static_sites") == "true" {
+		list = h.domains.ListStaticSites
+	}
+	domains, err := list(r.Context(), accountID)
 	if err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "domains_list_failed")
 		return
@@ -57,13 +57,6 @@ type addDomainRequest struct {
 }
 
 // AddDomain adds a domain to the account. Enforces plan limit.
-// @Summary Add domain
-// @Tags Account
-// @Security BearerAuth
-// @Accept json
-// @Success 201 {object} httputil.JSONResponse
-// @Failure 403 {object} httputil.JSONResponse
-// @Router /account/domains [post]
 func (h *Handler) AddDomain(w http.ResponseWriter, r *http.Request) {
 	accountID := mw.AccountIDFromCtx(r.Context())
 
@@ -94,7 +87,7 @@ func (h *Handler) AddDomain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	documentRoot, errCode := h.resolveNewDomainDocumentRoot(r.Context(), accountID, domainType, req.DocumentRoot, req.AliasTargetDomainID)
+	documentRoot, aliasTarget, errCode := h.resolveDomainDocumentRoot(r.Context(), accountID, domainType, req.DocumentRoot, req.AliasTargetDomainID)
 	if errCode != "" {
 		httputil.RespondError(w, http.StatusUnprocessableEntity, errCode)
 		return
@@ -110,12 +103,13 @@ func (h *Handler) AddDomain(w http.ResponseWriter, r *http.Request) {
 		sslEnabled = *req.SSLEnabled
 	}
 	domain := &models.Domain{
-		AccountID:    accountID,
-		Name:         name,
-		Type:         domainType,
-		DocumentRoot: documentRoot,
-		Status:       models.DomainStatusActive,
-		SSLEnabled:   sslEnabled,
+		AccountID:           accountID,
+		Name:                name,
+		Type:                domainType,
+		DocumentRoot:        documentRoot,
+		Status:              models.DomainStatusActive,
+		SSLEnabled:          sslEnabled,
+		AliasTargetDomainID: aliasTarget,
 	}
 
 	if err := h.limits.AddDomain(r.Context(), domain); err != nil {
@@ -138,9 +132,14 @@ func respondAddDomainError(w http.ResponseWriter, err error) {
 		return
 	}
 	switch {
+	case errors.Is(err, service.ErrNotOnStatic):
+		httputil.RespondError(w, http.StatusConflict, "not_available_on_static")
 	case errors.Is(err, service.ErrDomainNameForeignParent),
 		errors.Is(err, service.ErrDomainNameTooLong):
 		respondDomainNameError(w, err)
+	case errors.Is(err, repo.ErrAliasTargetInvalid):
+		// The target was removed after it was checked.
+		httputil.RespondError(w, http.StatusUnprocessableEntity, "invalid_alias_target_domain")
 	case repo.IsDomainNameConflict(err):
 		httputil.RespondError(w, http.StatusConflict, service.ErrDomainNameTaken.Error())
 	default:
@@ -162,34 +161,56 @@ func respondDomainNameError(w http.ResponseWriter, err error) {
 	httputil.RespondError(w, status, code)
 }
 
-func (h *Handler) resolveNewDomainDocumentRoot(ctx context.Context, accountID uuid.UUID, domainType, requested, aliasTargetID string) (string, string) {
+// resolveDomainDocumentRoot picks the folder of a domain being added or
+// changed. A parked domain may name the site it shows instead of a folder;
+// it then takes that site's folder and records the site as its target.
+func (h *Handler) resolveDomainDocumentRoot(ctx context.Context, accountID uuid.UUID, domainType, requested, aliasTargetID string) (string, *uuid.UUID, string) {
 	if strings.TrimSpace(aliasTargetID) != "" {
 		if domainType != models.DomainTypeParked {
-			return "", "alias_target_requires_parked_domain"
+			return "", nil, "alias_target_requires_parked_domain"
 		}
 		targetID, err := uuid.Parse(strings.TrimSpace(aliasTargetID))
 		if err != nil {
-			return "", "invalid_alias_target_domain"
+			return "", nil, "invalid_alias_target_domain"
 		}
 		target, err := h.domains.FindByID(ctx, targetID)
 		if err != nil || target == nil || target.AccountID != accountID || target.Status == models.DomainStatusDeleted {
-			return "", "invalid_alias_target_domain"
+			return "", nil, "invalid_alias_target_domain"
 		}
 		if target.Type == models.DomainTypeParked {
-			return "", "invalid_alias_target_domain"
+			return "", nil, "invalid_alias_target_domain"
 		}
-		return domainDocumentRootOrDefault(target.DocumentRoot), ""
+		return domainDocumentRootOrDefault(target.DocumentRoot), &target.ID, ""
 	}
-	return normalizeTenantDocumentRoot(requested)
+	root, errCode := normalizeTenantDocumentRoot(requested)
+	return root, nil, errCode
+}
+
+// A static alias is part of its target vhost. Its row is only a name
+// reservation and must never be treated as an independent site.
+func (h *Handler) guardStaticDomain(w http.ResponseWriter, r *http.Request) bool {
+	raw := chi.URLParam(r, "domainID")
+	if raw == "" {
+		return true
+	}
+	id, err := uuid.Parse(raw)
+	if err != nil {
+		httputil.RespondError(w, 400, "invalid_domain_id")
+		return false
+	}
+	domain, err := h.domains.FindByID(r.Context(), id)
+	if err != nil {
+		httputil.RespondError(w, 500, "domain_lookup_failed")
+		return false
+	}
+	if domain == nil || domain.AccountID != mw.AccountIDFromCtx(r.Context()) || domain.Status == models.DomainStatusDeleted || domain.Type == models.DomainTypeParked {
+		httputil.RespondError(w, 404, "domain_not_found")
+		return false
+	}
+	return true
 }
 
 // GetDomain returns a single domain with its subdomains and email counts.
-// @Summary Get domain
-// @Tags Account
-// @Security BearerAuth
-// @Param domainID path string true "Domain ID"
-// @Success 200 {object} httputil.JSONResponse
-// @Router /account/domains/{domainID} [get]
 func (h *Handler) GetDomain(w http.ResponseWriter, r *http.Request) {
 	domainID, err := uuid.Parse(chi.URLParam(r, "domainID"))
 	if err != nil {
@@ -245,7 +266,7 @@ func (h *Handler) SetDomainDocumentRoot(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	domain, err := h.domains.FindByID(r.Context(), domainID)
-	if err != nil || domain == nil {
+	if err != nil || domain == nil || domain.Status == models.DomainStatusDeleted {
 		httputil.RespondError(w, http.StatusNotFound, "domain_not_found")
 		return
 	}
@@ -256,24 +277,56 @@ func (h *Handler) SetDomainDocumentRoot(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var req struct {
-		DocumentRoot string `json:"document_root"`
+		DocumentRoot        string `json:"document_root"`
+		AliasTargetDomainID string `json:"alias_target_domain_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		httputil.RespondError(w, http.StatusBadRequest, "invalid_request_body")
 		return
 	}
-	docroot, errCode := normalizeTenantDocumentRoot(req.DocumentRoot)
+	// A parked domain that shows a site takes that site's folder; a folder
+	// sent along would be dropped without a word.
+	if strings.TrimSpace(req.DocumentRoot) != "" && strings.TrimSpace(req.AliasTargetDomainID) != "" {
+		httputil.RespondError(w, http.StatusUnprocessableEntity, "alias_target_or_document_root")
+		return
+	}
+	docroot, target, errCode := h.resolveDomainDocumentRoot(r.Context(), accountID, domain.Type, req.DocumentRoot, req.AliasTargetDomainID)
 	if errCode != "" {
 		httputil.RespondError(w, http.StatusUnprocessableEntity, errCode)
 		return
 	}
-	if domain.DocumentRoot == docroot {
+	if domain.DocumentRoot == docroot && sameDomainID(domain.AliasTargetDomainID, target) {
 		httputil.RespondJSON(w, http.StatusOK, domain)
 		return
 	}
 
+	previousTarget := domain.AliasTargetDomainID
 	domain.DocumentRoot = docroot
-	if err := h.domains.SetDocumentRoot(r.Context(), domain.ID, docroot); err != nil {
+	domain.AliasTargetDomainID = target
+	// Under the account lock turning static hosting on takes: a static
+	// site's root belongs to its deploys.
+	err = h.limits.WithAccountLock(r.Context(), accountID, func(tx *sql.Tx, _ *models.Account) error {
+		if err := service.RefuseStaticSite(r.Context(), tx, domain.ID); err != nil {
+			return err
+		}
+		domains := repo.NewDomainRepo(tx)
+		// A parked domain given a plain folder stops following its target.
+		if domain.Type == models.DomainTypeParked {
+			return domains.SetAliasTarget(r.Context(), domain.ID, target, docroot)
+		}
+		return domains.SetDocumentRoot(r.Context(), domain.ID, docroot)
+	})
+	switch {
+	case errors.Is(err, service.ErrStaticSiteEnabled):
+		httputil.RespondError(w, http.StatusConflict, "static_site_enabled")
+		return
+	case errors.Is(err, repo.ErrAliasTargetInvalid):
+		httputil.RespondError(w, http.StatusUnprocessableEntity, "invalid_alias_target_domain")
+		return
+	case errors.Is(err, sql.ErrNoRows):
+		httputil.RespondError(w, http.StatusNotFound, "domain_not_found")
+		return
+	case err != nil:
 		httputil.RespondError(w, http.StatusInternalServerError, "document_root_update_failed")
 		return
 	}
@@ -281,11 +334,25 @@ func (h *Handler) SetDomainDocumentRoot(w http.ResponseWriter, r *http.Request) 
 	h.events.Emit(r.Context(), service.Event{
 		Type: service.EventDomainUpdated, AccountID: accountID, Domain: domain,
 	})
-	h.audit.Log(r, models.AuditUpdate, "domain", domainID.String(), map[string]string{
+	details := map[string]string{
 		"field":         "document_root",
 		"document_root": docroot,
-	})
+	}
+	if target != nil {
+		details["alias_target_domain_id"] = target.String()
+	}
+	if previousTarget != nil && !sameDomainID(previousTarget, target) {
+		details["previous_alias_target_domain_id"] = previousTarget.String()
+	}
+	h.audit.Log(r, models.AuditUpdate, "domain", domainID.String(), details)
 	httputil.RespondJSON(w, http.StatusOK, domain)
+}
+
+func sameDomainID(a, b *uuid.UUID) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 func (h *Handler) SetDomainMailRouting(w http.ResponseWriter, r *http.Request) {
@@ -367,8 +434,6 @@ func (h *Handler) SetDomainMailRouting(w http.ResponseWriter, r *http.Request) {
 // (none|testing|enforce). Changing it republishes or retracts the
 // _mta-sts DNS records and re-renders the agent-served policy host via
 // EventDomainMailPolicyChanged.
-//
-// @Router /account/domains/{domainID}/mta-sts [patch]
 func (h *Handler) SetDomainMTASTSMode(w http.ResponseWriter, r *http.Request) {
 	accountID := mw.AccountIDFromCtx(r.Context())
 	domainID, err := uuid.Parse(chi.URLParam(r, "domainID"))
@@ -674,13 +739,6 @@ func domainDocumentRootOrDefault(input string) string {
 //
 // The endpoint exists separately from generic domain metadata edits so
 // SSL and document-root changes keep narrow validation and audit paths.
-// @Summary Toggle domain HTTPS
-// @Tags Account
-// @Security BearerAuth
-// @Param domainID path string true "Domain ID"
-// @Accept json
-// @Success 200 {object} httputil.JSONResponse
-// @Router /account/domains/{domainID}/ssl [patch]
 func (h *Handler) SetDomainSSL(w http.ResponseWriter, r *http.Request) {
 	domainID, err := uuid.Parse(chi.URLParam(r, "domainID"))
 	if err != nil {
@@ -731,20 +789,16 @@ func (h *Handler) SetDomainSSL(w http.ResponseWriter, r *http.Request) {
 // resources: its forwarders, mailboxes and subdomains, and, when no
 // other live site of the account serves its document root, the
 // document_root files on the agent and the databases linked via
-// domain_id. A parked domain never removes files. The response and the
-// audit entry say which happened ("wiped", "shared", "kept" or "failed").
+// domain_id. A parked domain never removes files. The versions of a static
+// site are deleted later, once the node dropped the domain, and the folder
+// the domain served before its first deploy stays. The response and the
+// audit entry say which happened ("wiped", "scheduled", "shared", "kept" or
+// "failed").
 // Recovery from accidental delete is the backup system's job, not
 // built-in soft-delete + undo. The `keep_files=true` query param skips
 // the file and database cascade. Mail and subdomains go with the
 // domain either way; their node deletions are attempted before the
 // domain deletion.
-// @Summary Remove domain
-// @Tags Account
-// @Security BearerAuth
-// @Param domainID path string true "Domain ID"
-// @Param keep_files query bool false "Skip the file + database cascade; mail and subdomains are still removed"
-// @Success 200 {object} httputil.JSONResponse
-// @Router /account/domains/{domainID} [delete]
 func (h *Handler) RemoveDomain(w http.ResponseWriter, r *http.Request) {
 	domainID, err := uuid.Parse(chi.URLParam(r, "domainID"))
 	if err != nil {
@@ -765,6 +819,11 @@ func (h *Handler) RemoveDomain(w http.ResponseWriter, r *http.Request) {
 		httputil.RespondError(w, http.StatusInternalServerError, "domain_delete_failed")
 		return
 	}
+	// Whoever changes a static site locks it before its domain.
+	if err := staticsite.LockSite(r.Context(), tx, domainID); err != nil {
+		httputil.RespondError(w, http.StatusInternalServerError, "domain_delete_failed")
+		return
+	}
 	domains := repo.NewDomainRepo(tx)
 	domain, err := domains.FindByIDForUpdate(r.Context(), domainID)
 	if err != nil {
@@ -781,6 +840,10 @@ func (h *Handler) RemoveDomain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if mw.AccountKindFromCtx(r.Context()) == models.KindStatic && domain.Type == models.DomainTypeParked {
+		httputil.RespondError(w, http.StatusConflict, "static_account")
+		return
+	}
 	keepFiles := r.URL.Query().Get("keep_files") == "true"
 
 	forwarders := repo.NewEmailForwarderRepo(tx)
@@ -819,6 +882,12 @@ func (h *Handler) RemoveDomain(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	static, err := h.staticSites.RemoveDomain(r.Context(), tx, domain, keepFiles)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "domain delete: static site", "domain_id", domain.ID, "error", err)
+		httputil.RespondError(w, http.StatusInternalServerError, "domain_delete_failed")
+		return
+	}
 	if err := domains.Delete(r.Context(), domain.ID); err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "domain_delete_failed")
 		return
@@ -829,7 +898,13 @@ func (h *Handler) RemoveDomain(w http.ResponseWriter, r *http.Request) {
 	}
 	files := domainFilesKept
 	var linkedDBs []models.Database
-	if !keepFiles {
+	switch {
+	case keepFiles:
+	case static.Folder != staticsite.SiteFolderNone:
+		// Turning off static hosting puts the original root back. Keep it
+		// and its databases even when only the versions remain.
+		files = string(static.Folder)
+	default:
 		files, linkedDBs, err = h.cleanupDomainFiles(context.WithoutCancel(r.Context()), accountID, domain)
 		if err != nil {
 			slog.WarnContext(r.Context(), "domain data cleanup failed", "domain_id", domain.ID, "error", err)
@@ -869,6 +944,7 @@ func (h *Handler) RemoveDomain(w http.ResponseWriter, r *http.Request) {
 		})
 		h.audit.Log(r, models.AuditDelete, "database", db.ID.String(), map[string]string{"name": db.Name, "reason": "domain_removed"})
 	}
+	h.staticSites.DomainRemoved(pushCtx, static)
 	h.events.Emit(pushCtx, service.Event{
 		Type: service.EventDomainDeleted, AccountID: accountID, Domain: domain,
 	})
@@ -881,7 +957,9 @@ func (h *Handler) RemoveDomain(w http.ResponseWriter, r *http.Request) {
 	httputil.RespondJSON(w, http.StatusOK, map[string]string{"status": "deleted", "files": files})
 }
 
-// What RemoveDomain did with a deleted domain's document root.
+// What RemoveDomain did with a deleted domain's document root. That of a
+// static site is the site's folder, and its fate is the staticsite package's
+// word: kept, shared, or scheduled when the node deletes it later.
 const (
 	domainFilesKept   = "kept"   // the caller asked to keep them
 	domainFilesShared = "shared" // another live site serves them
@@ -960,7 +1038,12 @@ func domainFilesDisposition(ctx context.Context, tx *sql.Tx, account *models.Acc
 	if err != nil {
 		return "", "", fmt.Errorf("list subdomains: %w", err)
 	}
-	others := make([]string, 0, len(domains)+len(subs))
+	// A static site also needs its versions while it is off, and the folder
+	// it goes back to.
+	others, err := repo.NewStaticSiteRepo(tx).AccountFolders(ctx, account.ID, domain.ID)
+	if err != nil {
+		return "", "", err
+	}
 	for i := range domains {
 		others = append(others, domains[i].DocumentRoot)
 	}

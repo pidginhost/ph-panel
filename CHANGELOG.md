@@ -9,10 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Each GitHub release now includes its release notes, deploy bundle and checksum, and release candidates are marked as prereleases.
+- Domains get CAA records that allow only Let's Encrypt and ZeroSSL, with a switch on the domain page to turn them off.
+- Operators can add the certificate authority of a custom ACME setup to the CAA records of every domain.
+- The documentation now has an API reference and an OpenAPI file listing every panel route, who may call it, and the token scopes it accepts.
+
+### Changed
+
+- The broken Swagger page is no longer available in the panel.
 
 ### Fixed
 
+- A mistyped CAA record is now refused with the reason in the DNS tab and skipped in cPanel migrations, instead of stopping the domain's DNS updates.
 - Uninstalling an app installed on a subdomain now clears the subdomain's folder. Before, it emptied the folder of the parent domain, so the main site lost its files and the app stayed.
 - Uninstalling an app from a domain whose folder was changed after the install now removes the app from the folder it was installed into, and its cron jobs use that folder. Before, files in the domain's new folder were deleted and the app stayed.
 - Uninstalling an app no longer deletes the files of other websites or apps in the same folder or in folders inside it, such as added domains and subdomains under the main site's folder. The panel now refuses, names the website or app that is in the way when it is certain, and offers to remove the app from the panel while keeping its files.
@@ -20,6 +27,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An app's cron jobs are no longer lost when the panel cannot read the database at the moment the install finishes.
 - Installing an app over files kept from an earlier install of it is now reported as failed, with the reason, when the app got a new database, which those files do not use.
 - Uninstalling an app now deletes files only when the server has confirmed that the install finished and wrote them; removing a failed install, or one over files that were already there, keeps the files, and an install that is still running cannot be removed. Before, removing a failed entry emptied its folder, including a site uploaded there by hand.
+
+## [1.6.0] - 2026-12-17
+
+Paired with server agent 1.6.0. Customers can publish a static site from the domain page or with `phctl static deploy` and a site token. Operators can enroll a dedicated static node with the bundled agent.
+
+### Added
+
+- Developers can test phctl publishing and rollback locally on both hosting and dedicated static accounts.
+- Operators can enroll dedicated static nodes and create static plans with separate account placement and limits.
+- Static accounts can publish each domain, add up to ten names per site and choose which name visitors see.
+- Static plans can accept new domains during a node outage. Recovery sends the unpublished page and reconciles aliases with the sites that own them.
+- Each GitHub release now includes its release notes, deploy bundle and checksum, and release candidates are marked as prereleases.
+- Static hosting can be turned on and off for a main or addon domain through the account API. Turning it on is refused while an application or WordPress lives in the domain's folder, and while it is on the panel refuses new installs on the domain and changes to its folder. Turning it off gives the domain and the parked domains that follow it their previous folder back, and can delete every uploaded version.
+- The account API can open a deploy of a static site and returns a one-time ticket that uploads the site's archive in parts, resumes an interrupted upload, and finishes it, from a CI job or from a listed billing page in the customer's browser. Operators can lower the size limits of an upload.
+- A finished deploy of a static site goes live on its server, in the order the deploys were finished. The first one moves the domain and its parked domains to the site, and moves them back if the server does not start serving it. The webhook events `static_site.deployed` and `static_site.deploy_failed` report how a deploy ended.
+- The account API lists the versions of a static site that are on its server, makes an earlier one live again, and deletes one that is not live. On a site without a live version, the one its server still points to can be deleted once it is the only one. When a version cannot go live, the answer says why, with the line for an error in its settings file, and the site goes on as it was.
+- Moves check the destination can serve live static sites, restores follow the version in the backup, and cPanel imports leave static sites alone. Removing a domain deletes its uploaded versions unless its files are shared or kept.
+- The static site guide includes a CI upload example, routing rules and help for failed deploys.
+- The domain page now publishes static sites from ZIP and tar.gz archives and manages versions. Customers can limit a deploy token to one site, and owners can lower upload limits in Fleet settings.
+
+### Changed
+
+- When the agent refuses a rollback, the rollback log now points operators to both the node profile and DNS cluster state.
+- An app install that the server refuses no longer leaves behind the database created for it. When the server's answer is lost, the install is kept as in progress, and it can be uninstalled once the server's time limit for an install has passed.
+- The panel now records which domain a parked domain shows, also for existing parked domains, and for parked domains created by a cPanel import or an orphan adoption, where only one site uses their folder. The account API can point a parked domain at another site after it was added, and moving a site to another folder stops its parked domains from following it.
+
+### Fixed
+
+- The panel and app container images now require a BusyBox version patched for CVE-2026-38754.
+- Uninstalling an app installed on a subdomain now clears the subdomain's folder instead of its parent domain's.
+- A crafted link to a remote image can no longer run scripts in a signed-in webmail session.
+- Webmail skips remote images when the sender's server reports an empty, repeated or wildcard image type.
+- Webmail now marks a PGP-signed message as verified only when its signature checks out against a trusted key for the sender, and warns otherwise.
+- Public suffixes such as co.uk can no longer be added as a domain, so no account can block others from the names under them.
+- Interface preferences now have a size limit, so one user can no longer fill the panel database.
+- Invalid preference names no longer overwrite other settings.
+- Spam subject prefixes now match what the mail server receives, even when shortened.
+- A spam subject prefix with hidden control characters can no longer stop spam filtering and DKIM signing for every account on the node.
 
 ## [1.5.0] - 2026-12-09
 

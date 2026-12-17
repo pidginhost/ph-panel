@@ -75,7 +75,11 @@ type RestoreServiceConfig struct {
 	// explicitly resume via the existing /accounts/{id}/activate
 	// endpoint after verifying the restore. Optional in tests
 	// that don't care about the panel-side row.
-	SuspendDB     func(ctx context.Context, accountID uuid.UUID) error
+	SuspendDB func(ctx context.Context, accountID uuid.UUID) error
+	// KeepFolders ends the removal of the static site folders of domains
+	// removed before, so that an overwrite restore may bring files of them
+	// back. Optional.
+	KeepFolders   func(ctx context.Context, accountID uuid.UUID) error
 	ConvergeAfter time.Duration
 }
 
@@ -91,6 +95,7 @@ type RestoreService struct {
 	restore       func(ctx context.Context, req *agentv1.RestoreBackupPathsRequest) (*agentv1.RestoreBackupPathsResponse, error)
 	apply         func(ctx context.Context, req *agentv1.ChangeRequest) (*agentv1.ChangeResult, error)
 	suspendDB     func(ctx context.Context, accountID uuid.UUID) error
+	keepFolders   func(ctx context.Context, accountID uuid.UUID) error
 	convergeAfter time.Duration
 
 	// tenantLocks holds a *sync.Mutex per tenant uuid. Two restores
@@ -121,6 +126,7 @@ func NewRestoreService(cfg RestoreServiceConfig) *RestoreService {
 		restore:       cfg.Restore,
 		apply:         cfg.Apply,
 		suspendDB:     cfg.SuspendDB,
+		keepFolders:   cfg.KeepFolders,
 		convergeAfter: converge,
 		tenantLocks:   make(map[uuid.UUID]*sync.Mutex),
 	}
@@ -183,6 +189,9 @@ func NewRestoreServiceFromPusher(
 		Logger:    logger,
 		Accounts:  accounts,
 		SuspendDB: suspendDB,
+		KeepFolders: func(ctx context.Context, accountID uuid.UUID) error {
+			return keepStaticSiteFolders(ctx, db, accountID)
+		},
 		List: func(ctx context.Context, req *agentv1.ListBackupSnapshotsRequest) (*agentv1.ListBackupSnapshotsResponse, error) {
 			accountID, err := uuid.Parse(req.GetTenantId())
 			if err != nil {
@@ -408,6 +417,11 @@ func (s *RestoreService) Restore(ctx context.Context, accountID uuid.UUID, req R
 				return result, fmt.Errorf("restore: suspend converge: %s", res.Message)
 			}
 			result.TenantSuspended = true
+		}
+		if s.keepFolders != nil {
+			if err := s.keepFolders(ctx, accountID); err != nil {
+				return result, fmt.Errorf("restore: %w", err)
+			}
 		}
 	}
 

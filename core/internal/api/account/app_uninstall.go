@@ -40,18 +40,6 @@ import (
 //  4. Drops the database ONLY when DatabaseOwned=true (shared/existing DBs are never touched).
 //  5. Removes manifest-provisioned cron jobs via the event-emitting path (so the agent re-renders cron.d).
 //  6. Deletes the installed_apps row.
-//
-// @Summary Uninstall an app
-// @Tags Account
-// @Security BearerAuth
-// @Param domainID path string true "Domain ID"
-// @Param installID path string true "Install ID"
-// @Param keep_files query bool false "Leave the app's files in place; the record, its own database and its cron jobs are still removed. For an app the panel can remove itself it is accepted only when the uninstall without it answers app_folder_unknown or app_folder_shared"
-// @Success 200 {string} string "files is wiped, or kept when no file was deleted: always for an install that the node did not confirm as finished or that found the app's files already there"
-// @Failure 409 {string} string "Nothing was removed. app_install_in_progress: the install is still running; app_folder_unknown: the folder of the install is not known; app_folder_shared: another site or app is, or may be, in that folder, and data.blocked_by, when the panel is certain, names the first one (kind site, app or app_unknown_folder; name; app); app_keep_files_not_needed: keep_files=true for an app whose files the panel can remove"
-// @Failure 500 {string} string "Nothing was removed. app_install_state_unknown: how the install ended could not be stored; subdomain_lookup_failed: the subdomain of the install could not be read; app_folder_check_failed: the other sites and apps of the account could not be read"
-// @Failure 502 {string} string "app_install_state_unknown: the node did not say how the install ended, nothing was changed; uninstall_incomplete_retry: the node did not confirm every removal; the record is kept for a retry"
-// @Router /account/domains/{domainID}/apps/installs/{installID} [delete]
 func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 	accountID := mw.AccountIDFromCtx(r.Context())
 
@@ -76,6 +64,22 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 	if row == nil || row.AccountID != accountID || row.DomainID != domainID {
 		httputil.RespondError(w, http.StatusNotFound, "install_not_found")
 		return
+	}
+
+	// A row without a job id may belong to an install the node still runs,
+	// which would write its files back after the cleanup. It can be
+	// uninstalled once the node's limit on an install has passed; the
+	// check ends it then, for a customer who never polled its status.
+	if row.Status == "installing" && row.AgentJobID == "" {
+		ended, err := h.installedApps.EndAbandoned(r.Context(), row.ID)
+		if err != nil {
+			httputil.RespondError(w, http.StatusInternalServerError, "install_update_failed")
+			return
+		}
+		if !ended {
+			httputil.RespondError(w, http.StatusConflict, "install_in_progress")
+			return
+		}
 	}
 
 	// Load the account to get the node id for agent calls.

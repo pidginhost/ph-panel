@@ -11,19 +11,6 @@ import (
 )
 
 // ListAuditLogs returns a paginated, filterable list of audit log entries.
-// @Summary List audit logs
-// @Tags Admin
-// @Security BearerAuth
-// @Produce json
-// @Param page query int false "Page number" default(1)
-// @Param per_page query int false "Items per page" default(25)
-// @Param action query string false "Filter by action"
-// @Param resource_type query string false "Filter by resource type"
-// @Param user_id query string false "Filter by user ID"
-// @Param since query string false "Filter logs after this time (RFC3339)"
-// @Param until query string false "Filter logs before this time (RFC3339)"
-// @Success 200 {object} httputil.JSONResponse
-// @Router /admin/audit-logs [get]
 func (h *Handler) ListAuditLogs(w http.ResponseWriter, r *http.Request) {
 	pg := httputil.ParsePagination(r)
 	q := r.URL.Query()

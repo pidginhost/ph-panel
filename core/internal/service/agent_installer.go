@@ -214,7 +214,7 @@ func RenderAgentInstaller(in AgentInstallerInputs) ([]byte, error) {
 		}
 	}
 	switch in.NodeType {
-	case "", models.NodeTypeHosting, models.NodeTypeDNSOnly:
+	case "", models.NodeTypeHosting, models.NodeTypeDNSOnly, models.NodeTypeStatic:
 	default:
 		return nil, fmt.Errorf("agent installer: unknown node_type %q", in.NodeType)
 	}
@@ -498,12 +498,14 @@ observability:
   log_level: "info"
   log_format: "json"
 
-provisioners:
+{{ if eq .NodeType "static" }}profile: "static"
+{{ end }}provisioners:
 {{ if eq .NodeType "dns_only" }}  # DNS only. The agent turns web and mail on when their keys are absent.
   system: "none"
   web: ""
   dns: "knot"
   mail: { smtp: "", imap: "", spam: "" }
+{{ else if eq .NodeType "static" }}  web: "nginx"
 {{ else }}  web: "nginx"
   dns: "knot"
   db: ["mariadb", "postgresql"]
@@ -528,7 +530,7 @@ provisioners:
 {{ end }}{{ if ne .NodeType "dns_only" }}
 tenants:
   home_base: "/home"
-  socket_dir: "/run/phpanel"
+{{ if ne .NodeType "static" }}  socket_dir: "/run/phpanel"
 
 # Fail closed: never run tenant runtimes outside the nsjail sandbox. Host
 # bootstrap installs nsjail on every supported distro.
@@ -543,7 +545,7 @@ dav:
   draft:
     enabled: true
     imap_tls_server_name: "${host_name}"
-{{ if .ACMEEmail }}
+{{ end }}{{ if .ACMEEmail }}
 # Fleet ACME email from the panel, so ACME runs from first boot.
 ssl:
   acme:
@@ -615,7 +617,7 @@ Type=oneshot
 ExecStart=/bin/sh -c '\
   if [ -f /var/lib/phpanel/bin/phpanel-agent.prev ]; then \
     if ! /var/lib/phpanel/bin/phpanel-agent-tool check-rollback --binary /var/lib/phpanel/bin/phpanel-agent.prev; then \
-      echo "Rollback refused: the previous agent cannot read the DNS cluster state of this node"; \
+      echo "Rollback refused: check the node profile and DNS cluster state before restoring an older agent"; \
       exit 1; \
     fi; \
     mv -f /var/lib/phpanel/bin/phpanel-agent.prev /var/lib/phpanel/bin/phpanel-agent && \

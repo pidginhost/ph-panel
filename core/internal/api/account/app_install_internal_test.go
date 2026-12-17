@@ -1,10 +1,21 @@
 package account
 
 import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/lib/pq"
+	"github.com/stretchr/testify/assert"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/pidginhost/ph-panel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/service"
 )
 
 // TestShellSingleQuote verifies the shellSingleQuote helper.
@@ -145,4 +156,51 @@ func TestInstallFolder(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Only a static site refuses an install row as static_site_enabled; a
+// failed lookup or insert is the panel's fault.
+func TestInstallRowError(t *testing.T) {
+	for _, tc := range []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{service.ErrStaticSiteEnabled, http.StatusConflict, "static_site_enabled"},
+		{fmt.Errorf("insert: %w", service.ErrStaticSiteEnabled), http.StatusConflict, "static_site_enabled"},
+		{&pq.Error{Code: "23505"}, http.StatusConflict, "install_already_exists_at_path"},
+		{errors.New("connection reset"), http.StatusInternalServerError, "install_record_failed"},
+		{sql.ErrConnDone, http.StatusInternalServerError, "install_record_failed"},
+	} {
+		status, code := installRowError(tc.err)
+		assert.Equal(t, tc.status, status, tc.err.Error())
+		assert.Equal(t, tc.code, code, tc.err.Error())
+	}
+}
+
+// Only an answer in which the node itself said no proves that it did not
+// start the install; every other error may come after the node took it.
+func TestInstallMayHaveStarted(t *testing.T) {
+	for code, want := range map[codes.Code]bool{
+		codes.InvalidArgument:    false,
+		codes.FailedPrecondition: false,
+		codes.NotFound:           false,
+		codes.AlreadyExists:      false,
+		codes.PermissionDenied:   false,
+		codes.Unauthenticated:    false,
+		codes.Unimplemented:      false,
+		codes.OutOfRange:         false,
+		codes.Aborted:            false,
+		codes.Canceled:           true,
+		codes.DeadlineExceeded:   true,
+		codes.Unknown:            true,
+		codes.Unavailable:        true,
+		codes.Internal:           true,
+		codes.DataLoss:           true,
+		codes.ResourceExhausted:  true,
+	} {
+		assert.Equal(t, want, installMayHaveStarted(status.Error(code, "x")), code.String())
+	}
+	assert.True(t, installMayHaveStarted(errors.New("not a status")))
+	assert.True(t, installMayHaveStarted(context.DeadlineExceeded))
 }
