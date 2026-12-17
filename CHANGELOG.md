@@ -7,10 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Security
-
-- Panel and app container images now run on a newer base system without a known BusyBox vulnerability.
-
 ### Added
 
 - Domains get CAA records that allow only Let's Encrypt and ZeroSSL, with a switch on the domain page to turn them off.
