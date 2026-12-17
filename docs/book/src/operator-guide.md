@@ -2,6 +2,24 @@
 
 Day-to-day operations on a running panel. This page is the "how do I onboard a new server" walkthrough.
 
+## Connect a billing system
+
+1. Set `PHPANEL_ACCOUNT_PUBLIC_URL` to the externally reachable HTTPS account origin. Check that the account listener accepts uploads. Check the trusted proxy and firewall rules in [Security](security.md).
+2. Assign an active reseller access to a healthy static node. Create a static plan as that reseller. A plan created by another user cannot be selected. Check the reseller's limits against every package the billing system offers.
+3. As owner, open **Billing integrations** in admin, choose the reseller and plan, and add the billing system. Allow only the backend's outgoing IPs or CIDRs. Give the credential an expiry and copy the secret once into the billing system's encrypted settings.
+4. Call [GET /nodes](service-api.md) from the billing backend. Confirm current addresses and capacity. Place a staff order through billing. Check the assigned node, issue a deployment, read the served file and roll back before accepting public orders.
+5. Check pending operations after restarts. Deploy compatible static agents before reducing disk limits on held accounts. The panel waits for the node to confirm the new quota and serving state.
+
+The same setup is available on the panel host. Set the UUIDs and the source address first. Run the issue command in a private terminal.
+
+```sh
+phpanelctl service-client create --name billing --reseller "$RESELLER" --plan "$PLAN"
+phpanelctl service-client list
+phpanelctl service-client issue --client "$CLIENT" --allow "$BILLING_IP" --expires "$EXPIRY_RFC3339"
+```
+
+For routine rotation issue a second credential, verify a read from the backend using that credential, then revoke the old one. For compromise follow the [threat model](threat-model.md#compromised-service-credential).
+
 ## Browse panel lists
 
 Accounts, nodes, resellers, domains, and mailboxes load all pages before showing
@@ -709,8 +727,8 @@ restart of the panel. While the account is suspended the deletion waits. It is
 dropped, and the files stay, when the domain was added again, when another
 site uses the folder by then, when `sites` is a link, and when a backup of the
 account is restored first. `static_site_removals` holds what is still queued,
-with the last error. Versions uploaded only over SFTP, on a domain whose
-static hosting is off, are not known to the panel and stay.
+with the last error. Versions copied into the folder with the file manager,
+on a domain whose static hosting is off, are not known to the panel and stay.
 Forwarder deletes name both the source and destination. Deploy the companion
 agent support before relying on destination-specific deletion; it also keeps
 multiple recipients in one alias map entry. Queued forwarder creates are
@@ -1878,12 +1896,12 @@ PH Panel's supported tenant file-management paths are:
 
 - the panel-integrated file-manager app for browser-based browse/read/write,
   search, archive, extract, chmod, move, copy, and delete workflows;
-- SSH/SFTP to the tenant system account for operators and users who need a
-  desktop client or scripted transfers.
+- the account API with a `files:write` token limited to the caller's
+  addresses, for scripted uploads (see [Developer access](developer-access.md));
+- static site deploys and git deploys.
 
-The first OSS release does not expose separate FTP account management. Operators
-should keep FTP disabled by default and use SFTP when a protocol-level file
-transfer path is required.
+Tenant system accounts have a `nologin` shell, and the agent configures no
+SSH, SFTP or FTP access for them. Keep FTP disabled on nodes.
 
 ## Mail client autoconfig
 

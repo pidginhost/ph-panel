@@ -1,5 +1,11 @@
 # Implementation Status and Gap Analysis
 
+The [service API](book/src/service-api.md) lets a billing system provision
+static accounts, change quotas, apply holds, transfer ownership and manage
+sites, tickets, releases and CI tokens. It requires migrations 201 and 202,
+a billing client and a compatible agent on a static node. Package prices,
+customer orders and public sales are configured by the billing operator.
+
 Central status document for the PH Panel platform. Covers both repositories:
 
 - **ph-panel** (this repo): the control panel. Go core API, React SPAs (admin,
@@ -46,6 +52,7 @@ Status legend: SHIPPED (in `main`), PARTIAL (some sub-work remains), N/A.
 | JWT login/refresh/logout, serialized browser refresh, fail-closed session revoke | yes | n/a | SHIPPED |
 | Two-factor auth (TOTP) with backup codes | yes | n/a | SHIPPED |
 | API tokens with per-route scopes (default deny) and allowed-IP checks | yes | n/a | SHIPPED |
+| API reference in the book and an OpenAPI 3.1 document, generated from the router with caller, credential and token scopes per route; CI fails when it is stale. No request or response body schemas yet | yes | n/a | SHIPPED |
 | Whitelabel per user, audit logs, security headers, per-IP rate limit | yes | n/a | SHIPPED |
 | JWT/encryption-key dual-key rotation (no forced logout) | yes | n/a | SHIPPED |
 | Panel Postgres backup (daily timer with host/database-scoped retention on bare-VM installs), restore, and backup verification | yes | n/a | SHIPPED |
@@ -135,10 +142,20 @@ analytics, webmail.
 
 Deliberately replaced: classic FTP is replaced by the browser-based file
 manager (upload/download, archive, extract, chmod, editing over the panel
-session, backed by the agent FileService). SFTP/shell file transfer is not
-provisioned - tenant accounts are given a `nologin` shell, consistent with the
-SSH-access decision below. There is no agent-managed `internal-sftp` /
-`ForceCommand` configuration.
+session, backed by the agent FileService). Tenant accounts get a `nologin`
+shell and no SSH, SFTP or FTP login.
+
+Developer access today (book: Developer access): HTTPS deploy with a
+`files:write` API token limited to the CI runner's addresses (write an
+archive, then extract it), static site deploys with a per-site token, git
+clone, pull and deploy over HTTPS (public repositories, no hooks or build
+step), the database manager and the `db:read` / `db:write` scopes, and cron
+jobs that run as the account. Interactive access is deferred (operator
+decision 2026-12-17): panel-run developer tools in a one-shot jail with
+private-repository git credentials, then a browser terminal inside the
+tenant jail, and agent-embedded SFTP with short-lived certificates only if
+customers ask. SFTPGo, an OpenSSH chroot, a jailed SSH shell and a WebDAV
+gateway were rejected.
 
 Out of scope (operator decisions, 2026-06-18):
 

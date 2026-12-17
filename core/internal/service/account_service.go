@@ -17,6 +17,7 @@ import (
 
 var (
 	ErrPlanKindMismatch  = models.ErrPlanKindMismatch
+	ErrManagedAccount    = errors.New("account managed by billing")
 	ErrAccountNotFound   = errors.New("account not found")
 	ErrPlanNotFound      = errors.New("plan not found")
 	ErrPlanNotAssignable = errors.New("plan not owned by reseller")
@@ -73,6 +74,9 @@ type CreateAccountInput struct {
 	// nodes. Set by the reseller create path from the reseller's
 	// allowed_node_ids allocation; empty means unrestricted (owner/admin).
 	AllowedNodeIDs []uuid.UUID
+	// BeforeCommit persists a service reference and its initial limits atomically.
+	// When set, the durable service worker owns provisioning.
+	BeforeCommit func(context.Context, *sql.Tx, *models.Account) error `json:"-"`
 }
 
 // CreateAccount creates a user (role=account) and an associated account record.
@@ -249,8 +253,16 @@ func (s *AccountService) CreateAccount(ctx context.Context, input CreateAccountI
 			return nil, nil, fmt.Errorf("create initial domain: %w", err)
 		}
 	}
+	if input.BeforeCommit != nil {
+		if err := input.BeforeCommit(ctx, tx, account); err != nil {
+			return nil, nil, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, nil, fmt.Errorf("commit account creation: %w", err)
+	}
+	if input.BeforeCommit != nil {
+		return account, user, nil
 	}
 	if err := s.ProvisionAccount(ctx, account, user, initialDomain); err != nil {
 		return nil, nil, err
@@ -376,6 +388,16 @@ func (s *AccountService) setStatus(ctx context.Context, accountID uuid.UUID, sta
 // tenant from scratch. The admin SPA shows a confirmation modal
 // before invoking this endpoint.
 func (s *AccountService) TerminateAccount(ctx context.Context, accountID uuid.UUID) error {
+	return s.terminate(ctx, accountID, nil)
+}
+
+// TerminateRecords leaves the agent call to a durable worker with a saved tenant identity.
+func (s *AccountService) TerminateRecords(ctx context.Context, accountID, nodeID uuid.UUID) error {
+	return s.terminate(ctx, accountID, &nodeID)
+}
+
+func (s *AccountService) terminate(ctx context.Context, accountID uuid.UUID, expectedNode *uuid.UUID) error {
+	notify := expectedNode == nil
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin account termination: %w", err)
@@ -407,7 +429,19 @@ func (s *AccountService) TerminateAccount(ctx context.Context, accountID uuid.UU
 		return fmt.Errorf("load account user: %w", err)
 	}
 
-	if s.events != nil {
+	if notify {
+		managed, err := repo.NewAccountRepo(tx).BillingManaged(ctx, account)
+		if err != nil {
+			return err
+		}
+		if managed {
+			return ErrManagedAccount
+		}
+	}
+	if expectedNode != nil && (account.NodeID == nil || *account.NodeID != *expectedNode) {
+		return ErrAccountBusy
+	}
+	if notify && s.events != nil {
 		s.events.Emit(ctx, Event{
 			Type: EventTenantDeleted, AccountID: account.ID,
 			Account: account, User: user,
@@ -416,6 +450,12 @@ func (s *AccountService) TerminateAccount(ctx context.Context, accountID uuid.UU
 
 	if err := repo.NewAccountRepo(tx).HardDelete(ctx, account.ID); err != nil {
 		return fmt.Errorf("delete account: %w", err)
+	}
+	if !notify && user != nil && user.Role == models.RoleAccount {
+		if err := repo.NewUserRepo(tx).HardDelete(ctx, user.ID); err != nil {
+			return fmt.Errorf("delete service login: %w", err)
+		}
+		user = nil
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit account termination: %w", err)

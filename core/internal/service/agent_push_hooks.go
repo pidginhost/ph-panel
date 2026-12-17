@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"google.golang.org/protobuf/encoding/protowire"
 
 	agentv1 "github.com/pidginhost/ph-panel-agent/gen/proto/agent/v1"
 
@@ -623,7 +624,7 @@ func (h *AgentPushHooks) TenantCreateRequest(ctx context.Context, accountID uuid
 	tenant := &agentv1.Tenant{
 		Id:         accountID.String(),
 		Username:   username,
-		Status:     account.Status,
+		Status:     account.EffectiveStatus(),
 		Runtime:    buildRuntimeConfig(account),
 		SpamPolicy: BuildMailSpamPolicy(account),
 		Branding:   h.brandingFor(ctx, accountID),
@@ -661,6 +662,7 @@ func (h *AgentPushHooks) TenantCreateRequest(ctx context.Context, accountID uuid
 			if site.GetStaticSite() == nil {
 				// The site stopped being static between the two reads.
 				dom.StaticSite = nil
+				dom.CanonicalName = ""
 			}
 			tenant.Domains = []*agentv1.Domain{site, dom}
 		}
@@ -772,8 +774,10 @@ func (h *AgentPushHooks) loadDomainProto(ctx context.Context, d *models.Domain) 
 	}
 	staticSite := staticSiteProto(d, live)
 	var aliases []string
-	if staticSite != nil && len(live.Aliases) > 0 {
+	canonical := ""
+	if staticSite != nil {
 		aliases = live.Aliases
+		canonical = live.CanonicalName
 	}
 	return &agentv1.Domain{
 		Aliases:              aliases,
@@ -795,6 +799,7 @@ func (h *AgentPushHooks) loadDomainProto(ctx context.Context, d *models.Domain) 
 		Ssl:                  ssl,
 		SoaMname:             soaMname,
 		StaticSite:           staticSite,
+		CanonicalName:        canonical,
 	}, nil
 }
 
@@ -849,13 +854,19 @@ func staticSiteProto(d *models.Domain, site *models.LiveStaticSite) *agentv1.Sta
 	if site.Placeholder {
 		release = ""
 	}
-	return &agentv1.StaticSite{
-		CanonicalName: site.CanonicalName,
-		Placeholder:   site.Placeholder,
-		SpaMode:       site.SPAMode,
-		ReleaseId:     release,
-		Site:          site.Name,
+	out := &agentv1.StaticSite{
+		Placeholder: site.Placeholder,
+		SpaMode:     site.SPAMode,
+		ReleaseId:   release,
+		Site:        site.Name,
 	}
+	// During a rolling upgrade the 1.6.0 agent still reads StaticSite
+	// field 5. The current schema reserves it and reads Domain field 23.
+	if site.CanonicalName != "" {
+		legacy := protowire.AppendTag(nil, 5, protowire.BytesType)
+		out.ProtoReflect().SetUnknown(protowire.AppendString(legacy, site.CanonicalName))
+	}
+	return out
 }
 
 // loadRecordsForDomain resolves a domain's current DNS records and SOA
@@ -1451,7 +1462,7 @@ func (h *AgentPushHooks) onAccountUpdated(ctx context.Context, e Event) {
 		Change: &agentv1.ChangeRequest_Tenant{Tenant: &agentv1.Tenant{
 			Id:         e.AccountID.String(),
 			Username:   username,
-			Status:     e.Account.Status,
+			Status:     e.Account.EffectiveStatus(),
 			Limits:     BuildResourceLimits(plan, e.Account),
 			SpamPolicy: BuildMailSpamPolicy(e.Account),
 			Branding:   h.brandingFor(ctx, e.AccountID),
@@ -1497,7 +1508,7 @@ func (h *AgentPushHooks) onTenantStatusChanged(ctx context.Context, e Event) {
 		Change: &agentv1.ChangeRequest_Tenant{Tenant: &agentv1.Tenant{
 			Id:       e.AccountID.String(),
 			Username: username,
-			Status:   e.Account.Status,
+			Status:   e.Account.EffectiveStatus(),
 			// Carry branding on the suspend/activate push so the agent
 			// can render the branded "account suspended" placeholder
 			// page for this tenant. nil → generic page.

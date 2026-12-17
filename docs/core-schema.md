@@ -2,6 +2,23 @@
 
 PostgreSQL schema for the PH Panel core application.
 
+## Service access
+
+Migration 201 binds each `service_clients` row to a reseller and plan.
+`service_credentials` holds a digest, the last four characters, source networks,
+expiry and revocation. A client can rotate between two usable credentials.
+`service_accounts` reserves each (client_id, ref) even after removal. Its
+account FK clears on deletion. The original account, node, username and
+operation lease remain available to finish the node cleanup.
+`accounts.billing_hold` combines with account status when computing access.
+`service_removals` records removals for the rolling hourly limits.
+API tokens and static deploys record the issuing service credential.
+Audit entries carry the actor type, credential ID and optional customer label.
+
+Migration 202 records retired primary addresses in `service_node_addresses`,
+independent of node lifetime. It also protects the username, password hash,
+email and role of a managed account's synthetic user against changes.
+
 ## Role Hierarchy
 
 ```

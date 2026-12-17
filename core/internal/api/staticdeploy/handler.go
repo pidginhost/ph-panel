@@ -85,13 +85,6 @@ func bearer(r *http.Request) string {
 }
 
 // State reports a deploy's state.
-// @Summary Read the state of a static site deploy
-// @Tags StaticDeploys
-// @Security DeployTicket
-// @Param id path string true "Deploy ID"
-// @Produce json
-// @Success 200 {object} httputil.JSONResponse
-// @Router /static-deploys/{id} [get]
 func (h *Handler) State(w http.ResponseWriter, r *http.Request) {
 	dep, ok := h.authorize(w, r, false)
 	if !ok {
@@ -113,14 +106,6 @@ func (h *Handler) respondState(w http.ResponseWriter, r *http.Request, code int,
 // its Content-Range, and sends it to the node. A slice the node holds
 // already is accepted again; a slice past what the node holds is refused
 // with archive_range_gap, and the state then says where to go on.
-// @Summary Upload a slice of a static site archive
-// @Tags StaticDeploys
-// @Security DeployTicket
-// @Param id path string true "Deploy ID"
-// @Accept octet-stream
-// @Produce json
-// @Success 200 {object} httputil.JSONResponse
-// @Router /static-deploys/{id}/archive [put]
 func (h *Handler) UploadArchive(w http.ResponseWriter, r *http.Request) {
 	dep, ok := h.authorize(w, r, true)
 	if !ok {
@@ -175,14 +160,6 @@ func (b *timedBody) Read(p []byte) (int, error) {
 // Finish starts the deploy once its archive is uploaded whole. sha256 is
 // the archive's SHA-256 in hex; the node checks the archive against it.
 // Sending the same hash again is answered the same way.
-// @Summary Finish the upload of a static site deploy
-// @Tags StaticDeploys
-// @Security DeployTicket
-// @Param id path string true "Deploy ID"
-// @Accept json
-// @Produce json
-// @Success 202 {object} httputil.JSONResponse
-// @Router /static-deploys/{id}/finish [post]
 func (h *Handler) Finish(w http.ResponseWriter, r *http.Request) {
 	// Read access: a finish repeated after its answer was lost must
 	// still be answered, and Finish checks the rest.

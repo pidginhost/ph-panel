@@ -90,6 +90,7 @@ const ownerNav: NavItem[] = [
   { labelKey: "nav.reports", to: "/operational-reports", icon: BarChart3 },
   { labelKey: "nav.connLogs", to: "/connection-logs", icon: Radio },
   { labelKey: "nav.auditLog", to: "/audit-log", icon: ScrollText },
+  { labelKey: "nav.serviceClients", to: "/service-clients", icon: Network },
   { labelKey: "nav.webhooks", to: "/webhooks", icon: Webhook },
 
   // Brand

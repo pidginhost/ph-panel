@@ -360,3 +360,22 @@ func writeTestFile(t *testing.T, dir, name, content string) {
 		t.Fatalf("write failed: %v", err)
 	}
 }
+
+// The panel serves no Swagger UI: its CSP blocks the UI's inline script
+// and no spec was ever generated. The API reference lives in the book.
+func TestRouterServesNoSwaggerUI(t *testing.T) {
+	staticDir := t.TempDir()
+	writeTestFile(t, staticDir, "index.html", "<html>core</html>")
+	for name, router := range map[string]http.Handler{
+		"api only": NewRouter(testDeps("")),
+		"with spa": NewMux(testDeps(staticDir), staticDir),
+	} {
+		for _, target := range []string{"/swagger/index.html", "/swagger/doc.json"} {
+			req := httptest.NewRequest(http.MethodGet, target, nil)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			require.NotEqual(t, http.StatusInternalServerError, rec.Code, "%s %s", name, target)
+			require.NotContains(t, strings.ToLower(rec.Body.String()), "swagger", "%s %s", name, target)
+		}
+	}
+}

@@ -108,6 +108,47 @@ func AnyDNSScope() ScopePolicy {
 	return ScopePolicy{kind: scopePolicyAnyDNS}
 }
 
+// TokenScopes lists the token scopes the policy admits, any one of which
+// is enough; nil means no API token is admitted. A scope bound to the
+// domain in the URL is written with its parameter, as in
+// dns:domain:{domainID}; dns:domain:<id> stands for any domain.
+func (p ScopePolicy) TokenScopes() []string {
+	switch p.kind {
+	case scopePolicyAny:
+		scopes := []string{"*"}
+		for _, s := range p.scopes {
+			if s != "*" {
+				scopes = append(scopes, s)
+			}
+		}
+		return scopes
+	case scopePolicyDNSDomain:
+		if p.write {
+			return []string{"*", "dns:write", "dns:domain:{" + p.param + "}"}
+		}
+		return []string{"*", "dns:read", "dns:write", "dns:domain:{" + p.param + "}"}
+	case scopePolicyAnyDNS:
+		return []string{"*", "dns:read", "dns:write", "dns:domain:<id>"}
+	case scopePolicyStaticSite:
+		if p.write {
+			return []string{"*", "sites:deploy", "sites:domain:{" + p.param + "}"}
+		}
+		return []string{"*", "sites:read", "sites:deploy", "account:read", "sites:domain:{" + p.param + "}"}
+	default:
+		return nil
+	}
+}
+
+// PolicyOf returns the policy and handler of a route registered through a
+// ScopedRouter, as chi.Walk reports it. ok is false for any other handler.
+func PolicyOf(h http.Handler) (policy ScopePolicy, handler http.HandlerFunc, ok bool) {
+	rt, ok := h.(*scopedRoute)
+	if !ok {
+		return ScopePolicy{}, nil, false
+	}
+	return rt.policy, rt.declared, true
+}
+
 func (p ScopePolicy) validate(pattern string) error {
 	switch p.kind {
 	case scopePolicyAny:
@@ -197,6 +238,8 @@ type ScopedRouter struct {
 type scopedRoute struct {
 	policy  ScopePolicy
 	handler http.HandlerFunc
+	// declared is the handler as registered, before any static-site guard.
+	declared http.HandlerFunc
 }
 
 func (rt *scopedRoute) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -260,7 +303,7 @@ func (s *ScopedRouter) handle(method, pattern string, p ScopePolicy, h http.Hand
 	if _, dup := s.routes[key]; dup {
 		panic(fmt.Sprintf("scoped router: %s: declared twice", key))
 	}
-	rt := &scopedRoute{policy: p, handler: h}
+	rt := &scopedRoute{policy: p, handler: h, declared: h}
 	if p.static && s.staticGuard != nil {
 		rt.handler = func(w http.ResponseWriter, r *http.Request) {
 			if AccountKindFromCtx(r.Context()) != models.KindStatic || s.staticGuard(w, r) {

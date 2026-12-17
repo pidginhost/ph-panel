@@ -387,7 +387,8 @@ export function AccountsPage() {
         const reason = row.original.suspension_reason;
         return (
           <div className="flex items-center gap-1">
-            <StatusBadge status={status} />
+            <StatusBadge status={row.original.billing_hold ? "suspended" : status} />
+            {row.original.billing_hold && <Badge variant="outline">{t("accounts.billingHold")}</Badge>}
             {status === "suspended" && reason && (
               <Badge variant="outline" className="text-xs">
                 {i18n.exists(`accounts.suspensionReason.${reason}`) ? t(`accounts.suspensionReason.${reason}`) : reason}

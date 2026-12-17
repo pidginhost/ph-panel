@@ -67,6 +67,7 @@ function AccountForm() {
   const [overrideMaxEmailAccounts, setOverrideMaxEmailAccounts] = useState("");
   const [overrideMaxDatabases, setOverrideMaxDatabases] = useState("");
   const [overrideRedisMaxMemoryMb, setOverrideRedisMaxMemoryMb] = useState("");
+  const [billingHold, setBillingHold] = useState(false);
   const [suspensionReason, setSuspensionReason] = useState("");
   const [account, setAccount] = useState<Account | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -112,6 +113,7 @@ function AccountForm() {
         setOverrideMaxEmailAccounts(overrideInputValue(a.override_max_email_accounts));
         setOverrideMaxDatabases(overrideInputValue(a.override_max_databases));
         setOverrideRedisMaxMemoryMb(overrideInputValue(a.override_redis_max_memory_mb));
+        setBillingHold(Boolean(a.billing_hold));
         setSuspensionReason(a.status === "suspended" ? (a.suspension_reason || "") : "");
       }
       setLoading(false);
@@ -215,6 +217,7 @@ function AccountForm() {
       <Card className="max-w-2xl">
         <CardHeader>
           <CardTitle>{t("accountForm.accountDetails")}</CardTitle>
+          {billingHold && <p className="text-sm font-medium">{t("accounts.billingHold")}</p>}
           {suspensionReason && (
             <p className="text-sm text-destructive">
               {t("accounts.suspendedReason", {

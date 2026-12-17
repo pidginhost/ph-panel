@@ -128,7 +128,7 @@ func (c *runtimeFailureConn) QueryContext(context.Context, string, []driver.Name
 	now := time.Now().UTC()
 	values := []driver.Value{
 		uuid.NewString(), uuid.NewString(), uuid.NewString(), nil, nil,
-		"runtime.example.com", "/home/runtime", "active", "hosting", "", int64(0), int64(0),
+		"runtime.example.com", "/home/runtime", "active", "hosting", false, "", int64(0), int64(0),
 		float64(0), int64(0), int64(0), int64(0), int64(0),
 		nil, nil, nil, nil, nil, nil, nil, int64(0),
 		"php", "8.4", []byte(`{}`), "strict", "[JUNK]", "{}", "{}", float64(0), nil, now, now,

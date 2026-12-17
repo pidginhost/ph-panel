@@ -35,7 +35,8 @@ func scanToken(row interface {
 // FindByHash looks up a token by its SHA-256 hash.
 func (r *APITokenRepo) FindByHash(ctx context.Context, tokenHash string) (*models.APIToken, error) {
 	row := r.db.QueryRowContext(ctx,
-		`SELECT `+tokenColumns+` FROM api_tokens WHERE token_hash=$1`, tokenHash)
+		`SELECT `+tokenColumns+` FROM api_tokens WHERE token_hash=$1 AND NOT EXISTS
+ (SELECT 1 FROM accounts WHERE accounts.user_id=api_tokens.user_id AND accounts.billing_hold)`, tokenHash)
 	t, err := scanToken(row)
 	if err == sql.ErrNoRows {
 		return nil, nil

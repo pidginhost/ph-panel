@@ -32,9 +32,15 @@ func (s *AccountService) UpdateAccount(ctx context.Context, accountID uuid.UUID,
 		if input.MainDomain != "" {
 			account.MainDomain = input.MainDomain
 		}
-		account.OverrideDiskSpaceMB = input.OverrideDiskSpaceMB
-		account.OverrideBandwidthMB = input.OverrideBandwidthMB
-		account.OverrideMaxDomains = input.OverrideMaxDomains
+		managed, err := repo.NewAccountRepo(tx).BillingManaged(ctx, account)
+		if err != nil {
+			return nil, err
+		}
+		if !managed {
+			account.OverrideDiskSpaceMB = input.OverrideDiskSpaceMB
+			account.OverrideBandwidthMB = input.OverrideBandwidthMB
+			account.OverrideMaxDomains = input.OverrideMaxDomains
+		}
 		account.OverrideMaxSubdomains = input.OverrideMaxSubdomains
 		account.OverrideMaxEmailAccounts = input.OverrideMaxEmailAccounts
 		account.OverrideMaxDatabases = input.OverrideMaxDatabases

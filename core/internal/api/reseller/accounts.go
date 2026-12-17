@@ -20,12 +20,6 @@ import (
 )
 
 // ListAccounts returns accounts managed by the authenticated reseller.
-// @Summary List reseller's accounts
-// @Tags Reseller
-// @Security BearerAuth
-// @Produce json
-// @Success 200 {object} httputil.JSONResponse
-// @Router /reseller/accounts [get]
 func (h *Handler) ListAccounts(w http.ResponseWriter, r *http.Request) {
 	pg := httputil.ParsePagination(r)
 	resellerID := mw.UserIDFromCtx(r.Context())
@@ -86,14 +80,6 @@ type createAccountRequest struct {
 }
 
 // CreateAccount creates a new hosting account under this reseller.
-// @Summary Create account
-// @Tags Reseller
-// @Security BearerAuth
-// @Accept json
-// @Produce json
-// @Param body body createAccountRequest true "Account details"
-// @Success 201 {object} httputil.JSONResponse
-// @Router /reseller/accounts [post]
 func (h *Handler) CreateAccount(w http.ResponseWriter, r *http.Request) {
 	var req createAccountRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -251,12 +237,6 @@ func (h *Handler) authorizePlan(w http.ResponseWriter, r *http.Request, planID u
 }
 
 // GetAccount returns a single account by ID (scoped to reseller).
-// @Summary Get account
-// @Tags Reseller
-// @Security BearerAuth
-// @Param id path string true "Account ID"
-// @Success 200 {object} httputil.JSONResponse
-// @Router /reseller/accounts/{id} [get]
 func (h *Handler) GetAccount(w http.ResponseWriter, r *http.Request) {
 	accountID, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
@@ -337,13 +317,6 @@ func overrideError(req *updateAccountRequest, cap *models.Plan) string {
 
 // UpdateAccount updates an account's settings, plan, status and limit
 // overrides.
-// @Summary Update account
-// @Tags Reseller
-// @Security BearerAuth
-// @Accept json
-// @Param id path string true "Account ID"
-// @Success 200 {object} httputil.JSONResponse
-// @Router /reseller/accounts/{id} [put]
 func (h *Handler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
 	accountID, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
@@ -440,12 +413,6 @@ func respondAccountServiceError(w http.ResponseWriter, err error, fallback strin
 }
 
 // SuspendAccount suspends an account and its user.
-// @Summary Suspend account
-// @Tags Reseller
-// @Security BearerAuth
-// @Param id path string true "Account ID"
-// @Success 200 {object} httputil.JSONResponse
-// @Router /reseller/accounts/{id}/suspend [post]
 func (h *Handler) SuspendAccount(w http.ResponseWriter, r *http.Request) {
 	accountID, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
@@ -468,12 +435,6 @@ func (h *Handler) SuspendAccount(w http.ResponseWriter, r *http.Request) {
 }
 
 // ActivateAccount re-activates a suspended account.
-// @Summary Activate account
-// @Tags Reseller
-// @Security BearerAuth
-// @Param id path string true "Account ID"
-// @Success 200 {object} httputil.JSONResponse
-// @Router /reseller/accounts/{id}/activate [post]
 func (h *Handler) ActivateAccount(w http.ResponseWriter, r *http.Request) {
 	accountID, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
@@ -496,13 +457,6 @@ func (h *Handler) ActivateAccount(w http.ResponseWriter, r *http.Request) {
 }
 
 // AssignPlan assigns a plan to an account.
-// @Summary Assign plan to account
-// @Tags Reseller
-// @Security BearerAuth
-// @Accept json
-// @Param id path string true "Account ID"
-// @Success 200 {object} httputil.JSONResponse
-// @Router /reseller/accounts/{id}/plan [put]
 func (h *Handler) AssignPlan(w http.ResponseWriter, r *http.Request) {
 	accountID, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {

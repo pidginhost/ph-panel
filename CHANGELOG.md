@@ -9,19 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Owners can give a billing system access to its own static accounts, sites and deployments, with separate billing holds and a record of each change.
 - Domains get CAA records that allow only Let's Encrypt and ZeroSSL, with a switch on the domain page to turn them off.
 - Operators can add the certificate authority of a custom ACME setup to the CAA records of every domain.
+- The documentation now has an API reference and an OpenAPI file listing every panel route, who may call it, and the token scopes it accepts.
 - Owners can give each server a pool of dedicated IP addresses and see whether the server carries each one, its reverse DNS and its blocklist status.
 - Accounts on a plan with a dedicated IP get an address from their server's pool, with their sites, DNS and mail on it.
 - Account lists show the dedicated addresses each account holds.
 
 ### Changed
 
+- The broken Swagger page is no longer available in the panel.
 - Creating an account on a plan with a dedicated IP, or moving one to such a plan or to another server, is refused when the server has no free address.
 
 ### Fixed
 
 - A mistyped CAA record is now refused with the reason in the DNS tab and skipped in cPanel migrations, instead of stopping the domain's DNS updates.
+
+### Security
+
+- The panel reads forwarded client addresses from the trusted end of the proxy chain. The HTTPS installer trusts its local nginx unless the operator has already configured trusted proxies.
 
 ## [1.6.0] - 2026-12-17
 
