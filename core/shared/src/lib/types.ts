@@ -71,6 +71,7 @@ export interface Node {
   notes: string;
   agent_url: string;
   agent_token?: string;
+  revoked_at?: string;
   dns_enabled: boolean;
   mail_enabled: boolean;
   apps_enabled: boolean;

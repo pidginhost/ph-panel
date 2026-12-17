@@ -1034,6 +1034,7 @@ describe("NodeFormPage wording and dialogs", () => {
       data: [
         { name: "DNS A record", status: "ok", detail: "192.0.2.10" },
         { name: "Mail DNSBL", status: "warn", detail: "listed on 1 list" },
+        { name: "SRS domain SPF", status: "warn", detail: "no SPF record on node.example.net" },
         { name: "Agent reachable", status: "pending" },
         { name: "Disk layout", status: "ok" },
       ],
@@ -1043,6 +1044,7 @@ describe("NodeFormPage wording and dialogs", () => {
 
     expect(await screen.findByText("Înregistrare DNS A")).toBeInTheDocument();
     expect(screen.getByText("Liste de blocare pentru mail (DNSBL)")).toBeInTheDocument();
+    expect(screen.getByText("SPF pentru mailul redirecționat (SRS)")).toBeInTheDocument();
     expect(screen.getByText("Agent accesibil")).toBeInTheDocument();
     expect(screen.getByText("Disk layout")).toBeInTheDocument();
     expect(screen.queryByText("DNS A record")).not.toBeInTheDocument();

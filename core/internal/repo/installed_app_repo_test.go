@@ -203,6 +203,68 @@ func TestDeleteInstalledApp(t *testing.T) {
 	}
 }
 
+// The folder of an install is stored as given, read back by every finder,
+// and kept by Update. A row without one reads back as nil.
+func TestInstalledAppDocumentRoot(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	db := openTestDB(t)
+	defer db.Close() //nolint:errcheck
+	accountID, domainID, cleanup := seedInstalledAppAccount(t, db)
+	defer cleanup()
+
+	r := repo.NewInstalledAppRepo(db)
+	folder := "public_html/blog"
+	app := &models.InstalledApp{
+		AccountID: accountID, DomainID: domainID, AppSlug: "wordpress", AppVersion: "6.5.0",
+		InstallPath: "/blog", DocumentRoot: &folder, Status: "installing",
+	}
+	if err := r.Create(t.Context(), app); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	app.Status = "failed"
+	app.WroteNothing = true
+	if err := r.Update(t.Context(), app); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	byID, err := r.FindByID(t.Context(), app.ID)
+	if err != nil || byID == nil {
+		t.Fatalf("find by id: %v %v", byID, err)
+	}
+	byPath, err := r.FindByDomainPath(t.Context(), domainID, "/blog")
+	if err != nil || byPath == nil {
+		t.Fatalf("find by path: %v %v", byPath, err)
+	}
+	listed, err := r.ListByDomain(t.Context(), domainID)
+	if err != nil || len(listed) != 1 {
+		t.Fatalf("list: %v %v", listed, err)
+	}
+	for name, got := range map[string]*models.InstalledApp{"FindByID": byID, "FindByDomainPath": byPath, "ListByDomain": &listed[0]} {
+		if got.DocumentRoot == nil || *got.DocumentRoot != folder {
+			t.Errorf("%s: document root = %v, want %q", name, got.DocumentRoot, folder)
+		}
+		if !got.WroteNothing {
+			t.Errorf("%s: wrote_nothing was not stored", name)
+		}
+	}
+
+	unknown := &models.InstalledApp{
+		AccountID: accountID, DomainID: domainID, AppSlug: "wordpress", AppVersion: "6.5.0",
+		InstallPath: "/old", Status: "ready",
+	}
+	if err := r.Create(t.Context(), unknown); err != nil {
+		t.Fatalf("create without folder: %v", err)
+	}
+	got, err := r.FindByID(t.Context(), unknown.ID)
+	if err != nil || got == nil {
+		t.Fatalf("find without folder: %v %v", got, err)
+	}
+	if got.DocumentRoot != nil || got.WroteNothing {
+		t.Errorf("document root = %v, wrote_nothing = %v, want nil and false", got.DocumentRoot, got.WroteNothing)
+	}
+}
+
 // An install row without a job id ends as failed only once the node's own
 // limit on an install has passed. A row with a job id, or a younger one,
 // is left as it is; only the row asked for is ended.

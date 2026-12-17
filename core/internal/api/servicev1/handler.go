@@ -57,6 +57,7 @@ func (h *Handler) Routes(r chi.Router) {
 	r.NotFound(func(w http.ResponseWriter, _ *http.Request) { fail(w, 404, "not_found") })
 	r.MethodNotAllowed(func(w http.ResponseWriter, _ *http.Request) { fail(w, 405, "method_not_allowed") })
 	r.Get("/nodes", h.Nodes)
+	r.Get("/plans", h.Plans)
 	r.Get("/accounts/{ref}", h.GetAccount)
 	r.Put("/accounts/{ref}", h.EnsureAccount)
 	r.Put("/accounts/{ref}/limits", h.SetLimits)
@@ -116,7 +117,7 @@ func problem(w http.ResponseWriter, err error) {
 	switch code {
 	case serviceaccess.Missing:
 		status = 404
-	case serviceaccess.InvalidLimits, "invalid_identifier":
+	case serviceaccess.InvalidLimits, serviceaccess.PlanNotAssignable, "invalid_identifier":
 		status = 422
 	case serviceaccess.NoCapacity, serviceaccess.Busy, "reseller_unavailable":
 		status = 503
@@ -157,26 +158,40 @@ func (h *Handler) GetAccount(w http.ResponseWriter, r *http.Request) {
 	h.result(w, r, "", v, err)
 }
 
+// Plans lists the static plans granted to this direct billing integration.
+func (h *Handler) Plans(w http.ResponseWriter, r *http.Request) {
+	out, err := h.accounts.Plans(r.Context(), client(r))
+	if err != nil {
+		problem(w, err)
+		return
+	}
+	respond(w, 200, out)
+}
+
 // EnsureAccount provisions a static account or returns the original one.
 func (h *Handler) EnsureAccount(w http.ResponseWriter, r *http.Request) {
 	var body struct {
+		PlanID *uuid.UUID           `json:"plan_id"`
 		Owner  string               `json:"owner"`
 		Limits serviceaccess.Limits `json:"limits"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
-	v, _, err := h.accounts.Ensure(r.Context(), client(r), ref(r), body.Owner, body.Limits)
+	v, _, err := h.accounts.EnsurePlan(r.Context(), client(r), ref(r), body.Owner, body.Limits, body.PlanID)
 	h.result(w, r, "service.ensure", v, err)
 }
 
 // SetLimits replaces the domain, storage and transfer limits.
 func (h *Handler) SetLimits(w http.ResponseWriter, r *http.Request) {
-	var l serviceaccess.Limits
+	var l struct {
+		serviceaccess.Limits
+		PlanID *uuid.UUID `json:"plan_id"`
+	}
 	if !decode(w, r, &l) {
 		return
 	}
-	v, err := h.accounts.SetLimits(r.Context(), client(r), ref(r), l)
+	v, err := h.accounts.SetLimitsInPlan(r.Context(), client(r), ref(r), l.Limits, l.PlanID)
 	h.result(w, r, "service.limits", v, err)
 }
 

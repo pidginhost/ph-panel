@@ -24,6 +24,8 @@ func runServiceClient(args []string) error {
 	f := flag.NewFlagSet("service-client "+action, flag.ContinueOnError)
 	name := f.String("name", "", "billing integration name")
 	reseller := f.String("reseller", "", "reseller UUID")
+	owner := f.String("owner", "", "direct provider owner UUID")
+	node := f.String("node", "", "static node UUID for a direct provider")
 	plan := f.String("plan", "", "static plan UUID")
 	id := f.String("client", "", "client UUID")
 	key := f.String("credential", "", "credential UUID")
@@ -65,13 +67,25 @@ func runServiceClient(args []string) error {
 		}
 		return enc.Encode(rows)
 	case "create":
-		user, err := uuid.Parse(*reseller)
-		if err != nil {
-			return fmt.Errorf("--reseller requires a UUID")
-		}
 		p, err := uuid.Parse(*plan)
 		if err != nil {
 			return fmt.Errorf("--plan requires a UUID")
+		}
+		if *owner != "" || *node != "" {
+			uid, uerr := uuid.Parse(*owner)
+			nid, nerr := uuid.Parse(*node)
+			if *reseller != "" || uerr != nil || nerr != nil || uid == uuid.Nil || nid == uuid.Nil {
+				return fmt.Errorf("direct billing requires --owner and --node UUIDs without --reseller")
+			}
+			c, err := m.CreateDirect(ctx, *name, uid, nid, p)
+			if err != nil {
+				return err
+			}
+			return enc.Encode(c)
+		}
+		user, err := uuid.Parse(*reseller)
+		if err != nil || user == uuid.Nil {
+			return fmt.Errorf("select --reseller or both --owner and --node")
 		}
 		c, err := m.Create(ctx, *name, user, p)
 		if err != nil {

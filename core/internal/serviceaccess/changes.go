@@ -12,24 +12,30 @@ import (
 )
 
 func (s *Accounts) SetLimits(ctx context.Context, c *models.ServiceClient, ref string, l Limits) (*View, error) {
+	return s.SetLimitsInPlan(ctx, c, ref, l, nil)
+}
+func (s *Accounts) SetLimitsInPlan(ctx context.Context, c *models.ServiceClient, ref string, l Limits, selected *uuid.UUID) (*View, error) {
 	_, p, err := Allocation(ctx, s.DB, c)
 	if err != nil {
 		return nil, err
 	}
-	if !l.valid(p) {
+	if c.OwnerID == uuid.Nil && selected != nil {
+		return nil, PlanNotAssignable
+	}
+	if c.OwnerID == uuid.Nil && !l.valid(p) {
 		return nil, InvalidLimits
 	}
-	return s.change(ctx, c, ref, "limits", &l)
+	return s.change(ctx, c, ref, "limits", &l, selected)
 }
 func (s *Accounts) SetBillingHold(ctx context.Context, c *models.ServiceClient, ref string, held bool) (*View, error) {
 	op := "activate"
 	if held {
 		op = "suspend"
 	}
-	return s.change(ctx, c, ref, op, nil)
+	return s.change(ctx, c, ref, op, nil, nil)
 }
 func (s *Accounts) Remove(ctx context.Context, c *models.ServiceClient, ref string) (*View, error) {
-	return s.change(ctx, c, ref, "remove", nil)
+	return s.change(ctx, c, ref, "remove", nil, nil)
 }
 
 // CountRemoval serializes the rolling hour across workers, in the mutation's transaction.
@@ -51,7 +57,7 @@ func CountRemoval(ctx context.Context, tx *sql.Tx, id uuid.UUID, what string) er
 	_, err := tx.ExecContext(ctx, "INSERT INTO service_removals(client_id,what) VALUES($1,$2)", id, what)
 	return err
 }
-func (s *Accounts) change(ctx context.Context, c *models.ServiceClient, ref, op string, l *Limits) (*View, error) {
+func (s *Accounts) change(ctx context.Context, c *models.ServiceClient, ref, op string, l *Limits, selected *uuid.UUID) (*View, error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -84,6 +90,22 @@ func (s *Accounts) change(ctx context.Context, c *models.ServiceClient, ref, op 
 	}
 	switch op {
 	case "limits":
+		if c.OwnerID != uuid.Nil {
+			if selected == nil {
+				selected = a.PlanID
+			}
+			if selected == nil {
+				return nil, PlanNotAssignable
+			}
+			if err = checkPlan(ctx, tx, c, *selected, *l); err != nil {
+				return nil, err
+			}
+			if a.PlanID == nil || *a.PlanID != *selected {
+				if err = service.AssignStaticPlan(ctx, tx, a, *selected); err != nil {
+					return nil, err
+				}
+			}
+		}
 		if err = saveLimits(ctx, tx, a, *l); err == nil {
 			_, err = tx.ExecContext(ctx, `UPDATE service_accounts SET sites=$2,disk_mb=$3,bandwidth_mb=$4 WHERE account_id=$1`, id, l.Sites, l.DiskMB, l.BandwidthMB)
 		}

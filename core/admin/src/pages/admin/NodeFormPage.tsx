@@ -1435,6 +1435,7 @@ function PreflightChecklist({ checks }: { checks: PreflightCheck[] }) {
     "DNS A record": t("provision.check.dnsA"),
     "Reverse DNS": t("provision.check.reverseDns"),
     "Mail DNSBL": t("provision.check.mailDnsbl"),
+    "SRS domain SPF": t("provision.check.srsSpf"),
     "Agent reachable": t("provision.check.agentReachable"),
     "Provider VM state": t("provision.check.providerVm"),
   };
