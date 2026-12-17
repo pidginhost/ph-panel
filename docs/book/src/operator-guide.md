@@ -929,8 +929,8 @@ domain, and the cPanel importer.
   one account cannot block every other account from the names under them.
 - The panel's own hostnames and every name under them are refused: the hosts in
   `PHPANEL_PUBLIC_URL`, `PHPANEL_ACCOUNT_PUBLIC_URL`, `PHPANEL_ADMIN_PUBLIC_URL`,
-  `APP_URLS` and `PHPANEL_GRPC_SERVER_ADDRS`, every node hostname, and every
-  reseller's branded panel hostname.
+  `APP_URLS` and `PHPANEL_GRPC_SERVER_ADDRS`, every node hostname, every
+  reseller's branded panel hostname, and every fleet nameserver name.
 - Names compare case-insensitively. A name another account already hosts, as a
   domain or as a subdomain, is refused whatever its case, and so is a name under
   a domain another account hosts (`www.example.com` when another account has
@@ -965,6 +965,63 @@ WHERE status <> 'deleted'
 GROUP BY lower(name)
 HAVING count(*) > 1;
 ```
+
+### Domain ownership
+
+Anyone can add a domain they do not control. Its website, DNS zone and
+certificate work at once, but its mail stays off until the panel has verified
+that the account owns the domain: the node does not deliver mail for it, keeps
+no forwarders for it, lets no mailbox send as it and does not sign for it, and
+the panel publishes no mail DNS records for it. The
+domain's mailboxes are created and kept; they start working when it verifies.
+
+A domain verifies when one of these is true:
+
+- Its delegation points at the fleet nameservers, fully or in part.
+- It publishes the TXT record `_phpanel-verify.<domain>` with the value
+  `phpanel-verify=<token>`. The account's domain page shows both, with a
+  Check now button. The API is `GET /api/account/domains/{id}/ownership` and
+  `POST /api/account/domains/{id}/ownership/check`, which shares the
+  delegation check's rate limits.
+- It is created under a verified domain of the same account.
+- An owner-run cPanel import created it, or `phpanelctl import-cpanel` did.
+
+A reseller's import and an owner or reseller creating an account do not verify
+the domains they create. The panel checks unverified domains every 10 minutes
+for their first 30 days and hourly afterwards.
+
+Domains under the panel's own hostnames, node hostnames, branded hostnames and
+fleet nameserver names never verify automatically, even when they point at the
+fleet. Only an owner verifies them, and any other domain, with
+`POST /api/admin/domains/{id}/ownership/verify` or the Verify button on the
+admin Domains page. The action is audited.
+
+Upgrading to this release marks every existing domain verified as `legacy`, so
+no working mail stops. To review legacy domains whose delegation does not point
+at the fleet:
+
+```sql
+SELECT d.name, u.username, COALESCE(c.status, 'unchecked') AS delegation
+FROM domains d
+JOIN accounts a ON a.id = d.account_id
+JOIN users u ON u.id = a.user_id
+LEFT JOIN domain_delegation_checks c ON c.domain_id = d.id
+WHERE d.status <> 'deleted'
+  AND d.ownership_verified_via = 'legacy'
+  AND COALESCE(c.status, 'unknown') <> 'pointed'
+ORDER BY d.name;
+```
+
+To withdraw a verification, clear both columns and push the node's state again
+with `POST /api/admin/nodes/{id}/push`:
+
+```sql
+UPDATE domains SET ownership_verified_at = NULL, ownership_verified_via = NULL
+WHERE id = '<domain id>';
+```
+
+A verification is not withdrawn on its own. When a domain's registration
+lapses or its delegation moves away, its mail stays on until you withdraw it.
 
 ## DNS cluster health
 

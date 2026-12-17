@@ -5,9 +5,11 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "@phpanel/core-shared/i18n";
 import { rawKeys } from "@phpanel/core-shared/test/raw-keys";
 
-const api = vi.hoisted(() => ({ list: vi.fn() }));
+const api = vi.hoisted(() => ({ list: vi.fn(), verifyOwnership: vi.fn() }));
+const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
 
 vi.mock("../../lib/api/admin", () => ({ domains: api }));
+vi.mock("sonner", () => ({ toast }));
 
 import { DomainsPage } from "./DomainsPage";
 
@@ -24,6 +26,9 @@ const inDays = (n: number) => new Date(Date.now() + n * day + day / 2).toISOStri
 
 beforeEach(() => {
   api.list.mockReset();
+  api.verifyOwnership.mockReset();
+  toast.success.mockReset();
+  toast.error.mockReset();
 });
 
 function renderPage() {
@@ -163,5 +168,49 @@ describe("DomainsPage missing values", () => {
     const row = (await screen.findByText("bare.example.test")).closest("tr")!;
     expect(row).toHaveTextContent("-");
     expect(row).not.toHaveTextContent("\u2014");
+  });
+});
+
+describe("DomainsPage ownership", () => {
+  it("says how each domain was verified and lets the owner verify the rest", async () => {
+    api.list.mockResolvedValue({
+      data: [
+        { id: "d1", name: "old.example.test", type: "main", status: "active", ssl_enabled: false,
+          ownership_verified_at: "2026-06-05T00:00:00Z", ownership_verified_via: "legacy" },
+        { id: "d2", name: "new.example.test", type: "addon", status: "active", ssl_enabled: false },
+      ],
+    });
+    api.verifyOwnership.mockResolvedValue({ data: {
+      id: "d2", name: "new.example.test", type: "addon", status: "active", ssl_enabled: false,
+      ownership_verified_at: "2026-12-17T10:00:00Z", ownership_verified_via: "owner",
+    } });
+    const user = userEvent.setup();
+    renderPage();
+
+    expect(await screen.findByText("Verified (existing)")).toBeInTheDocument();
+    const row = screen.getByText("new.example.test").closest("tr")!;
+    expect(row).toHaveTextContent("Unverified");
+    expect(screen.getAllByRole("button", { name: /^Mark .* as owned by its account$/ })).toHaveLength(1);
+
+    await user.click(screen.getByRole("button", { name: "Mark new.example.test as owned by its account" }));
+
+    expect(api.verifyOwnership).toHaveBeenCalledWith("d2");
+    expect(await screen.findByText("Verified (manually)")).toBeInTheDocument();
+    expect(toast.success).toHaveBeenCalledWith("new.example.test is verified. Its mail turns on in a moment.");
+    expect(screen.queryByText("Unverified")).not.toBeInTheDocument();
+  });
+
+  it("is translated into Romanian", async () => {
+    api.list.mockResolvedValue({
+      data: [{ id: "d2", name: "new.example.test", type: "addon", status: "active", ssl_enabled: false }],
+    });
+    await i18n.changeLanguage("ro");
+    try {
+      renderPage();
+      expect(await screen.findByText("Neverificat")).toBeInTheDocument();
+      expect(screen.getByRole("columnheader", { name: "Proprietate" })).toBeInTheDocument();
+    } finally {
+      await i18n.changeLanguage("en");
+    }
   });
 });

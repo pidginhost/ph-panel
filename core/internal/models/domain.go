@@ -32,6 +32,19 @@ const (
 	MTASTSModeNone    = "none"
 	MTASTSModeTesting = "testing"
 	MTASTSModeEnforce = "enforce"
+
+	// How an account proved it owns a domain (domains.ownership_verified_via).
+	OwnershipViaLegacy     = "legacy"
+	OwnershipViaDelegation = "delegation"
+	OwnershipViaTXT        = "txt"
+	OwnershipViaParent     = "parent"
+	OwnershipViaOwner      = "owner"
+	OwnershipViaImport     = "import"
+
+	// OwnershipTXTLabel is prefixed to a domain to form the name of its
+	// ownership TXT record, whose value is OwnershipTXTPrefix + token.
+	OwnershipTXTLabel  = "_phpanel-verify"
+	OwnershipTXTPrefix = "phpanel-verify="
 )
 
 // NormalizeMTASTSMode lower-cases and trims a mode, mapping the empty
@@ -92,6 +105,15 @@ type Domain struct {
 	// domain shows. Nil for other types, and for a parked domain with a
 	// folder of its own or whose target was removed.
 	AliasTargetDomainID *uuid.UUID `json:"alias_target_domain_id,omitempty"`
+	// OwnershipVerifiedAt is when the account proved it owns the domain.
+	// Until then the node gets the domain without local mail delivery,
+	// forwarders, sender rights or DKIM signing.
+	OwnershipVerifiedAt *time.Time `json:"ownership_verified_at,omitempty"`
+	// OwnershipVerifiedVia is one of the OwnershipVia values. On Create it
+	// is the method a trusted creator already verified the domain by.
+	OwnershipVerifiedVia string `json:"ownership_verified_via,omitempty"`
+	// OwnershipToken is the value the domain's ownership TXT record holds.
+	OwnershipToken string `json:"-"`
 	// AES-256-GCM sealed PEM bytes when ssl_mode='custom'. Server-side only.
 	CustomCertEncrypted []byte    `json:"-"`
 	CustomKeyEncrypted  []byte    `json:"-"`

@@ -164,10 +164,18 @@ CREATE TABLE domains (
     -- Removing the domain, or giving the parked domain a folder of its own,
     -- clears it; the parked domain keeps its folder.
     alias_target_domain_id UUID REFERENCES domains(id) ON DELETE SET NULL,
+    -- Ownership verification (000198). The domain's mail stays off while
+    -- ownership_verified_at is NULL. Existing domains were set to 'legacy'.
+    ownership_verified_at  TIMESTAMPTZ,
+    ownership_verified_via TEXT
+        CHECK (ownership_verified_via IN ('legacy','delegation','txt','parent','owner','import')),
+    ownership_token        TEXT NOT NULL DEFAULT replace(gen_random_uuid()::text, '-', ''),
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     CONSTRAINT domains_alias_target_parked
-        CHECK (alias_target_domain_id IS NULL OR (type = 'parked' AND alias_target_domain_id <> id))
+        CHECK (alias_target_domain_id IS NULL OR (type = 'parked' AND alias_target_domain_id <> id)),
+    CONSTRAINT domains_ownership_verified_pair
+        CHECK ((ownership_verified_at IS NULL) = (ownership_verified_via IS NULL))
 );
 
 -- Soft-deleted rows do not hold the name (000045).
@@ -175,6 +183,8 @@ CREATE UNIQUE INDEX idx_domains_name_active ON domains(name) WHERE status <> 'de
 CREATE INDEX idx_domains_account ON domains(account_id);
 CREATE INDEX idx_domains_alias_target ON domains(alias_target_domain_id)
     WHERE alias_target_domain_id IS NOT NULL;
+CREATE INDEX idx_domains_ownership_unverified ON domains (created_at)
+    WHERE ownership_verified_at IS NULL AND status <> 'deleted';
 ```
 
 Migration 000196 filled in the target of existing parked domains when exactly

@@ -109,6 +109,10 @@ type ImportOptions struct {
 	// Apply switches from dry-run (the default — nothing is written)
 	// to actually creating resources and emitting agent push events.
 	Apply bool
+	// TrustDomains marks the domains the import creates as verified: the
+	// owner ran it. Otherwise each domain's mail waits for its own
+	// verification.
+	TrustDomains bool
 }
 
 // Action records what the importer did (or would do) for one resource.
@@ -220,7 +224,7 @@ func (im *Importer) Import(ctx context.Context, plan *MigrationPlan, opts Import
 	}
 
 	if opts.Apply && accountID != uuid.Nil {
-		im.importDomains(ctx, plan, accountID, res, domainIDs)
+		im.importDomains(ctx, plan, accountID, res, domainIDs, ownershipVia(opts))
 		im.importSubdomains(ctx, plan, accountID, res, domainIDs)
 		im.importDatabases(ctx, plan, accountID, res)
 		im.importMailboxes(ctx, plan, accountID, res, domainIDs)
@@ -240,6 +244,24 @@ func (im *Importer) Import(ctx context.Context, plan *MigrationPlan, opts Import
 		return res, fmt.Errorf("import completed with %d resource error(s)", res.Summary["error"])
 	}
 	return res, nil
+}
+
+// ownershipVia is how the domains an import creates are verified: by the
+// import itself when the owner runs it, otherwise not yet.
+func ownershipVia(opts ImportOptions) string {
+	if opts.TrustDomains {
+		return models.OwnershipViaImport
+	}
+	return ""
+}
+
+// ownerRun reports whether userID, who created an import job, is the owner.
+func (im *Importer) ownerRun(ctx context.Context, userID uuid.UUID) (bool, error) {
+	user, err := im.users.FindByID(ctx, userID)
+	if err != nil {
+		return false, fmt.Errorf("look up import creator %s: %w", userID, err)
+	}
+	return user != nil && user.Role == models.RoleOwner, nil
 }
 
 // validateDomainNames refuses the import when any hosted name in the
@@ -354,6 +376,7 @@ func (im *Importer) importAccount(ctx context.Context, plan *MigrationPlan, opts
 		NodeID:             opts.NodeID,
 		ResellerID:         opts.ResellerID,
 		MainDomain:         plan.MainDomain,
+		MainDomainVerified: ownershipVia(opts),
 		AllowedNodeIDs:     opts.AllowedNodeIDs,
 		NodeLocalDatabases: opts.AccountID != nil,
 	})
@@ -378,7 +401,7 @@ func (im *Importer) importAccount(ctx context.Context, plan *MigrationPlan, opts
 	return account.ID, nil
 }
 
-func (im *Importer) importDomains(ctx context.Context, plan *MigrationPlan, accountID uuid.UUID, res *ImportResult, domainIDs map[string]uuid.UUID) {
+func (im *Importer) importDomains(ctx context.Context, plan *MigrationPlan, accountID uuid.UUID, res *ImportResult, domainIDs map[string]uuid.UUID, verifiedVia string) {
 	homePrefix := "/home/" + plan.Username
 	for _, d := range plan.Domains {
 		if d.Type == DomainMain {
@@ -425,6 +448,8 @@ func (im *Importer) importDomains(ctx context.Context, plan *MigrationPlan, acco
 			DocumentRoot: docRootAbs(homePrefix, d.DocumentRoot),
 			Status:       models.StatusActive,
 			SSLEnabled:   true,
+			// Recorded with the row, before its creation is pushed.
+			OwnershipVerifiedVia: verifiedVia,
 		}
 		if err := im.limits.AddDomain(ctx, dom); err != nil {
 			res.record("domain", d.Name, "error", err.Error())

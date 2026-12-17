@@ -252,7 +252,12 @@ func (s *MigrationService) importAccount(ctx context.Context, job *models.Cpanel
 		return err
 	}
 
+	trusted, err := s.importer.ownerRun(ctx, job.CreatedBy)
+	if err != nil {
+		return err
+	}
 	result, importErr := s.importer.Import(ctx, plan, ImportOptions{
+		TrustDomains:   trusted,
 		ResellerID:     job.ResellerID,
 		AccountID:      &tenantID,
 		NodeID:         job.NodeID,

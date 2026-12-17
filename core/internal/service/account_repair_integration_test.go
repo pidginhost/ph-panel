@@ -99,7 +99,8 @@ func TestAccountRepairDoesNotRunPanelSubscribers(t *testing.T) {
 func TestAccountRepairPublishesOwedMailDNS(t *testing.T) {
 	db, account, domain := resourceEventFixture(t)
 	other := uuid.New()
-	_, err := db.Exec(`INSERT INTO domains (id, account_id, name, document_root) VALUES ($1, $2, $3, '/home/test/public_html')`, other, account, other.String()+".example.com")
+	_, err := db.Exec(`INSERT INTO domains (id, account_id, name, document_root, ownership_verified_at, ownership_verified_via)
+		VALUES ($1, $2, $3, '/home/test/public_html', NOW(), 'legacy')`, other, account, other.String()+".example.com")
 	require.NoError(t, err)
 	zones := repo.NewDnsZoneRepo(db)
 	zoneOf := map[uuid.UUID]uuid.UUID{}

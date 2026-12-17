@@ -26,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Names under the fleet's nameserver names can no longer be added as domains.
+- A new domain's mail now stays off until the panel verifies the account owns it, through its nameservers, a TXT record or the owner.
 - Uninstalling an app installed on a subdomain now clears the subdomain's folder instead of its parent domain's.
 
 ### Fixed

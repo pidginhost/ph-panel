@@ -86,6 +86,10 @@ func setupMailTestAccount(t *testing.T) *mailTestAccount {
 		dispatcher: d,
 	}
 	a.domainID, a.domainName = mainDomainOf(t, db, accountID)
+	// Mail works only on a domain whose ownership is verified.
+	if _, err := db.Exec(`UPDATE domains SET ownership_verified_at = NOW(), ownership_verified_via = 'owner' WHERE id = $1`, a.domainID); err != nil {
+		t.Fatalf("verify main domain: %v", err)
+	}
 	return a
 }
 

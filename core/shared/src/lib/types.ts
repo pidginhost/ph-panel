@@ -157,6 +157,11 @@ export interface Domain {
   // "custom" mode we hide the ACME copy and show the cert details
   // + a "Replace / remove cert" pair of actions.
   ssl_mode?: string;
+  // Set once the account's ownership is verified; until then the domain's
+  // mail stays off. via says how: legacy, delegation, txt, parent, owner
+  // or import.
+  ownership_verified_at?: string;
+  ownership_verified_via?: string;
   username?: string;
   created_at: string;
 }

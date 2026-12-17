@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -32,6 +33,7 @@ var (
 // panel or a node answers to, or a name under another tenant's domain,
 // would let one account take over traffic meant for someone else.
 type DomainNamePolicy struct {
+	db         *sql.DB
 	domains    *repo.DomainRepo
 	nodes      *repo.NodeRepo
 	whitelabel *repo.WhitelabelRepo
@@ -40,10 +42,12 @@ type DomainNamePolicy struct {
 
 // NewDomainNamePolicy builds the policy. panelHosts are the panel's own
 // public hostnames (config.Config.PanelHostnames), already canonical.
-// Node hostnames and resellers' branded panel hostnames are read from
-// the database on every check, so they are always current.
+// Node hostnames, resellers' branded panel hostnames and the fleet
+// nameserver names are read from the database on every check, so they are
+// always current.
 func NewDomainNamePolicy(db *sql.DB, panelHosts []string) *DomainNamePolicy {
 	return &DomainNamePolicy{
+		db:         db,
 		domains:    repo.NewDomainRepo(db),
 		nodes:      repo.NewNodeRepo(db),
 		whitelabel: repo.NewWhitelabelRepo(db),
@@ -73,7 +77,8 @@ func (p *DomainNamePolicy) CheckNewDomain(ctx context.Context, accountID uuid.UU
 // Validate canonicalises raw and refuses a name that is not a valid
 // hostname, sits under a special-use TLD, is a public suffix, or belongs
 // to the panel: its public hostnames, a reseller's branded panel
-// hostname, a node's hostname, or any name under one of those.
+// hostname, a node's hostname, a fleet nameserver name, or any name under
+// one of those.
 func (p *DomainNamePolicy) Validate(ctx context.Context, raw string) (string, error) {
 	name, err := domainname.Normalize(raw)
 	switch {
@@ -116,6 +121,13 @@ func (p *DomainNamePolicy) checkPanelHosts(ctx context.Context, name string) err
 	if domainname.Covers(p.panelHosts, name) {
 		return fmt.Errorf("%w: %s is a panel hostname", ErrDomainNameReserved, name)
 	}
+	fleet, err := p.fleetNames(ctx)
+	if err != nil {
+		return err
+	}
+	if domainname.Covers(fleet, name) {
+		return fmt.Errorf("%w: %s is a fleet nameserver name", ErrDomainNameReserved, name)
+	}
 	covering := append([]string{name}, domainname.Ancestors(name)...)
 	node, err := p.nodes.HostnameIn(ctx, covering)
 	if err != nil {
@@ -132,6 +144,53 @@ func (p *DomainNamePolicy) checkPanelHosts(ctx context.Context, name string) err
 		return fmt.Errorf("%w: %s is a branded panel hostname", ErrDomainNameReserved, name)
 	}
 	return nil
+}
+
+// fleetNames returns the canonical fleet nameserver names; none while
+// they are not configured.
+func (p *DomainNamePolicy) fleetNames(ctx context.Context) ([]string, error) {
+	fleet, err := loadFleetNameserversTx(ctx, p.db)
+	if errors.Is(err, ErrFleetNameserversUnset) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("look up fleet nameservers: %w", err)
+	}
+	names := make([]string, 0, len(fleet.Entries))
+	for _, e := range fleet.Entries {
+		names = append(names, e.Name)
+	}
+	return domainname.LookupNames(names), nil
+}
+
+// OperatorReserved reports whether name is, or is a parent of, a panel
+// hostname, a node hostname, a branded panel hostname or a fleet nameserver
+// name. A tenant may host such a name, but only the owner can verify that
+// it owns it: its delegation or a TXT record in it proves nothing about the
+// operator's names below it.
+func (p *DomainNamePolicy) OperatorReserved(ctx context.Context, name string) (bool, error) {
+	name = domainname.LookupNames([]string{name})[0]
+	fleet, err := p.fleetNames(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, host := range append(slices.Clone(p.panelHosts), fleet...) {
+		if domainname.Covers([]string{name}, host) {
+			return true, nil
+		}
+	}
+	node, err := p.nodes.HostnameCoveredBy(ctx, name)
+	if err != nil {
+		return false, fmt.Errorf("look up node hostnames: %w", err)
+	}
+	if node {
+		return true, nil
+	}
+	brand, err := p.whitelabel.ClientHostnameCoveredBy(ctx, name)
+	if err != nil {
+		return false, fmt.Errorf("look up branded panel hostnames: %w", err)
+	}
+	return brand, nil
 }
 
 // CheckForeignParents refuses names overlapping a foreign domain, whether

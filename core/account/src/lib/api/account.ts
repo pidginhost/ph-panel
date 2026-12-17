@@ -195,6 +195,25 @@ export const nameservers = {
     apiPost<DelegationView>(`/api/account/domains/${domainId}/delegation/check`, {}),
 };
 
+// Whether the account's ownership of a domain is verified, and the TXT
+// record that verifies it. The domain's mail stays off until it is.
+export interface OwnershipView {
+  domain_id: string;
+  name: string;
+  verified: boolean;
+  via: string;
+  verified_at: string | null;
+  txt_name: string;
+  txt_value: string;
+}
+
+export const ownership = {
+  get: (domainId: string) => apiGet<OwnershipView>(`/api/account/domains/${domainId}/ownership`),
+  // A refused check throws an ApiError with status 429 and retryAfter set.
+  checkNow: (domainId: string) =>
+    apiPost<OwnershipView>(`/api/account/domains/${domainId}/ownership/check`, {}),
+};
+
 export interface OnboardingStep {
   key: string;
   label: string;

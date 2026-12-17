@@ -66,6 +66,7 @@ Status legend: SHIPPED (in `main`), PARTIAL (some sub-work remains), N/A.
 | MariaDB and PostgreSQL databases, users, grants, password rotation; account-prefixed names, one account per name, server and HA names refused | yes | yes | SHIPPED |
 | SQL dump export/import through agent, SQL workbench, slow-query view | yes | yes | SHIPPED |
 | Mail: Postfix/Dovecot/OpenDKIM/rspamd, mailboxes, password reset | yes | yes | SHIPPED |
+| Domain ownership verification: a new domain's mail (delivery, forwarders, sending, DKIM) stays off until fleet delegation, a TXT token, a verified parent, an owner-run import or the owner verifies it; sweep and Check now; existing domains marked legacy | yes | yes | SHIPPED: requires the companion agent update |
 | Forwarders with multiple destinations and catch-all, autoresponders (Sieve), filters (Sieve) | yes | yes | SHIPPED |
 | Destination-specific forwarder deletion; queued creates skip removed forwarders and domains | yes | yes | SHIPPED: requires the companion agent update |
 | Per-tenant spam controls: mode, allow/block sender lists, score override (rspamd) | yes | yes | SHIPPED |

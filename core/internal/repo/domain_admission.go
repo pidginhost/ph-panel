@@ -121,3 +121,24 @@ func canonicalHostnameIn(ctx context.Context, db DBTX, query string, names []str
 	}
 	return false, rows.Err()
 }
+
+// canonicalHostnameCoveredBy reports whether a canonical name returned by
+// query equals name or sits under it.
+func canonicalHostnameCoveredBy(ctx context.Context, db DBTX, query, name string) (bool, error) {
+	parent := []string{domainname.LookupNames([]string{name})[0]}
+	rows, err := db.QueryContext(ctx, query)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close() //nolint:errcheck
+	for rows.Next() {
+		var host string
+		if err := rows.Scan(&host); err != nil {
+			return false, err
+		}
+		if domainname.Covers(parent, domainname.LookupNames([]string{host})[0]) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}

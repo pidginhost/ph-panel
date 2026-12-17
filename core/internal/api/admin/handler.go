@@ -423,6 +423,7 @@ func (h *Handler) Routes(r chi.Router) {
 
 	// Domains
 	r.Get("/domains", h.ListAllDomains)
+	r.Post("/domains/{domainID}/ownership/verify", h.VerifyDomainOwnership)
 	r.Get("/dns/health", h.DNSClusterHealth)
 	r.Get("/dns/nameservers", h.GetDNSNameservers)
 	r.Put("/dns/nameservers", h.PutDNSNameservers)

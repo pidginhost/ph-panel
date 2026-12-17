@@ -45,6 +45,7 @@ type AgentPushHooks struct {
 	ipRules       *repo.DomainIPRuleRepo
 	dirIndexRules *repo.DomainDirectoryIndexRuleRepo
 	staticSites   *repo.StaticSiteRepo
+	forwarders    *repo.EmailForwarderRepo
 	plans         *repo.PlanRepo
 	dnsZones      *repo.DnsZoneRepo
 	dnsRecords    *repo.DnsRecordRepo
@@ -122,6 +123,7 @@ func NewAgentPushHooks(pusher *ApplyChangePusher, db *sql.DB, keyring *crypto.Ke
 		ipRules:       repo.NewDomainIPRuleRepo(db),
 		dirIndexRules: repo.NewDomainDirectoryIndexRuleRepo(db),
 		staticSites:   repo.NewStaticSiteRepo(db),
+		forwarders:    repo.NewEmailForwarderRepo(db),
 		plans:         repo.NewPlanRepo(db),
 		dnsZones:      repo.NewDnsZoneRepo(db),
 		dnsRecords:    repo.NewDnsRecordRepo(db),
@@ -217,6 +219,7 @@ func RegisterAgentPushHooks(d *EventDispatcher, h *AgentPushHooks) {
 	// UPDATE so the agent re-renders the policy host + manifest.
 	d.On(EventDomainMailPolicyChanged, h.onDomainSSLChanged)
 	d.On(EventDomainSSLChanged, h.onDomainSSLChanged)
+	d.On(EventDomainOwnershipVerified, h.onDomainOwnershipVerified)
 	d.On(EventEmailCreated, h.resourceHandler(h.onEmailCreated))
 	d.On(EventEmailUpdated, h.resourceHandler(h.onEmailUpdated))
 	d.On(EventEmailDeleted, h.resourceHandler(h.onEmailDeleted))
@@ -760,10 +763,22 @@ func (h *AgentPushHooks) loadDomainProto(ctx context.Context, d *models.Domain) 
 	if err != nil {
 		return nil, err
 	}
+	// Read from the row, not d: events carry partial models. Until the
+	// account proves it owns the domain, its mail goes elsewhere; agents
+	// that predate mail_unverified still honour the routing.
+	verified, err := h.domains.OwnershipVerified(ctx, d.ID)
+	if err != nil {
+		return nil, err
+	}
+	routing := domainMailRoutingProto(d.MailRouting)
+	if !verified {
+		routing = agentv1.MailRouting_MAIL_ROUTING_REMOTE
+	}
 	return &agentv1.Domain{
 		Name:                 d.Name,
 		DocumentRoot:         d.DocumentRoot,
-		MailRouting:          domainMailRoutingProto(d.MailRouting),
+		MailRouting:          routing,
+		MailUnverified:       !verified,
 		SslEnabled:           d.SSLEnabled,
 		DnsRecords:           records,
 		Redirects:            redirects,
@@ -1272,8 +1287,22 @@ func (h *AgentPushHooks) onSubdomainDeleted(ctx context.Context, e Event) {
 // onForwarderCreated fires an ApplyChange(CREATE EmailForwarder).
 // The panel stores source/destination as full RFC addresses so no
 // reassembly is needed — pass them straight through.
+// forwarderWithheld reports whether f's domain is unverified, so the node
+// must not route its mail. A failed read withholds it too; the
+// verification replays the domain's forwarders.
+func (h *AgentPushHooks) forwarderWithheld(ctx context.Context, f *models.EmailForwarder) bool {
+	verified, err := h.domains.OwnershipVerified(ctx, f.DomainID)
+	if err != nil {
+		recordPushError(ctx, err)
+		h.logger.Warn("agent push: forwarder domain ownership read failed, skipping push",
+			"domain_id", f.DomainID, "error", err)
+		return true
+	}
+	return !verified
+}
+
 func (h *AgentPushHooks) onForwarderCreated(ctx context.Context, e Event) {
-	if e.Forwarder == nil {
+	if e.Forwarder == nil || h.forwarderWithheld(ctx, e.Forwarder) {
 		return
 	}
 	nodeID, ok := h.tenantNode(ctx, e.AccountID)
@@ -1318,7 +1347,7 @@ func (h *AgentPushHooks) onForwarderUpdated(ctx context.Context, e Event) {
 			}},
 		})
 	}
-	if e.Forwarder == nil {
+	if e.Forwarder == nil || h.forwarderWithheld(ctx, e.Forwarder) {
 		removePrevious(ctx)
 		return
 	}
@@ -1330,6 +1359,58 @@ func (h *AgentPushHooks) onForwarderUpdated(ctx context.Context, e Event) {
 			Destination: e.Forwarder.Destination,
 		}},
 	}, removePrevious)
+}
+
+// onDomainOwnershipVerified pushes a newly verified domain again, now with
+// its own mail routing, then the forwarders its unverified state withheld,
+// and publishes its mail DNS once the node holds them. Each forwarder goes
+// through the guarded forwarder hook, so one removed meanwhile stays gone.
+func (h *AgentPushHooks) onDomainOwnershipVerified(ctx context.Context, e Event) {
+	if e.Domain == nil {
+		return
+	}
+	d, err := h.domains.FindByID(ctx, e.Domain.ID)
+	if err != nil {
+		recordPushError(ctx, err)
+		h.logger.Warn("agent push: verified domain load failed", "domain_id", e.Domain.ID, "error", err)
+		return
+	}
+	if d == nil || d.AccountID != e.AccountID || d.Status == models.DomainStatusDeleted {
+		return
+	}
+	nodeID, ok := h.tenantNode(ctx, e.AccountID)
+	if !ok {
+		return
+	}
+	dom, ok := h.buildDomainProto(ctx, d)
+	if !ok {
+		return
+	}
+	forwarders, err := h.forwarders.ListByDomain(ctx, d.ID)
+	if err != nil {
+		recordPushError(ctx, err)
+		h.logger.Warn("agent push: verified domain forwarders load failed", "domain_id", d.ID, "error", err)
+		return
+	}
+	h.dispatchThen(ctx, nodeID, &agentv1.ChangeRequest{
+		TenantId: e.AccountID.String(),
+		Type:     agentv1.ChangeType_UPDATE,
+		Change:   &agentv1.ChangeRequest_Domain{Domain: dom},
+	}, func(ctx context.Context) {
+		replay := h.resourceHandler(h.onForwarderCreated)
+		for i := range forwarders {
+			replay(ctx, Event{Type: EventEmailForwarderCreated, AccountID: e.AccountID, Forwarder: &forwarders[i]})
+		}
+		if h.mailDNS == nil {
+			return
+		}
+		dnsCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		if err := h.mailDNS.EnsureForDomain(dnsCtx, e.AccountID, d.ID, nodeID); err != nil {
+			recordPushError(ctx, err)
+			h.logger.Warn("agent push: mail dns after ownership verification failed", "domain_id", d.ID, "error", err)
+		}
+	})
 }
 
 // onForwarderDeleted fires an ApplyChange(DELETE EmailForwarder) for

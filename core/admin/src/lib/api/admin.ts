@@ -554,6 +554,8 @@ export const domains = {
   list: (page = 1) => apiGet<Domain[]>(`/api/admin/domains?page=${page}`),
   getDnsZone: (domainId: string) => apiGet<DnsZoneDetail>(`/api/admin/domains/${domainId}/dns`),
   getDnsRecords: (domainId: string) => apiGet<DnsRecord[]>(`/api/admin/domains/${domainId}/dns/records`),
+  // Marks the domain as owned by its account, which turns its mail on.
+  verifyOwnership: (domainId: string) => apiPost<Domain>(`/api/admin/domains/${domainId}/ownership/verify`, {}),
 };
 
 // Fleet nameservers: the names every zone lists in its apex NS set, each

@@ -395,9 +395,23 @@ func main() {
 	// Parent delegation checks for the account API: one worker pool per
 	// process. Parent servers are reached only through the production
 	// netguard policy (public addresses only).
-	delegation := service.NewDelegationService(database,
-		dnsprobe.NewDelegationChecker(nil, netguard.New(netguard.Options{}), nil),
+	delegationChecker := dnsprobe.NewDelegationChecker(nil, netguard.New(netguard.Options{}), nil)
+	delegation := service.NewDelegationService(database, delegationChecker,
 		slog.Default().With("component", "dns.delegation"))
+	// A domain's mail turns on once its owner is verified: its delegation
+	// or TXT record is checked on demand and swept in the background. The
+	// verification pushes the domain again through the full hook set.
+	var ownershipDialTLS *agentclient.NodeTLS
+	if caMgr != nil {
+		ownershipDialTLS, err = caMgr.AgentNodeTLS(context.Background(), ca.SplitSANs(cfg.GRPCServerAddrs))
+		if err != nil {
+			log.Fatalf("domain ownership build TLS: %v", err)
+		}
+	}
+	ownershipEvents := service.WireEvents(database, service.NewApplyChangePusher(database, nil, ownershipDialTLS),
+		encKeyring, cfg.PublicURL, slog.Default().With("component", "dns.ownership")).Events
+	delegation.WithOwnership(service.NewDomainNamePolicy(database, cfg.PanelHostnames()), delegationChecker, ownershipEvents).
+		StartOwnershipSweep()
 	shutdownHooks.Add(delegation.Close)
 
 	deps := api.Deps{

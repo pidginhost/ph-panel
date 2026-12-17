@@ -307,7 +307,8 @@ func isDNSRoute(p string) bool {
 	return isDNSListRoute(p) || p == "/domains/{domainID}/dns" ||
 		strings.HasPrefix(p, "/domains/{domainID}/dns/") ||
 		p == "/domains/{domainID}/deliverability" ||
-		p == "/domains/{domainID}/delegation" || strings.HasPrefix(p, "/domains/{domainID}/delegation/")
+		p == "/domains/{domainID}/delegation" || strings.HasPrefix(p, "/domains/{domainID}/delegation/") ||
+		p == "/domains/{domainID}/ownership" || strings.HasPrefix(p, "/domains/{domainID}/ownership/")
 }
 
 // isDNSListRoute reports the account-wide DNS lists, which admit any DNS
