@@ -148,7 +148,11 @@ func TestImporterCanonicalMainDomain(t *testing.T) {
 			for _, rec := range records {
 				got = append(got, rec.Type+" "+rec.Name+" "+rec.Content)
 			}
-			require.ElementsMatch(t, []string{"A xn--bcher-kva 203.0.113.42", "NS @ ns1.fleet.test."}, got,
+			// The panel's own CAA rows follow the domain's CAA setting, which is on.
+			require.ElementsMatch(t, []string{
+				"A xn--bcher-kva 203.0.113.42", "NS @ ns1.fleet.test.",
+				`CAA @ 0 issue "letsencrypt.org"`, `CAA @ 0 issue "sectigo.com"`,
+			}, got,
 				"managed records stay excluded, the zone publishes the fleet nameservers, and a resume must not duplicate records")
 			require.Equal(t, raw, plan.MainDomain, "the shared plan must not be mutated")
 		})

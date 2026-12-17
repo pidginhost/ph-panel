@@ -48,6 +48,7 @@ type Handler struct {
 	dnsZones      *repo.DnsZoneRepo
 	dnsRecords    *repo.DnsRecordRepo
 	zoneCreator   *service.ZoneCreator
+	caa           *service.CAAService
 	protected     *repo.ProtectedDirectoryRepo
 	hotlink       *repo.DomainHotlinkRepo
 	ipRules       *repo.DomainIPRuleRepo
@@ -121,6 +122,7 @@ func NewHandler(db *sql.DB, cfg *config.Config, audit *service.AuditLogger, even
 		dnsZones:      repo.NewDnsZoneRepo(db),
 		dnsRecords:    repo.NewDnsRecordRepo(db),
 		zoneCreator:   service.NewZoneCreator(db),
+		caa:           service.NewCAAService(db, events),
 		protected:     repo.NewProtectedDirectoryRepo(db),
 		hotlink:       repo.NewDomainHotlinkRepo(db),
 		ipRules:       repo.NewDomainIPRuleRepo(db),
@@ -283,6 +285,7 @@ func (h *Handler) Routes(r chi.Router) *mw.ScopedRouter {
 	s.Delete("/domains/{domainID}/static-site/releases/{id}", bothKinds(tokenFullAccess), h.DeleteStaticRelease)
 	s.Patch("/domains/{domainID}/mail-routing", hostingOnly(tokenFullAccess), h.SetDomainMailRouting)
 	s.Patch("/domains/{domainID}/mta-sts", hostingOnly(tokenFullAccess), h.SetDomainMTASTSMode)
+	s.Patch("/domains/{domainID}/caa", hostingOnly(tokenFullAccess), h.SetDomainCAA)
 	s.Get("/domains/{domainID}/mail-client-settings", hostingOnly(tokenAccountRead), h.GetMailClientSettings)
 	s.Patch("/domains/{domainID}/ssl", bothKinds(tokenFullAccess), h.SetDomainSSL)
 	s.Put("/domains/{domainID}/ssl/custom", bothKinds(tokenFullAccess), h.UploadCustomSSL)

@@ -50,6 +50,7 @@ type Importer struct {
 	dnsRecords *repo.DnsRecordRepo
 	// zoneCreator is the only path that creates zones.
 	zoneCreator *service.ZoneCreator
+	caa         *service.CAAService
 	accountSvc  *service.AccountService
 	limits      *service.LimitChecker
 	events      *service.EventDispatcher
@@ -78,6 +79,7 @@ func NewImporter(db *sql.DB, events *service.EventDispatcher, names *service.Dom
 		dnsZones:    repo.NewDnsZoneRepo(db),
 		dnsRecords:  repo.NewDnsRecordRepo(db),
 		zoneCreator: service.NewZoneCreator(db),
+		caa:         service.NewCAAService(db, events),
 		accountSvc:  service.NewAccountService(db, service.NewNodeProvisionService(db), events),
 		events:      events,
 		names:       names,
@@ -835,7 +837,25 @@ func (im *Importer) importDNS(ctx context.Context, plan *MigrationPlan, accountI
 				res.record("dns", label, "skip", reason)
 				continue
 			}
-			if idx, ok := matchingDNSRecord(existing, rec); ok {
+			idx, exists := matchingDNSRecord(existing, rec)
+			if strings.EqualFold(rec.Type, "CAA") && (!exists || existing[idx].Managed) {
+				// An earlier apex record may have removed the matching panel row.
+				// Claim it if still present, or insert the tenant's copy.
+				row := models.DnsRecord{ZoneID: zone.ID, Type: "CAA", Name: rec.Name, Content: rec.Content, TTL: rec.TTL, Priority: rec.Priority}
+				if err := im.caa.CreateTenantRecord(ctx, &row); err != nil {
+					res.record("dns", label, "error", err.Error())
+					continue
+				}
+				if exists {
+					existing[idx] = row
+				} else {
+					existing = append(existing, row)
+				}
+				changed = true
+				res.record("dns", label, "create", rec.Content)
+				continue
+			}
+			if exists {
 				if existing[idx].TTL == rec.TTL {
 					res.record("dns", label, "skip", "already exists")
 					continue
@@ -860,7 +880,12 @@ func (im *Importer) importDNS(ctx context.Context, plan *MigrationPlan, accountI
 			changed = true
 			res.record("dns", label, "create", rec.Content)
 		}
-		if !changed && im.credentials == nil {
+		_, caaChanged, err := im.caa.Reconcile(ctx, zone.ID)
+		if err != nil {
+			res.record("dns_zone", zoneName, "error", err.Error())
+			continue
+		}
+		if !changed && !caaChanged && im.credentials == nil {
 			continue
 		}
 		if err := im.dnsZones.IncrementSerial(ctx, zone.ID); err != nil {
@@ -891,6 +916,11 @@ func skipImportedDNSRecord(rec DNSRecordEntry) (string, bool) {
 	case "A", "AAAA":
 		if name == "mail" {
 			return "mail host is panel-managed", true
+		}
+	case "CAA":
+		// The node refuses a zone with a CAA record it cannot read.
+		if err := service.ValidateCAA(rec.Content); err != nil {
+			return "invalid CAA record: " + err.Error(), true
 		}
 	case "TXT":
 		if name == "_dmarc" || strings.HasSuffix(name, "._domainkey") {

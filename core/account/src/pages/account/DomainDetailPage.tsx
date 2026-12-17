@@ -29,6 +29,8 @@ import type { Domain, DomainRedirect, DomainErrorPage, Subdomain, EmailAccount, 
 import { Textarea } from "@phpanel/ui/components/textarea";
 import { toast } from "sonner";
 import { DomainEmailSummary } from "../../components/email/DomainEmailSummary";
+import { DomainCAASwitch } from "../../components/DomainCAASwitch";
+import { ApiError } from "@phpanel/core-shared/lib/api/client";
 import { Button } from "@phpanel/ui/components/button";
 import { IconButton } from "@phpanel/core-shared/components/ui/icon-button";
 import { ErrorBanner } from "@phpanel/core-shared/components/ui/error-banner";
@@ -126,6 +128,12 @@ type DomainWAFState =
 
 function isDomainWAFMode(mode: unknown): mode is DomainWAFMode {
   return mode === "off" || mode === "on" || mode === "detect";
+}
+
+function dnsContentPlaceholder(type: string) {
+  if (type === "A") return "1.2.3.4";
+  if (type === "CAA") return '0 issue "letsencrypt.org"';
+  return "";
 }
 
 export function DomainDetailPage() {
@@ -253,6 +261,8 @@ export function DomainDetailPage() {
   const [dnsType, setDnsType] = useState("A");
   const [dnsName, setDnsName] = useState("");
   const [dnsContent, setDnsContent] = useState("");
+  // A record the server refused for its content, shown under that field.
+  const [dnsContentError, setDnsContentError] = useState("");
   const [dnsTTL, setDnsTTL] = useState(3600);
   const [dnsPriority, setDnsPriority] = useState(10);
   // WordPress installer state (update/uninstall actions still use legacy path per Spec 2)
@@ -596,6 +606,7 @@ export function DomainDetailPage() {
     e.preventDefault();
     if (!id || !dnsName || !dnsContent || submittingForm) return;
     setSubmittingForm("dns");
+    setDnsContentError("");
     try {
       const payload: { type: string; name: string; content: string; ttl: number; priority?: number } = {
         type: dnsType, name: dnsName, content: dnsContent, ttl: dnsTTL,
@@ -608,6 +619,10 @@ export function DomainDetailPage() {
       setDnsPriority(10);
       fetchData();
     } catch (err) {
+      if (err instanceof ApiError && err.code === "invalid_caa_record") {
+        setDnsContentError(err.message);
+        return;
+      }
       toast.error(err instanceof Error ? err.message : t("domainDetail.dnsRecordAddFailed"));
     } finally {
       setSubmittingForm(null);
@@ -1167,6 +1182,7 @@ export function DomainDetailPage() {
           {domain.ssl_enabled && domain.ssl_fingerprint && (
             <div><span className="text-muted-foreground w-28 inline-block">{t("domainDetail.sslFingerprint")}</span> <span className="font-mono text-xs">{domain.ssl_fingerprint}</span></div>
           )}
+          {!staticAccount && <DomainCAASwitch domain={domain} records={dnsRecords} onChanged={fetchData} />}
         </CardContent>
       </Card>
 
@@ -1262,7 +1278,7 @@ export function DomainDetailPage() {
           <form onSubmit={addDnsRecord} className="flex items-end flex-wrap gap-2 mb-4">
             <div className="space-y-1">
               <Label htmlFor="dns-type" className="text-xs">{t("domainDetail.dnsType")}</Label>
-              <Select value={dnsType} onValueChange={setDnsType}>
+              <Select value={dnsType} onValueChange={(value) => { setDnsType(value); setDnsContentError(""); }}>
                 <SelectTrigger id="dns-type" className="w-24"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   {["A","AAAA","CNAME","MX","TXT","NS","SRV","CAA"].map((tp) => (
@@ -1277,7 +1293,16 @@ export function DomainDetailPage() {
             </div>
             <div className="space-y-1">
               <Label htmlFor="dns-content" className="text-xs">{t("domainDetail.dnsContent")}</Label>
-              <Input id="dns-content" value={dnsContent} onChange={(e) => setDnsContent(e.target.value)} placeholder={dnsType === "A" ? "1.2.3.4" : ""} className="w-56" />
+              <Input
+                id="dns-content"
+                value={dnsContent}
+                onChange={(e) => { setDnsContent(e.target.value); setDnsContentError(""); }}
+                placeholder={dnsContentPlaceholder(dnsType)}
+                aria-invalid={dnsContentError ? true : undefined}
+                aria-describedby={dnsContentError ? "dns-content-error" : undefined}
+                className="w-56"
+              />
+              {dnsContentError && <p id="dns-content-error" className="w-56 text-xs text-destructive">{dnsContentError}</p>}
             </div>
             <div className="space-y-1">
               <Label htmlFor="dns-ttl" className="text-xs">{t("domainDetail.dnsTTL")}</Label>

@@ -1214,6 +1214,76 @@ The add-domain page never looks up the name being added. The DNS tab of a
 domain whose node does not serve DNS shows only the "not served" warning, with
 no nameserver section.
 
+## Certificate authority (CAA) records
+
+By default the panel adds these apex records to each zone, including zones
+created from the DNS tab.
+
+```
+@ 3600 CAA 0 issue "letsencrypt.org"
+@ 3600 CAA 0 issue "sectigo.com"
+```
+
+`letsencrypt.org` covers the `letsencrypt` and `letsencrypt-staging`
+providers, and `sectigo.com` covers `zerossl`, which issues through Sectigo.
+Both are published whatever a node's `ssl.acme.provider` is, so switching
+provider or moving an account to another node never breaks renewals. An
+`issue` record also allows wildcard certificates, so there is no `issuewild`
+record, and subdomains inherit the apex records. There is no `iodef` record.
+
+The rows are panel-managed, like the mail records: the panel only adds or
+removes its own rows, and a customer who edits one takes it over. When the
+zone has a CAA record of the customer's own at the apex, the panel publishes
+none, since its issuers would loosen the customer's policy. Adding, editing or
+removing a CAA record re-applies this: a customer's own apex record removes the
+panel's rows, and they come back once the customer has none. Adding or
+importing a matching issuer also transfers ownership to the customer. A
+panel row the customer deletes stays deleted until the setting is turned
+off and on again.
+Importing a zone file removes the panel's rows with the other records and
+then applies the setting again, so they come back unless the imported zone has
+its own apex CAA. A cPanel migration that brings an apex CAA
+removes them the same way.
+
+Customers turn the records off or on per domain with the "Restrict
+certificate issuers (CAA)" switch on the domain page, or with
+`PATCH /api/account/domains/{domainID}/caa`, body `{"enabled": false}`. The
+switch says when the customer's own apex records are in use instead. The
+change is audited, removes or adds the panel's rows, bumps the serial and
+pushes the zone. Turn it off (or add the CA's own record) before ordering a
+certificate from another CA.
+
+The DNS tab checks CAA data the way the node reads it and refuses a record
+the node would reject with `422 invalid_caa_record`, naming the problem: flags
+0 to 255, a tag of 1 to 15 letters and digits, and a value that is quoted or a
+single word. Use `\DDD` for a decimal byte or a backslash before a printable
+non-digit. Quoted values may contain tabs and spaces. Quote or escape
+semicolons and parentheses. Line breaks are invalid. A zone import and a cPanel
+migration skip such records and list them. Records stored before this check are left as they are.
+
+### Extra CAA issuers
+
+Nodes on `ssl.acme.provider: custom` order from a CA the panel does not know.
+Add that CA under Settings, Fleet, Certificate issuers (CAA), one domain
+name per line, or with `PUT /api/admin/dns/caa`, body
+`{"issuers": ["ca.example.net"]}`. Each value is the CA's domain name, as the CA
+documents it for CAA, up to 10 of them; `GET /api/admin/dns/caa` returns the
+list and the built-in issuers. Every domain with CAA records on gets one more
+`0 issue "<value>"` row for each value. Saving the list is audited and
+republishes the rows on every domain in the background, adding new values and
+removing the ones taken off the list, and pushes each changed zone.
+
+### Upgrading
+
+Agents before 1.3.0 reject CAA records. The panel waits for a heartbeat
+reporting a compatible version before sending CAA. Other records still sync.
+An unassigned domain can have CAA records before it has an address.
+
+At startup and after issuer changes the panel checks existing zones. It
+retries failed updates every minute and resumes unfinished work on restart.
+HTTP-only panels update local records and leave delivery pending for a
+panel with agent TLS.
+
 ## DNS transfer identity
 
 Each DNS node reports its zone transfer identity on every heartbeat: a pin of
