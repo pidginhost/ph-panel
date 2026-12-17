@@ -81,6 +81,19 @@ describe("AccountsPage list", () => {
     expect(screen.getByText("bob")).toBeInTheDocument();
   });
 
+  it("shows the dedicated addresses an account holds, to the owner and to a reseller", async () => {
+    api.accounts.mockResolvedValue({ data: [{ ...alice, dedicated_ips: ["192.0.2.7", "2001:db8::7"] }, bob] });
+    const { unmount } = renderPage();
+    expect(await screen.findByText("192.0.2.7, 2001:db8::7")).toBeInTheDocument();
+    unmount();
+
+    auth.user.role = "reseller";
+    api.resellerAccounts.mockResolvedValue({ data: [{ ...alice, dedicated_ips: ["192.0.2.7"] }] });
+    renderPage();
+    expect(await screen.findByText("192.0.2.7")).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: "Dedicated IP" })).toBeInTheDocument();
+  });
+
   it("links each account to its restore page", async () => {
     renderPage();
     await screen.findByText("alice");

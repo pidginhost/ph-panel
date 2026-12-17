@@ -41,12 +41,16 @@ func (s *AccountService) UpdateAccount(ctx context.Context, accountID uuid.UUID,
 		if err := repo.NewAccountRepo(tx).Update(ctx, account); err != nil {
 			return nil, fmt.Errorf("update account settings: %w", err)
 		}
+		kinds := []EventType{EventAccountUpdated}
 		if input.PlanID != nil {
-			if _, err := changeAccountPlan(ctx, tx, account, *input.PlanID, owner); err != nil {
+			_, addrs, err := changeAccountPlan(ctx, tx, account, *input.PlanID, owner)
+			if err != nil {
 				return nil, err
 			}
+			if addrs {
+				kinds = append(kinds, EventAccountAddressChanged)
+			}
 		}
-		kinds := []EventType{EventAccountUpdated}
 		if input.Status != "" {
 			changed, err := setAccountStatus(ctx, tx, account, input.Status, owner)
 			if err != nil {
@@ -151,34 +155,46 @@ func (s *AccountService) withAccountUpdate(ctx context.Context, accountID uuid.U
 	}
 	if s.events != nil {
 		for _, kind := range kinds {
-			s.events.Emit(ctx, Event{Type: kind, AccountID: accountID, Account: account, User: user})
+			e := Event{Type: kind, AccountID: accountID, Account: account, User: user}
+			if kind == EventAccountAddressChanged {
+				e.NodeID, e.PreviousNodeID = account.NodeID, account.NodeID
+			}
+			s.events.Emit(ctx, e)
 		}
 	}
 	return account, user, nil
 }
 
-func changeAccountPlan(ctx context.Context, tx *sql.Tx, account *models.Account, planID uuid.UUID, owner bool) (*models.Plan, error) {
+// changeAccountPlan also reports whether the account's dedicated
+// addresses changed with the plan.
+func changeAccountPlan(ctx context.Context, tx *sql.Tx, account *models.Account, planID uuid.UUID, owner bool) (*models.Plan, bool, error) {
 	plan, err := repo.NewPlanRepo(tx).FindByID(ctx, planID)
 	if err != nil {
-		return nil, fmt.Errorf("load account plan: %w", err)
+		return nil, false, fmt.Errorf("load account plan: %w", err)
 	}
 	if plan == nil {
-		return nil, ErrPlanNotFound
+		return nil, false, ErrPlanNotFound
 	}
 	// Resellers may keep an owner-assigned plan, but cannot switch to one
 	// they do not own. Decide from the locked row, not an earlier snapshot.
 	change := account.PlanID == nil || *account.PlanID != planID
 	if !owner && change && (plan.CreatedBy == nil || *plan.CreatedBy != account.ResellerID) {
-		return nil, ErrPlanNotAssignable
+		return nil, false, ErrPlanNotAssignable
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE accounts SET plan_id=$2, updated_at=NOW() WHERE id=$1`, account.ID, planID); err != nil {
-		return nil, fmt.Errorf("set account plan: %w", err)
+		return nil, false, fmt.Errorf("set account plan: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE users SET plan_id=$2, updated_at=NOW() WHERE id=$1`, account.UserID, planID); err != nil {
-		return nil, fmt.Errorf("set account user plan: %w", err)
+		return nil, false, fmt.Errorf("set account user plan: %w", err)
 	}
 	account.PlanID = &planID
-	return plan, nil
+	// Moving to a dedicated-IP plan needs a free address. Keeping the plan
+	// does not, so an account on it can still be edited while none is free.
+	addrs, err := SyncDedicatedIPs(ctx, tx, account, change)
+	if err != nil {
+		return nil, false, err
+	}
+	return plan, addrs, nil
 }
 
 func setAccountStatus(ctx context.Context, tx *sql.Tx, account *models.Account, status string, owner bool) (bool, error) {

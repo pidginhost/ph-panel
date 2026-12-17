@@ -44,7 +44,7 @@ func NewAccountService(db *sql.DB, nodeProvision *NodeProvisionService, events *
 		domains:       repo.NewDomainRepo(db),
 		nodeProvision: nodeProvision,
 		events:        events,
-		placer:        NewPlacer(repo.NewNodeRepo(db), repo.NewNodeHealthRepo(db), 0),
+		placer:        NewPlacer(db, 0),
 		dbClusters:    repo.NewDbClusterRepo(db),
 	}
 }
@@ -196,6 +196,9 @@ func (s *AccountService) CreateAccount(ctx context.Context, input CreateAccountI
 	if err := repo.NewAccountRepo(tx).Create(ctx, account); err != nil {
 		return nil, nil, fmt.Errorf("create account: %w", err)
 	}
+	if _, err := SyncDedicatedIPs(ctx, tx, account, true); err != nil {
+		return nil, nil, err
+	}
 
 	// The login, account and main domain commit together. A failed domain or
 	// pinned-id collision must not leave a login that blocks the next attempt.
@@ -256,10 +259,14 @@ func (s *AccountService) ProvisionAccount(ctx context.Context, account *models.A
 func (s *AccountService) ChangeAccountPlan(ctx context.Context, accountID, planID uuid.UUID) (*models.Account, *models.User, *models.Plan, error) {
 	var plan *models.Plan
 	account, user, err := s.withAccountUpdate(ctx, accountID, LockAccountForChange, func(tx *sql.Tx, account *models.Account) ([]EventType, error) {
+		var addrs bool
 		var err error
-		plan, err = changeAccountPlan(ctx, tx, account, planID, true)
+		plan, addrs, err = changeAccountPlan(ctx, tx, account, planID, true)
 		if err != nil {
 			return nil, err
+		}
+		if addrs {
+			return []EventType{EventAccountUpdated, EventAccountAddressChanged}, nil
 		}
 		return []EventType{EventAccountUpdated}, nil
 	})

@@ -39,6 +39,7 @@ import { PageLoader } from "@phpanel/core-shared/components/ui/page-loader";
 import { statusLabel } from "@phpanel/core-shared/components/ui/status-badge";
 import { NO_VALUE } from "@phpanel/core-shared/lib/format";
 import { NodeDNSClusterCard } from "../../components/NodeDNSClusterCard";
+import { NodeIPPoolCard } from "../../components/NodeIPPoolCard";
 
 type LoadState = { status: "loading" | "ready" } | { status: "error"; message: string };
 
@@ -613,6 +614,8 @@ function NodeForm({ id }: { id: string | undefined }) {
       </Card>
 
       {isEdit && id && savedDnsEnabled && <NodeDNSClusterCard nodeId={id} />}
+
+      {isEdit && id && <NodeIPPoolCard nodeId={id} />}
 
       {isEdit && (
         <Card>

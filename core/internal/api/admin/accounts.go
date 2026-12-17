@@ -95,6 +95,10 @@ func (h *Handler) CreateAccount(w http.ResponseWriter, r *http.Request) {
 			httputil.RespondError(w, http.StatusUnprocessableEntity, "no_eligible_node")
 			return
 		}
+		if errors.Is(err, service.ErrNoDedicatedIPAvailable) {
+			httputil.RespondError(w, http.StatusUnprocessableEntity, "no_dedicated_ip_available")
+			return
+		}
 		httputil.RespondError(w, http.StatusConflict, err.Error())
 		return
 	}
@@ -125,8 +129,19 @@ func (h *Handler) GetAccount(w http.ResponseWriter, r *http.Request) {
 		httputil.RespondError(w, http.StatusNotFound, "account_not_found")
 		return
 	}
+	ips, err := repo.NewNodeIPRepo(h.db).ByAccounts(r.Context(), []uuid.UUID{id})
+	if err != nil {
+		httputil.RespondError(w, http.StatusInternalServerError, "account_lookup_failed")
+		return
+	}
 
-	httputil.RespondJSON(w, http.StatusOK, account)
+	httputil.RespondJSON(w, http.StatusOK, accountWithIPs{Account: account, DedicatedIPs: ips[id]})
+}
+
+// accountWithIPs is an account with the dedicated addresses it holds.
+type accountWithIPs struct {
+	*models.Account
+	DedicatedIPs []string `json:"dedicated_ips"`
 }
 
 type updateAccountRequest struct {
@@ -275,6 +290,7 @@ func (h *Handler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	auditDetails := accountUpdateAuditDetails(account, user, req)
 	previousNodeID := account.NodeID
+	previousPlanID := account.PlanID
 
 	if req.Email != "" {
 		user.Email = req.Email
@@ -366,6 +382,18 @@ func (h *Handler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
 		httputil.RespondError(w, http.StatusInternalServerError, "account_update_failed")
 		return
 	}
+	// A new plan or node needs a free dedicated address; an unchanged one
+	// keeps the account editable while none is free.
+	addrsChanged, err := service.SyncDedicatedIPs(r.Context(), tx, account,
+		!sameNode(previousPlanID, account.PlanID) || !sameNode(previousNodeID, account.NodeID))
+	if errors.Is(err, service.ErrNoDedicatedIPAvailable) {
+		httputil.RespondError(w, http.StatusUnprocessableEntity, "no_dedicated_ip_available")
+		return
+	}
+	if err != nil {
+		httputil.RespondError(w, http.StatusInternalServerError, "account_update_failed")
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "account_update_failed")
 		return
@@ -375,6 +403,13 @@ func (h *Handler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
 		Type: service.EventAccountUpdated, AccountID: account.ID,
 		Account: account, User: user,
 	})
+	if addrsChanged && sameNode(previousNodeID, account.NodeID) && account.NodeID != nil {
+		h.events.Emit(r.Context(), service.Event{
+			Type: service.EventAccountAddressChanged, AccountID: account.ID,
+			Account: account, User: user,
+			NodeID: account.NodeID, PreviousNodeID: account.NodeID,
+		})
+	}
 	if !sameNode(previousNodeID, account.NodeID) {
 		h.events.Emit(r.Context(), service.Event{
 			Type: service.EventAccountNodeChanged, AccountID: account.ID,
@@ -521,6 +556,9 @@ func (h *Handler) ChangeAccountPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.Is(err, service.ErrAccountBusy):
 		httputil.RespondError(w, http.StatusConflict, "account_busy")
+		return
+	case errors.Is(err, service.ErrNoDedicatedIPAvailable):
+		httputil.RespondError(w, http.StatusUnprocessableEntity, "no_dedicated_ip_available")
 		return
 	default:
 		httputil.RespondError(w, http.StatusInternalServerError, "plan_change_failed")

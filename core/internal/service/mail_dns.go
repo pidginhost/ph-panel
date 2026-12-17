@@ -193,6 +193,11 @@ func (a *MailDNSAutoConfig) ensure(ctx context.Context, accountID, domainID, nod
 	if err != nil {
 		return fmt.Errorf("agent mail dns: %w", err)
 	}
+	if a.nodes != nil {
+		if mailDNS.senders, err = dedicatedSenders(ctx, a.nodes.IPPool(), domain.AccountID, nodeID); err != nil {
+			return fmt.Errorf("dedicated addresses: %w", err)
+		}
+	}
 
 	var changed bool
 	err = a.dnsRecords.WithZoneLock(ctx, zone.ID, func(records *repo.DnsRecordRepo) error {
@@ -252,6 +257,8 @@ type mailDNSResult struct {
 	mailIPv4 string
 	mailIPv6 string
 	dkim     *agentv1.DKIMRecord
+	// senders are the account's dedicated addresses its mail leaves from.
+	senders []string
 }
 
 // fetchMailDNS dials the agent and asks for the DKIM record + the
@@ -301,6 +308,23 @@ func (a *MailDNSAutoConfig) fetchMailDNS(ctx context.Context, nodeID uuid.UUID, 
 		case <-time.After(a.pollInterval):
 		}
 	}
+}
+
+// dedicatedSenders lists the account's dedicated addresses on nodeID that
+// its mail leaves from: those with a reverse DNS name, as the node binds
+// only those.
+func dedicatedSenders(ctx context.Context, ips *repo.NodeIPRepo, accountID, nodeID uuid.UUID) ([]string, error) {
+	held, err := ips.ForAccount(ctx, accountID, false)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, a := range held {
+		if a.NodeID == nodeID && a.Hostname != "" {
+			out = append(out, a.Address)
+		}
+	}
+	return out, nil
 }
 
 // hostFromAgentURL strips scheme + port from a panel-stored agent
@@ -481,8 +505,9 @@ func buildMailRecords(domain string, m *mailDNSResult) []models.DnsRecord {
 	// `mx` mechanism is redundant when the MX target is on the
 	// same IP, but defensive — it covers the case where an
 	// operator points MX elsewhere later. ip4: / ip6: cover the
-	// host's actual sending IPs (Postfix's smtp_bind_address).
-	spf := buildSPF(m.mailIPv4, m.mailIPv6)
+	// node's shared sending addresses and the account's dedicated
+	// addresses its mail leaves from.
+	spf := buildSPF(m.mailIPv4, m.mailIPv6, m.senders...)
 	out = append(out, models.DnsRecord{
 		Type: "TXT", Name: "@", TTL: 3600,
 		Content: quoteTXT(spf),
@@ -627,13 +652,20 @@ func buildMailServiceDiscoveryRecords(domain string) []models.DnsRecord {
 // authorised, then ip4:/ip6: for the agent's sending IPs. ~all
 // (soft-fail) gives a graceful failure mode for the inevitable
 // SPF surprises on first deployment.
-func buildSPF(ipv4, ipv6 string) string {
+func buildSPF(ipv4, ipv6 string, senders ...string) string {
 	parts := []string{"v=spf1", "a", "mx"}
 	if ipv4 != "" {
 		parts = append(parts, "ip4:"+ipv4)
 	}
 	if ipv6 != "" {
 		parts = append(parts, "ip6:"+ipv6)
+	}
+	for _, ip := range senders {
+		if strings.Contains(ip, ":") {
+			parts = append(parts, "ip6:"+ip)
+		} else {
+			parts = append(parts, "ip4:"+ip)
+		}
 	}
 	parts = append(parts, "~all")
 	return strings.Join(parts, " ")

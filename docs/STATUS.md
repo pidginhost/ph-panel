@@ -65,6 +65,7 @@ Status legend: SHIPPED (in `main`), PARTIAL (some sub-work remains), N/A.
 | DNS cluster phase 2: every published zone copied to every nameserver by zone transfer over TLS with pinned node keys and a TSIG key per primary; added nameservers staged until every zone is copied, with cancel, from the admin Nameservers card; zone deletions held until every node confirms. Account moves while clustered, nameserver removal, TSIG and pin rotation and node address replacement are refused with 409 | yes | yes | PARTIAL |
 | MariaDB and PostgreSQL databases, users, grants, password rotation; account-prefixed names, one account per name, server and HA names refused | yes | yes | SHIPPED |
 | SQL dump export/import through agent, SQL workbench, slow-query view | yes | yes | SHIPPED |
+| [Dedicated IP addresses](book/src/operator-guide.md#dedicated-ip-addresses): per-node pool with on-node, reverse DNS and blocklist checks; one IPv4 and an optional IPv6 per account on a dedicated-IP plan, followed by sites, DNS and mail (mail only with a reverse DNS name); moves and plan changes refused without a free address | yes | yes | UNRELEASED: requires the companion agent update |
 | Mail: Postfix/Dovecot/OpenDKIM/rspamd, mailboxes, password reset | yes | yes | SHIPPED |
 | Forwarders with multiple destinations and catch-all, autoresponders (Sieve), filters (Sieve) | yes | yes | SHIPPED |
 | Destination-specific forwarder deletion; queued creates skip removed forwarders and domains | yes | yes | SHIPPED: requires the companion agent update |
@@ -254,6 +255,8 @@ is parked.
 - Git clone/pull/deploy as a tenant on a real node.
 - Access-log parsing (visitor analytics) on a live node.
 - Webmail Phase 8 burn-in on the validation VMs.
+- Dedicated IP addresses: sites, DNS and mail sent from an added address on a
+  real node, and a move between two nodes with pools.
 
 ## Release readiness
 

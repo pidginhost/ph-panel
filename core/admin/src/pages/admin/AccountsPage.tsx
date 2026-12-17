@@ -259,6 +259,11 @@ export function AccountsPage() {
       header: ({ column }) => <ColumnHeader column={column} title={t("accounts.mainDomain")} />,
       cell: ({ row }) => row.getValue("main_domain") || NO_VALUE,
     },
+    {
+      id: "dedicated_ips",
+      header: t("accounts.dedicatedIp"),
+      cell: ({ row }) => row.original.dedicated_ips?.join(", ") || NO_VALUE,
+    },
     ...(isOwner
       ? [
           {

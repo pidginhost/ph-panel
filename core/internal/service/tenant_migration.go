@@ -106,6 +106,15 @@ func (s *TenantMigrationService) checkStaticSites(ctx context.Context, accountID
 	return nil
 }
 
+// checkDedicatedIP refuses a destination without a free IPv4 address for
+// an account whose plan has a dedicated IP.
+func (s *TenantMigrationService) checkDedicatedIP(ctx context.Context, acct *models.Account, destNodeID uuid.UUID) error {
+	if err := CheckDedicatedIPNode(ctx, s.db, acct.ID, acct.PlanID, destNodeID); err != nil {
+		return fmt.Errorf("migration: %w", err)
+	}
+	return nil
+}
+
 // checkClusterMove refuses changing accountID's node while the DNS
 // cluster is active. The transaction only holds the fleet lock for the
 // check; the move itself goes through moveOwnership.
@@ -120,16 +129,34 @@ func (s *TenantMigrationService) checkClusterMove(ctx context.Context, accountID
 
 // moveOwnership points the account at nodeID under the fleet lock, after
 // the cluster check, so a stage cannot start between check and move.
-func (s *TenantMigrationService) moveOwnership(ctx context.Context, accountID, nodeID uuid.UUID) error {
+func (s *TenantMigrationService) moveOwnership(ctx context.Context, accountID, nodeID uuid.UUID, strict bool) error {
+	return s.movePointer(ctx, accountID, nodeID, true, strict)
+}
+
+// movePointer points the account at nodeID, with the cluster check when
+// guard is set, and moves its dedicated addresses to that node's pool in
+// the same transaction. strict refuses a node with no free IPv4 for a
+// dedicated-IP plan; a rollback keeps the shared address instead.
+func (s *TenantMigrationService) movePointer(ctx context.Context, accountID, nodeID uuid.UUID, guard, strict bool) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("migration: begin account move: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck
-	if err := s.guard.CheckAccountMove(ctx, tx, accountID); err != nil {
+	if guard {
+		if err := s.guard.CheckAccountMove(ctx, tx, accountID); err != nil {
+			return err
+		}
+	}
+	accounts := repo.NewAccountRepo(tx)
+	if err := accounts.MoveSuspendedAccount(ctx, accountID, nodeID); err != nil {
 		return err
 	}
-	if err := repo.NewAccountRepo(tx).MoveSuspendedAccount(ctx, accountID, nodeID); err != nil {
+	acct, err := accounts.FindByID(ctx, accountID)
+	if err != nil {
+		return fmt.Errorf("migration: reload moved account: %w", err)
+	}
+	if _, err := SyncDedicatedIPs(ctx, tx, acct, strict); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -200,6 +227,9 @@ func (s *TenantMigrationService) Start(ctx context.Context, input TenantMigratio
 		return nil, err
 	}
 	if err := s.checkStaticSites(ctx, acct.ID, input.ToNodeID); err != nil {
+		return nil, err
+	}
+	if err := s.checkDedicatedIP(ctx, acct, input.ToNodeID); err != nil {
 		return nil, err
 	}
 	// Refusals keep the guard's own text: the API shows it as the reason.
@@ -276,6 +306,15 @@ func (s *TenantMigrationService) Run(ctx context.Context, migration *models.Acco
 	if err := s.checkStaticSites(runCtx, acct.ID, destNodeID); err != nil {
 		return finish(models.AccountMigrationPhaseValidating, err)
 	}
+	if err := s.checkDedicatedIP(runCtx, acct, destNodeID); err != nil {
+		return finish(models.AccountMigrationPhaseValidating, err)
+	}
+	// The addresses the source serves the account from. A rollback that
+	// cannot get them back republishes the ones it got.
+	sourceAddrs, err := heldAddresses(runCtx, s.db, acct.ID)
+	if err != nil {
+		return finish(models.AccountMigrationPhaseValidating, fmt.Errorf("migration: load dedicated addresses: %w", err))
+	}
 	if err := s.checkClusterMove(runCtx, acct.ID); err != nil {
 		return finish(models.AccountMigrationPhaseValidating, err)
 	}
@@ -306,7 +345,10 @@ func (s *TenantMigrationService) Run(ctx context.Context, migration *models.Acco
 		if err := s.rollbackAfterMigrationFailure(finalCtx, &tenant, user, migration, destinationProvisioned); err != nil {
 			cause = errors.Join(cause, fmt.Errorf("migration rollback: %w", err))
 		}
-		return s.markFailed(ctx, migration, phase, cause)
+		row, err := s.markFailed(ctx, migration, phase, cause)
+		// After the claim ends, so the DNS pass does not skip the account.
+		s.republishAddresses(finalCtx, tenant.ID, user, sourceNodeID, sourceAddrs)
+		return row, err
 	}
 	setPhase := func(phase string) error {
 		migration.Phase = phase
@@ -353,7 +395,10 @@ func (s *TenantMigrationService) Run(ctx context.Context, migration *models.Acco
 	if err := s.checkStaticSites(runCtx, acct.ID, destNodeID); err != nil {
 		return rollback(models.AccountMigrationPhaseMovingPanelPointer, err)
 	}
-	if err := s.moveOwnership(runCtx, acct.ID, destNodeID); err != nil {
+	if err := s.checkDedicatedIP(runCtx, acct, destNodeID); err != nil {
+		return rollback(models.AccountMigrationPhaseMovingPanelPointer, err)
+	}
+	if err := s.moveOwnership(runCtx, acct.ID, destNodeID, true); err != nil {
 		return rollback(models.AccountMigrationPhaseMovingPanelPointer, fmt.Errorf("migration: move account pointer: %w", err))
 	}
 	acct.NodeID = &destNodeID
@@ -537,7 +582,7 @@ func (s *TenantMigrationService) rollbackAfterMigrationFailure(
 			}
 		}
 	case destinationProvisioned:
-		if err := s.moveOwnership(ctx, acct.ID, sourceNodeID); err != nil {
+		if err := s.moveOwnership(ctx, acct.ID, sourceNodeID, false); err != nil {
 			if errors.Is(err, ErrClusterMoveUnavailable) || errors.Is(err, ErrZoneDeletionPending) {
 				return fmt.Errorf("%w; copies retained for operator recovery", err)
 			}
@@ -546,7 +591,7 @@ func (s *TenantMigrationService) rollbackAfterMigrationFailure(
 	default:
 		// Nothing reached the destination, so returning the pointer
 		// cannot strand a serving copy.
-		if err := s.accounts.MoveSuspendedAccount(ctx, acct.ID, sourceNodeID); err != nil {
+		if err := s.movePointer(ctx, acct.ID, sourceNodeID, false, false); err != nil {
 			return fmt.Errorf("restore source pointer; copies retained for operator recovery: %w", err)
 		}
 	}
@@ -564,6 +609,36 @@ func (s *TenantMigrationService) rollbackAfterMigrationFailure(
 		}
 	}
 	return recoveryErr
+}
+
+// republishAddresses tells the source agent and DNS about the addresses a
+// rolled-back account got back when they are not the ones it had: another
+// account took one while it was away. An account left on the destination
+// is the operator's to recover.
+func (s *TenantMigrationService) republishAddresses(ctx context.Context, accountID uuid.UUID, user *models.User, nodeID uuid.UUID, before []string) {
+	if s.events == nil {
+		return
+	}
+	acct, err := s.accounts.FindByID(ctx, accountID)
+	if err != nil || acct == nil || acct.NodeID == nil || *acct.NodeID != nodeID {
+		if err != nil {
+			s.logger.ErrorContext(ctx, "migration rollback: reload account", "account_id", accountID, "error", err)
+		}
+		return
+	}
+	after, err := heldAddresses(ctx, s.db, accountID)
+	if err != nil {
+		s.logger.ErrorContext(ctx, "migration rollback: load dedicated addresses", "account_id", accountID, "error", err)
+		return
+	}
+	if sameAddresses(before, after) {
+		return
+	}
+	s.events.Emit(ctx, Event{Type: EventAccountUpdated, AccountID: accountID, Account: acct, User: user})
+	s.events.Emit(ctx, Event{
+		Type: EventAccountAddressChanged, AccountID: accountID, Account: acct, User: user,
+		NodeID: &nodeID, PreviousNodeID: &nodeID,
+	})
 }
 
 // emitNodeChanged reports a moved account pointer so the DNS hooks

@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Owners can give each server a pool of dedicated IP addresses and see whether the server carries each one, its reverse DNS and its blocklist status.
+- Accounts on a plan with a dedicated IP get an address from their server's pool, with their sites, DNS and mail on it.
+- Account lists show the dedicated addresses each account holds.
 - Each GitHub release now includes its release notes, deploy bundle and checksum, and release candidates are marked as prereleases.
 - Static hosting can be turned on and off for a main or addon domain through the account API. Turning it on is refused while an application or WordPress lives in the domain's folder, and while it is on the panel refuses new installs on the domain and changes to its folder. Turning it off gives the domain and the parked domains that follow it their previous folder back, and can delete every uploaded version.
 - The account API can open a deploy of a static site and returns a one-time ticket that uploads the site's archive in parts, resumes an interrupted upload, and finishes it, from a CI job or from a listed billing page in the customer's browser. Operators can lower the size limits of an upload.
@@ -20,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Creating an account on a plan with a dedicated IP, or moving one to such a plan or to another server, is refused when the server has no free address.
 - When the agent refuses a rollback, the rollback log now points operators to both the node profile and DNS cluster state.
 - An app install that the server refuses no longer leaves behind the database created for it. When the server's answer is lost, the install is kept as in progress, and it can be uninstalled once the server's time limit for an install has passed.
 - The panel now records which domain a parked domain shows, also for existing parked domains, and for parked domains created by a cPanel import or an orphan adoption, where only one site uses their folder. The account API can point a parked domain at another site after it was added, and moving a site to another folder stops its parked domains from following it.

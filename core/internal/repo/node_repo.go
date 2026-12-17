@@ -21,6 +21,10 @@ func NewNodeRepo(db DBTX) *NodeRepo {
 	return &NodeRepo{db: db}
 }
 
+// IPPool returns the dedicated address pool repository on the same
+// connection.
+func (r *NodeRepo) IPPool() *NodeIPRepo { return NewNodeIPRepo(r.db) }
+
 const nodeColumns = `id, name, hostname, ip_address, mode, status, max_accounts, notes, agent_url, agent_token,
 	dns_enabled, mail_enabled, apps_enabled, redis_enabled, postgresql_enabled, mysql_enabled,
 	agent_cert_fingerprint, agent_cert_not_after, agent_cert_issued_at, bootstrapped_at, revoked_at,

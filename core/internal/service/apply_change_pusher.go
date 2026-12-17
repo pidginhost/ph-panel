@@ -687,6 +687,21 @@ func (p *ApplyChangePusher) CSMListBlocks(ctx context.Context, nodeID uuid.UUID)
 	return client.CSM().ListCSMBlocks(ctx, &agentv1.ListCSMBlocksRequest{})
 }
 
+// NodeHostAddresses returns the addresses the node's interfaces carry, as
+// its agent reports them.
+func (p *ApplyChangePusher) NodeHostAddresses(ctx context.Context, nodeID uuid.UUID) ([]string, error) {
+	client, err := p.dialNode(ctx, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = client.Close() }()
+	resp, err := agentv1.NewHealthServiceClient(client.Conn()).ServerStatus(ctx, &agentv1.ServerStatusRequest{})
+	if err != nil {
+		return nil, err
+	}
+	return resp.GetAddresses(), nil
+}
+
 // CSMCheckBlock returns the node's CSM blocks that cover ip, subnet blocks
 // included.
 func (p *ApplyChangePusher) CSMCheckBlock(ctx context.Context, nodeID uuid.UUID, ip string) (*agentv1.CheckCSMBlockResponse, error) {

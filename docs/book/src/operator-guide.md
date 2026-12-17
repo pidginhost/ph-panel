@@ -126,6 +126,41 @@ load failure does not block edits to the node details.
 Opening another node or New starts a separate form. Unsaved edits and late save
 responses from the previous node cannot fill the new form.
 
+## Dedicated IP addresses
+
+A plan with **Dedicated IP address** turned on gives each of its accounts an
+IPv4 address of its own, and an IPv6 address when the node has a free one. The
+account's sites answer on that address, its main domain answers a request for
+the bare address, and its DNS records point at it. Mail leaves from the address
+only when the address has a reverse DNS name, so set one before relying on it.
+
+Each node keeps its own pool. To add an address:
+
+1. Configure the address on the node's network interface. The panel asks the
+   node's agent which addresses it carries and refuses one it does not.
+2. Open the node in **Nodes**, find **Dedicated IP pool**, and add the address
+   with its reverse DNS name.
+3. When the node was created through a provider, use **Set PTR record** to set
+   the reverse DNS at the provider. Otherwise set it at the hosting company.
+
+The card shows the account that holds each address, whether the node still
+carries it, and whether its reverse DNS and blocklist checks pass. An address an
+account holds cannot be removed. Changing its reverse DNS name updates the
+holder's mail at once.
+
+Creating an account on such a plan, moving an account onto one, or moving an
+account to another node is refused with `no_dedicated_ip_available` when the
+node has no free IPv4 address. Automatic placement skips those nodes. A move
+releases the address on the source and takes one on the destination; a failed
+move gives the account its old address back. An account that moves back, or
+returns to the plan, gets its previous address again when it is still free.
+Deleting an account or moving it to a plan without a dedicated IP returns the
+address to the pool.
+
+Other outgoing connections, such as those of cron jobs and scripts, still leave
+from the node's shared address. Accounts without a dedicated IP get no IPv6
+address on their sites.
+
 ## Runtime catalog changes
 
 Runtime rows in the admin UI are the panel-managed layer pushed to
