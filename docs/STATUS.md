@@ -72,6 +72,7 @@ Status legend: SHIPPED (in `main`), PARTIAL (some sub-work remains), N/A.
 | Per-tenant spam controls: mode, allow/block sender lists, score override (rspamd) | yes | yes | SHIPPED |
 | Per-domain mail routing (local/remote), mail DNS automation, MTA-STS | yes | yes | SHIPPED |
 | Mailbox import/export (Maildir archive) | yes | yes | SHIPPED |
+| [Dedicated static nodes](book/src/operator-guide.md#add-a-dedicated-static-node), plans, aliases and placement | yes | yes | UNRELEASED. Needs paired release, sizing and live validation. |
 | [Versioned static site uploads](book/src/static-sites.md), rollback, scoped deploy tokens and upload limits | yes | yes | UNRELEASED: requires `static_sites_v1` |
 | PHP/Python/Node/static runtimes, version switching, PHP INI overrides | yes | yes | SHIPPED |
 | Per-domain PHP version (MultiPHP): domain-level override of the account PHP version | yes | yes | SHIPPED |

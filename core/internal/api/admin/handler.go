@@ -29,6 +29,7 @@ type appPusher interface {
 
 // Handler aggregates all admin route handlers.
 type Handler struct {
+	agentBinaryPath string
 	db              *sql.DB
 	plans           *repo.PlanRepo
 	users           *repo.UserRepo
@@ -320,6 +321,7 @@ func (h *Handler) Routes(r chi.Router) {
 	// Nodes
 	r.Get("/nodes", h.ListNodes)
 	r.Post("/nodes", h.CreateNode)
+	r.Get("/nodes/installer", h.NodeInstaller)
 	r.Get("/nodes/{id}", h.GetNode)
 	r.Put("/nodes/{id}", h.UpdateNode)
 	r.Delete("/nodes/{id}", h.DeleteNode)
@@ -419,6 +421,7 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Put("/accounts/{id}/plan", h.ChangeAccountPlan)
 	r.Post("/accounts/{id}/suspend", h.SuspendAccount)
 	r.Post("/accounts/{id}/activate", h.ActivateAccount)
+	r.Get("/accounts/{id}/move-dns", h.MoveDNS)
 	r.Post("/accounts/{id}/migrate", h.MigrateAccount)
 	r.Get("/accounts/{id}/migrations", h.ListAccountMigrationsForAccount)
 	r.Post("/accounts/{id}/db-cluster-migrate", h.MigrateAccountToCluster)

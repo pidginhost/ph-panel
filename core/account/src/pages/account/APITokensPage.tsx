@@ -1,3 +1,4 @@
+import { useAccountKind } from "@phpanel/core-shared/lib/account-kind";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -62,6 +63,7 @@ function isExpired(iso: string): boolean {
 
 export function APITokensPage() {
   const { t } = useTranslation();
+  const kind = useAccountKind();
   const [list, setList] = useState<APIToken[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
@@ -273,7 +275,7 @@ export function APITokensPage() {
                 </label>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pl-6">
-                {PERMISSION_SCOPES.map((s) => (
+                {PERMISSION_SCOPES.filter(s => kind === "hosting" || !/^(db|dns):/.test(s.value)).map((s) => (
                   <div key={s.value} className="flex items-center gap-2">
                     <input
                       type="checkbox"

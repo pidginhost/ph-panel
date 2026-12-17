@@ -124,7 +124,12 @@ export function AccountsPage() {
     {
       accessorKey: "main_domain",
       header: ({ column }) => <ColumnHeader column={column} title={t("accounts.mainDomain")} />,
-      cell: ({ row }) => row.getValue("main_domain") || NO_VALUE,
+      cell: ({ row }) => (
+        <span className="inline-flex items-center gap-2">
+          {row.getValue("main_domain") || NO_VALUE}
+          {row.original.kind === "static" && <Badge variant="outline">{t("nodeForm.nodeTypeStatic")}</Badge>}
+        </span>
+      ),
     },
     {
       accessorKey: "home_dir",

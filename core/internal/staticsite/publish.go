@@ -536,6 +536,9 @@ func (s *Service) leftStatic(ctx context.Context, back *takenBack) error {
 		if err != nil {
 			return err
 		}
+		if account.Kind == models.KindStatic && domain.Type == models.DomainTypeParked {
+			continue
+		}
 		resp, err := s.readSite(ctx, nodeOf(account), account.ID.String(), domain.Name)
 		if err != nil {
 			return fmt.Errorf("ask what is served for %s: %w", domain.Name, err)

@@ -33,6 +33,7 @@ const RULES = [
   "cert_renewal_failed",
   "service_down",
   "runtime_down",
+  "static_profile_missing",
   "node_offline",
   "orphan_unresolved",
   "csm_finding",

@@ -37,6 +37,7 @@ const importedUserEngine = "mysql"
 // hashes, so the importer generates fresh credentials and returns them
 // once in the ImportResult.
 type Importer struct {
+	nodes      *repo.NodeRepo
 	accounts   *repo.AccountRepo
 	users      *repo.UserRepo
 	domains    *repo.DomainRepo
@@ -66,6 +67,7 @@ type Importer struct {
 // admits the backup's domains by the same rules as the domain API.
 func NewImporter(db *sql.DB, events *service.EventDispatcher, names *service.DomainNamePolicy) *Importer {
 	return &Importer{
+		nodes:       repo.NewNodeRepo(db),
 		accounts:    repo.NewAccountRepo(db),
 		users:       repo.NewUserRepo(db),
 		domains:     repo.NewDomainRepo(db),
@@ -177,15 +179,24 @@ func (im *Importer) Import(ctx context.Context, plan *MigrationPlan, opts Import
 	if err := service.ValidateTenantUsername(plan.Username); err != nil {
 		return nil, fmt.Errorf("cannot import cPanel account %q: %w", plan.Username, err)
 	}
-	if err := im.validateDomainNames(ctx, plan); err != nil {
+	if opts.PlanID != nil {
+		kind, err := im.nodes.PlanKind(ctx, opts.PlanID)
+		if err != nil {
+			return res, fmt.Errorf("read cPanel plan: %w", err)
+		}
+		if kind != models.KindHosting {
+			return res, models.ErrPlanKindMismatch
+		}
+	}
+	// Filter on a copy. A resume compares the original archive identity.
+	canonicalPlan := *plan
+	plan = &canonicalPlan
+	if err := im.validateDomainNames(ctx, plan, res); err != nil {
 		res.record("domain", "*", "error", err.Error())
 		return res, err
 	}
 
-	// Keep the shared source plan intact; resumes compare canonical identity.
-	canonicalPlan := *plan
-	canonicalPlan.MainDomain = domainKey(plan.MainDomain)
-	plan = &canonicalPlan
+	plan.MainDomain = domainKey(plan.MainDomain)
 
 	existing, err := im.users.FindByUsername(ctx, plan.Username)
 	if err != nil {
@@ -244,21 +255,29 @@ func (im *Importer) Import(ctx context.Context, plan *MigrationPlan, opts Import
 	return res, nil
 }
 
-// validateDomainNames refuses the import when any hosted name in the
-// backup is not a valid hostname, sits under a special-use TLD, is one of
-// the panel's own hostnames, or needs a zone whose name is too long.
-func (im *Importer) validateDomainNames(ctx context.Context, plan *MigrationPlan) error {
-	names := []DomainEntry{{Name: plan.MainDomain, Type: DomainMain}}
-	names = append(names, plan.Domains...)
-	for _, entry := range names {
+// A public suffix cannot identify the account. Report and skip extra
+// suffixes, retaining the existing fail-closed checks for all other names.
+func (im *Importer) validateDomainNames(ctx context.Context, plan *MigrationPlan, res *ImportResult) error {
+	names := append([]DomainEntry{{Name: plan.MainDomain, Type: DomainMain}}, plan.Domains...)
+	accepted := make([]DomainEntry, 0, len(plan.Domains))
+	for i, entry := range names {
 		canonical, err := im.names.Validate(ctx, entry.Name)
+		if i > 0 && errors.Is(err, service.ErrPublicSuffix) {
+			res.record("domain", entry.Name, "skip", "public_suffix")
+			res.warn(fmt.Sprintf("domain %q skipped: public_suffix", entry.Name))
+			continue
+		}
 		if err == nil && entry.Type != DomainSubdomain {
 			err = domainname.CheckZoneName(canonical)
 		}
 		if err != nil {
 			return fmt.Errorf("domain %q: %w", entry.Name, err)
 		}
+		if i > 0 {
+			accepted = append(accepted, entry)
+		}
 	}
+	plan.Domains = accepted
 	return nil
 }
 

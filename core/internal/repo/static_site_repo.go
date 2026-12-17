@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 
 	"github.com/pidginhost/ph-panel/core/internal/models"
 )
@@ -78,17 +79,21 @@ func (r *StaticSiteRepo) Delete(ctx context.Context, domainID uuid.UUID) error {
 }
 
 // FindLive returns domainID with its static site when it is a live domain of
-// accountID whose static site has a live version, otherwise nil.
+// accountID with a live version or a dedicated static placeholder, otherwise nil.
 func (r *StaticSiteRepo) FindLive(ctx context.Context, accountID, domainID uuid.UUID) (*models.LiveStaticSite, error) {
 	var s models.LiveStaticSite
 	err := r.db.QueryRowContext(ctx, `
-		SELECT d.name, d.type, COALESCE(d.document_root, ''), COALESCE(a.home_dir, ''), s.spa_mode, s.active_release
-		FROM static_sites s
+		SELECT d.name, d.type, COALESCE(d.document_root, ''), COALESCE(a.home_dir, ''), s.spa_mode,
+            COALESCE(s.active_release,'00000000-0000-0000-0000-000000000000'::uuid),
+            s.canonical_name,s.active_release IS NULL,
+            ARRAY(SELECT p.name FROM domains p WHERE a.kind='static' AND p.account_id=a.id
+                  AND p.alias_target_domain_id=d.id AND p.status<>'deleted' AND p.type='parked' ORDER BY p.name)
+        FROM static_sites s
 		JOIN domains d ON d.id = s.domain_id
 		JOIN accounts a ON a.id = d.account_id
-		WHERE s.domain_id = $1 AND d.account_id = $2 AND d.status <> 'deleted' AND s.active_release IS NOT NULL`,
+		WHERE s.domain_id = $1 AND d.account_id = $2 AND d.status <> 'deleted' AND (s.active_release IS NOT NULL OR a.kind='static')`,
 		domainID, accountID,
-	).Scan(&s.Name, &s.Type, &s.DocumentRoot, &s.HomeDir, &s.SPAMode, &s.ActiveRelease)
+	).Scan(&s.Name, &s.Type, &s.DocumentRoot, &s.HomeDir, &s.SPAMode, &s.ActiveRelease, &s.CanonicalName, &s.Placeholder, pq.Array(&s.Aliases))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

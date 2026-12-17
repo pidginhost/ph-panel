@@ -1,3 +1,4 @@
+import { useAccountKind } from "@phpanel/core-shared/lib/account-kind";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { usePreferencesStore } from "@phpanel/core-shared/stores/preferences.store";
@@ -42,6 +43,7 @@ import {
 export function SettingsPage() {
   const { t } = useTranslation();
 
+  const kind = useAccountKind();
   const uiMode = usePreferencesStore((s) => s.uiMode);
   const theme = usePreferencesStore((s) => s.theme);
   const language = usePreferencesStore((s) => s.language);
@@ -226,7 +228,7 @@ export function SettingsPage() {
 
         {/* ── Appearance Tab ── */}
         <TabsContent value="appearance" className="space-y-6 mt-6">
-          <Card>
+          {kind === "hosting" && <Card>
             <CardHeader>
               <CardTitle className="text-base">{t("settings.uiMode")}</CardTitle>
               <CardDescription>{t("settings.uiModeDesc")}</CardDescription>
@@ -261,7 +263,7 @@ export function SettingsPage() {
                 </button>
               </div>
             </CardContent>
-          </Card>
+          </Card>}
 
           <Card>
             <CardHeader>
