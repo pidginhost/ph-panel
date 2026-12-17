@@ -549,8 +549,6 @@ func (h *Handler) UpdateWordPress(w http.ResponseWriter, r *http.Request) {
 // against a partially-rolled-back install: a missing file tree or
 // a missing database row each return success-with-warning so the
 // SPA can converge on the post-uninstall state.
-//
-// @Router /account/domains/{domainID}/install/wordpress [delete]
 func (h *Handler) UninstallWordPress(w http.ResponseWriter, r *http.Request) {
 	if h.applyPusher == nil {
 		httputil.RespondError(w, http.StatusServiceUnavailable, "agent_dialer_not_configured")
@@ -706,8 +704,6 @@ type wordPressExtension struct {
 // intersection of (panel DB row exists) and (wp-config.php exists
 // on disk under the install's docroot): both are required so a
 // half-rolled-back install doesn't keep showing as "installed".
-//
-// @Router /account/domains/{domainID}/install/wordpress [get]
 func (h *Handler) WordPressStatus(w http.ResponseWriter, r *http.Request) {
 	accountID := mw.AccountIDFromCtx(r.Context())
 	domainID, err := uuid.Parse(chi.URLParam(r, "domainID"))

@@ -266,6 +266,23 @@ and HA Phase D and later (tenant DB host to VIP cutover).
 - Support importing `_redirects` and `_headers` rules. Today only `pidgin.toml`
   supplies archive rules.
 
+## Developer access (deferred)
+
+Operator decision 2026-12-17: defer every stage. Today developers deploy
+over HTTPS with a `files:write` token, through static site deploys or git,
+as the book's Developer access page describes. When this resumes, in order:
+
+1. Developer tools page (composer, wp-cli, artisan, drush) run in a one-shot
+   nsjail runner, a `git:deploy` scope, private-repository HTTPS credentials
+   and post-deploy tasks.
+2. Browser terminal on that runner behind a plan feature, off by default,
+   with a TOTP step-up, a stored transcript and cgroup kill on close.
+3. Agent-embedded SFTP with short-lived panel-issued SSH certificates, only
+   if customers ask for IDE sync.
+
+Rejected: SFTPGo, an OpenSSH chroot SFTP instance, a jailed SSH shell, and a
+WebDAV gateway.
+
 ## Validation plan
 
 Before tagging a public release, CI or documented release validation should

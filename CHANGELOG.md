@@ -11,7 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Domains get CAA records that allow only Let's Encrypt and ZeroSSL, with a switch on the domain page to turn them off.
 - Operators can add the certificate authority of a custom ACME setup to the CAA records of every domain.
+- The documentation now has an API reference and an OpenAPI file listing every panel route, who may call it, and the token scopes it accepts.
 - The node checks warn when they cannot confirm that a mail server's hostname authorizes its addresses to send forwarded mail.
+
+### Changed
+
+- The broken Swagger page is no longer available in the panel.
 
 ### Fixed
 
