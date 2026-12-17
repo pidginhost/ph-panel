@@ -204,7 +204,7 @@ func TestDeleteInstalledApp(t *testing.T) {
 }
 
 // The folder of an install is stored as given, read back by every finder,
-// and kept by Update. A row without one reads back as nil.
+// and kept when the outcome is stored. A row without one reads back as nil.
 func TestInstalledAppDocumentRoot(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test")
@@ -223,10 +223,8 @@ func TestInstalledAppDocumentRoot(t *testing.T) {
 	if err := r.Create(t.Context(), app); err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	app.Status = "failed"
-	app.WroteNothing = true
-	if err := r.Update(t.Context(), app); err != nil {
-		t.Fatalf("update: %v", err)
+	if ok, err := r.MarkEnded(t.Context(), app.ID, "failed", true); err != nil || !ok {
+		t.Fatalf("mark ended: %v %v", ok, err)
 	}
 	byID, err := r.FindByID(t.Context(), app.ID)
 	if err != nil || byID == nil {
@@ -265,7 +263,52 @@ func TestInstalledAppDocumentRoot(t *testing.T) {
 	}
 }
 
-// An install row without a job id ends as failed only once the node's own
+// MarkEnded stores an outcome once: a row that is no longer installing keeps
+// the one it has. Only a failure replaces unconfirmed, as it is certain.
+func TestInstalledAppRepoMarkEnded(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	db := openTestDB(t)
+	defer db.Close() //nolint:errcheck
+	accountID, domainID, cleanup := seedInstalledAppAccount(t, db)
+	defer cleanup()
+	r := repo.NewInstalledAppRepo(db)
+	app := &models.InstalledApp{
+		AccountID: accountID, DomainID: domainID, AppSlug: "wordpress", AppVersion: "6.5.0",
+		InstallPath: "/ended", Status: "installing",
+	}
+	if err := r.Create(t.Context(), app); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	for _, step := range []struct {
+		from, status, want string
+	}{
+		{"installing", "failed", "failed"},
+		{"installing", "unconfirmed", "unconfirmed"},
+		{"unconfirmed", "failed", "failed"},
+		{"unconfirmed", "unconfirmed", "unconfirmed"},
+		{"failed", "failed", "failed"},
+		{"failed", "unconfirmed", "failed"},
+		{"ready", "failed", "ready"},
+		{"ready", "unconfirmed", "ready"},
+	} {
+		if _, err := db.ExecContext(t.Context(), `UPDATE installed_apps SET status = $2, wrote_nothing = false WHERE id = $1`, app.ID, step.from); err != nil {
+			t.Fatalf("set %s: %v", step.from, err)
+		}
+		stored := step.from == "installing" || (step.from == "unconfirmed" && step.status == "failed")
+		ok, err := r.MarkEnded(t.Context(), app.ID, step.status, true)
+		if err != nil || ok != stored {
+			t.Fatalf("%s to %s: %v %v, want %v", step.from, step.status, ok, err, stored)
+		}
+		got, err := r.FindByID(t.Context(), app.ID)
+		if err != nil || got == nil || got.Status != step.want || got.WroteNothing != stored {
+			t.Fatalf("%s to %s: %+v %v", step.from, step.status, got, err)
+		}
+	}
+}
+
+// An install row without a job id ends as unconfirmed only once the node's own
 // limit on an install has passed. A row with a job id, or a younger one,
 // is left as it is; only the row asked for is ended.
 func TestInstalledAppEndAbandoned(t *testing.T) {
@@ -292,8 +335,15 @@ func TestInstalledAppEndAbandoned(t *testing.T) {
 	// Inside the node's own limit on an install, which is 15 minutes.
 	starting := create("/c", "", 14*time.Minute)
 	running := create("/d", "job-1", 24*time.Hour)
+	empty := create("/empty", "", models.InstallStartTimeout+time.Minute)
+	_, err := db.ExecContext(t.Context(), "UPDATE installed_apps SET agent_job_id = '' WHERE id = $1", empty.ID)
+	require.NoError(t, err)
 
-	ended, err := r.EndAbandoned(t.Context(), abandoned.ID)
+	ended, err := r.EndAbandoned(t.Context(), empty.ID)
+	require.NoError(t, err)
+	require.True(t, ended, "an empty job id is also missing")
+	require.ErrorIs(t, r.SetJobID(t.Context(), empty.ID, "late-job"), sql.ErrNoRows)
+	ended, err = r.EndAbandoned(t.Context(), abandoned.ID)
 	require.NoError(t, err)
 	require.True(t, ended)
 	ended, err = r.EndAbandoned(t.Context(), abandoned.ID)
@@ -305,7 +355,10 @@ func TestInstalledAppEndAbandoned(t *testing.T) {
 		require.False(t, ended, a.InstallPath)
 	}
 
-	for id, want := range map[uuid.UUID]string{abandoned.ID: "failed", other.ID: "installing", starting.ID: "installing", running.ID: "installing"} {
+	for id, want := range map[uuid.UUID]string{
+		abandoned.ID: "unconfirmed", empty.ID: "unconfirmed",
+		other.ID: "installing", starting.ID: "installing", running.ID: "installing",
+	} {
 		got, err := r.FindByID(t.Context(), id)
 		require.NoError(t, err)
 		require.Equal(t, want, got.Status)
@@ -325,12 +378,18 @@ func TestInstalledAppSetJobID(t *testing.T) {
 	a := &models.InstalledApp{AccountID: accountID, DomainID: domainID, AppSlug: "blog", AppVersion: "1", Status: "installing"}
 	require.NoError(t, r.Create(t.Context(), a))
 
+	require.NoError(t, r.SetJobID(t.Context(), a.ID, ""))
+	var missing bool
+	require.NoError(t, db.QueryRowContext(t.Context(), "SELECT agent_job_id IS NULL FROM installed_apps WHERE id = $1", a.ID).Scan(&missing))
+	require.True(t, missing, "SetJobID should store a missing id the same way as Create")
+
 	require.NoError(t, r.SetJobID(t.Context(), a.ID, "job-7"))
 	got, err := r.FindByID(t.Context(), a.ID)
 	require.NoError(t, err)
 	require.Equal(t, "job-7", got.AgentJobID)
 
-	got.Status = "failed"
-	require.NoError(t, r.Update(t.Context(), got))
+	ended, err := r.MarkEnded(t.Context(), a.ID, "failed", false)
+	require.NoError(t, err)
+	require.True(t, ended)
 	require.ErrorIs(t, r.SetJobID(t.Context(), a.ID, "job-8"), sql.ErrNoRows)
 }

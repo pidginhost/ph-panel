@@ -118,7 +118,23 @@ const deleteDescriptionKeys: Record<string, string> = {
 function uninstallFilesKey(status?: string, wroteNothing?: boolean): string {
   if (wroteNothing) return "domainDetail.uninstallAppNothing";
   if (status === "ready") return "domainDetail.uninstallAppReady";
+  if (status === "unconfirmed") return "domainDetail.uninstallAppUnconfirmed";
   return status === "installing" ? "domainDetail.uninstallAppInstalling" : "domainDetail.uninstallAppFailed";
+}
+
+// What else it removes. A site whose install is not confirmed may work, and stops without its database.
+function uninstallRemovesKey(status?: string, databaseOwned?: boolean): string {
+  if (!databaseOwned) return "domainDetail.appKeepFilesRemovesNoDatabase";
+  return status === "installing" || status === "unconfirmed" ? "domainDetail.uninstallAppRemovesDatabase" : "domainDetail.appKeepFilesRemoves";
+}
+
+// The address of an install: the server's, or, as an unconfirmed install has
+// none, the site's. Empty when its subdomain is gone.
+function installURL(install: InstalledAppEntry, domain: Domain, subs: Subdomain[]): string {
+  if (install.url || install.status !== "unconfirmed") return install.url;
+  const prefix = subs.find((sub) => sub.id === install.subdomain_id)?.prefix;
+  if (install.subdomain_id && !prefix) return "";
+  return `${domain.ssl_enabled ? "https" : "http"}://${prefix ? `${prefix}.` : ""}${domain.name}${install.install_path ?? ""}`;
 }
 
 function sortDirectoryIndexRules(rules: DomainDirectoryIndexRule[]): DomainDirectoryIndexRule[] {
@@ -1792,7 +1808,7 @@ export function DomainDetailPage() {
                 <CardTitle>{t("domainDetail.appsInstalledTitle")}</CardTitle>
               </CardHeader>
               <CardContent className="space-y-3">
-                {installedApps.map((install) => (
+                {installedApps.map((install) => ({ install, url: installURL(install, domain, subs) })).map(({ install, url }) => (
                   <div key={install.id} className="rounded-md border p-3 text-sm space-y-1">
                     <div className="flex items-center justify-between gap-2">
                       <div>
@@ -1820,15 +1836,18 @@ export function DomainDetailPage() {
                         <Trash2 className={`h-3.5 w-3.5 ${uninstallingAppID === install.id ? "animate-spin" : ""}`} />
                       </IconButton>
                     </div>
-                    {install.url && (
+                    {url && (
                       <div>
-                        <a className="text-primary underline break-all text-xs" href={install.url} target="_blank" rel="noopener noreferrer">
-                          {install.url}
+                        <a className="text-primary underline break-all text-xs" href={url} target="_blank" rel="noopener noreferrer">
+                          {url}
                         </a>
                       </div>
                     )}
                     {install.status && install.status !== "ready" && (
                       <div className="text-xs text-muted-foreground">{appStatusLabel(install.status)}</div>
+                    )}
+                    {install.status === "unconfirmed" && (
+                      <div className="text-xs text-muted-foreground">{t("domainDetail.appUnconfirmedHint")}</div>
                     )}
                   </div>
                 ))}
@@ -1940,7 +1959,7 @@ export function DomainDetailPage() {
                 {deleteTarget?.type === "app_install" ? (
                   <AlertDialogDescription>
                     <span className="block">{t(uninstallFilesKey(deleteTarget.status, deleteTarget.wroteNothing))}</span>
-                    <span className="mt-2 block">{t(deleteTarget.databaseOwned ? "domainDetail.appKeepFilesRemoves" : "domainDetail.appKeepFilesRemovesNoDatabase")}</span>
+                    <span className="mt-2 block">{t(uninstallRemovesKey(deleteTarget.status, deleteTarget.databaseOwned))}</span>
                   </AlertDialogDescription>
                 ) : (
                   <AlertDialogDescription>{t(deleteDescriptionKeys[deleteTarget?.type ?? ""] ?? "domainDetail.deleteDescription")}</AlertDialogDescription>
