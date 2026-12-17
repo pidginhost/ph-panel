@@ -50,9 +50,10 @@ function initValues(fields: InstallableAppField[]): Record<string, string> {
 
 // ---------------------------------------------------------------------------
 
-// Poll interval and timeout constants.
 const POLL_INTERVAL_MS = 3_000;
-const POLL_TIMEOUT_MS = 10 * 60 * 1_000; // 10 minutes
+// Allow polls past the panel's 16-minute InstallStartTimeout. Without a
+// job ID, only a poll after that deadline can report an unconfirmed install.
+const POLL_TIMEOUT_MS = 17 * 60 * 1_000;
 
 export function AppInstallForm({ app, domainId, onInstalled, onFailed }: AppInstallFormProps) {
   const { t, i18n } = useTranslation();

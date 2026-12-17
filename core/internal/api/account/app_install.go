@@ -558,17 +558,11 @@ func (h *Handler) InstallStatus(w http.ResponseWriter, r *http.Request) {
 	// ask the node; the row ends once the node's own limit on an install
 	// has passed (InstallStartTimeout).
 	if row.AgentJobID == "" {
-		ended, err := h.installedApps.EndAbandoned(r.Context(), installID)
-		if err != nil {
+		if _, err := h.installedApps.EndAbandoned(r.Context(), installID); err != nil {
 			httputil.RespondError(w, http.StatusInternalServerError, "install_update_failed")
 			return
 		}
-		if ended {
-			if fresh, ferr := h.installedApps.FindByID(r.Context(), installID); ferr == nil && fresh != nil {
-				row = fresh
-			}
-		}
-		httputil.RespondJSON(w, http.StatusOK, row)
+		h.respondStoredInstall(w, r, installID)
 		return
 	}
 
@@ -654,16 +648,24 @@ func (h *Handler) respondUnconfirmedInstall(w http.ResponseWriter, r *http.Reque
 // respondStoredInstall answers with the stored row: another request may have
 // stored the outcome first.
 func (h *Handler) respondStoredInstall(w http.ResponseWriter, r *http.Request, id uuid.UUID) {
+	if row := h.storedInstall(w, r, id); row != nil {
+		httputil.RespondJSON(w, http.StatusOK, row)
+	}
+}
+
+// Reload an already authorized install after a conditional update. A
+// concurrent request may have ended or removed it first.
+func (h *Handler) storedInstall(w http.ResponseWriter, r *http.Request, id uuid.UUID) *models.InstalledApp {
 	row, err := h.installedApps.FindByID(r.Context(), id)
 	if err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "install_lookup_failed")
-		return
+		return nil
 	}
 	if row == nil {
 		httputil.RespondError(w, http.StatusNotFound, "install_not_found")
-		return
+		return nil
 	}
-	httputil.RespondJSON(w, http.StatusOK, row)
+	return row
 }
 
 // The rollback has a bound of its own, as it does not end with the request.
@@ -1085,13 +1087,13 @@ func (h *Handler) startInstall(w http.ResponseWriter, r *http.Request, client *a
 		slog.Error("app install: agent rpc failed", "account_id", row.AccountID, "site_domain", t.SiteDomain, "slug", row.AppSlug, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
 		if installMayHaveStarted(err) {
 			// The row stays installing without a job id, with its
-			// database, like an install in progress: it ends as failed
+			// database, like an install in progress: it ends as unconfirmed
 			// after InstallStartTimeout and is cleaned up by uninstall.
 			return true
 		}
 		// The node refused: free the path for a new try, and drop what
 		// was made for this install so it blocks nothing either. A row
-		// whose delete fails ends as failed after InstallStartTimeout and
+		// whose delete fails ends as unconfirmed after InstallStartTimeout and
 		// is uninstalled like any other.
 		if err := h.installedApps.Delete(nodeCtx, row.ID); err != nil {
 			slog.Warn("app install: remove refused install row", "install_id", row.ID, "error", err)
@@ -1105,7 +1107,7 @@ func (h *Handler) startInstall(w http.ResponseWriter, r *http.Request, client *a
 	defer cancelStore()
 	if err := h.installedApps.SetJobID(storeCtx, row.ID, row.AgentJobID); err != nil {
 		// The install runs on the node, but the panel cannot follow it;
-		// the row ends as failed after InstallStartTimeout, once the
+		// the row ends as unconfirmed after InstallStartTimeout, once the
 		// node's own limit on the install has passed.
 		slog.Error("app install: store job id failed", "install_id", row.ID, "job_id", row.AgentJobID, "error", err)
 		httputil.RespondError(w, http.StatusInternalServerError, "install_record_failed")
