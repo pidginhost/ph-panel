@@ -38,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Uninstalling a failed app install, or one over files that were already there, keeps the files, and a running install cannot be uninstalled.
 - When the server can no longer say how an app install ended, the app is listed as not confirmed and keeps its database until you uninstall it.
 - A failed install keeps its new database when it cannot be deleted at once, and uninstalling the entry tries again.
+- The audit log no longer loses the actions of clients with a long IPv6 address.
 
 ## [1.6.0] - 2026-12-17
 
