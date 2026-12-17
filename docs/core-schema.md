@@ -182,7 +182,7 @@ Static sites on hosting accounts predate the migration and can stay.
 ### node_ip_addresses
 
 Dedicated addresses of a node, held by accounts on a plan with `dedicated_ip`
-(000202). An account holds at most one address per family, always on its own
+(000206). An account holds at most one address per family, always on its own
 node: the foreign key on `(account_id, node_id)` is checked at commit, so a
 node change that keeps an address fails.
 

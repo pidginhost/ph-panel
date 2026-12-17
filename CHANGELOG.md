@@ -22,13 +22,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The broken Swagger page is no longer available in the panel.
 - Creating an account on a plan with a dedicated IP, or moving one to such a plan or to another server, is refused when the server has no free address.
 
-### Fixed
-
-- A mistyped CAA record is now refused with the reason in the DNS tab and skipped in cPanel migrations, instead of stopping the domain's DNS updates.
-
 ### Security
 
 - The panel reads forwarded client addresses from the trusted end of the proxy chain. The HTTPS installer trusts its local nginx unless the operator has already configured trusted proxies.
+
+### Fixed
+
+- A mistyped CAA record is now refused with the reason in the DNS tab and skipped in cPanel migrations, instead of stopping the domain's DNS updates.
 
 ## [1.6.0] - 2026-12-17
 
