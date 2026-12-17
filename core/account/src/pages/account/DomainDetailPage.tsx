@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import { DomainDelegationPanel } from "../../components/DomainDelegationPanel";
+import { DomainOwnershipPanel } from "../../components/DomainOwnershipPanel";
 import {
   domains as domainsApi,
   subdomains as subdomainsApi,
@@ -1285,6 +1286,15 @@ export function DomainDetailPage() {
       </Card>
 
       {!staticAccount && <>
+        {!domain.ownership_verified_at && (
+          <DomainOwnershipPanel
+            key={domain.id}
+            domainId={domain.id}
+            onVerified={(at, via) => setDomain((d) => d?.id === domain.id
+              ? { ...d, ownership_verified_at: at, ownership_verified_via: via }
+              : d)}
+          />
+        )}
         <DomainEmailSummary domain={domain} mailboxCount={emails.length} forwarderCount={forwarders.length} />
         <CustomSSLCard domain={domain} onUpdated={setDomain} />
       </>}

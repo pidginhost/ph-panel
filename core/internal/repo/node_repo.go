@@ -330,6 +330,12 @@ func (r *NodeRepo) HostnameIn(ctx context.Context, names []string) (bool, error)
 	return canonicalHostnameIn(ctx, r.db, `SELECT hostname FROM nodes`, names)
 }
 
+// HostnameCoveredBy reports whether a node hostname equals name or sits
+// under it.
+func (r *NodeRepo) HostnameCoveredBy(ctx context.Context, name string) (bool, error) {
+	return canonicalHostnameCoveredBy(ctx, r.db, `SELECT hostname FROM nodes`, name)
+}
+
 // ListDNSEnabled returns all active nodes with dns_enabled=true.
 func (r *NodeRepo) ListDNSEnabled(ctx context.Context) ([]models.Node, error) {
 	rows, err := r.db.QueryContext(ctx,

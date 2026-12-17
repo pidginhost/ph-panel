@@ -49,6 +49,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Uninstalling WordPress deletes nothing when the panel does not know its folder or another site uses it, and offers to keep the files.
 - A WordPress installed from the app catalog can now be uninstalled only from the list of installed apps.
 - The WordPress list and updates keep working after the domain's folder changes, and an update no longer changes another WordPress in that folder.
+- Customers can no longer add a fleet nameserver or a name below it as a domain.
+- Mail and saved forwarders for a new domain stay off until the account verifies ownership.
+- Mail stops for existing domains that match or contain operator hostnames unless an owner confirms them.
 
 ## [1.6.0] - 2026-12-17
 

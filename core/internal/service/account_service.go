@@ -70,6 +70,10 @@ type CreateAccountInput struct {
 	NodeLocalDatabases bool
 	ResellerID         uuid.UUID
 	MainDomain         string
+	// MainDomainVerified, when set, is how the creator already verified
+	// that the account owns MainDomain (models.OwnershipViaImport for an
+	// owner-run import). Empty leaves the domain to verify itself.
+	MainDomainVerified string
 	// AllowedNodeIDs, when non-empty, restricts placement to this set of
 	// nodes. Set by the reseller create path from the reseller's
 	// allowed_node_ids allocation; empty means unrestricted (owner/admin).
@@ -237,7 +241,8 @@ func (s *AccountService) CreateAccount(ctx context.Context, input CreateAccountI
 			// HTTPS-by-default. Mirrors the per-domain create
 			// handler — see account/domains.go and #17 in fleet
 			// roadmap. Tenants can opt out post-create.
-			SSLEnabled: true,
+			SSLEnabled:           true,
+			OwnershipVerifiedVia: input.MainDomainVerified,
 		}
 		if kind == models.KindStatic {
 			if err := insertStaticDomain(ctx, tx, initialDomain, models.StaticSPAModeAuto); err != nil {

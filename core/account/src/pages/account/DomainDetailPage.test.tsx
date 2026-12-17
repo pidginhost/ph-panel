@@ -68,6 +68,8 @@ const apiMocks = vi.hoisted(() => ({
   deliverabilityGet: vi.fn(),
   usageGet: vi.fn(),
   nameserversList: vi.fn(),
+  ownershipGet: vi.fn(),
+  ownershipCheckNow: vi.fn(),
   nameserversGet: vi.fn(),
   nameserversCheckNow: vi.fn(),
 }));
@@ -181,6 +183,10 @@ vi.mock("../../lib/api/account", () => ({
     get: apiMocks.nameserversGet,
     checkNow: apiMocks.nameserversCheckNow,
   },
+  ownership: {
+    get: apiMocks.ownershipGet,
+    checkNow: apiMocks.ownershipCheckNow,
+  },
 }));
 
 vi.mock("sonner", () => ({
@@ -226,6 +232,8 @@ const baseDomain = {
   status: "active",
   mail_routing: "local" as const,
   ssl_enabled: false,
+  ownership_verified_at: "2026-06-05T00:00:00Z",
+  ownership_verified_via: "legacy",
   created_at: "2026-06-05T00:00:00Z",
 };
 
@@ -297,6 +305,10 @@ function mockDomainDetail() {
   apiMocks.directoryIndexRulesList.mockResolvedValue({ data: [] });
   apiMocks.analyticsGet.mockResolvedValue({ data: mockAccessStats({ log_present: false }) });
   apiMocks.nameserversList.mockResolvedValue({ data: { configured: false, nameservers: [], domains: [] } });
+  apiMocks.ownershipGet.mockResolvedValue({ data: {
+    domain_id: "domain-1", name: "example.com", verified: false, via: "", verified_at: null,
+    txt_name: "_phpanel-verify.example.com", txt_value: "phpanel-verify=0123abcd",
+  } });
   apiMocks.deliverabilityGet.mockResolvedValue({
     data: {
       domain: "example.com",
@@ -1953,6 +1965,34 @@ describe("DomainDetailPage nameservers", () => {
     expect(await screen.findByText("Nameservers are not set up on this server yet.")).toBeInTheDocument();
     expect(apiMocks.nameserversGet).not.toHaveBeenCalled();
     expect(screen.queryByRole("button", { name: "Check now" })).not.toBeInTheDocument();
+  });
+});
+
+describe("DomainDetailPage ownership verification", () => {
+  it("asks for verification only while the domain is unverified", async () => {
+    const unverified = { ...baseDomain, ownership_verified_at: undefined, ownership_verified_via: undefined };
+    apiMocks.domainsGet.mockResolvedValue({
+      data: { domain: unverified, subdomains: [], emails: [], forwarders: [], redirects: [], dns_supported: true },
+    });
+    apiMocks.ownershipCheckNow.mockResolvedValue({ data: {
+      domain_id: "domain-1", name: "example.com", verified: true, via: "txt", verified_at: "2026-12-17T10:00:00Z",
+      txt_name: "_phpanel-verify.example.com", txt_value: "phpanel-verify=0123abcd",
+    } });
+    const user = userEvent.setup();
+    renderDomainDetailPage();
+
+    expect(await screen.findByText("Verify that you own this domain")).toBeInTheDocument();
+    expect(apiMocks.ownershipGet).toHaveBeenCalledWith("domain-1");
+    await user.click(screen.getByRole("button", { name: "Check now" }));
+    await waitFor(() => expect(screen.queryByText("Verify that you own this domain")).not.toBeInTheDocument());
+  });
+
+  it("leaves a verified domain alone", async () => {
+    renderDomainDetailPage();
+    expect(await screen.findByText("example.com", { selector: "h1, h2" })).toBeInTheDocument();
+    await act(() => Promise.resolve());
+    expect(apiMocks.ownershipGet).not.toHaveBeenCalled();
+    expect(screen.queryByText("Verify that you own this domain")).not.toBeInTheDocument();
   });
 });
 

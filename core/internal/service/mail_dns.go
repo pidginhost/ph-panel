@@ -169,6 +169,11 @@ func (a *MailDNSAutoConfig) ensure(ctx context.Context, accountID, domainID, nod
 	if err != nil || domain == nil {
 		return fmt.Errorf("domain lookup: %w", err)
 	}
+	if domain.OwnershipVerifiedAt == nil {
+		// The node takes no mail for the domain and holds no DKIM key for
+		// it yet; the verification publishes its mail DNS.
+		return nil
+	}
 	zone, err := a.dnsZones.FindByDomainID(ctx, domainID)
 	if err != nil {
 		return fmt.Errorf("zone lookup: %w", err)

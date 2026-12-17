@@ -42,9 +42,6 @@ SELECT e.account_id, 'email', e.local_part || '@' || d.name
   JOIN domains d ON d.id = e.domain_id
  WHERE e.status <> 'deleted'
 UNION ALL
-SELECT f.account_id, 'email_forwarder', f.source || ':' || f.destination
-  FROM email_forwarders f
-UNION ALL
 SELECT b.account_id, 'database', b.name
   FROM databases b
 UNION ALL
@@ -53,6 +50,13 @@ SELECT u.account_id, 'database_user', u.engine || ':' || u.username
 UNION ALL
 SELECT c.account_id, 'cron_job', c.id::text
   FROM cron_jobs c`
+
+// A withheld forwarder still belongs to the account, but the scanner
+// must not report it missing or schedule a repair for it.
+const forwarderRefsSQL = `
+UNION ALL
+SELECT f.account_id, 'email_forwarder', f.source || ':' || f.destination
+  FROM email_forwarders f`
 
 // ResourceRefRepo reads the panel's resource inventory in agent vocabulary.
 type ResourceRefRepo struct {
@@ -69,7 +73,10 @@ func NewResourceRefRepo(db DBTX) *ResourceRefRepo {
 func (r *ResourceRefRepo) ListByNode(ctx context.Context, nodeID uuid.UUID) ([]ResourceRef, error) {
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT res.account_id, res.resource_type, res.resource_id
-		   FROM (`+panelResourcesSQL+`) res
+		   FROM (`+panelResourcesSQL+forwarderRefsSQL+`
+		     JOIN domains d ON d.id = f.domain_id AND d.account_id = f.account_id
+		    WHERE d.status <> 'deleted' AND d.ownership_verified_at IS NOT NULL
+		   ) res
 		   JOIN accounts a ON a.id = res.account_id
 		  WHERE a.node_id = $1
 		    AND a.status <> 'deleted'
@@ -128,7 +135,7 @@ func (r *ResourceRefRepo) Owners(ctx context.Context, resourceType, resourceID s
 	}
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT DISTINCT res.account_id
-		   FROM (`+panelResourcesSQL+`
+		   FROM (`+panelResourcesSQL+forwarderRefsSQL+`
 		     UNION ALL
 		     SELECT b.account_id, 'database_user', b.engine || ':' || b.username
 		       FROM databases b WHERE b.username <> ''
