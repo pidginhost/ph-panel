@@ -163,6 +163,16 @@ func (s *AccountService) withAccountUpdate(ctx context.Context, accountID uuid.U
 	return account, user, nil
 }
 
+// AssignStaticPlan updates both plan references inside the billing transaction.
+// The caller holds the account lock and validates the integration grant.
+func AssignStaticPlan(ctx context.Context, tx *sql.Tx, a *models.Account, id uuid.UUID) error {
+	if a.Kind != models.KindStatic {
+		return ErrPlanKindMismatch
+	}
+	_, err := changeAccountPlan(ctx, tx, a, id, false)
+	return err
+}
+
 func changeAccountPlan(ctx context.Context, tx *sql.Tx, account *models.Account, planID uuid.UUID, owner bool) (*models.Plan, error) {
 	plan, err := repo.NewPlanRepo(tx).FindByID(ctx, planID)
 	if err != nil {

@@ -16,13 +16,14 @@ import (
 
 type ClientInfo struct {
 	models.ServiceClient
-	Credentials []models.ServiceCredential `json:"credentials"`
+	AdditionalPlanIDs pq.StringArray             `json:"additional_plan_ids"`
+	Credentials       []models.ServiceCredential `json:"credentials"`
 }
 type Management struct{ DB *sql.DB }
 
 func (m Management) List(ctx context.Context) ([]ClientInfo, error) {
 	clients := []ClientInfo{}
-	rows, err := m.DB.QueryContext(ctx, "SELECT id,reseller_id,plan_id,name,paused,removals_per_hour,site_removals_per_hour,created_at,updated_at FROM service_clients ORDER BY name")
+	rows, err := m.DB.QueryContext(ctx, "SELECT id,reseller_id,owner_id,node_id,plan_id,name,paused,removals_per_hour,site_removals_per_hour,created_at,updated_at,ARRAY(SELECT plan_id FROM service_client_plans WHERE client_id=service_clients.id ORDER BY plan_id) FROM service_clients ORDER BY name")
 	if err != nil {
 		return nil, err
 	}
@@ -30,7 +31,7 @@ func (m Management) List(ctx context.Context) ([]ClientInfo, error) {
 	byID := map[uuid.UUID]int{}
 	for rows.Next() {
 		var c ClientInfo
-		if err := rows.Scan(&c.ID, &c.ResellerID, &c.PlanID, &c.Name, &c.Paused, &c.RemovalsPerHour, &c.SiteRemovalsPerHour, &c.CreatedAt, &c.UpdatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.ResellerID, &c.OwnerID, &c.NodeID, &c.PlanID, &c.Name, &c.Paused, &c.RemovalsPerHour, &c.SiteRemovalsPerHour, &c.CreatedAt, &c.UpdatedAt, &c.AdditionalPlanIDs); err != nil {
 			return nil, err
 		}
 		c.Credentials = []models.ServiceCredential{}
@@ -57,16 +58,35 @@ func (m Management) List(ctx context.Context) ([]ClientInfo, error) {
 	return clients, keys.Err()
 }
 func (m Management) Create(ctx context.Context, name string, reseller, plan uuid.UUID) (*models.ServiceClient, error) {
+	return m.create(ctx, name, &models.ServiceClient{ResellerID: reseller, PlanID: plan})
+}
+
+// CreateDirect is restricted to the owner's own plan and a named static node.
+func (m Management) CreateDirect(ctx context.Context, name string, owner, node, plan uuid.UUID) (*models.ServiceClient, error) {
+	return m.create(ctx, name, &models.ServiceClient{OwnerID: owner, NodeID: node, PlanID: plan})
+}
+
+func (m Management) create(ctx context.Context, name string, c *models.ServiceClient) (*models.ServiceClient, error) {
 	name = strings.TrimSpace(name)
 	if name == "" || len(name) > 100 || strings.ContainsAny(name, "\r\n\x00") {
 		return nil, Refusal("invalid_name")
 	}
-	c := &models.ServiceClient{Name: name, ResellerID: reseller, PlanID: plan}
+	c.Name = name
 	if _, _, err := Allocation(ctx, m.DB, c); err != nil {
 		return nil, err
 	}
-	err := m.DB.QueryRowContext(ctx, `INSERT INTO service_clients(name,reseller_id,plan_id) VALUES($1,$2,$3)
- RETURNING id,removals_per_hour,site_removals_per_hour,created_at,updated_at`, name, reseller, plan).Scan(&c.ID, &c.RemovalsPerHour, &c.SiteRemovalsPerHour, &c.CreatedAt, &c.UpdatedAt)
+	if c.OwnerID != uuid.Nil {
+		n, err := repo.NewNodeRepo(m.DB).FindByID(ctx, c.NodeID)
+		if err != nil {
+			return nil, err
+		}
+		if n == nil || n.NodeType != models.NodeTypeStatic || n.Status != models.NodeStatusActive || n.RevokedAt != nil {
+			return nil, NoCapacity
+		}
+	}
+	nullable := func(id uuid.UUID) uuid.NullUUID { return uuid.NullUUID{UUID: id, Valid: id != uuid.Nil} }
+	err := m.DB.QueryRowContext(ctx, `INSERT INTO service_clients(name,reseller_id,owner_id,node_id,plan_id) VALUES($1,$2,$3,$4,$5)
+ RETURNING id,removals_per_hour,site_removals_per_hour,created_at,updated_at`, name, nullable(c.ResellerID), nullable(c.OwnerID), nullable(c.NodeID), c.PlanID).Scan(&c.ID, &c.RemovalsPerHour, &c.SiteRemovalsPerHour, &c.CreatedAt, &c.UpdatedAt)
 	var pe *pq.Error
 	if errors.As(err, &pe) && pe.Code == "23505" {
 		return nil, Refusal("client_exists")

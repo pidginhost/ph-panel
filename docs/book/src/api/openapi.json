@@ -9504,7 +9504,7 @@
             "BearerJWT": []
           }
         ],
-        "summary": "Assigns a billing integration to a reseller and its static plan.",
+        "summary": "Binds a billing integration to a reseller or to the authenticated owner.",
         "tags": [
           "Owner"
         ],
@@ -12270,6 +12270,24 @@
           }
         ],
         "summary": "Lists current and retired addresses of eligible static nodes.",
+        "tags": [
+          "Billing"
+        ]
+      }
+    },
+    "/api/service/v1/plans": {
+      "get": {
+        "responses": {
+          "default": {
+            "description": "Response format depends on the operation."
+          }
+        },
+        "security": [
+          {
+            "ServiceCredential": []
+          }
+        ],
+        "summary": "Lists the static plans granted to this direct billing integration.",
         "tags": [
           "Billing"
         ]
