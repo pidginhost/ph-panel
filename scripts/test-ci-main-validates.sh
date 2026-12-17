@@ -32,7 +32,8 @@ workflow="$main_rule
       changes:
         - ci/images/**/*
       variables:
-        CI_IMAGES_REGISTRY: \"\${CI_REGISTRY_IMAGE}/ci-images/mr-\${CI_MERGE_REQUEST_IID}\"
+        CI_IMAGES_REGISTRY: \"\${CI_REGISTRY_IMAGE}/ci-images\"
+        CI_IMAGES_TAG: \"mr-\${CI_MERGE_REQUEST_IID}-\${CI_COMMIT_SHA}\"
     - when: always"
 if [[ "$(section workflow: | field rules)" != "$workflow" ]]; then
   echo 'workflow must disable auto-cancel for main before allowing other pipelines' >&2

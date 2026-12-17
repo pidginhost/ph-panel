@@ -11,8 +11,8 @@
 # Bootstrap: consumers pin ${CI_IMAGES_TAG}, so the images carrying a new
 # tag must exist before any job that references them runs. A merge request
 # that changes anything under ci/images builds all four images into this
-# project's registry (ci-images/mr-<iid>), and the root workflow points
-# CI_IMAGES_REGISTRY there for the whole pipeline, child pipelines included.
+# project's registry. The root workflow sets CI_IMAGES_REGISTRY and a
+# commit-specific CI_IMAGES_TAG for all jobs, including child pipelines.
 # It never pushes to the shared registry. On main the images whose files
 # changed publish in the ci-images stage, ahead of the trigger stage that
 # spawns the child pipelines; a tag that is already published is skipped
@@ -22,7 +22,7 @@ variables:
   CI_IMAGES_REGISTRY: "registry.pidginhost.cloud/phpanel"
   CI_IMAGES_TAG: "v15"
 
-.build-ci-image:
+.image-builder:
   image:
     name: moby/buildkit:v0.35.0-rootless@sha256:5987568f92dafbfb679879de59c1cd8d26597f5f6635c314e166164e2615870c
     entrypoint: [""]
@@ -32,72 +32,83 @@ variables:
     - runner1-buildkit
   stage: ci-images
   interruptible: true
-  # CI_IMAGES_REGISTRY_USER and CI_IMAGES_REGISTRY_PASSWORD are protected and
-  # scoped to this environment, so only main image builds receive them.
-  environment: {name: ci-images, action: prepare}
   script:
     - sh ci/images/build-image.sh
+
+# Keep the environment off the shared builder, including for MRs between
+# protected branches. Serialize the tag check and push for each image.
+.build-ci-image:
+  extends: .image-builder
+  resource_group: ci-images-$IMAGE_NAME
+  environment: {name: ci-images, action: prepare}
+
+.build-mr-image:
+  extends: .image-builder
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - ci/images/**/*
 
 build-ci-image-go:
   extends: .build-ci-image
   variables:
     IMAGE_NAME: "ci-go"
   rules:
-    - if: $CI_COMMIT_BRANCH == "main"
+    - if: $CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE != "merge_request_event"
       changes:
         - ci/images/ci-go/**/*
         - ci/images/.gitlab-ci.yml
         - ci/images/build-image.sh
-    # The merge request's pipeline pulls every image from its own registry
-    # path, so any change under ci/images builds all four.
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-      changes:
-        - ci/images/**/*
+
+build-mr-image-go:
+  extends: .build-mr-image
+  variables:
+    IMAGE_NAME: "ci-go"
 
 build-ci-image-node:
   extends: .build-ci-image
   variables:
     IMAGE_NAME: "ci-node"
   rules:
-    - if: $CI_COMMIT_BRANCH == "main"
+    - if: $CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE != "merge_request_event"
       changes:
         - ci/images/ci-node/**/*
         - ci/images/.gitlab-ci.yml
         - ci/images/build-image.sh
-    # The merge request's pipeline pulls every image from its own registry
-    # path, so any change under ci/images builds all four.
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-      changes:
-        - ci/images/**/*
+
+build-mr-image-node:
+  extends: .build-mr-image
+  variables:
+    IMAGE_NAME: "ci-node"
 
 build-ci-image-alpine-tools:
   extends: .build-ci-image
   variables:
     IMAGE_NAME: "ci-alpine-tools"
   rules:
-    - if: $CI_COMMIT_BRANCH == "main"
+    - if: $CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE != "merge_request_event"
       changes:
         - ci/images/ci-alpine-tools/**/*
         - ci/images/.gitlab-ci.yml
         - ci/images/build-image.sh
-    # The merge request's pipeline pulls every image from its own registry
-    # path, so any change under ci/images builds all four.
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-      changes:
-        - ci/images/**/*
+
+build-mr-image-alpine-tools:
+  extends: .build-mr-image
+  variables:
+    IMAGE_NAME: "ci-alpine-tools"
 
 build-ci-image-docker:
   extends: .build-ci-image
   variables:
     IMAGE_NAME: "ci-docker"
   rules:
-    - if: $CI_COMMIT_BRANCH == "main"
+    - if: $CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE != "merge_request_event"
       changes:
         - ci/images/ci-docker/**/*
         - ci/images/.gitlab-ci.yml
         - ci/images/build-image.sh
-    # The merge request's pipeline pulls every image from its own registry
-    # path, so any change under ci/images builds all four.
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-      changes:
-        - ci/images/**/*
+
+build-mr-image-docker:
+  extends: .build-mr-image
+  variables:
+    IMAGE_NAME: "ci-docker"

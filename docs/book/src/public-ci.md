@@ -15,6 +15,12 @@ variables and registry credentials.
 | `CI_IMAGES_REGISTRY_USER` | protected, environment `ci-images` | Push user for the CI images on main (`ci/images/build-image.sh`). Merge requests push their images to the project registry with the job token instead. |
 | `CI_IMAGES_REGISTRY_PASSWORD` | protected, masked, environment `ci-images` | Push password for the CI images on main. |
 
+Set the exact environment scopes before running pipelines. Remove wildcard
+copies of the push credentials, including inherited variables. Only main
+image publishers use `ci-images`. For internal mirrors, protect and mask
+`GITHUB_TOKEN` and scope it to `github` for `deploy:github` and
+`release:github` only.
+
 ## Optional Variables
 
 | Variable | Purpose |

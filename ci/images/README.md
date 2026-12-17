@@ -18,10 +18,12 @@ means every pipeline starts from a hot toolchain.
 
 main publishes all four to
 `registry.pidginhost.cloud/phpanel/<name>:<CI_IMAGES_TAG>` (and `:latest`,
-the build cache). Only main image builds receive the push credentials
-`CI_IMAGES_REGISTRY_USER` and `CI_IMAGES_REGISTRY_PASSWORD`: they are
-protected and scoped to the `ci-images` environment. A main build skips a
-tag that is already published; the registry keeps `v*` tags immutable.
+the build cache). Protect `CI_IMAGES_REGISTRY_USER` and
+`CI_IMAGES_REGISTRY_PASSWORD` in GitLab and scope both to `ci-images`.
+Remove any wildcard copies before enabling MR builds. Only the main
+publishers enter this environment. Configure Harbor to keep `v*` immutable.
+Main serializes publication per image and skips existing tags. If the tag
+lookup fails twice without confirming a missing tag, the job stops.
 
 ## Pinning
 
@@ -43,12 +45,14 @@ with the version used for installs.
 
 A merge request that changes anything under `ci/images/` builds all four
 images automatically with its job token and pushes them to this project's
-GitLab registry, at
-`$CI_REGISTRY_IMAGE/ci-images/mr-<iid>/<name>:<CI_IMAGES_TAG>`. Its
-workflow rule points `CI_IMAGES_REGISTRY` there for the whole pipeline,
-including the child pipelines, so checks and child pipelines run on the
-images the merge request built. A merge request never writes to the shared
-registry. The project's container expiration policy removes these images.
+GitLab registry at
+`$CI_REGISTRY_IMAGE/ci-images/<name>:mr-<iid>-<commit-sha>`.
+[GitLab allows two path components after the project](https://docs.gitlab.com/user/packages/container_registry/#naming-convention-for-your-container-images).
+Putting the MR number and commit in the tag keeps the path within that
+limit and avoids stale runner caches across commits. The workflow sets
+`CI_IMAGES_REGISTRY` and `CI_IMAGES_TAG` for root and child jobs.
+MR builds never enter the publishing environment or push to Harbor.
+Configure the project's cleanup policy to expire old MR tags.
 
 On main, an image rebuilds when its own directory, `ci/images/.gitlab-ci.yml`
 or `ci/images/build-image.sh` changes. Edits to the root `.gitlab-ci.yml`

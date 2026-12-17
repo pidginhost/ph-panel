@@ -39,7 +39,8 @@ workflow:
       changes:
         - ci/images/**/*
       variables:
-        CI_IMAGES_REGISTRY: "${CI_REGISTRY_IMAGE}/ci-images/mr-${CI_MERGE_REQUEST_IID}"
+        CI_IMAGES_REGISTRY: "${CI_REGISTRY_IMAGE}/ci-images"
+        CI_IMAGES_TAG: "mr-${CI_MERGE_REQUEST_IID}-${CI_COMMIT_SHA}"
     - when: always
 
 # Pipelines run for merge requests, main and v* release tags. On a
@@ -340,6 +341,14 @@ release:
   - job: build-ci-image-alpine-tools
     optional: true
   - job: build-ci-image-docker
+    optional: true
+  - job: build-mr-image-go
+    optional: true
+  - job: build-mr-image-node
+    optional: true
+  - job: build-mr-image-alpine-tools
+    optional: true
+  - job: build-mr-image-docker
     optional: true
   - job: release:notes
     optional: true

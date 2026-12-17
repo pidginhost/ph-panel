@@ -1,57 +1,67 @@
 #!/bin/sh
 # Builds ci/images/$IMAGE_NAME with rootless BuildKit (ci/images/.gitlab-ci.yml).
-#
-# A merge request pushes $CI_IMAGES_TAG only to this project's GitLab
-# registry under ci-images/mr-<iid>, with the job token. It never uses the
-# Harbor credentials, so it cannot replace an image that main and release
-# pipelines pull. main pushes to $CI_IMAGES_REGISTRY and skips a tag Harbor
-# already has: published tags are immutable.
-#
-# Credentials go into the BuildKit auth file, never on a command line.
+# Keep auth outside both build contexts and remove it even on a failed push.
 set -eu
 : "${IMAGE_NAME:?}" "${CI_IMAGES_TAG:?}"
 context="ci/images/$IMAGE_NAME"
 
-write_auth() { # <registry-host> <user> <password>
-    mkdir -p "$HOME/.docker"
-    printf '{"auths":{"%s":{"auth":"%s"}}}\n' "$1" \
-        "$(printf '%s:%s' "$2" "$3" | base64 | tr -d '\n')" >"$HOME/.docker/config.json"
+write_auth() {
+    unset CI_JOB_TOKEN CI_REGISTRY_USER CI_REGISTRY_PASSWORD
+    unset CI_IMAGES_REGISTRY_USER CI_IMAGES_REGISTRY_PASSWORD
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+    export DOCKER_CONFIG="$tmp/auth"
+    mkdir "$DOCKER_CONFIG"
+    auth="$(printf '%s:%s' "$2" "$3" | base64)"
+    auth="$(printf '%s' "$auth" | tr -d '\n')"
+    printf '{"auths":{"%s":{"auth":"%s"}}}\n' "$1" "$auth" >"$DOCKER_CONFIG/config.json"
+    unset auth
 }
 
 if [ "${CI_PIPELINE_SOURCE:-}" = merge_request_event ]; then
-    : "${CI_MERGE_REQUEST_IID:?}" "${CI_REGISTRY:?}" "${CI_REGISTRY_IMAGE:?}"
-    write_auth "$CI_REGISTRY" "$CI_REGISTRY_USER" "$CI_REGISTRY_PASSWORD"
-    image="$CI_REGISTRY_IMAGE/ci-images/mr-$CI_MERGE_REQUEST_IID/$IMAGE_NAME"
-    exec buildctl-daemonless.sh build --progress plain --frontend dockerfile.v0 \
+    : "${CI_MERGE_REQUEST_IID:?}" "${CI_COMMIT_SHA:?}" "${CI_REGISTRY:?}" "${CI_REGISTRY_IMAGE:?}"
+    if [ "$CI_IMAGES_TAG" != "mr-$CI_MERGE_REQUEST_IID-$CI_COMMIT_SHA" ]; then
+        echo "build-image: expected the merge request tag for this commit" >&2
+        exit 1
+    fi
+    write_auth "$CI_REGISTRY" gitlab-ci-token "${CI_JOB_TOKEN:?}"
+    image="$CI_REGISTRY_IMAGE/ci-images/$IMAGE_NAME"
+    buildctl-daemonless.sh build --progress plain --frontend dockerfile.v0 \
         --local context="$context" --local dockerfile="$context" --opt filename=Dockerfile \
         --output "type=image,name=$image:$CI_IMAGES_TAG,push=true"
+    exit 0
 fi
 
 if [ "${CI_COMMIT_BRANCH:-}" != main ]; then
     echo "build-image: CI images build only on merge requests and main" >&2
     exit 1
 fi
-write_auth "${CI_IMAGES_REGISTRY%%/*}" "$CI_IMAGES_REGISTRY_USER" "$CI_IMAGES_REGISTRY_PASSWORD"
+: "${CI_IMAGES_REGISTRY:?}"
+write_auth "${CI_IMAGES_REGISTRY%%/*}" "${CI_IMAGES_REGISTRY_USER:?}" "${CI_IMAGES_REGISTRY_PASSWORD:?}"
 image="$CI_IMAGES_REGISTRY/$IMAGE_NAME"
 
-# Resolving the tag as a base image succeeds only when Harbor serves it. A
-# second try covers a BuildKit daemon that was slow to start. Any other
-# failure falls through to the build, whose push Harbor refuses for an
-# existing immutable tag.
-probe="$(mktemp -d)"
+# Only an explicit lookup miss for this reference permits a push. Retry
+# other failures once in case the daemon was slow to start.
+probe="$tmp/probe"
+mkdir "$probe"
 printf 'FROM %s:%s\n' "$image" "$CI_IMAGES_TAG" >"$probe/Dockerfile"
-for _ in 1 2; do
-    if buildctl-daemonless.sh build --frontend dockerfile.v0 \
-        --local context="$probe" --local dockerfile="$probe" >"$probe/log" 2>&1; then
-        rm -rf "$probe"
-        echo "build-image: $image:$CI_IMAGES_TAG is already published and tags are immutable;" \
+for attempt in 1 2; do
+    if buildctl-daemonless.sh build --progress plain --frontend dockerfile.v0 \
+        --opt image-resolve-mode=pull --local context="$probe" --local dockerfile="$probe" >"$tmp/log" 2>&1; then
+        echo "build-image: $image:$CI_IMAGES_TAG is already published;" \
             "bump CI_IMAGES_TAG in ci/images/.gitlab-ci.yml to publish a change"
         exit 0
     fi
-    if grep -q 'not found' "$probe/log"; then break; fi
+    case "$(tail -n 1 "$tmp/log")" in
+        "error: failed to solve: $image:$CI_IMAGES_TAG: not found"|\
+        "error: failed to solve: "*" $image:$CI_IMAGES_TAG: not found") break ;;
+    esac
+    if [ "$attempt" = 2 ]; then
+        echo "build-image: cannot determine whether $image:$CI_IMAGES_TAG exists, refusing to push" >&2
+        exit 1
+    fi
 done
-rm -rf "$probe"
-exec buildctl-daemonless.sh build --progress plain --frontend dockerfile.v0 \
+buildctl-daemonless.sh build --progress plain --frontend dockerfile.v0 \
     --local context="$context" --local dockerfile="$context" --opt filename=Dockerfile \
     --import-cache "type=registry,ref=$image:latest" --export-cache type=inline \
     --output "type=image,\"name=$image:$CI_IMAGES_TAG,$image:latest\",push=true"

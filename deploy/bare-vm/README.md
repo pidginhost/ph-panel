@@ -22,10 +22,11 @@ moving tarball URL. Check the checksum and compare the downloaded metadata
 with `BUILD-INFO` inside the archive before installing. A failed upload leaves
 the last complete build available, and older pipelines cannot replace it.
 `main/BUILD-INFO` is the only file that is uploaded again under the same
-version, so the registry must allow duplicates for `main` only. Build and
-release versions are immutable: a release job retried after a partial upload
-stops and asks for that package version to be deleted first. After
-publishing to main, cleanup keeps the current build and the four newest other
+version. Configure the registry to allow duplicates for `main` only.
+If a release upload is refused, check permissions and the files already
+published. Delete a package version before retrying only if you confirmed
+a partial upload. Never delete a complete release.
+After publishing to main, cleanup keeps the current build and the four newest other
 build versions. If cleanup fails, the published build stays available.
 
 For non-tag builds, the agent revision comes from its latest successful main
