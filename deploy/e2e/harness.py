@@ -276,8 +276,8 @@ def wait_for_install(ctx, domain_id, install_id, timeout=600):
         status = (rec or {}).get("status")
         if status == "ready":
             return rec
-        if status == "failed":
-            raise Fail(f"install {install_id} failed: {rec.get('message') or rec}")
+        if status in ("failed", "unconfirmed"):
+            raise Fail(f"install {install_id} {status}: {rec.get('message') or rec}")
         time.sleep(4)
     raise Fail(f"install {install_id} did not reach a terminal state within {timeout}s")
 

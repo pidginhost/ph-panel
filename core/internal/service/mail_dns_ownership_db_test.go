@@ -116,6 +116,8 @@ func newMailDNSFixture(t *testing.T, routing string) *mailDNSFixture {
 		Status:       models.DomainStatusActive,
 		MailRouting:  routing,
 		MTASTSMode:   models.MTASTSModeNone,
+		// Mail DNS is published only for a verified domain.
+		OwnershipVerifiedVia: models.OwnershipViaOwner,
 	}
 	require.NoError(t, domains.Create(t.Context(), domain))
 	t.Cleanup(func() { _, _ = db.Exec("DELETE FROM domains WHERE id = $1", domain.ID) })
@@ -495,4 +497,24 @@ func TestMailDNSEnsureUsesCurrentPolicyAfterWaiting(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Mail DNS waits for the domain's ownership to be verified: the node does
+// not take its mail before then, and its DKIM key does not exist yet.
+func TestMailDNSEnsureWaitsForOwnership(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newMailDNSFixture(t, models.DomainMailRoutingLocal)
+	_, err := f.db.Exec(`UPDATE domains SET ownership_verified_at = NULL, ownership_verified_via = NULL WHERE id = $1`, f.domain.ID)
+	require.NoError(t, err)
+
+	require.NoError(t, f.mailDNS(nil).EnsureForDomain(t.Context(), f.accountID, f.domain.ID, f.nodeID))
+	require.Empty(t, f.list(t))
+
+	marked, err := f.domains.MarkOwnershipVerified(t.Context(), f.domain.ID, models.OwnershipViaTXT)
+	require.NoError(t, err)
+	require.True(t, marked)
+	require.NoError(t, f.mailDNS(nil).EnsureForDomain(t.Context(), f.accountID, f.domain.ID, f.nodeID))
+	require.NotNil(t, findOwner(f.list(t), "MX", "@"))
 }

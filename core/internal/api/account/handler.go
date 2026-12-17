@@ -374,6 +374,9 @@ func (h *Handler) Routes(r chi.Router) *mw.ScopedRouter {
 	s.Get("/dns/nameservers", hostingOnly(tokenDNSZones), h.ListNameservers)
 	s.Get("/domains/{domainID}/delegation", hostingOnly(tokenDNSRead), h.GetDomainDelegation)
 	s.Post("/domains/{domainID}/delegation/check", hostingOnly(tokenDNSWrite), h.CheckDomainDelegation)
+	// Ownership verification: until verified the domain's mail stays off.
+	s.Get("/domains/{domainID}/ownership", hostingOnly(tokenDNSRead), h.GetDomainOwnership)
+	s.Post("/domains/{domainID}/ownership/check", hostingOnly(tokenDNSWrite), h.CheckDomainOwnership)
 
 	// DNS per domain. The zone endpoint answers with and without the
 	// trailing slash, as it did when these routes sat on a sub-router.

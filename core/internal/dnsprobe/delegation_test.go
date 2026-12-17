@@ -28,6 +28,7 @@ type fakeDNS struct {
 	apexes   map[string][]string // zone apex -> NS host names
 	hosts    map[string][]string // NS host -> addresses
 	cnames   map[string]string   // alias -> target
+	txts     map[string][]string // owner -> TXT values
 	routes   map[netip.Addr]netip.AddrPort
 	tamper   map[netip.Addr]func(*dns.Msg)
 	next     netip.Addr
@@ -39,7 +40,7 @@ type fakeDNS struct {
 func newFakeDNS(t *testing.T) *fakeDNS {
 	f := &fakeDNS{
 		t: t, apexes: map[string][]string{}, hosts: map[string][]string{}, cnames: map[string]string{},
-		routes: map[netip.Addr]netip.AddrPort{}, tamper: map[netip.Addr]func(*dns.Msg){},
+		txts: map[string][]string{}, routes: map[netip.Addr]netip.AddrPort{}, tamper: map[netip.Addr]func(*dns.Msg){},
 		next: netip.MustParseAddr("93.184.216.1"),
 	}
 	f.resolver = dnsprobetest.Serve(t, dns.HandlerFunc(f.resolve))
@@ -84,6 +85,10 @@ func (f *fakeDNS) resolve(w dns.ResponseWriter, req *dns.Msg) {
 	case dns.TypeNS:
 		for _, h := range f.apexes[name] {
 			resp.Answer = append(resp.Answer, &dns.NS{Hdr: hdr, Ns: h})
+		}
+	case dns.TypeTXT:
+		for _, v := range f.txts[name] {
+			resp.Answer = append(resp.Answer, &dns.TXT{Hdr: hdr, Txt: []string{v[:len(v)/2], v[len(v)/2:]}})
 		}
 	case dns.TypeA, dns.TypeAAAA:
 		for _, s := range f.hosts[name] {

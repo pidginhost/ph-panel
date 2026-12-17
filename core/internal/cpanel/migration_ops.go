@@ -444,7 +444,7 @@ func NewMigrationRunnerService(
 ) *MigrationService {
 	jobs := repo.NewCpanelMigrationRepo(db)
 	nodes := repo.NewNodeRepo(db)
-	placer := service.NewPlacer(nodes, repo.NewNodeHealthRepo(db), 0)
+	placer := service.NewPlacer(db, 0)
 	return NewMigrationService(MigrationDeps{
 		Store:               jobs,
 		Directory:           jobs,

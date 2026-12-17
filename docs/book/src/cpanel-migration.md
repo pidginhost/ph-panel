@@ -381,7 +381,14 @@ phpanelctl import-cpanel --archive cpmove-USER.tar.gz --transfer-data
 ```
 
 Mailbox repacking and import run on the node. A mailbox with no Maildir in the
-archive is recorded as skipped. Existing messages with the same path are
+archive is recorded as skipped.
+
+Mail for an imported domain works only once the panel verifies the account owns
+the domain. An import the owner starts, from the panel or with `phpanelctl`,
+verifies every domain it creates. A reseller's import does not: each domain's
+mail starts when its delegation reaches the fleet nameservers or its TXT record
+is published (see [Domain ownership](operator-guide.md#domain-ownership)). Its
+mailboxes and their mail are imported either way. Existing messages with the same path are
 replaced; other messages stay in place.
 
 To move a single mailbox by hand instead, use Account -> Email to export it as a

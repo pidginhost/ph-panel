@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 import type { ColumnDef } from "@tanstack/react-table";
 import { domains as api } from "../../lib/api/admin";
 import { fetchAllPages } from "@phpanel/core-shared/lib/api/client";
 import type { Domain } from "@phpanel/core-shared/lib/types";
 import { Badge } from "@phpanel/ui/components/badge";
+import { Button } from "@phpanel/ui/components/button";
 import { DataTable, type DataTableFeatures } from "@phpanel/core-shared/components/ui/data-table";
 import { ColumnHeader } from "@phpanel/core-shared/components/ui/column-header";
 import { ErrorBanner } from "@phpanel/core-shared/components/ui/error-banner";
@@ -35,6 +37,27 @@ export function DomainsPage() {
     });
     return () => { controller.abort(); };
   }, [attempt]);
+
+  const [verifying, setVerifying] = useState("");
+
+  async function verifyOwnership(d: Domain) {
+    setVerifying(d.id);
+    try {
+      const r = await api.verifyOwnership(d.id);
+      if (r.data) {
+        const updated = r.data;
+        setList((rows) => rows.map((row) => (row.id === updated.id ? { ...row, ...updated } : row)));
+        toast.success(t("domains.ownershipVerified", { name: d.name }));
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setVerifying("");
+    }
+  }
+
+  // A verification method this build does not know is shown as sent.
+  const viaLabel = (via: string) => (i18n.exists(`domains.ownershipVia.${via}`) ? t(`domains.ownershipVia.${via}`) : via);
 
   // A type this build does not know is shown as sent.
   const typeLabel = (type: string) => (i18n.exists(`domains.typeLabel.${type}`) ? t(`domains.typeLabel.${type}`) : type);
@@ -76,6 +99,30 @@ export function DomainsPage() {
       header: t("domains.status"),
       cell: ({ row }) => <StatusBadge status={row.getValue("status")} className="text-xs" />,
       filterFn: "equalsString",
+    },
+    {
+      id: "ownership",
+      header: t("domains.ownership"),
+      cell: ({ row }) => {
+        const d = row.original;
+        if (d.ownership_verified_at) {
+          return <span className="text-xs">{viaLabel(d.ownership_verified_via ?? "")}</span>;
+        }
+        return (
+          <span className="flex items-center gap-2">
+            <Badge variant="secondary" className="text-xs">{t("domains.ownershipUnverified")}</Badge>
+            <Button
+              size="sm"
+              variant="outline"
+              aria-label={t("domains.verifyOwnershipAria", { name: d.name })}
+              disabled={verifying === d.id}
+              onClick={() => void verifyOwnership(d)}
+            >
+              {t("domains.verifyOwnership")}
+            </Button>
+          </span>
+        );
+      },
     },
     {
       accessorKey: "username",

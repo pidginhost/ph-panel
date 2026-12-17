@@ -142,12 +142,13 @@ func (f *folderFixture) installOnSubdomain(t *testing.T, sub *models.Subdomain, 
 }
 
 // wordpress records a WordPress install the way its installer does: a
-// database row linked to the domain and the install path.
-func (f *folderFixture) wordpress(t *testing.T, domainID uuid.UUID, path string) {
+// database row linked to the domain and the install path, with the folder,
+// or nil for one the panel does not know.
+func (f *folderFixture) wordpress(t *testing.T, domainID uuid.UUID, path string, folder *string) {
 	t.Helper()
 	name := "wp_" + uuid.NewString()[:8]
 	require.NoError(t, repo.NewDatabaseRepo(f.db).Create(t.Context(), &models.Database{AccountID: f.accountID,
-		DomainID: &domainID, InstallPath: path, Name: name, Engine: "mariadb", Username: name}))
+		DomainID: &domainID, InstallPath: path, DocumentRoot: folder, Name: name, Engine: "mariadb", Username: name}))
 }
 
 func folderSlug(prefix string) string { return prefix + "-" + uuid.NewString()[:8] }
@@ -431,12 +432,24 @@ func TestUninstallAppInAFolderOthersUse(t *testing.T) {
 		}, true},
 		{"main site, WordPress on a path", func(t *testing.T, f *folderFixture, slug string) target {
 			row, _ := f.install(t, slug, "")
-			f.wordpress(t, uuid.MustParse(f.domainID), "/wp")
+			f.wordpress(t, uuid.MustParse(f.domainID), "/wp", new("public_html/wp"))
+			return onMain(f, row)
+		}, true},
+		{"path, a WordPress of a moved domain in that folder", func(t *testing.T, f *folderFixture, slug string) target {
+			other := f.domain(t, models.DomainTypeAddon, "sites/moved")
+			f.wordpress(t, other.ID, "", new("public_html/shop"))
+			row, _ := f.install(t, slug, "/shop")
+			return onMain(f, row)
+		}, true},
+		{"path, a WordPress whose folder is unknown", func(t *testing.T, f *folderFixture, slug string) target {
+			other := f.domain(t, models.DomainTypeAddon, "sites/other")
+			f.wordpress(t, other.ID, "", nil)
+			row, _ := f.install(t, slug, "/shop")
 			return onMain(f, row)
 		}, true},
 		{"main site, the app uses the database of a WordPress there", func(t *testing.T, f *folderFixture, slug string) target {
 			row, _ := f.install(t, slug, "")
-			f.wordpress(t, uuid.MustParse(f.domainID), "/wp")
+			f.wordpress(t, uuid.MustParse(f.domainID), "/wp", new("public_html/wp"))
 			_, err := f.db.ExecContext(t.Context(), `UPDATE installed_apps SET database_id =
 				(SELECT id FROM databases WHERE domain_id = $2 AND install_path = '/wp') WHERE id = $1`, row.ID, f.domainID)
 			require.NoError(t, err)
@@ -495,7 +508,7 @@ func TestUninstallAppInAFolderOthersUse(t *testing.T) {
 			row, _ := f.install(t, slug, "")
 			gone := f.domain(t, models.DomainTypeAddon, "public_html/gone")
 			f.installOn(t, gone.ID.String(), slug, "")
-			f.wordpress(t, gone.ID, "/wp")
+			f.wordpress(t, gone.ID, "/wp", new("public_html/gone/wp"))
 			require.NoError(t, repo.NewDomainRepo(f.db).Delete(t.Context(), gone.ID))
 			return onMain(f, row)
 		}, false},
@@ -541,7 +554,7 @@ func TestUninstallAppInAFolderOthersUse(t *testing.T) {
 			f.domain(t, models.DomainTypeAddon, "public_html/blog2")
 			f.subdomain(t, "shop", "public_html/shop")
 			f.install(t, slug, "/blog-old")
-			f.wordpress(t, uuid.MustParse(f.domainID), "/wp")
+			f.wordpress(t, uuid.MustParse(f.domainID), "/wp", new("public_html/wp"))
 			return onMain(f, row)
 		}, false},
 		{"another domain inside the main site", func(t *testing.T, f *folderFixture, slug string) target {
@@ -844,7 +857,7 @@ func TestUninstallAppRefusalNamesWhatIsInTheWay(t *testing.T) {
 		main, err := repo.NewDomainRepo(f.db).FindByID(t.Context(), uuid.MustParse(f.domainID))
 		require.NoError(t, err)
 		row, _ := f.install(t, f.seedApp(t, makeNoDBManifest(folderSlug("wp-name"))), "")
-		f.wordpress(t, main.ID, "/wp")
+		f.wordpress(t, main.ID, "/wp", new("public_html/wp"))
 		assert.Equal(t, map[string]string{"kind": "app", "name": main.Name + "/wp", "app": "wordpress"}, blockedBy(t, f, row))
 	})
 
@@ -859,6 +872,13 @@ func TestUninstallAppRefusalNamesWhatIsInTheWay(t *testing.T) {
 	_, err = f.db.ExecContext(t.Context(), `UPDATE installed_apps SET document_root = NULL WHERE id = $1`, other.ID)
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"kind": "app_unknown_folder", "name": main.Name + "/blog", "app": slug}, blockedBy(t, f, row))
+
+	_, err = f.db.ExecContext(t.Context(), `DELETE FROM installed_apps WHERE id = $1`, other.ID)
+	require.NoError(t, err)
+	f.wordpress(t, main.ID, "/wp", nil)
+	assert.Equal(t, map[string]string{"kind": "app_unknown_folder", "name": main.Name + "/wp", "app": "wordpress"}, blockedBy(t, f, row))
+	_, err = f.db.ExecContext(t.Context(), `DELETE FROM databases WHERE domain_id = $1`, main.ID)
+	require.NoError(t, err)
 
 	f.subdomain(t, "shop", "public_html/shop")
 	assert.Equal(t, map[string]string{"kind": "site", "name": "shop." + main.Name}, blockedBy(t, f, row))
@@ -926,6 +946,7 @@ func TestUninstallAppDeletesFilesOnlyOfAConfirmedInstall(t *testing.T) {
 		{"failed, keep_files", "status = 'failed'", succeeded, "keep_files=true", "", 200, "kept"},
 		{"failed, folder unknown", "status = 'failed', document_root = NULL", succeeded, "", "", 200, "kept"},
 		{"never confirmed", "status = 'installed'", succeeded, "", "", 200, "kept"},
+		{"unconfirmed", "status = 'unconfirmed'", succeeded, "", "", 200, "kept"},
 		{"installing, finished", "", succeeded, "", "", 200, "wiped"},
 		{"installing, files were there", "", already, "", "", 200, "kept"},
 		{"installing, failed", "", failed, "", "", 200, "kept"},
@@ -990,7 +1011,7 @@ func TestUninstallAppRetriedAfterTheNodeRestarted(t *testing.T) {
 		{"finished", nodeAnswer{state: agentv1.InstallJobState_SUCCEEDED, found: true}, "ready", false, 2},
 		{"files were there", nodeAnswer{state: agentv1.InstallJobState_SUCCEEDED, found: true, already: true}, "failed", true, 0},
 		{"failed", nodeAnswer{state: agentv1.InstallJobState_FAILED, found: true}, "failed", false, 0},
-		{"forgotten", nodeForgot, "failed", false, 0},
+		{"forgotten", nodeForgot, "unconfirmed", false, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := setupFolderFixture(t)
@@ -1078,5 +1099,239 @@ func TestUninstallAppStopsWhenTheOutcomeCannotBeStored(t *testing.T) {
 		requireErrorCode(t, rec.Body.Bytes(), "app_install_state_unknown")
 		assert.Empty(t, f.stub.snapUninstallReqs())
 		assert.False(t, f.droppedDatabase(own.Name))
+	}
+}
+
+// An outcome the node cannot tell never deletes data: the install may have
+// succeeded while nobody asked. The poll marks it unconfirmed and leaves its
+// database; only the uninstall removes it.
+func TestInstallStatusKeepsTheDatabaseOfAnUnknownOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		answer nodeAnswer
+		set    string // SQL run with the install id
+	}{
+		{"node restarted", nodeForgot, ""},
+		{"node does not know the job it calls failed", nodeAnswer{state: agentv1.InstallJobState_FAILED}, ""},
+		{"node does not know the job it calls finished", nodeAnswer{state: agentv1.InstallJobState_SUCCEEDED, already: true}, ""},
+		{"job without a state", nodeAnswer{found: true}, ""},
+		{"no job id", nodeForgot, "UPDATE installed_apps SET agent_job_id = NULL, created_at = NOW() - interval '1 day' WHERE id = $1"},
+		{"account without a node", nodeForgot, "UPDATE accounts SET node_id = NULL WHERE id = (SELECT account_id FROM installed_apps WHERE id = $1)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setupFolderFixture(t)
+			row, _ := f.install(t, f.seedApp(t, makeDBManifest(folderSlug("unknown"))), "/app")
+			require.NotNil(t, row.DatabaseID)
+			own, err := repo.NewDatabaseRepo(f.db).FindByID(t.Context(), *row.DatabaseID)
+			require.NoError(t, err)
+			if tc.set != "" {
+				_, err = f.db.ExecContext(t.Context(), tc.set, row.ID)
+				require.NoError(t, err)
+			}
+			f.answer(tc.answer)
+
+			for range 2 {
+				rec := doInstallStatus(t, f.router, f.token, f.domainID, row.ID.String())
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				var polled models.InstalledApp
+				decodeData(t, rec.Body.Bytes(), &polled)
+				assert.Equal(t, "unconfirmed", polled.Status)
+				require.NotNil(t, polled.DatabaseID)
+				assert.False(t, polled.WroteNothing)
+			}
+			assert.False(t, f.droppedDatabase(own.Name))
+			kept, err := repo.NewDatabaseRepo(f.db).FindByID(t.Context(), own.ID)
+			require.NoError(t, err)
+			require.NotNil(t, kept)
+
+			placeAccountOnAgentNode(t, f.db, f.accountID)
+			rec := f.uninstall(t, row.ID, "")
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			assert.Empty(t, f.stub.snapUninstallReqs(), "the files stay")
+			assert.True(t, f.droppedDatabase(own.Name))
+			assert.Nil(t, f.stored(t, row.ID))
+		})
+	}
+}
+
+// A poll whose answer comes after another request stored the outcome does
+// not change it.
+func TestInstallStatusUnknownDoesNotReplaceAStoredOutcome(t *testing.T) {
+	f := setupFolderFixture(t)
+	row, _ := f.install(t, f.seedApp(t, makeDBManifest(folderSlug("late"))), "/app")
+	f.answer(nodeForgot)
+	f.stub.installStatusHook = func() {
+		_, _ = f.db.Exec(`UPDATE installed_apps SET status = 'ready' WHERE id = $1`, row.ID)
+	}
+	rec := doInstallStatus(t, f.router, f.token, f.domainID, row.ID.String())
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), `"status":"ready"`)
+	assert.Equal(t, "ready", f.stored(t, row.ID).Status)
+}
+
+// When another request stores the outcome while the uninstall asks the node,
+// the stored one stands and the uninstall decides from it.
+func TestUninstallAppDecidesFromAnOutcomeStoredMeanwhile(t *testing.T) {
+	for _, a := range []nodeAnswer{nodeForgot, {state: agentv1.InstallJobState_FAILED, found: true}} {
+		t.Run(fmt.Sprintf("found=%v", a.found), func(t *testing.T) {
+			f := setupFolderFixture(t)
+			row, _ := f.install(t, f.seedApp(t, makeNoDBManifest(folderSlug("meanwhile"))), "")
+			f.subdomain(t, "shop", "public_html/shop")
+			f.answer(a)
+			f.stub.installStatusHook = func() {
+				_, _ = f.db.Exec(`UPDATE installed_apps SET status = 'ready' WHERE id = $1`, row.ID)
+			}
+			rec := f.uninstall(t, row.ID, "")
+			require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+			requireErrorCode(t, rec.Body.Bytes(), "app_folder_shared")
+			assert.Equal(t, "ready", f.stored(t, row.ID).Status)
+		})
+	}
+}
+
+// failedInstall installs an app with its own database and has the node say
+// that the install failed.
+func (f *folderFixture) failedInstall(t *testing.T) (models.InstalledApp, *models.Database) {
+	t.Helper()
+	row, _ := f.install(t, f.seedApp(t, makeDBManifest(folderSlug("rollback"))), "/app")
+	require.NotNil(t, row.DatabaseID)
+	own, err := repo.NewDatabaseRepo(f.db).FindByID(t.Context(), *row.DatabaseID)
+	require.NoError(t, err)
+	f.answer(nodeAnswer{state: agentv1.InstallJobState_FAILED, found: true})
+	return row, own
+}
+
+func (f *folderFixture) databaseExists(t *testing.T, id uuid.UUID) bool {
+	t.Helper()
+	row, err := repo.NewDatabaseRepo(f.db).FindByID(t.Context(), id)
+	require.NoError(t, err)
+	return row != nil
+}
+
+// While failed is not stored, the rollback has not begun: an entry that
+// later becomes unconfirmed still has its database.
+func TestInstallStatusRollbackWaitsForTheStoredFailure(t *testing.T) {
+	f := setupFolderFixture(t)
+	row, own := f.failedInstall(t)
+	_, err := f.db.ExecContext(t.Context(), fmt.Sprintf(`ALTER TABLE installed_apps ADD CONSTRAINT test_rollback
+		CHECK (id <> '%s' OR status = 'installing')`, row.ID))
+	require.NoError(t, err)
+	drop := func() { _, _ = f.db.Exec(`ALTER TABLE installed_apps DROP CONSTRAINT IF EXISTS test_rollback`) }
+	defer drop()
+	rec := doInstallStatus(t, f.router, f.token, f.domainID, row.ID.String())
+	require.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
+	requireErrorCode(t, rec.Body.Bytes(), "app_install_state_unknown")
+	assert.False(t, f.droppedDatabase(own.Name))
+	assert.True(t, f.databaseExists(t, own.ID))
+	assert.Equal(t, "installing", f.stored(t, row.ID).Status)
+
+	drop()
+	rec = doInstallStatus(t, f.router, f.token, f.domainID, row.ID.String())
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, "failed", f.stored(t, row.ID).Status)
+	assert.True(t, f.droppedDatabase(own.Name))
+	assert.False(t, f.databaseExists(t, own.ID))
+}
+
+// A customer who leaves the page does not interrupt the rollback, and failed
+// is stored before the node is asked to drop the database.
+func TestInstallStatusRollbackOutlivesTheRequest(t *testing.T) {
+	f := setupFolderFixture(t)
+	row, own := f.failedInstall(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var status string
+	f.stub.deleteDatabaseHook = func() {
+		cancel()
+		_ = f.db.QueryRow(`SELECT status FROM installed_apps WHERE id = $1`, row.ID).Scan(&status)
+		time.Sleep(200 * time.Millisecond)
+	}
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/domains/"+f.domainID+"/apps/installs/"+row.ID.String(), nil)
+	req.Header.Set("Authorization", "Bearer "+f.token)
+	f.router.ServeHTTP(httptest.NewRecorder(), req)
+
+	assert.Equal(t, "failed", status, "stored before the drop")
+	assert.Equal(t, "failed", f.stored(t, row.ID).Status)
+	assert.False(t, f.databaseExists(t, own.ID))
+	f.stub.mu.Lock()
+	assert.NotContains(t, f.stub.agentDatabases, own.Name)
+	f.stub.mu.Unlock()
+}
+
+// A rollback that stops after failed is stored leaves the database linked to
+// the failed entry, and its uninstall removes it.
+func TestInstallStatusInterruptedRollbackIsFinishedByTheUninstall(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		interrupt func(t *testing.T, f *folderFixture, own *models.Database) (resume func())
+		dropped   bool // by the node, before the interruption
+	}{
+		{"the node does not drop the database", func(_ *testing.T, f *folderFixture, _ *models.Database) func() {
+			f.stub.setDeleteDatabaseResult(&agentv1.ChangeResult{Success: false, Message: "database delete rejected"})
+			return func() { f.stub.setDeleteDatabaseResult(nil) }
+		}, false},
+		{"the panel does not delete its record", func(t *testing.T, f *folderFixture, own *models.Database) func() {
+			_, err := f.db.ExecContext(t.Context(), `CREATE TABLE test_rollback_blocker (database_id uuid REFERENCES databases(id))`)
+			require.NoError(t, err)
+			resume := func() { _, _ = f.db.Exec(`DROP TABLE IF EXISTS test_rollback_blocker`) }
+			t.Cleanup(resume)
+			_, err = f.db.ExecContext(t.Context(), `INSERT INTO test_rollback_blocker VALUES ($1)`, own.ID)
+			require.NoError(t, err)
+			return resume
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setupFolderFixture(t)
+			row, own := f.failedInstall(t)
+			resume := tc.interrupt(t, f, own)
+			rec := doInstallStatus(t, f.router, f.token, f.domainID, row.ID.String())
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			stored := f.stored(t, row.ID)
+			assert.Equal(t, "failed", stored.Status)
+			require.NotNil(t, stored.DatabaseID, "the entry still has its database")
+			assert.True(t, f.databaseExists(t, own.ID))
+			f.stub.mu.Lock()
+			_, onNode := f.stub.agentDatabases[own.Name]
+			f.stub.mu.Unlock()
+			assert.Equal(t, !tc.dropped, onNode)
+
+			resume()
+			rec = f.uninstall(t, row.ID, "")
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			assert.Nil(t, f.stored(t, row.ID))
+			assert.False(t, f.databaseExists(t, own.ID))
+			f.stub.mu.Lock()
+			assert.NotContains(t, f.stub.agentDatabases, own.Name)
+			f.stub.mu.Unlock()
+			assert.Empty(t, f.stub.snapUninstallReqs(), "the files stay")
+		})
+	}
+}
+
+// A confirmed failure that comes after another request stored an outcome
+// replaces only unconfirmed, and drops the database only then.
+func TestInstallStatusFailureAgainstAnOutcomeStoredMeanwhile(t *testing.T) {
+	for _, tc := range []struct {
+		stored, want string
+		dropped      bool
+	}{
+		{"installing", "failed", true},
+		{"unconfirmed", "failed", true},
+		{"failed", "failed", false},
+		{"ready", "ready", false},
+	} {
+		t.Run(tc.stored, func(t *testing.T) {
+			f := setupFolderFixture(t)
+			row, own := f.failedInstall(t)
+			f.stub.installStatusHook = func() {
+				_, _ = f.db.Exec(`UPDATE installed_apps SET status = $2 WHERE id = $1`, row.ID, tc.stored)
+			}
+			rec := doInstallStatus(t, f.router, f.token, f.domainID, row.ID.String())
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			assert.Contains(t, rec.Body.String(), `"status":"`+tc.want+`"`)
+			assert.Equal(t, tc.want, f.stored(t, row.ID).Status)
+			assert.Equal(t, tc.dropped, f.droppedDatabase(own.Name))
+			assert.Equal(t, !tc.dropped, f.databaseExists(t, own.ID))
+		})
 	}
 }

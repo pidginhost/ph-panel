@@ -3,8 +3,10 @@ package account_test
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -15,6 +17,65 @@ import (
 	"github.com/pidginhost/ph-panel/core/internal/repo"
 	"github.com/pidginhost/ph-panel/pkg/agentclient"
 )
+
+// Both requests read the installing row. The first poll commits while
+// the second request is waiting to end the same install.
+func TestInstallStatusConcurrentAbandonment(t *testing.T) {
+	for _, method := range []string{http.MethodGet, http.MethodDelete} {
+		t.Run(method, func(t *testing.T) {
+			f := setupFolderFixture(t)
+			row, _ := f.install(t, f.seedApp(t, makeDBManifest(folderSlug("timeout"))), "/blog")
+			require.NotNil(t, row.DatabaseID)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			_, err := f.db.ExecContext(ctx, `UPDATE installed_apps SET agent_job_id = NULL,
+				created_at = NOW() - interval '1 day' WHERE id = $1`, row.ID)
+			require.NoError(t, err)
+			tx, err := f.db.BeginTx(ctx, nil)
+			require.NoError(t, err)
+			defer tx.Rollback() //nolint:errcheck
+			var blocker int
+			require.NoError(t, tx.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&blocker))
+			ended, err := repo.NewInstalledAppRepo(tx).EndAbandoned(ctx, row.ID)
+			require.NoError(t, err)
+			require.True(t, ended)
+
+			req := httptest.NewRequestWithContext(ctx, method, "/domains/"+f.domainID+"/apps/installs/"+row.ID.String(), nil)
+			req.Header.Set("Authorization", "Bearer "+f.token)
+			rec := httptest.NewRecorder()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				f.router.ServeHTTP(rec, req)
+			}()
+			defer func() {
+				cancel()
+				<-done
+			}()
+			require.Eventually(t, func() bool {
+				var waiting bool
+				err := f.db.QueryRowContext(ctx, `SELECT EXISTS (
+					SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))`, blocker).Scan(&waiting)
+				return err == nil && waiting
+			}, 5*time.Second, 10*time.Millisecond)
+			require.NoError(t, tx.Commit())
+			<-done
+			requireStatus(t, rec, http.StatusOK)
+			if method == http.MethodGet {
+				var got models.InstalledApp
+				decodeData(t, rec.Body.Bytes(), &got)
+				require.Equal(t, "unconfirmed", got.Status)
+				require.Equal(t, row.DatabaseID, got.DatabaseID)
+			} else {
+				require.Nil(t, f.stored(t, row.ID))
+				require.Empty(t, f.stub.snapUninstallReqs())
+				db, err := repo.NewDatabaseRepo(f.db).FindByID(ctx, *row.DatabaseID)
+				require.NoError(t, err)
+				require.Nil(t, db)
+			}
+		})
+	}
+}
 
 // Interleave a competing request after the handler reads the row but
 // before it hears back from the node.
@@ -81,7 +142,10 @@ func TestUninstallAppStaleRequestCannotWipeRemovedInstall(t *testing.T) {
 func TestUninstallAppProtectsNestedWordPressAfterMove(t *testing.T) {
 	f := setupFolderFixture(t)
 	row, _ := f.install(t, f.seedApp(t, makeNoDBManifest(folderSlug("moved"))), "/blog")
-	f.wordpress(t, uuid.MustParse(f.domainID), "/blog/shop")
+	stored := f.stored(t, row.ID)
+	require.NotNil(t, stored.DocumentRoot)
+	shop := *stored.DocumentRoot + "/shop"
+	f.wordpress(t, uuid.MustParse(f.domainID), "/blog/shop", &shop)
 	f.setRoot(t, "sites/new")
 	rec := f.uninstall(t, row.ID, "")
 	require.Equal(t, http.StatusConflict, rec.Code)
@@ -163,10 +227,10 @@ func TestInstallStatusFailureNotStoredPreservesDatabase(t *testing.T) {
 		_, err := f.db.Exec("ALTER TABLE installed_apps DROP CONSTRAINT test_failure_store")
 		require.NoError(t, err)
 	})
-	f.answer(nodeForgot)
+	f.answer(nodeAnswer{found: true, state: agentv1.InstallJobState_FAILED})
 	rec := doInstallStatus(t, f.router, f.token, f.domainID, row.ID.String())
 	require.Equal(t, http.StatusInternalServerError, rec.Code)
-	requireErrorCode(t, rec.Body.Bytes(), "install_update_failed")
+	requireErrorCode(t, rec.Body.Bytes(), "app_install_state_unknown")
 	require.False(t, f.droppedDatabase(db.Name))
 	require.Equal(t, row.DatabaseID, f.stored(t, row.ID).DatabaseID)
 }
@@ -193,8 +257,8 @@ func TestInstallStatusMissingNodePreservesInstall(t *testing.T) {
 	_, err := f.db.ExecContext(t.Context(), "UPDATE accounts SET node_id = NULL WHERE id = $1", f.accountID)
 	require.NoError(t, err)
 	rec := doInstallStatus(t, f.router, f.token, f.domainID, row.ID.String())
-	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	require.Equal(t, http.StatusOK, rec.Code)
 	got := f.stored(t, row.ID)
-	require.Equal(t, "installing", got.Status)
+	require.Equal(t, "unconfirmed", got.Status)
 	require.Equal(t, row.DatabaseID, got.DatabaseID)
 }

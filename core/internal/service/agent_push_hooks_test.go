@@ -488,13 +488,15 @@ func TestAgentPushHooks_NilDomain_IsIgnored(t *testing.T) {
 }
 
 // seedDomainForAccount creates a domain row the email hook can look
-// up to resolve local_part → full address.
+// up to resolve local_part → full address. Like every domain that
+// predates ownership verification, it is verified as legacy.
 func seedDomainForAccount(t *testing.T, accountID uuid.UUID, name string) uuid.UUID {
 	t.Helper()
 	db := openPusherTestDB(t)
 	domainID := uuid.New()
-	_, err := db.Exec(`INSERT INTO domains (id, account_id, name, type, status, document_root)
-		VALUES ($1, $2, $3, 'addon', 'active', '/srv/home')`,
+	_, err := db.Exec(`INSERT INTO domains (id, account_id, name, type, status, document_root,
+			ownership_verified_at, ownership_verified_via)
+		VALUES ($1, $2, $3, 'addon', 'active', '/srv/home', NOW(), 'legacy')`,
 		domainID, accountID, name)
 	require.NoError(t, err, "seed domain")
 	t.Cleanup(func() {
