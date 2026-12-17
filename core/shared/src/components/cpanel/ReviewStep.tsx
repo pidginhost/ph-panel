@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@phpanel/ui/components/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@phpanel/ui/components/card";
 import { Badge } from "@phpanel/ui/components/badge";
-import type { CpanelMigrationPlan } from "../../lib/api/cpanel-migrations";
+import type { CpanelHtaccessFinding, CpanelMigrationPlan } from "../../lib/api/cpanel-migrations";
 
 export interface ReviewStepProps {
   plan: CpanelMigrationPlan;
@@ -79,6 +79,10 @@ export function ReviewStep({ plan, onApply, onCancel, applying }: ReviewStepProp
           <List items={(plan.dns_zones ?? []).map((z) => <span key={z}>{z}</span>)} />
         </Section>
 
+        <Section title={t("cpanelMigrations.section.htaccess")} count={plan.htaccess?.length ?? 0}>
+          <HtaccessReport findings={plan.htaccess ?? []} />
+        </Section>
+
         {warnings.length > 0 ? (
           <div className="space-y-2">
             <h3 className="text-sm font-medium">{t("cpanelMigrations.parserWarnings")}</h3>
@@ -126,6 +130,47 @@ function Section({
         <Badge variant="outline">{count}</Badge>
       </div>
       {count === 0 ? <p className="text-sm text-muted-foreground">{t("cpanelMigrations.noneFound")}</p> : children}
+    </div>
+  );
+}
+
+const htaccessStatusVariant = {
+  covered: "secondary",
+  equivalent: "secondary",
+  manual: "warning",
+  unsupported: "destructive",
+} as const;
+
+/** HtaccessReport lists each site's .htaccess rules under its domain. */
+function HtaccessReport({ findings }: { findings: CpanelHtaccessFinding[] }) {
+  const { t } = useTranslation();
+  const domains = [...new Set(findings.map((f) => f.domain))];
+  return (
+    <div className="space-y-4">
+      <p className="text-sm text-muted-foreground">{t("cpanelMigrations.htaccess.note")}</p>
+      {domains.map((domain) => (
+        <div key={domain} className="space-y-1">
+          <h4 className="text-sm font-medium">{domain}</h4>
+          <ul className="space-y-2 text-sm">
+            {findings
+              .filter((f) => f.domain === domain)
+              .map((f, index) => (
+                <li key={index} className="space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-xs">
+                      {f.line > 0 ? t("cpanelMigrations.htaccess.lineAt", { file: f.file, line: f.line }) : f.file}
+                    </span>
+                    <Badge variant={htaccessStatusVariant[f.status] ?? "outline"}>
+                      {t(`cpanelMigrations.htaccess.status.${f.status}`)}
+                    </Badge>
+                    <span className="text-muted-foreground">{t(`cpanelMigrations.htaccess.feature.${f.feature}`)}</span>
+                  </div>
+                  {f.text ? <div className="break-all font-mono text-xs text-muted-foreground">{f.text}</div> : null}
+                </li>
+              ))}
+          </ul>
+        </div>
+      ))}
     </div>
   );
 }

@@ -234,7 +234,7 @@ phpanelctl import-cpanel --archive cpmove-USER.tar.gz --json # machine-readable
 The output is a migration plan: the account user, main domain, plan name, and
 contact; every addon/parked/subdomain with its document root; databases and
 database users; mailboxes with quotas; forwarders; and the DNS zones present in
-the backup. Unsupported configuration is listed under `warnings`. Ambiguous
+the backup; and the `.htaccess` report described under [.htaccess rules](#htaccess-rules). Unsupported configuration is listed under `warnings`. Ambiguous
 database dump names, or dump paths the destination node cannot match, fail parsing before
 provisioning or transfer.
 
@@ -422,15 +422,40 @@ the zone in BIND format and import it through DNS-manager:
 whmapi1 dumpzone domain=example.com > example.com.zone
 ```
 
-## Redirects
+## .htaccess rules
 
-Record redirect rules from cPanel before cutover:
+PH Panel serves sites with nginx, which does not read `.htaccess` files. The
+node sends every `.htaccess` file of the account's home with the migration
+metadata (up to 256 KiB each and 2,000 files), and the plan lists each rule
+under every site it applies to: the site whose document root holds the file
+most closely, and any site whose document root lies below it. The review step
+and `phpanelctl import-cpanel` show the report; `--json` gives it as
+`htaccess`. Each rule gets one of four answers:
 
-```bash
-uapi --user=USER Mime list_redirects
-```
+- **Covered by default**: every PH Panel site already behaves this way. This
+  includes the WordPress and Laravel front controllers at the document root,
+  passing the `Authorization` header to PHP, HTTP to HTTPS redirects once the
+  certificate is ready, `Options -Indexes`, `DirectoryIndex index.php
+  index.html`, and blocking dot files.
+- **Exact equivalent**: a domain feature does the same thing. A redirect from
+  a fixed path, as cPanel's Redirects page writes it, maps to a redirect row
+  (a relative target is made absolute on `https://` and the domain); a site-wide
+  list of denied addresses maps to IP access rules.
+- **Set up by hand**: a domain feature can do it with your input. Error pages
+  need their content, protected directories need new passwords, a wildcard
+  redirect becomes a `/*` redirect, `AddHandler` for a cPanel PHP version
+  becomes the domain's PHP version, and `php_value`/`php_flag` move to a
+  `.user.ini` file in the same folder, which PHP-FPM reads.
+- **Unsupported**: there is no equivalent. Each domain with unsupported rules
+  gets a line under `warnings`.
 
-Recreate each redirect under Account -> Domains -> Redirects: source path,
+A file inherited from a folder above the document root never counts as an
+exact equivalent, because its paths are relative to that folder. A file that
+is too large, past the file limit, or not text is reported as not checked.
+Caching plugin blocks (W3 Total Cache, WP Rocket and similar) are reported once
+per block: the plugin keeps working through PHP without them.
+
+Redirects are recreated under Account -> Domains -> Redirects: source path,
 absolute `http`/`https` target, status code, and whether to preserve the path.
 The panel stores them as tenant-owned rows and pushes them to the agent, which
 renders the matching nginx rules. Custom 403/404/500 error pages migrate the

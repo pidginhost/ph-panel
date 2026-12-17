@@ -3953,6 +3953,17 @@ func printCpanelPlan(plan *cpanel.MigrationPlan) {
 	fmt.Printf("\n  dns zones (%d): %s\n", len(plan.DNSZones), strings.Join(plan.DNSZones, ", "))
 	fmt.Printf("  dns records parsed: %d\n", len(plan.DNSRecords))
 
+	if len(plan.Htaccess) > 0 {
+		fmt.Printf("\n  .htaccess rules (%d):\n", len(plan.Htaccess))
+		for _, f := range plan.Htaccess {
+			at := f.File
+			if f.Line > 0 {
+				at = fmt.Sprintf("%s:%d", f.File, f.Line)
+			}
+			fmt.Printf("    %-24s %-11s %-40s %s\n", f.Domain, f.Status, at, cpanel.HtaccessFeatureText(f.Feature))
+		}
+	}
+
 	if len(plan.Warnings) > 0 {
 		fmt.Printf("\n  warnings (%d):\n", len(plan.Warnings))
 		for _, w := range plan.Warnings {

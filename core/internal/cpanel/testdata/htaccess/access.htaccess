@@ -1,0 +1,37 @@
+Options -Indexes +FollowSymLinks
+DirectoryIndex index.php index.html
+ErrorDocument 404 /404.html
+AddDefaultCharset UTF-8
+
+<Files ~ "^\.ht">
+Order allow,deny
+Deny from all
+</Files>
+
+<FilesMatch "\.(log|sql)$">
+Require all denied
+</FilesMatch>
+
+Order Allow,Deny
+Allow from all
+Deny from 192.0.2.10
+Deny from 198.51.100.0/24
+
+<IfModule mod_headers.c>
+Header always set X-Frame-Options "SAMEORIGIN"
+Header unset ETag
+</IfModule>
+
+<IfModule mod_expires.c>
+ExpiresActive On
+ExpiresByType image/png "access plus 1 month"
+</IfModule>
+
+php_value upload_max_filesize 64M
+php_flag display_errors Off
+
+AuthType Basic
+AuthName "Members"
+AuthUserFile /home/bob/.htpasswds/public_html/passwd
+Require valid-user
+SetHandler application/x-httpd-php

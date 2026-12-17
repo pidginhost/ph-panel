@@ -114,6 +114,7 @@ received across an account switch. Other API clients can ignore the optional det
 | Restic per-tenant backup/restore/forget, retention coordinated with backups and full restores, snapshot cleanup after account termination, atomic node handoff preserving retention, granular restore, tenant self-service archive download | yes | yes | SHIPPED |
 | PostgreSQL HA bootstrap: etcd, Patroni, HAProxy + keepalived VIP (F1-F4) | yes | yes | SHIPPED |
 | cPanel migration importer (`phpanelctl` CLI: dry-run, provision, data transfer) | yes | yes | SHIPPED |
+| cPanel import `.htaccess` report: each site's rules marked covered, exact equivalent, set up by hand or unsupported, in the review step and the CLI | yes | yes | SHIPPED |
 | cPanel account import API (owner + reseller mounts, probe/create/review/cancel/one-shot credentials) | yes | yes | SHIPPED |
 | cPanel import job runner (leased, one phase per tick, re-entrant across a panel restart); the node still reads the archive once per document root, database and mailbox (single-pass read not built) | yes | partial | PARTIAL |
 | cPanel migration wizard in the owner and reseller panels, with resumable archive upload; a live-source fetch (FTPS) needs CSM `tcp_out_allow` for the source's passive ports on the node | yes | yes | PARTIAL |
