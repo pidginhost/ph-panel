@@ -220,6 +220,7 @@ func RegisterAgentPushHooks(d *EventDispatcher, h *AgentPushHooks) {
 	d.On(EventDomainMailPolicyChanged, h.orderedSiteHandler(h.onDomainSSLChanged))
 	d.On(EventDomainSSLChanged, h.orderedSiteHandler(h.onDomainSSLChanged))
 	d.On(EventDomainOwnershipVerified, h.resourceHandler(h.onDomainOwnershipVerified))
+	d.On(EventDomainOwnershipWithdrawn, h.resourceHandler(h.onDomainSSLChanged))
 	d.On(EventEmailCreated, h.resourceHandler(h.onEmailCreated))
 	d.On(EventEmailUpdated, h.resourceHandler(h.onEmailUpdated))
 	d.On(EventEmailDeleted, h.resourceHandler(h.onEmailDeleted))

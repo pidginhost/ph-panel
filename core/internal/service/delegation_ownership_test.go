@@ -362,7 +362,7 @@ func TestOwnershipSweepWithdrawsReservedLegacy(t *testing.T) {
 	events := service.NewEventDispatcher()
 	var mu sync.Mutex
 	var updated []uuid.UUID
-	events.On(service.EventDomainUpdated, func(_ context.Context, ev service.Event) {
+	events.On(service.EventDomainOwnershipWithdrawn, func(_ context.Context, ev service.Event) {
 		mu.Lock()
 		defer mu.Unlock()
 		updated = append(updated, ev.Domain.ID)

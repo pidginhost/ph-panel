@@ -128,7 +128,7 @@ func currentResourceEvent(ctx context.Context, db repo.DBTX, e Event) (*Event, e
 			}
 		}
 		return &e, nil
-	case EventDomainCreated, EventDomainUpdated, EventDomainSSLChanged, EventDomainMailPolicyChanged, EventDomainOwnershipVerified:
+	case EventDomainCreated, EventDomainUpdated, EventDomainSSLChanged, EventDomainMailPolicyChanged, EventDomainOwnershipVerified, EventDomainOwnershipWithdrawn:
 		if e.Domain == nil {
 			return nil, nil
 		}
@@ -378,12 +378,6 @@ func liveWebNameExists(ctx context.Context, db repo.DBTX, name string, deletingA
 func (h *AgentPushHooks) orderedSiteHandler(handle EventHandler) EventHandler {
 	guarded := h.resourceHandler(handle)
 	return func(ctx context.Context, e Event) {
-		// Ownership withdrawal sends only the account and domain IDs. Reload under
-		// lock so a later owner confirmation or removal wins.
-		if e.Type == EventDomainUpdated && e.Domain != nil && e.Domain.Name == "" && e.Domain.AccountID == e.AccountID {
-			guarded(ctx, e)
-			return
-		}
 		// A hosting account may use the same release folder, but its
 		// optional site can be disabled while a first publish is in flight.
 		// Keep the existing rollback protocol for that case.

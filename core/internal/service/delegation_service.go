@@ -447,8 +447,7 @@ func (s *DelegationService) withdrawReservedLegacy(ctx context.Context) error {
 			}
 			s.logger.Warn("legacy domain ownership withdrawn: operator hostname", "domain_id", d.ID, "domain", d.Name)
 			if s.events != nil {
-				s.events.Emit(ctx, Event{Type: EventDomainUpdated, AccountID: d.AccountID,
-					Domain: &models.Domain{ID: d.ID, AccountID: d.AccountID}})
+				s.events.Emit(ctx, Event{Type: EventDomainOwnershipWithdrawn, AccountID: d.AccountID, Domain: &models.Domain{ID: d.ID}})
 			}
 		}
 		if len(page) < delegationQueueLimit {
