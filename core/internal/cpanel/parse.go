@@ -72,8 +72,12 @@ func parseTar(r io.Reader) (*MigrationPlan, error) {
 				return nil, fmt.Errorf("database %q has an archive path the node cannot match", db.Name)
 			}
 		}
-		if rel, ok := htaccessArchivePath(name); ok {
-			c.readHtaccess(rel, hdr, tr)
+		// Match the agent's slash-separated path before the generic suffix
+		// matcher can mistake a site's .htaccess for account metadata.
+		if path.Base(name) == ".htaccess" || path.Base(hdr.Name) == ".htaccess" {
+			if rel, ok := htaccessArchivePath(path.Clean(hdr.Name)); ok {
+				c.readHtaccess(rel, hdr, tr)
+			}
 			continue
 		}
 		c.handle(name, hdr.Size, tr)

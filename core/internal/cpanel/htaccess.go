@@ -5,13 +5,15 @@ import (
 	"bytes"
 	"fmt"
 	"io"
-	"net/netip"
 	"net/url"
 	"path"
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
+
+	"github.com/pidginhost/ph-panel/core/internal/models"
 )
 
 // Status of one .htaccess finding.
@@ -135,97 +137,115 @@ func (c *collector) readHtaccess(rel string, hdr *tar.Header, r io.Reader) {
 	if dir == "." {
 		dir = ""
 	}
-	if len(c.htaccess) >= htaccessMaxFiles || hdr.PAXRecords[htaccessOmittedPAXKey] == htaccessOmittedTooMany {
+	// A nonempty member in a local archive cannot be an agent omission.
+	omitted := ""
+	if hdr.Size == 0 {
+		omitted = hdr.PAXRecords[htaccessOmittedPAXKey]
+	}
+	if len(c.htaccess)+c.htaccessSkipped >= htaccessMaxFiles || omitted == htaccessOmittedTooMany {
 		c.htaccessSkipped++
 		return
 	}
-	if hdr.PAXRecords[htaccessOmittedPAXKey] != "" || hdr.Size > htaccessMaxBodyBytes {
-		c.htaccess = append(c.htaccess, htaccessFile{dir: dir})
-		return
+	f := htaccessFile{dir: dir}
+	if omitted == "" && hdr.Size >= 0 && hdr.Size <= htaccessMaxBodyBytes {
+		body := make([]byte, hdr.Size)
+		if _, err := io.ReadFull(r, body); err != nil {
+			c.warn("read " + clipText(rel, htaccessMaxText) + ": " + err.Error())
+		} else {
+			f.body = body
+		}
 	}
-	body, err := io.ReadAll(io.LimitReader(r, htaccessMaxBodyBytes))
-	if err != nil {
-		c.warn("read " + rel + ": " + err.Error())
-		return
-	}
-	if body == nil {
-		body = []byte{}
-	}
-	c.htaccess = append(c.htaccess, htaccessFile{dir: dir, body: body})
+	c.htaccess = append(c.htaccess, f)
 }
 
 // reportHtaccess classifies every .htaccess file for each site it applies
 // to: the site whose document root holds it most closely, and the sites
 // whose roots lie below it, which inherit it.
 func (c *collector) reportHtaccess(p *MigrationPlan) {
-	unsupported := map[string]int{}
+	if len(c.htaccess) == 0 && c.htaccessSkipped == 0 {
+		return
+	}
+	roots := make([]string, len(p.Domains))
+	owners := make([]string, len(c.htaccess))
+	for i, d := range p.Domains {
+		root := planRoot(d)
+		roots[i] = root
+		for j, f := range c.htaccess {
+			if len(root) > len(owners[j]) && under(f.dir, root) {
+				owners[j] = root
+			}
+		}
+	}
+
+	// Whether a file produces any findings is independent of the site.
+	empty := make([]bool, len(c.htaccess))
 	cut := false
-	for _, d := range p.Domains {
-		root, ok := cleanTransferRelPath(d.DocumentRoot)
-		if d.DocumentRoot == "" || !ok {
+	for i, d := range p.Domains {
+		root := roots[i]
+		if root == "" {
 			continue
 		}
-		for _, f := range c.htaccess {
-			site, applies := c.htaccessSiteFor(p, d.Name, root, f.dir)
-			if !applies {
+		domain := clipText(d.Name, htaccessMaxText)
+		unsupported := 0
+		for j, f := range c.htaccess {
+			if empty[j] {
 				continue
 			}
-			file := path.Join(f.dir, ".htaccess")
+			site := htaccessSite{Domain: domain}
+			switch {
+			case owners[j] == root:
+				site.Dir = strings.TrimPrefix(strings.TrimPrefix(f.dir, root), "/")
+			case under(root, f.dir):
+				site.Inherited = true
+			default:
+				continue
+			}
 			var findings []HtaccessFinding
 			if f.body == nil {
 				findings = []HtaccessFinding{{Status: HtaccessUnsupported, Feature: "not_checked"}}
 			} else {
 				findings = classifyHtaccess(site, f.body)
 			}
+			if len(findings) == 0 {
+				empty[j] = true
+				continue
+			}
+			file := clipText(path.Join(f.dir, ".htaccess"), htaccessMaxText)
 			for _, finding := range findings {
-				if len(p.Htaccess) == htaccessMaxFindings {
+				if len(p.Htaccess) >= htaccessMaxFindings {
 					cut = true
 					break
 				}
-				finding.Domain, finding.File = d.Name, file
+				finding.Domain, finding.File = domain, file
 				p.Htaccess = append(p.Htaccess, finding)
 				if finding.Status == HtaccessUnsupported {
-					unsupported[d.Name]++
+					unsupported++
 				}
 			}
+			if cut {
+				break
+			}
+		}
+		if unsupported > 0 {
+			p.Warnings = append(p.Warnings, htaccessSummary(domain, unsupported))
+		}
+		if cut {
+			p.Warnings = append(p.Warnings, fmt.Sprintf("the .htaccess report stops after %d rules", htaccessMaxFindings))
+			break
 		}
 	}
-	for _, d := range p.Domains {
-		if n := unsupported[d.Name]; n > 0 {
-			p.Warnings = append(p.Warnings, htaccessSummary(d.Name, n))
-		}
-	}
-	if cut {
-		p.Warnings = append(p.Warnings, fmt.Sprintf("the .htaccess report stops after %d rules", htaccessMaxFindings))
-	}
-	if c.htaccessSkipped > 0 {
+	if c.htaccessSkipped == 1 {
+		p.Warnings = append(p.Warnings, "1 more .htaccess file was not checked")
+	} else if c.htaccessSkipped > 1 {
 		p.Warnings = append(p.Warnings, fmt.Sprintf("%d more .htaccess files were not checked", c.htaccessSkipped))
 	}
-}
-
-// htaccessSiteFor places a file in folder dir relative to the site with
-// document root root. A file inside the root belongs to the site unless
-// another site's root holds it more closely.
-func (c *collector) htaccessSiteFor(p *MigrationPlan, domain, root, dir string) (htaccessSite, bool) {
-	if under(root, dir) && root != dir {
-		return htaccessSite{Domain: domain, Inherited: true}, true
-	}
-	if !under(dir, root) {
-		return htaccessSite{}, false
-	}
-	for _, other := range p.Domains {
-		otherRoot, ok := cleanTransferRelPath(other.DocumentRoot)
-		if ok && len(otherRoot) > len(root) && under(dir, otherRoot) {
-			return htaccessSite{}, false
-		}
-	}
-	return htaccessSite{Domain: domain, Dir: strings.TrimPrefix(strings.TrimPrefix(dir, root), "/")}, true
 }
 
 // under reports whether folder a is folder b or lies below it; "" is the
 // home.
 func under(a, b string) bool {
-	return b == "" || a == b || strings.HasPrefix(a, b+"/")
+	rest, ok := strings.CutPrefix(a, b)
+	return b == "" || (ok && (rest == "" || strings.HasPrefix(rest, "/")))
 }
 
 // htaccessSite places one .htaccess file relative to one site.
@@ -246,9 +266,12 @@ type htaccessLine struct {
 }
 
 type htaccessSection struct {
-	name string
-	args []string
-	line int
+	name    string
+	args    []string
+	line    int
+	deny    bool
+	other   bool
+	granted bool
 }
 
 type htaccessClassifier struct {
@@ -257,16 +280,24 @@ type htaccessClassifier struct {
 	stack    []htaccessSection
 	// skipUntil is the name of a caching plugin's marker block being skipped.
 	skipUntil string
+	ends      map[string]int
 	// skipped tracks a section whose contents are reported as one finding.
 	skipped int
 	conds   []rewriteCond
 	base    string
 	// passThrough: an earlier rule serves existing files as they are, so a
 	// later rule without file conditions is a front controller.
-	passThrough bool
-	auth        bool
-	denyAll     bool
-	ipFindings  []int
+	passThrough  bool
+	auth         bool
+	mixedAccess  bool
+	allowAll     bool
+	allowFirst   bool
+	ipCount      int
+	overflow     bool
+	syntax       bool
+	rewriteOff   bool
+	requireAll   bool
+	otherRequire bool
 }
 
 // classifyHtaccess reports the rules of one .htaccess file as they apply to
@@ -278,31 +309,44 @@ func classifyHtaccess(site htaccessSite, body []byte) []HtaccessFinding {
 		return c.findings
 	}
 	lines, truncated := htaccessLines(body)
+	c.ends = make(map[string]int)
+	for _, l := range lines {
+		if strings.HasPrefix(l.text, "#") {
+			text := strings.TrimSpace(l.text[1:])
+			if name, ok := strings.CutPrefix(text, "END "); ok {
+				c.ends[strings.TrimSpace(name)] = l.n
+			}
+		}
+	}
 	for _, l := range lines {
 		c.line(l)
+		if c.overflow {
+			break
+		}
 	}
-	for _, s := range c.stack {
-		c.add(s.line, "<"+s.name+">", "", HtaccessUnsupported, "syntax")
-	}
-	if c.denyAll {
-		// A site that is closed to everyone is not opened by IP rules.
-		for _, i := range c.ipFindings {
-			c.findings[i].Status = HtaccessManual
+	if !truncated && !c.overflow {
+		for _, s := range c.stack {
+			c.add(s.line, "<"+s.name+">", "", HtaccessUnsupported, "syntax")
+			if c.overflow {
+				break
+			}
 		}
 	}
 	if truncated {
 		c.add(htaccessMaxLines, "", "", HtaccessUnsupported, "not_checked")
 	}
-	if c.site.Inherited {
-		for i := range c.findings {
-			if c.findings[i].Status == HtaccessEquivalent {
-				c.findings[i].Status = HtaccessManual
-			}
+	uncertain := c.site.Inherited || c.overflow || truncated || c.syntax
+	// Allow,Deny defaults to denial. Deny,Allow lets Allow from all
+	// override every denial. Neither is a simple list of blocked addresses.
+	mixed := c.mixedAccess || c.ipCount > models.DomainMaxIPRules || c.allowAll != c.allowFirst || (c.requireAll && c.otherRequire)
+	for i := range c.findings {
+		f := &c.findings[i]
+		if c.rewriteOff && strings.EqualFold(f.Directive, "RewriteRule") {
+			f.Status, f.Feature = HtaccessUnsupported, "rewrite"
 		}
-	}
-	if len(c.findings) > htaccessMaxFindingsPerFile {
-		c.findings = append(c.findings[:htaccessMaxFindingsPerFile:htaccessMaxFindingsPerFile],
-			HtaccessFinding{Status: HtaccessUnsupported, Feature: "not_checked"})
+		if f.Status == HtaccessEquivalent && (uncertain || (mixed && f.Feature == "ip_rules")) {
+			f.Status = HtaccessManual
+		}
 	}
 	return c.findings
 }
@@ -312,48 +356,81 @@ func classifyHtaccess(site htaccessSite, body []byte) []HtaccessFinding {
 // its first line.
 func htaccessLines(body []byte) ([]htaccessLine, bool) {
 	body = bytes.TrimPrefix(body, []byte("\xef\xbb\xbf"))
-	raw := strings.Split(string(body), "\n")
 	var out []htaccessLine
 	var cur strings.Builder
-	start := 0
-	for i, l := range raw {
-		if i >= htaccessMaxLines {
+	start := 1
+	for n := 1; len(body) > 0; n++ {
+		if n > htaccessMaxLines {
 			return out, true
 		}
-		l = strings.TrimRight(l, "\r")
-		if cur.Len() == 0 {
-			start = i + 1
-		}
-		if strings.HasSuffix(l, "\\") {
-			cur.WriteString(strings.TrimSuffix(l, "\\"))
+		var raw []byte
+		raw, body, _ = bytes.Cut(body, []byte("\n"))
+		raw = bytes.TrimSuffix(raw, []byte("\r"))
+		if bytes.HasSuffix(raw, []byte("\\")) && len(body) > 0 {
+			cur.Write(raw[:len(raw)-1])
 			continue
 		}
-		cur.WriteString(l)
+		cur.Write(raw)
 		out = append(out, htaccessLine{n: start, text: strings.TrimSpace(cur.String())})
 		cur.Reset()
-	}
-	if cur.Len() > 0 {
-		out = append(out, htaccessLine{n: start, text: strings.TrimSpace(cur.String())})
+		start = n + 1
 	}
 	return out, false
 }
 
-func (c *htaccessClassifier) add(line int, directive, text, status, feature string) int {
+func (c *htaccessClassifier) add(line int, directive, text, status, feature string) {
+	if len(c.findings) >= htaccessMaxFindingsPerFile {
+		c.overflow = true
+		c.findings[len(c.findings)-1] = HtaccessFinding{Status: HtaccessUnsupported, Feature: "not_checked"}
+		return
+	}
+	if feature == "syntax" {
+		c.syntax = true
+	}
+	inRequireAll := feature == "ip_rules" && len(c.stack) == 1 && strings.EqualFold(c.stack[0].name, "RequireAll")
+	if status == HtaccessEquivalent && len(c.stack) > 0 && !inRequireAll {
+		status = HtaccessManual
+	}
 	c.findings = append(c.findings, HtaccessFinding{
 		Line:      line,
 		Directive: clipText(directive, 64),
-		Text:      clipText(text, htaccessMaxText),
+		Text:      clipText(htaccessPreview(directive, text, feature), htaccessMaxText),
 		Status:    status,
 		Feature:   feature,
 	})
-	return len(c.findings) - 1
+}
+
+// The plan persists beyond review. Decide which values to omit independently
+// of classification, including when a rule contains unsupported flags.
+var privateHeader = regexp.MustCompile(`(?i)authorization|cookie|token|key|secret|password`)
+var ipRequirement = regexp.MustCompile(`(?i)^require\s+(not\s+)?ip\s+`)
+var privateRewriteFlag = regexp.MustCompile(`(?i)[\[,]\s*(e|env|co|cookie)=`)
+
+func htaccessPreview(directive, text, feature string) string {
+	if text == "" {
+		return ""
+	}
+	name := strings.ToLower(directive)
+	switch {
+	case feature == "environment", feature == "user_ini", feature == "unknown",
+		name == "requestheader", name == "header" && privateHeader.MatchString(text),
+		name == "rewriterule" && privateRewriteFlag.MatchString(text),
+		name == "require" && feature == "ip_rules" && !ipRequirement.MatchString(text),
+		name == "errordocument", strings.ContainsAny(text, "?@") && (name == "rewriterule" || strings.HasPrefix(name, "redirect")),
+		feature == "rewrite" && strings.HasPrefix(name, "<"):
+		return directive + " ..."
+	}
+	return text
 }
 
 // clipText keeps at most max bytes of s, never inside a character, with
 // control characters replaced: the text is shown to the operator.
 func clipText(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
 	s = strings.Map(func(r rune) rune {
-		if r < ' ' || r == 0x7f {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
 			return ' '
 		}
 		return r
@@ -361,11 +438,15 @@ func clipText(s string, max int) string {
 	if len(s) <= max {
 		return s
 	}
-	cut := max
+	suffix := "..."
+	if max < len(suffix) {
+		suffix = ""
+	}
+	cut := max - len(suffix)
 	for cut > 0 && !utf8.RuneStart(s[cut]) {
 		cut--
 	}
-	return s[:cut] + "..."
+	return s[:cut] + suffix
 }
 
 // cachePlugins name the marker blocks caching plugins write. Their rules
@@ -393,6 +474,16 @@ func (c *htaccessClassifier) line(l htaccessLine) {
 		return
 	}
 	if c.skipped > 0 {
+		if c.skipped == 1 {
+			s := &c.stack[len(c.stack)-1]
+			switch strings.ToLower(strings.Join(strings.Fields(l.text), " ")) {
+			case "deny from all", "require all denied":
+				s.deny = true
+			case "order allow,deny":
+			default:
+				s.other = true
+			}
+		}
 		return
 	}
 	c.directive(l)
@@ -401,7 +492,7 @@ func (c *htaccessClassifier) line(l htaccessLine) {
 func (c *htaccessClassifier) comment(l htaccessLine) {
 	text := strings.TrimSpace(strings.TrimPrefix(l.text, "#"))
 	if c.skipUntil != "" {
-		if name, ok := strings.CutPrefix(text, "END "); ok && strings.HasPrefix(c.skipUntil, strings.TrimSpace(name)) {
+		if name, ok := strings.CutPrefix(text, "END "); ok && c.skipUntil == strings.TrimSpace(name) {
 			c.skipUntil = ""
 		}
 		return
@@ -412,8 +503,14 @@ func (c *htaccessClassifier) comment(l htaccessLine) {
 	}
 	name = strings.TrimSpace(name)
 	for _, p := range cachePlugins {
-		if strings.HasPrefix(name, p) {
-			c.skipUntil = name
+		if name == p || strings.HasPrefix(name, p+" ") {
+			if c.ends[name] > l.n {
+				c.skipUntil = name
+			} else if c.ends[p] > l.n {
+				c.skipUntil = p
+			} else {
+				return
+			}
 			c.add(l.n, "# BEGIN "+name, l.text, HtaccessUnsupported, "cache_plugin")
 			return
 		}
@@ -428,11 +525,14 @@ var transparentSections = map[string]bool{
 func (c *htaccessClassifier) openSection(l htaccessLine) {
 	inner := strings.TrimSuffix(strings.TrimPrefix(l.text, "<"), ">")
 	args := splitArgs(inner)
-	if len(args) == 0 {
-		c.add(l.n, "", l.text, HtaccessUnsupported, "syntax")
+	if len(args) == 0 || !strings.HasSuffix(l.text, ">") {
+		c.add(l.n, "", "", HtaccessUnsupported, "syntax")
 		return
 	}
 	s := htaccessSection{name: args[0], args: args[1:], line: l.n}
+	if c.skipped > 0 {
+		c.stack[len(c.stack)-1].other = true
+	}
 	c.stack = append(c.stack, s)
 	if c.skipped > 0 {
 		c.skipped++
@@ -452,13 +552,19 @@ func (c *htaccessClassifier) openSection(l htaccessLine) {
 
 func (c *htaccessClassifier) closeSection(l htaccessLine) {
 	name := strings.TrimSuffix(strings.TrimPrefix(l.text, "</"), ">")
-	if len(c.stack) == 0 || !strings.EqualFold(c.stack[len(c.stack)-1].name, strings.TrimSpace(name)) {
+	if !strings.HasSuffix(l.text, ">") || len(c.stack) == 0 || !strings.EqualFold(c.stack[len(c.stack)-1].name, strings.TrimSpace(name)) {
 		c.add(l.n, l.text, l.text, HtaccessUnsupported, "syntax")
 		return
 	}
 	s := c.stack[len(c.stack)-1]
 	c.stack = c.stack[:len(c.stack)-1]
 	if c.skipped == 0 {
+		if strings.EqualFold(s.name, "RequireAll") {
+			if !s.granted || c.requireAll {
+				c.mixedAccess = true
+			}
+			c.requireAll = true
+		}
 		return
 	}
 	c.skipped--
@@ -471,21 +577,30 @@ func (c *htaccessClassifier) closeSection(l htaccessLine) {
 // keeps dot files private is what every site gets.
 func (c *htaccessClassifier) filesSection(s htaccessSection) {
 	text := "<" + s.name + " " + strings.Join(s.args, " ") + ">"
-	pattern := ""
-	if len(s.args) > 0 {
-		pattern = s.args[len(s.args)-1]
-	}
-	if strings.HasPrefix(pattern, `^\.`) || strings.HasPrefix(pattern, ".ht") || strings.HasPrefix(pattern, `\.ht`) {
+	if s.deny && !s.other && dotfilePattern(s) {
 		c.add(s.line, "<"+s.name+">", text, HtaccessCovered, "dotfiles")
 		return
 	}
 	c.add(s.line, "<"+s.name+">", text, HtaccessUnsupported, "deny_path")
 }
 
+func dotfilePattern(s htaccessSection) bool {
+	if strings.EqualFold(s.name, "files") && len(s.args) == 1 {
+		return strings.HasPrefix(s.args[0], ".") && !strings.HasPrefix(s.args[0], ".well-known")
+	}
+	if (strings.EqualFold(s.name, "filesmatch") && len(s.args) == 1) || (len(s.args) == 2 && s.args[0] == "~") {
+		switch s.args[len(s.args)-1] {
+		case `^\.`, `^\.ht`, `^\.ht.*$`, `^\.htaccess$`, `^\..*$`:
+			return true
+		}
+	}
+	return false
+}
+
 // Directives that only take part in another directive's meaning.
 var quietDirectives = map[string]bool{
-	"rewriteengine": true, "rewriteoptions": true, "order": true, "expiresactive": true,
-	"authname": true, "authuserfile": true, "authgroupfile": true, "authbasicprovider": true,
+	"expiresactive": true,
+	"authname":      true, "authuserfile": true, "authgroupfile": true, "authbasicprovider": true,
 	"serversignature": true, "fileetag": true,
 }
 
@@ -494,12 +609,23 @@ var phpHandler = regexp.MustCompile(`(?i)^application/x-httpd-(?:ea-|alt-)?php\d
 func (c *htaccessClassifier) directive(l htaccessLine) {
 	args := splitArgs(l.text)
 	if len(args) == 0 {
+		c.add(l.n, "", "", HtaccessUnsupported, "unknown")
 		return
 	}
 	name := args[0]
 	lower := strings.ToLower(name)
-	add := func(status, feature string) int { return c.add(l.n, name, l.text, status, feature) }
+	add := func(status, feature string) {
+		c.add(l.n, name, l.text, status, feature)
+	}
 	switch lower {
+	case "rewriteengine":
+		c.rewriteOff = len(args) != 2 || !strings.EqualFold(args[1], "on")
+	case "order":
+		c.allowFirst = len(args) == 2 && strings.EqualFold(args[1], "allow,deny")
+		if len(args) != 2 || (!c.allowFirst && !strings.EqualFold(args[1], "deny,allow")) {
+			c.mixedAccess = true
+			add(HtaccessUnsupported, "ip_rules")
+		}
 	case "rewritebase":
 		if len(args) > 1 {
 			c.base = args[1]
@@ -517,10 +643,8 @@ func (c *htaccessClassifier) directive(l htaccessLine) {
 		if status != "" {
 			add(status, feature)
 		}
-	case "redirect", "redirectpermanent", "redirecttemp":
-		add(c.redirect(lower, args[1:]))
-	case "redirectmatch":
-		add(c.redirectMatch(args[1:]))
+	case "redirect", "redirectpermanent", "redirecttemp", "redirectmatch":
+		add(aliasRedirect(lower, args[1:]))
 	case "options":
 		add(htaccessOptions(args[1:]))
 	case "directoryindex":
@@ -535,6 +659,9 @@ func (c *htaccessClassifier) directive(l htaccessLine) {
 		c.auth = true
 		add(HtaccessManual, "protected_directory")
 	case "require":
+		if len(c.stack) == 0 {
+			c.otherRequire = true
+		}
 		c.require(l, args[1:])
 	case "allow", "deny":
 		c.allowDeny(l, lower, args[1:])
@@ -555,16 +682,21 @@ func (c *htaccessClassifier) directive(l htaccessLine) {
 	case "addoutputfilterbytype", "addoutputfilter", "setoutputfilter", "browsermatch", "deflatecompressionlevel":
 		add(HtaccessUnsupported, "compression")
 	case "setenvif", "setenvifnocase":
-		if len(args) > 1 && strings.EqualFold(args[1], "Authorization") {
+		if len(args) == 4 && strings.EqualFold(args[1], "Authorization") && (args[2] == "(.*)" || args[2] == "(.+)") && strings.EqualFold(args[3], "HTTP_AUTHORIZATION=$1") {
 			add(HtaccessCovered, "request_headers")
 		} else {
 			add(HtaccessUnsupported, "environment")
 		}
 	case "cgipassauth":
-		add(HtaccessCovered, "request_headers")
+		if len(args) == 2 && strings.EqualFold(args[1], "on") {
+			add(HtaccessCovered, "request_headers")
+		} else {
+			add(HtaccessUnsupported, "request_headers")
+		}
 	case "setenv", "passenv", "unsetenv":
 		add(HtaccessUnsupported, "environment")
 	case "satisfy":
+		c.mixedAccess = true
 		if !c.auth {
 			add(HtaccessUnsupported, "protected_directory")
 		}
@@ -581,16 +713,20 @@ func (c *htaccessClassifier) require(l htaccessLine, args []string) {
 	words := strings.ToLower(strings.Join(args, " "))
 	switch {
 	case words == "all granted":
+		if len(c.stack) > 0 {
+			c.stack[len(c.stack)-1].granted = true
+		}
 	case words == "valid-user" || strings.HasPrefix(words, "user ") || strings.HasPrefix(words, "group "):
 		if !c.auth {
 			c.add(l.n, "Require", l.text, HtaccessUnsupported, "protected_directory")
 		}
 	case words == "all denied":
-		c.denyAll = true
+		c.mixedAccess = true
 		c.add(l.n, "Require", l.text, HtaccessUnsupported, "deny_path")
-	case strings.HasPrefix(words, "not ip "):
-		c.ipRule(l, "Require", args[2:], true)
-	case strings.HasPrefix(words, "ip "):
+	case len(args) > 2 && strings.EqualFold(args[0], "not") && strings.EqualFold(args[1], "ip"):
+		inAll := len(c.stack) == 1 && strings.EqualFold(c.stack[0].name, "RequireAll")
+		c.ipRule(l, "Require", args[2:], inAll)
+	case len(args) > 1 && strings.EqualFold(args[0], "ip"):
 		c.ipRule(l, "Require", args[1:], false)
 	default:
 		c.add(l.n, "Require", l.text, HtaccessUnsupported, "ip_rules")
@@ -606,8 +742,10 @@ func (c *htaccessClassifier) allowDeny(l htaccessLine, directive string, args []
 	hosts := args[1:]
 	if len(hosts) == 1 && strings.EqualFold(hosts[0], "all") {
 		if directive == "deny" {
-			c.denyAll = true
+			c.mixedAccess = true
 			c.add(l.n, name, l.text, HtaccessUnsupported, "deny_path")
+		} else {
+			c.allowAll = true
 		}
 		return
 	}
@@ -620,29 +758,16 @@ func (c *htaccessClassifier) allowDeny(l htaccessLine, directive string, args []
 func (c *htaccessClassifier) ipRule(l htaccessLine, name string, hosts []string, deny bool) {
 	status := HtaccessEquivalent
 	if !deny || c.site.Dir != "" {
+		c.mixedAccess = true
 		status = HtaccessManual
 	}
+	c.ipCount += len(hosts)
 	for _, h := range hosts {
-		if _, ok := htaccessCIDR(h); !ok {
+		if !models.ValidIPOrCIDR(h) {
 			status = HtaccessManual
 		}
 	}
-	i := c.add(l.n, name, l.text, status, "ip_rules")
-	if deny {
-		c.ipFindings = append(c.ipFindings, i)
-	}
-}
-
-// htaccessCIDR reads an address or network written in full. Apache also
-// takes partial addresses and host names, which have no exact equivalent.
-func htaccessCIDR(s string) (netip.Prefix, bool) {
-	if p, err := netip.ParsePrefix(s); err == nil {
-		return p.Masked(), true
-	}
-	if a, err := netip.ParseAddr(s); err == nil {
-		return netip.PrefixFrom(a, a.BitLen()), true
-	}
-	return netip.Prefix{}, false
+	c.add(l.n, name, l.text, status, "ip_rules")
 }
 
 func htaccessOptions(args []string) (string, string) {
@@ -652,7 +777,9 @@ func htaccessOptions(args []string) (string, string) {
 		case "indexes":
 			if !strings.HasPrefix(a, "-") {
 				// Listing is off unless the domain page turns it on.
-				return HtaccessManual, "directory_listing"
+				if status == HtaccessCovered {
+					status = HtaccessManual
+				}
 			}
 		case "followsymlinks", "symlinksifownermatch", "none":
 		case "multiviews":
@@ -667,10 +794,8 @@ func htaccessOptions(args []string) (string, string) {
 }
 
 func directoryIndex(args []string) (string, string) {
-	for _, a := range args {
-		if a != "index.php" && a != "index.html" {
-			return HtaccessUnsupported, "directory_index"
-		}
+	if len(args) != 2 || args[0] != "index.php" || args[1] != "index.html" {
+		return HtaccessUnsupported, "directory_index"
 	}
 	return HtaccessCovered, "directory_index"
 }
@@ -696,6 +821,9 @@ func splitArgs(s string) []string {
 				}
 				b.WriteByte(s[i])
 				i++
+			}
+			if i == len(s) {
+				return nil
 			}
 			i++
 		} else {
@@ -738,26 +866,48 @@ func parseRewriteCond(args []string) (rewriteCond, bool) {
 }
 
 func rewriteFlags(s string) []string {
-	s = strings.TrimSuffix(strings.TrimPrefix(s, "["), "]")
-	if s == "" {
-		return nil
+	if len(s) < 3 || s[0] != '[' || s[len(s)-1] != ']' {
+		return []string{""}
 	}
+	s = s[1 : len(s)-1]
 	return strings.Split(s, ",")
 }
 
 type ruleFlags struct {
-	redirect int // 0: not a redirect
-	env      []string
-	other    bool
+	redirect     int // 0: not a redirect
+	env          []string
+	last         bool
+	nocase       bool
+	appendQuery  bool
+	discardQuery bool
+	noEscape     bool
+	other        bool
 }
 
 func parseRuleFlags(s string) ruleFlags {
 	var f ruleFlags
 	for _, flag := range rewriteFlags(s) {
-		key, value, _ := strings.Cut(flag, "=")
-		switch strings.ToLower(key) {
-		case "l", "last", "end", "nc", "nocase", "qsa", "qsappend", "ne", "noescape":
+		key, value, hasValue := strings.Cut(flag, "=")
+		key = strings.ToLower(key)
+		if hasValue && key != "r" && key != "redirect" && key != "e" && key != "env" {
+			f.other = true
+		}
+
+		switch key {
+		case "l", "last", "end":
+			f.last = true
+		case "nc", "nocase":
+			f.nocase = true
+		case "qsa", "qsappend":
+			f.appendQuery = true
+		case "qsd", "qsdiscard":
+			f.discardQuery = true
+		case "ne", "noescape":
+			f.noEscape = true
 		case "r", "redirect":
+			if f.redirect != 0 || (hasValue && value == "") {
+				f.other = true
+			}
 			f.redirect = 302
 			if value != "" {
 				n, err := strconv.Atoi(value)
@@ -765,7 +915,7 @@ func parseRuleFlags(s string) ruleFlags {
 				case strings.EqualFold(value, "permanent"):
 					f.redirect = 301
 				case strings.EqualFold(value, "temp"):
-				case err == nil:
+				case err == nil && n > 0:
 					f.redirect = n
 				default:
 					f.other = true
@@ -796,7 +946,10 @@ func (c *htaccessClassifier) rewriteRule(args []string, conds []rewriteCond) (st
 			return HtaccessUnsupported, "rewrite"
 		}
 	}
-	if flags.other {
+	if len(flags.env) > 0 && (flags.redirect != 0 || subst != "-") {
+		return HtaccessUnsupported, "environment"
+	}
+	if flags.other || (flags.redirect == 0 && flags.discardQuery) || (flags.redirect != 0 && subst == "-") {
 		return HtaccessUnsupported, "rewrite"
 	}
 
@@ -804,10 +957,7 @@ func (c *htaccessClassifier) rewriteRule(args []string, conds []rewriteCond) (st
 		return c.passRule(pattern, conds, flags)
 	}
 	if flags.redirect != 0 {
-		return c.redirectRule(pattern, subst, conds, flags.redirect)
-	}
-	if len(flags.env) > 0 {
-		return HtaccessUnsupported, "environment"
+		return c.redirectRule(pattern, subst, conds, flags)
 	}
 	if script, ok := c.frontController(pattern, subst, conds); ok {
 		return c.frontControllerStatus(script)
@@ -829,24 +979,26 @@ func (c *htaccessClassifier) passRule(pattern string, conds []rewriteCond, flags
 		for _, e := range flags.env {
 			name, value, _ := strings.Cut(e, ":")
 			header, ok := strings.CutPrefix(value, "%{HTTP:")
-			header = strings.TrimSuffix(header, "}")
-			if !ok || !strings.EqualFold(name, "HTTP_"+strings.ReplaceAll(header, "-", "_")) {
+			header, closed := strings.CutSuffix(header, "}")
+			if !ok || !closed || header == "" || !strings.EqualFold(name, "HTTP_"+strings.ReplaceAll(header, "-", "_")) {
 				return HtaccessUnsupported, "environment"
 			}
 		}
 		return HtaccessCovered, "request_headers"
 	}
-	if len(conds) == 0 && pattern == `^index\.php$` {
+	if flags.last && len(conds) == 0 && pattern == `^index\.php$` {
 		return "", ""
 	}
-	if catchAll(pattern) && len(conds) > 0 {
-		existing := true
-		for _, cond := range conds {
-			if !fileTest(cond.test) || (cond.pattern != "-f" && cond.pattern != "-d" && cond.pattern != "-l") {
-				existing = false
+	if flags.last && catchAll(pattern) && len(conds) > 0 {
+		file, dir := false, false
+		for i, cond := range conds {
+			if !fileTest(cond.test) || cond.or != (i < len(conds)-1) || (cond.pattern != "-f" && cond.pattern != "-d" && cond.pattern != "-l") {
+				return HtaccessUnsupported, "rewrite"
 			}
+			file = file || cond.pattern == "-f"
+			dir = dir || cond.pattern == "-d"
 		}
-		if existing {
+		if file && dir {
 			c.passThrough = true
 			return "", ""
 		}
@@ -874,6 +1026,7 @@ func (c *htaccessClassifier) frontController(pattern, subst string, conds []rewr
 		return "", false
 	}
 	missingFile := c.passThrough && len(conds) == 0
+	missingDir := missingFile
 	for _, cond := range conds {
 		if !fileTest(cond.test) || cond.or {
 			return "", false
@@ -881,12 +1034,14 @@ func (c *htaccessClassifier) frontController(pattern, subst string, conds []rewr
 		switch cond.pattern {
 		case "!-f":
 			missingFile = true
-		case "!-d", "!-l":
+		case "!-d":
+			missingDir = true
+		case "!-l":
 		default:
 			return "", false
 		}
 	}
-	if !missingFile {
+	if !missingFile || !missingDir {
 		return "", false
 	}
 	return c.resolve(subst), true
@@ -906,7 +1061,7 @@ func (c *htaccessClassifier) resolve(subst string) string {
 }
 
 func (c *htaccessClassifier) frontControllerStatus(script string) (string, string) {
-	if script == "/index.php" {
+	if script == "/index.php" && !c.site.Inherited {
 		return HtaccessCovered, "front_controller"
 	}
 	return HtaccessUnsupported, "front_controller"
@@ -915,10 +1070,13 @@ func (c *htaccessClassifier) frontControllerStatus(script string) (string, strin
 var hostVariables = []string{"%{HTTP_HOST}", "%{SERVER_NAME}"}
 
 // redirectRule classifies a RewriteRule with the R flag.
-func (c *htaccessClassifier) redirectRule(pattern, subst string, conds []rewriteCond, code int) (string, string) {
+func (c *htaccessClassifier) redirectRule(pattern, subst string, conds []rewriteCond, flags ruleFlags) (string, string) {
 	subst = unescapeRewrite(subst)
 	if catchAll(pattern) {
 		if status, feature, ok := c.wholeSiteRedirect(pattern, subst, conds); ok {
+			if status == HtaccessCovered && (flags.redirect != 301 || !flags.last || flags.discardQuery || c.site.Inherited || c.site.Dir != "") {
+				return HtaccessUnsupported, "rewrite"
+			}
 			return status, feature
 		}
 	}
@@ -930,17 +1088,22 @@ func (c *htaccessClassifier) redirectRule(pattern, subst string, conds []rewrite
 	literal, ok := literalPattern(pattern)
 	if !ok {
 		if _, wild := wildcardPattern(pattern); wild && strings.HasSuffix(subst, "$1") {
-			// A folder and what it holds: a /* redirect, close but not exact.
+			return HtaccessManual, "redirect"
+		}
+		if strings.Contains(pattern, ".") && !strings.ContainsAny(pattern, "[](){}*+?|") {
 			return HtaccessManual, "redirect"
 		}
 		return HtaccessUnsupported, "rewrite"
 	}
 	if strings.HasPrefix(literal, "/") {
-		// Apache matches a directory's rules without the leading slash, so
-		// this rule never applied.
 		return HtaccessUnsupported, "rewrite"
 	}
-	return c.redirectStatus(code, c.resolveSource(literal), c.resolve(subst))
+	// An exact nginx location returns a constant URL. It cannot depend on
+	// the incoming host, scheme, query string or further rewrite processing.
+	if len(conds) > 0 || !flags.last || flags.nocase || flags.noEscape || flags.appendQuery || (!flags.discardQuery && !strings.Contains(subst, "?")) {
+		return HtaccessManual, "redirect"
+	}
+	return redirectStatus(flags.redirect, c.resolveSource(literal), subst)
 }
 
 // wildcardPattern reads ^folder/?(.*)$ or ^folder/(.*)$, as cPanel's
@@ -967,36 +1130,23 @@ func (c *htaccessClassifier) resolveSource(literal string) string {
 // redirectStatus says whether a fixed-path redirect is an exact equivalent
 // of a redirect row: a path and target without captures, and a status the
 // panel offers.
-func (c *htaccessClassifier) redirectStatus(code int, from, to string) (string, string) {
+func redirectStatus(code int, from, to string) (string, string) {
 	switch code {
 	case 301, 302, 307, 308:
 	default:
 		return HtaccessManual, "redirect"
 	}
-	if strings.ContainsAny(from, "?#;${}\\ \t") || strings.HasPrefix(from, "/.well-known/acme-challenge/") {
+	if !fixedRedirectPath.MatchString(from) || path.Clean(from) != from || within(from, "/.well-known/acme-challenge") || within(from, "/__phpanel_errors") {
 		return HtaccessManual, "redirect"
 	}
-	if _, ok := c.redirectTarget(to); !ok {
+	u, err := url.Parse(to)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.ForceQuery || strings.ContainsAny(to, "$;{}\\#'\"%") || strings.IndexFunc(to, unicode.IsSpace) >= 0 {
 		return HtaccessManual, "redirect"
 	}
 	return HtaccessEquivalent, "redirect"
 }
 
-// redirectTarget makes a redirect target absolute on this site, as the
-// panel's redirect rows require.
-func (c *htaccessClassifier) redirectTarget(to string) (string, bool) {
-	if strings.HasPrefix(to, "/") && !strings.HasPrefix(to, "//") {
-		to = "https://" + c.site.Domain + to
-	}
-	if strings.ContainsAny(to, " \t\r\n$;{}\\#'\"%") {
-		return "", false
-	}
-	u, err := url.Parse(to)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return "", false
-	}
-	return to, true
-}
+var fixedRedirectPath = regexp.MustCompile(`^/[a-zA-Z0-9._/-]*$`)
 
 // wholeSiteRedirect recognises a rule that sends every address to the same
 // path on another scheme or host: HTTP to HTTPS, or www to the bare domain
@@ -1006,20 +1156,17 @@ func (c *htaccessClassifier) wholeSiteRedirect(pattern, subst string, conds []re
 	if !ok || (scheme != "http" && scheme != "https") {
 		return "", "", false
 	}
-	host, path, _ := strings.Cut(rest, "/")
-	path = "/" + path
-	if host == "" {
-		// "https://%{HTTP_HOST}%{REQUEST_URI}" has no slash after the host.
-		for _, v := range hostVariables {
-			if h, ok := strings.CutSuffix(rest, "%{REQUEST_URI}"); ok && h == v {
-				host, path = v, "%{REQUEST_URI}"
-			}
+	host, uri, slash := strings.Cut(rest, "/")
+	if slash {
+		if uri != "$1" || !strings.Contains(pattern, "(") {
+			return "", "", false
 		}
-	} else if h, ok := strings.CutSuffix(host, "%{REQUEST_URI}"); ok {
-		host, path = h, "%{REQUEST_URI}"
-	}
-	if path != "%{REQUEST_URI}" && (path != "/$1" || !strings.Contains(pattern, "(")) {
-		return "", "", false
+	} else {
+		var ok bool
+		host, ok = strings.CutSuffix(host, "%{REQUEST_URI}")
+		if !ok {
+			return "", "", false
+		}
 	}
 	https, www, apex, other := false, false, false, false
 	for _, cond := range conds {
@@ -1049,7 +1196,7 @@ func (c *htaccessClassifier) wholeSiteRedirect(pattern, subst string, conds []re
 	apexHost := strings.EqualFold(host, c.site.Domain)
 	wwwHost := strings.EqualFold(host, "www."+c.site.Domain)
 	switch {
-	case scheme == "https" && https && !www && (sameHost || apexHost):
+	case scheme == "https" && https && len(conds) == 1 && !conds[0].or && sameHost:
 		// HTTP to HTTPS on the same name.
 		return HtaccessCovered, "https", true
 	case www && !apex && (host == "%1" || apexHost):
@@ -1090,8 +1237,7 @@ func (c *htaccessClassifier) wwwName(pattern string) bool {
 }
 
 // literalPattern reads ^text$ where text has no regular expression syntax
-// but escaped characters. A plain dot counts as a dot: what else it matches
-// is not an address anyone links to.
+// except escaped punctuation.
 func literalPattern(p string) (string, bool) {
 	inner, ok := strings.CutPrefix(p, "^")
 	if !ok {
@@ -1112,7 +1258,7 @@ func literalPattern(p string) (string, bool) {
 				return "", false
 			}
 			b.WriteByte(inner[i])
-		case strings.IndexByte("[](){}*+?|^$", ch) >= 0:
+		case strings.IndexByte(".[](){}*+?|^$", ch) >= 0:
 			return "", false
 		default:
 			b.WriteByte(ch)
@@ -1141,60 +1287,21 @@ func unescapeRewrite(s string) string {
 	return b.String()
 }
 
-// redirect classifies Redirect, RedirectPermanent and RedirectTemp, which
-// take an address path from the site's root even in a directory.
-func (c *htaccessClassifier) redirect(directive string, args []string) (string, string) {
-	code := 302
-	switch directive {
-	case "redirectpermanent":
-		code = 301
-	case "redirect":
-		if len(args) == 3 {
-			switch strings.ToLower(args[0]) {
-			case "permanent":
-				code = 301
-			case "temp":
-				code = 302
-			default:
-				n, err := strconv.Atoi(args[0])
-				if err != nil {
-					return HtaccessUnsupported, "redirect"
-				}
-				code = n
-			}
-			args = args[1:]
-		}
-	}
-	if len(args) != 2 || !strings.HasPrefix(args[0], "/") {
-		return HtaccessUnsupported, "redirect"
-	}
-	return c.redirectStatus(code, args[0], args[1])
-}
-
-func (c *htaccessClassifier) redirectMatch(args []string) (string, string) {
-	code := 302
-	if len(args) == 3 {
-		switch strings.ToLower(args[0]) {
-		case "permanent":
-			code = 301
-		case "temp":
-		default:
-			n, err := strconv.Atoi(args[0])
-			if err != nil {
-				return HtaccessUnsupported, "redirect"
-			}
-			code = n
+// Redirect appends the unmatched suffix. RedirectMatch can retain the
+// incoming query. Neither is the fixed URL returned by an exact location.
+func aliasRedirect(directive string, args []string) (string, string) {
+	if (directive == "redirect" || directive == "redirectmatch") && len(args) == 3 {
+		status := strings.ToLower(args[0])
+		code, err := strconv.Atoi(status)
+		if status != "permanent" && status != "temp" && status != "seeother" && (err != nil || code < 300 || code >= 400) {
+			return HtaccessUnsupported, "redirect"
 		}
 		args = args[1:]
 	}
-	if len(args) != 2 {
+	if len(args) != 2 || (directive != "redirectmatch" && !strings.HasPrefix(args[0], "/")) {
 		return HtaccessUnsupported, "redirect"
 	}
-	from, ok := literalPattern(args[0])
-	if !ok || !strings.HasPrefix(from, "/") {
-		return HtaccessManual, "redirect"
-	}
-	return c.redirectStatus(code, from, args[1])
+	return HtaccessManual, "redirect"
 }
 
 // htaccessSummary is the plan warning for a domain with unsupported rules.

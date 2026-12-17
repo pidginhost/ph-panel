@@ -64,10 +64,10 @@ func TestClassifyHtaccessFixtures(t *testing.T) {
 		}},
 		{"cpanel-redirects.htaccess", root, []got{
 			{5, "AddHandler", HtaccessManual, "php_version"},
-			{12, "RewriteRule", HtaccessEquivalent, "redirect"},
+			{12, "RewriteRule", HtaccessManual, "redirect"},
 			{16, "RewriteRule", HtaccessManual, "redirect"},
-			{18, "Redirect", HtaccessEquivalent, "redirect"},
-			{19, "RedirectMatch", HtaccessEquivalent, "redirect"},
+			{18, "Redirect", HtaccessManual, "redirect"},
+			{19, "RedirectMatch", HtaccessManual, "redirect"},
 			{20, "RedirectMatch", HtaccessManual, "redirect"},
 		}},
 		{"https-www.htaccess", root, []got{
@@ -125,15 +125,15 @@ func TestClassifyHtaccessRedirectTargets(t *testing.T) {
 		line   string
 		status string
 	}{
-		{"Redirect 301 /a https://example.com/b", HtaccessEquivalent},
-		{"Redirect /a /b", HtaccessEquivalent},
+		{"Redirect 301 /a https://example.com/b", HtaccessManual},
+		{"Redirect /a /b", HtaccessManual},
 		{"Redirect gone /a", HtaccessUnsupported},
 		{"Redirect 303 /a https://example.com/b", HtaccessManual},
 		{"Redirect 301 /a?x https://example.com/b", HtaccessManual},
 		{"Redirect 301 /a javascript:alert(1)", HtaccessManual},
 		{"Redirect 301 /a https://example.com/${x}", HtaccessManual},
 		{"Redirect 301 /.well-known/acme-challenge/x https://example.com/", HtaccessManual},
-		{"RewriteRule ^old$ new [R=301,L]", HtaccessEquivalent},
+		{"RewriteRule ^old$ new [R=301,L]", HtaccessManual},
 		{"RewriteRule ^old$ https://example.com/$1 [R=301,L]", HtaccessManual},
 		{"RewriteRule ^/old$ /new [R=301,L]", HtaccessUnsupported},
 		{"RewriteRule ^old\\d$ /new [R=301,L]", HtaccessUnsupported},
@@ -153,7 +153,12 @@ func TestClassifyHtaccessIPRules(t *testing.T) {
 		body string
 		want []string
 	}{
-		{"Require not ip 192.0.2.1 2001:db8::/32\n", []string{HtaccessEquivalent}},
+		{"Require not ip 192.0.2.1 2001:db8::/32\n", []string{HtaccessManual}},
+		{"<RequireAll>\nRequire all granted\nRequire not ip 192.0.2.1 2001:db8::/32\n</RequireAll>", []string{HtaccessEquivalent}},
+		{"Order Deny,Allow\nDeny from 192.0.2.1\nAllow from all", []string{HtaccessManual}},
+		{"Deny from 192.0.2.1\nAllow from 192.0.2.1", []string{HtaccessManual, HtaccessManual}},
+		{"Deny from 2001:db8::1%zone", []string{HtaccessManual}},
+		{"Deny from " + strings.Repeat("192.0.2.1 ", 201), []string{HtaccessManual}},
 		{"Require ip 192.0.2.1\n", []string{HtaccessManual}},
 		{"Deny from 192.0.2\n", []string{HtaccessManual}},
 		{"Deny from example.net\n", []string{HtaccessManual}},
@@ -195,7 +200,7 @@ func TestClassifyHtaccessHostileInput(t *testing.T) {
 		assert.Equal(t, classifyFixture(t, "wordpress.htaccess", site), reduce(classifyHtaccess(site, crlf)))
 	})
 	t.Run("continued lines", func(t *testing.T) {
-		assert.Equal(t, []got{{1, "Redirect", HtaccessEquivalent, "redirect"}},
+		assert.Equal(t, []got{{1, "Redirect", HtaccessManual, "redirect"}},
 			reduce(classifyHtaccess(site, []byte("Redirect 301 \\\n /a \\\n https://example.com/b\n"))))
 	})
 	t.Run("too many lines", func(t *testing.T) {
@@ -209,13 +214,13 @@ func TestClassifyHtaccessHostileInput(t *testing.T) {
 			fmt.Fprintf(&b, "Header set X-%d 1\n", i)
 		}
 		findings := classifyHtaccess(site, []byte(b.String()))
-		require.Len(t, findings, htaccessMaxFindingsPerFile+1)
-		assert.Equal(t, "not_checked", findings[htaccessMaxFindingsPerFile].Feature)
+		require.Len(t, findings, htaccessMaxFindingsPerFile)
+		assert.Equal(t, "not_checked", findings[htaccessMaxFindingsPerFile-1].Feature)
 	})
 	t.Run("long and control text is clipped", func(t *testing.T) {
 		findings := classifyHtaccess(site, []byte("Header set X-A \""+strings.Repeat("é", 400)+"\"\tb\n"))
 		require.Len(t, findings, 1)
-		assert.LessOrEqual(t, len(findings[0].Text), htaccessMaxText+3)
+		assert.LessOrEqual(t, len(findings[0].Text), htaccessMaxText)
 		assert.True(t, strings.HasSuffix(findings[0].Text, "..."))
 		assert.NotContains(t, findings[0].Text, "\t")
 	})
@@ -228,5 +233,120 @@ func TestClassifyHtaccessHostileInput(t *testing.T) {
 func TestHtaccessFeaturesHaveText(t *testing.T) {
 	for _, f := range []string{"front_controller", "redirect", "not_checked", "cache_plugin"} {
 		assert.NotEqual(t, f, HtaccessFeatureText(f))
+	}
+}
+
+func TestHtaccessRedirectSemantics(t *testing.T) {
+	site := htaccessSite{Domain: "example.com"}
+	for _, tt := range []struct{ body, want string }{
+		{"RewriteRule ^old$ https://example.net/new [R=301,L,QSD]", HtaccessEquivalent},
+		{"RewriteRule ^old$ https://example.net/new?a=b [R=307,L]", HtaccessEquivalent},
+		{"RewriteRule ^old$ https://example.net/new [R=301,L]", HtaccessManual},
+		{"RewriteRule ^old$ https://example.net/new?a=b [R,L,QSA]", HtaccessManual},
+		{"RewriteRule ^old$ https://example.net/new?a=b [R,L,NC]", HtaccessManual},
+		{"RewriteRule ^old$ https://example.net/new?a=b [R]", HtaccessManual},
+		{"RewriteRule ^old$ javascript:old [R,L,QSD]", HtaccessManual},
+		{"RewriteRule ^old$ /new [R,L,QSD]", HtaccessManual},
+		{"RewriteRule ^old$ https://example.net/new?a=b [R,L,E=FOO:bar]", HtaccessUnsupported},
+		{"RewriteRule ^old.html$ https://example.net/new?a=b [R,L]", HtaccessManual},
+		{"RewriteRule ^old\\.html$ https://example.net/new?a=b [R,L]", HtaccessEquivalent},
+		{"RewriteRule ^__phpanel_errors/404$ https://example.net/new?a=b [R,L]", HtaccessManual},
+		{"RewriteRule ^old$ https://example.net/new?a=b R,L", HtaccessUnsupported},
+		{"RewriteCond %{HTTP_HOST} ^www\\.example\\.com$\nRewriteRule ^old$ https://example.net/new?a=b [R,L]", HtaccessManual},
+		{"<IfDefine DEBUG>\nRewriteRule ^old$ https://example.net/new?a=b [R,L]\n</IfDefine>", HtaccessManual},
+		{"RewriteCond %{HTTPS} off\nRewriteRule ^(.*)$ https://%{HTTP_HOST}/$1 [R=302,L]", HtaccessUnsupported},
+		{"RewriteCond %{HTTPS} off\nRewriteRule ^(.*)$ https://%{HTTP_HOST}%{REQUEST_URI}/extra [R=301,L]", HtaccessUnsupported},
+		{"RewriteCond %{HTTPS} off\nRewriteRule ^(.*)$ https://%{HTTP_HOST}/$1 [R=301,L]", HtaccessCovered},
+	} {
+		t.Run(tt.body, func(t *testing.T) {
+			f := classifyHtaccess(site, []byte(tt.body))
+			require.Len(t, f, 1)
+			assert.Equal(t, tt.want, f[0].Status)
+		})
+	}
+}
+
+func TestHtaccessCoverageRequiresMatchingBehaviour(t *testing.T) {
+	for _, body := range []string{
+		"DirectoryIndex index.html index.php", "DirectoryIndex index.php",
+		"Options +Indexes +ExecCGI", "CGIPassAuth Off",
+		"SetEnvIf Authorization . OTHER=1",
+		"<Files .htaccess>\nRequire all granted\n</Files>",
+		"<FilesMatch \"^\\.ht|backup\">\nRequire all denied\n</FilesMatch>",
+		"<FilesMatch \"\\.html$\">\nRequire all denied\n</FilesMatch>",
+		"RewriteCond %{REQUEST_FILENAME} -d\nRewriteRule ^ - [L]\nRewriteRule ^ index.php [L]",
+		"RewriteCond %{REQUEST_FILENAME} !-f\nRewriteRule ^ index.php [QSD,L]",
+	} {
+		t.Run(body, func(t *testing.T) {
+			f := classifyHtaccess(htaccessSite{}, []byte(body))
+			require.NotEmpty(t, f)
+			for _, r := range f {
+				assert.Equal(t, HtaccessUnsupported, r.Status)
+			}
+		})
+	}
+}
+
+func TestHtaccessBoundaries(t *testing.T) {
+	site := htaccessSite{Domain: "example.com"}
+	assert.Empty(t, classifyHtaccess(site, []byte(strings.Repeat("#\n", htaccessMaxLines))))
+	lines, cut := htaccessLines([]byte("\\\nHeader set X-A b\n"))
+	require.False(t, cut)
+	require.Len(t, lines, 1)
+	assert.Equal(t, 1, lines[0].n)
+	f := classifyHtaccess(site, []byte(strings.Repeat("Header set X-A b\n", htaccessMaxFindingsPerFile)))
+	require.Len(t, f, htaccessMaxFindingsPerFile)
+	assert.Equal(t, "headers", f[len(f)-1].Feature)
+	assert.Equal(t, "ab...", clipText("abééé", 5))
+	assert.Equal(t, "a b c d", clipText("a\u009bb\u202ec\u2028d", 64))
+	assert.Equal(t, "a", clipText("abc", 1))
+	f = classifyHtaccess(site, []byte("# BEGIN W3TC\nDeny from all\n"))
+	require.NotEmpty(t, f)
+	assert.Equal(t, "deny_path", f[len(f)-1].Feature)
+}
+
+func TestHtaccessQuotedRequireIsNotAnIPList(t *testing.T) {
+	f := classifyHtaccess(htaccessSite{}, []byte("Require \"not ip 192.0.2.1\""))
+	require.Len(t, f, 1)
+	assert.Equal(t, HtaccessUnsupported, f[0].Status)
+}
+
+func TestHtaccessOmitsPrivateValues(t *testing.T) {
+	for _, line := range []string{
+		"SetEnv NAME example-value",
+		"RequestHeader set Authorization example-value",
+		"Header set Set-Cookie example-value",
+		"php_value custom.setting example-value",
+		"RewriteRule ^ - [E=NAME:example-value]",
+		"RewriteRule ^ - [E=NAME:example-value,F]",
+		"RewriteRule ^ - [CO=NAME:example-value:example.com]",
+		"Redirect /a https://example.com/?value=example-value",
+		"ErrorDocument 404 https://example.com/?value=example-value",
+		"Require expr example-value",
+	} {
+		f := classifyHtaccess(htaccessSite{}, []byte(line))
+		require.Len(t, f, 1)
+		assert.NotContains(t, f[0].Text, "example-value")
+	}
+}
+
+func TestHtaccessUncertainRules(t *testing.T) {
+	for _, body := range []string{
+		"RewriteEngine Off\nRewriteRule ^old$ https://example.net/new [R,L,QSD]",
+		"RewriteRule ^old$ https://example.net/new \"[R,L,QSD]",
+		"Order Allow,Deny\nDeny from 192.0.2.1",
+		"Deny from \"192.0.2.1",
+		"<RequireAll>\nRequire all granted\nRequire not ip 192.0.2.1\n</RequireAll>\nRequire all granted",
+		"RewriteCond %{REQUEST_FILENAME} !-f\nRewriteRule ^ index.php [L]",
+		"RewriteCond %{REQUEST_FILENAME} !-f\nRewriteCond %{REQUEST_FILENAME} !-d\nRewriteRule ^ index.php [L]\nRewriteEngine Off",
+		"RewriteRule .* - [R=301,L,E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]",
+	} {
+		t.Run(body, func(t *testing.T) {
+			f := classifyHtaccess(htaccessSite{}, []byte(body))
+			require.NotEmpty(t, f)
+			for _, r := range f {
+				assert.Contains(t, []string{HtaccessUnsupported, HtaccessManual}, r.Status)
+			}
+		})
 	}
 }

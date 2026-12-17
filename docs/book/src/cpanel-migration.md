@@ -424,36 +424,41 @@ whmapi1 dumpzone domain=example.com > example.com.zone
 
 ## .htaccess rules
 
-PH Panel serves sites with nginx, which does not read `.htaccess` files. The
-node sends every `.htaccess` file of the account's home with the migration
-metadata (up to 256 KiB each and 2,000 files), and the plan lists each rule
-under every site it applies to: the site whose document root holds the file
-most closely, and any site whose document root lies below it. The review step
-and `phpanelctl import-cpanel` show the report; `--json` gives it as
-`htaccess`. Each rule gets one of four answers:
+PH Panel serves sites with nginx. The importer reports `.htaccess` rules
+without running or applying them. The review step and `phpanelctl import-cpanel`
+show the report. Use `--json` to read the `htaccess` list.
+
+Each file belongs to the sites with the closest enclosing document root.
+Sites below its folder inherit it. A missing root defaults to `public_html`.
 
 - **Covered by default**: every PH Panel site already behaves this way. This
   includes the WordPress and Laravel front controllers at the document root,
   passing the `Authorization` header to PHP, HTTP to HTTPS redirects once the
   certificate is ready, `Options -Indexes`, `DirectoryIndex index.php
   index.html`, and blocking dot files.
-- **Exact equivalent**: a domain feature does the same thing. A redirect from
-  a fixed path, as cPanel's Redirects page writes it, maps to a redirect row
-  (a relative target is made absolute on `https://` and the domain); a site-wide
-  list of denied addresses maps to IP access rules.
-- **Set up by hand**: a domain feature can do it with your input. Error pages
-  need their content, protected directories need new passwords, a wildcard
-  redirect becomes a `/*` redirect, `AddHandler` for a cPanel PHP version
+- **Exact equivalent** means you can recreate the behavior with a domain
+  setting. Examples include a site-wide list of blocked addresses and a
+  fixed path that always redirects to the same absolute URL, regardless
+  of the incoming query string.
+- **Set up by hand** means you need to choose how to handle the rule.
+  Check redirects that depend on the host, preserve query strings, use
+  relative targets or match a path prefix. Error pages need their content
+  and protected directories need new passwords. `AddHandler` for a cPanel PHP version
   becomes the domain's PHP version, and `php_value`/`php_flag` move to a
   `.user.ini` file in the same folder, which PHP-FPM reads.
 - **Unsupported**: there is no equivalent. Each domain with unsupported rules
   gets a line under `warnings`.
 
-A file inherited from a folder above the document root never counts as an
-exact equivalent, because its paths are relative to that folder. A file that
-is too large, past the file limit, or not text is reported as not checked.
-Caching plugin blocks (W3 Total Cache, WP Rocket and similar) are reported once
-per block: the plugin keeps working through PHP without them.
+Inherited rules never count as exact equivalents. The report groups caching
+plugin blocks into one finding each. It shortens long previews and hides
+environment values, PHP settings, private headers and redirect queries.
+Check the source file for the full text.
+
+The node sends up to 256 KiB per file for the first 2,000 files. Larger
+files and binary files appear as unchecked. A warning counts files past
+the limit. The report reads up to 10,000 lines per file and shows up to
+200 findings per file per site, including any truncation notice. A warning
+appears if the report exceeds 5,000 findings across all sites.
 
 Redirects are recreated under Account -> Domains -> Redirects: source path,
 absolute `http`/`https` target, status code, and whether to preserve the path.

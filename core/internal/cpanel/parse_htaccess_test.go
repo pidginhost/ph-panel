@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -63,7 +64,7 @@ func TestParseReportsHtaccessPerSite(t *testing.T) {
 		findings = append(findings, siteFinding{f.Domain, f.File, f.Line, f.Status, f.Feature})
 	}
 	assert.Equal(t, []siteFinding{
-		{"example.com", "public_html/.htaccess", 1, HtaccessEquivalent, "redirect"},
+		{"example.com", "public_html/.htaccess", 1, HtaccessManual, "redirect"},
 		// The main site's file sits above the addon's root: Apache applies it
 		// there too, but not as an exact equivalent.
 		{"shop.example", "public_html/.htaccess", 1, HtaccessManual, "redirect"},
@@ -112,4 +113,72 @@ func TestParseCountsHtaccessFilesPastTheLimit(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, plan.Htaccess)
 	assert.Contains(t, plan.Warnings, "2 more .htaccess files were not checked")
+}
+
+func TestHtaccessUsesImportRoots(t *testing.T) {
+	const rule = "RewriteRule ^old$ https://example.net/new [R,L,QSD]"
+	archive := buildPAXArchive(t, []paxEntry{
+		{name: "cp/bob", body: "DNS=example.com\n"},
+		{name: "userdata/main", body: "parked_domains: [alias.example]\nsub_domains: [shop.example.com]\n"},
+		{name: "userdata/shop.example.com", body: "documentroot: /home/bob/public_html/shop/"},
+		{name: "homedir/.htaccess", body: rule},
+		{name: "homedir/public_html/.htaccess", body: rule},
+		{name: "homedir/public_html/shop/.htaccess", body: rule},
+		{name: "homedir/public_html/shopping/.htaccess", body: rule},
+		{name: "outer/inner/homedir/public_html/.htaccess", body: rule},
+	})
+	plan, err := Parse(bytes.NewReader(archive))
+	require.NoError(t, err)
+	var got []string
+	for _, f := range plan.Htaccess {
+		got = append(got, f.Domain+" "+f.File+" "+f.Status)
+	}
+	assert.Equal(t, []string{
+		"example.com .htaccess manual", "example.com public_html/.htaccess equivalent", "example.com public_html/shopping/.htaccess equivalent",
+		"shop.example.com .htaccess manual", "shop.example.com public_html/.htaccess manual", "shop.example.com public_html/shop/.htaccess equivalent",
+		"alias.example .htaccess manual", "alias.example public_html/.htaccess equivalent", "alias.example public_html/shopping/.htaccess equivalent",
+	}, got)
+}
+
+func TestHtaccessArchiveBounds(t *testing.T) {
+	body := "Header set X-A b\n"
+	exact := body + strings.Repeat(" ", htaccessMaxBodyBytes-len(body))
+	entries := []paxEntry{
+		{name: "cp/bob", body: "DNS=example.com\n"},
+		{name: "userdata/example.com", body: "documentroot: /home/bob/public_html"},
+		{name: "homedir/public_html/exact/.htaccess", body: exact},
+		{name: "homedir/public_html/large/.htaccess", body: exact + " "},
+		{name: "homedir/public_html/marked/.htaccess", body: body, omitted: htaccessOmittedTooMany},
+		{name: "homedir/public_html/\x1b\n" + strings.Repeat("a", 500) + "/.htaccess", body: body},
+	}
+	for i := 4; i < htaccessMaxFiles; i++ {
+		entries = append(entries, paxEntry{name: "homedir/empty/.htaccess"})
+	}
+	entries = append(entries, paxEntry{name: "homedir/public_html/past/.htaccess", body: body})
+	plan, err := Parse(bytes.NewReader(buildPAXArchive(t, entries)))
+	require.NoError(t, err)
+	require.Len(t, plan.Htaccess, 4)
+	assert.Equal(t, "headers", plan.Htaccess[0].Feature)
+	assert.Equal(t, "not_checked", plan.Htaccess[1].Feature)
+	assert.Equal(t, "public_html/marked/.htaccess", plan.Htaccess[2].File)
+	assert.Equal(t, "headers", plan.Htaccess[2].Feature)
+	assert.NotContains(t, plan.Htaccess[3].File, "\x1b")
+	assert.NotContains(t, plan.Htaccess[3].File, "\n")
+	assert.LessOrEqual(t, len(plan.Htaccess[3].File), htaccessMaxText)
+	assert.Contains(t, plan.Warnings, "1 more .htaccess file was not checked")
+}
+
+func TestHtaccessOnlyReadsAgentPathsAsRules(t *testing.T) {
+	archive := buildPAXArchive(t, []paxEntry{
+		{name: "cp/bob", body: "DNS=example.com\n"},
+		{name: "outer/inner/homedir/cp/.htaccess", body: "USER=unexpected\n"},
+		{name: "homedir/public_html/.htaccess ", body: "Options +Indexes"},
+		{name: "homedir\\public_html\\.htaccess", body: "Options +Indexes"},
+		{name: "./homedir/public_html/.htaccess", body: "Options -Indexes"},
+	})
+	plan, err := Parse(bytes.NewReader(archive))
+	require.NoError(t, err)
+	assert.Equal(t, "bob", plan.Username)
+	require.Len(t, plan.Htaccess, 1)
+	assert.Equal(t, HtaccessCovered, plan.Htaccess[0].Status)
 }
