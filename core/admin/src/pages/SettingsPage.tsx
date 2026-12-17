@@ -22,6 +22,7 @@ import {
 import { Monitor, Moon, Sun, User, Palette, Shield, Server } from "lucide-react";
 import { ErrorBanner } from "@phpanel/core-shared/components/ui/error-banner";
 import { FleetNameserversCard } from "../components/FleetNameserversCard";
+import { CAAIssuersCard } from "../components/CAAIssuersCard";
 
 const TABS = ["profile", "appearance", "security", "fleet"];
 
@@ -329,6 +330,7 @@ export function SettingsPage() {
 
           {isOwner && <FleetNameserversCard />}
           {isOwner && <StaticSiteLimits />}
+          {isOwner && <CAAIssuersCard />}
         </TabsContent>
       </Tabs>
     </div>

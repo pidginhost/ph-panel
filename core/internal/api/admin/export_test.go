@@ -22,3 +22,10 @@ func (h *Handler) WithNameserverLookup(lookup nameserverLookup) *Handler {
 	h.nsLookup = lookup
 	return h
 }
+
+// WithCAAReconcile replaces the pass that republishes every zone's CAA
+// records after an issuer change.
+func (h *Handler) WithCAAReconcile(fn func()) *Handler {
+	h.caaReconcile = fn
+	return h
+}

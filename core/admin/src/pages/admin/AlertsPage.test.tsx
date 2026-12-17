@@ -70,6 +70,7 @@ describe("AlertsPage", () => {
     ["cert_renewal_failed", "Certificate renewal failed"],
     ["service_down", "Service down"],
     ["runtime_down", "Runtime down"],
+    ["static_profile_missing", "Static profile missing"],
     ["node_offline", "Node offline"],
     ["orphan_unresolved", "Unresolved orphan"],
     ["csm_finding", "Security finding"],

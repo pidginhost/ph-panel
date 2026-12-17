@@ -257,6 +257,10 @@ and HA Phase D and later (tenant DB host to VIP cutover).
 
 ## Static hosting follow-up
 
+- Pilot the dedicated static profile with the paired release on a clean
+  host. Measure capacity separately and verify DNS, TLS, backups and moves.
+- Complete the portal service API and billing lifecycle before public sales.
+
 - Validate the static vhost, file worker and HTTP-01 on RHEL-family nodes.
 - Extend versioned hosting to subdomains.
 - Support importing `_redirects` and `_headers` rules. Today only `pidgin.toml`

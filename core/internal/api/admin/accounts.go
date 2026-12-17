@@ -290,6 +290,19 @@ func (h *Handler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
 		account.SuspensionReason = ""
 	}
 	if req.PlanID != nil {
+		plan, err := repo.NewPlanRepo(tx).FindByID(r.Context(), *req.PlanID)
+		if err != nil {
+			httputil.RespondError(w, 500, "plan_lookup_failed")
+			return
+		}
+		if plan == nil {
+			httputil.RespondError(w, 404, "plan_not_found")
+			return
+		}
+		if plan.Kind != account.Kind {
+			httputil.RespondError(w, http.StatusConflict, "plan_kind_mismatch")
+			return
+		}
 		user.PlanID = req.PlanID
 		account.PlanID = req.PlanID
 	}
@@ -302,16 +315,28 @@ func (h *Handler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
 	// then drive a Tenant CREATE explicitly. WP install handler
 	// does this correctly.
 	if req.NodeID != nil {
-		node, err := repo.NewNodeRepo(tx).FindByID(r.Context(), *req.NodeID)
-		if err != nil {
-			httputil.RespondError(w, http.StatusInternalServerError, "account_update_failed")
-			return
-		}
-		if node != nil && !node.HostsAccounts() {
-			httputil.RespondError(w, http.StatusConflict, models.ErrNodeDNSOnly.Error())
-			return
-		}
 		if !sameNode(previousNodeID, req.NodeID) {
+			var placementErr error
+			if account.Kind == models.KindStatic {
+				placementErr = service.ReserveStaticSlot(r.Context(), tx, *req.NodeID)
+			} else {
+				node, err := repo.NewNodeRepo(tx).FindByID(r.Context(), *req.NodeID)
+				placementErr = err
+				if err == nil {
+					placementErr = service.CheckPlacement(r.Context(), tx, node, string(account.Kind))
+				}
+			}
+			if placementErr != nil {
+				switch {
+				case errors.Is(placementErr, models.ErrNodeKindMismatch), errors.Is(placementErr, models.ErrNodeDNSOnly):
+					httputil.RespondError(w, 409, placementErr.Error())
+				case errors.Is(placementErr, service.ErrNoEligibleNode):
+					httputil.RespondError(w, 409, "no_eligible_node")
+				default:
+					httputil.RespondError(w, 500, "account_update_failed")
+				}
+				return
+			}
 			if err := h.clusterGuard.CheckAccountMove(r.Context(), tx, id); err != nil {
 				if !respondClusterRefusal(w, err) {
 					httputil.RespondError(w, http.StatusInternalServerError, "account_update_failed")
@@ -344,7 +369,12 @@ func (h *Handler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
 	if req.RuntimeName != "" || req.RuntimeVersion != "" {
 		runtimeName, runtimeVersion = req.RuntimeName, req.RuntimeVersion
 	}
-	if runtimeName != account.RuntimeName || runtimeVersion != account.RuntimeVersion || !sameNode(previousNodeID, account.NodeID) {
+	if account.Kind == models.KindStatic {
+		if runtimeName != "static" || runtimeVersion != "" {
+			httputil.RespondError(w, http.StatusConflict, "not_available_on_static")
+			return
+		}
+	} else if runtimeName != account.RuntimeName || runtimeVersion != account.RuntimeVersion || !sameNode(previousNodeID, account.NodeID) {
 		errCode, err := h.validateRuntimeForAccount(r.Context(), account, runtimeName, runtimeVersion)
 		if err != nil {
 			httputil.RespondError(w, http.StatusInternalServerError, "runtime_validation_failed")
@@ -363,6 +393,10 @@ func (h *Handler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := accounts.Update(r.Context(), account); err != nil {
+		if errors.Is(err, models.ErrPlanKindMismatch) || errors.Is(err, models.ErrNodeKindMismatch) {
+			httputil.RespondError(w, http.StatusConflict, err.Error())
+			return
+		}
 		httputil.RespondError(w, http.StatusInternalServerError, "account_update_failed")
 		return
 	}
@@ -516,6 +550,9 @@ func (h *Handler) ChangeAccountPlan(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, service.ErrAccountNotFound):
 		httputil.RespondError(w, http.StatusNotFound, "account_not_found")
 		return
+	case errors.Is(err, service.ErrPlanKindMismatch):
+		httputil.RespondError(w, http.StatusConflict, "plan_kind_mismatch")
+		return
 	case errors.Is(err, service.ErrPlanNotFound):
 		httputil.RespondError(w, http.StatusNotFound, "plan_not_found")
 		return
@@ -657,6 +694,8 @@ func respondMoveRefusal(w http.ResponseWriter, r *http.Request, accountID uuid.U
 		status, code = http.StatusConflict, "account_already_on_node"
 	case errors.Is(err, service.ErrMigrationNodeUnavailable):
 		status, code = http.StatusConflict, "migration_node_unavailable"
+	case errors.Is(err, models.ErrNodeKindMismatch), errors.Is(err, service.ErrNoEligibleNode):
+		status, code = http.StatusConflict, "node_kind_mismatch"
 	case errors.Is(err, models.ErrNodeDNSOnly):
 		status, code = http.StatusConflict, "node_dns_only"
 	case errors.Is(err, service.ErrNodeLacksStaticSites):
