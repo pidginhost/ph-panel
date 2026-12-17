@@ -75,7 +75,7 @@ Status legend: SHIPPED (in `main`), PARTIAL (some sub-work remains), N/A.
 | PHP/Python/Node/static runtimes, version switching, PHP INI overrides | yes | yes | SHIPPED |
 | Per-domain PHP version (MultiPHP): domain-level override of the account PHP version | yes | yes | SHIPPED |
 | Per-domain WAF (nginx ModSecurity + OWASP CRS): off/on/detect toggle per domain, gated on the node's reported capability | yes | yes | SHIPPED |
-| Cron jobs (run as the tenant inside the tenant cgroup; not in nsjail) | yes | yes | SHIPPED |
+| Cron jobs (run as the tenant inside the tenant cgroup; not in nsjail, so they see the host `/etc`; runtime jails get a generated `/etc`) | yes | yes | SHIPPED: cron jail open in the agent ROADMAP |
 | WordPress install/update/inventory/uninstall (wp-cli via agent) | yes | yes | SHIPPED |
 | Usage reporting (disk, bandwidth, CPU, process, error, mailbox) | yes | yes | SHIPPED |
 | Quota enforcement, 80/95% warnings, auto-suspend on bandwidth (only bandwidth-owned suspensions lift under the cap) | yes | yes | SHIPPED |

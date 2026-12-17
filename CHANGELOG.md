@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Uninstalling an app installed on a subdomain now clears the subdomain's folder instead of its parent domain's.
+- PHP, Python and Node.js sites can no longer read other accounts' names or the server's configuration, and can now write large files. Needs the matching server agent.
 
 ### Fixed
 
