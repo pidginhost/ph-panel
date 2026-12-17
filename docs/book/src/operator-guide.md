@@ -116,6 +116,13 @@ zones for the node's IPv4 address and marks confirmed listings as failures.
 Transient DNSBL lookup errors are warnings so a resolver outage does not block
 bootstrap.
 
+Mail-enabled nodes also get an SPF check on the node hostname. The agent sends
+forwarded mail from SRS addresses on that name, so receivers check SPF against
+it. The check passes when the hostname's SPF record lists the node through
+`a`, `mx`, or an `ip4`/`ip6` range holding its address, and warns otherwise.
+It does not follow `include:` or `redirect=`. Publish `v=spf1 a -all` on the
+hostname to clear it. The warning never blocks bootstrap.
+
 ## Edit a hosting server
 
 Node details appear only after the node loads. A failed load shows a Retry

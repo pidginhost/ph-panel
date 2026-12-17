@@ -749,6 +749,7 @@
   "provision.check.dnsA": "Înregistrare DNS A",
   "provision.check.reverseDns": "Reverse DNS",
   "provision.check.mailDnsbl": "Liste de blocare pentru mail (DNSBL)",
+  "provision.check.srsSpf": "SPF pentru mailul redirecționat (SRS)",
   "provision.check.agentReachable": "Agent accesibil",
   "provision.check.providerVm": "Starea VM-ului la furnizor",
   "provision.checkStatus.ok": "Reușită",

@@ -117,6 +117,17 @@ func (h *Handler) RunNodePreflight(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 
+	// 3b) SPF on the node hostname. The agent rewrites the sender of
+	// forwarded mail to an SRS address on that name; without an SPF
+	// record listing the node, receivers fail those messages anyway.
+	if node.MailEnabled {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			add(checkSRSDomainSPF(ctx, node.Hostname, node.IPAddress))
+		}()
+	}
+
 	// 4) Agent gRPC port reachable. Bootstrap dials this from the
 	// panel; if a firewall blocks 9090, the bootstrap retries
 	// silently exhaust without a clear failure mode otherwise.
@@ -273,6 +284,69 @@ func checkMailDNSBLWithResolver(ctx context.Context, resolver hostLookupResolver
 	return c
 }
 
+type txtLookupResolver interface {
+	LookupTXT(ctx context.Context, name string) ([]string, error)
+}
+
+func checkSRSDomainSPF(ctx context.Context, hostname, ip string) PreflightCheck {
+	return checkSRSDomainSPFWithResolver(ctx, &net.Resolver{}, hostname, ip)
+}
+
+// checkSRSDomainSPFWithResolver passes when the hostname's SPF record
+// authorizes the node through a, mx, or an ip4/ip6 range holding its
+// address. include: and redirect= are not followed, so a record that
+// authorizes the node only through them warns.
+func checkSRSDomainSPFWithResolver(ctx context.Context, resolver txtLookupResolver, hostname, ip string) PreflightCheck {
+	c := PreflightCheck{Name: "SRS domain SPF"}
+	hostname = strings.TrimSuffix(strings.TrimSpace(hostname), ".")
+	addr := net.ParseIP(strings.TrimSpace(ip))
+	if hostname == "" || addr == nil {
+		c.Status = "pending"
+		c.Detail = "hostname or ip_address not yet known"
+		return c
+	}
+	c.Status = "warn"
+	c.Hint = "Publish \"v=spf1 a -all\" as a TXT record on " + hostname + ": forwarded mail is sent from SRS addresses on that name."
+	records, err := resolver.LookupTXT(ctx, hostname)
+	if err != nil && !isDNSNotFound(err) {
+		c.Detail = "TXT lookup error: " + err.Error()
+		return c
+	}
+	for _, record := range records {
+		fields := strings.Fields(record)
+		if len(fields) == 0 || !strings.EqualFold(fields[0], "v=spf1") {
+			continue
+		}
+		for _, term := range fields[1:] {
+			if spfTermAuthorizes(strings.ToLower(term), addr) {
+				c.Status, c.Hint = "ok", ""
+				return c
+			}
+		}
+		c.Detail = "SPF record does not list " + addr.String() + " through a, mx, ip4 or ip6 (include: is not evaluated): " + record
+		return c
+	}
+	c.Detail = "no SPF record on " + hostname
+	return c
+}
+
+func spfTermAuthorizes(term string, addr net.IP) bool {
+	term = strings.TrimPrefix(term, "+")
+	switch {
+	case term == "a" || term == "mx":
+		return true
+	case strings.HasPrefix(term, "ip4:") || strings.HasPrefix(term, "ip6:"):
+		value := term[len("ip4:"):]
+		if !strings.Contains(value, "/") {
+			other := net.ParseIP(value)
+			return other != nil && other.Equal(addr)
+		}
+		_, network, err := net.ParseCIDR(value)
+		return err == nil && network.Contains(addr)
+	}
+	return false
+}
+
 func reverseIPv4ForDNSBL(v4 net.IP) string {
 	return strconv.Itoa(int(v4[3])) + "." +
 		strconv.Itoa(int(v4[2])) + "." +
@@ -377,7 +451,7 @@ func hostPortFromURL(s string) string {
 // match check.Name so a moving check would flicker; pinning the
 // order eliminates that.
 func sortChecks(in []PreflightCheck) []PreflightCheck {
-	order := []string{"DNS A record", "Reverse DNS", "Mail DNSBL", "Agent reachable", "Provider VM state"}
+	order := []string{"DNS A record", "Reverse DNS", "Mail DNSBL", "SRS domain SPF", "Agent reachable", "Provider VM state"}
 	out := make([]PreflightCheck, 0, len(in))
 	for _, name := range order {
 		for _, c := range in {
