@@ -25,6 +25,8 @@ func Connect(redisURL string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse redis url: %w", err)
 	}
+	// Respect deadlines on commands with a short fallback budget.
+	opts.ContextTimeoutEnabled = true
 	client := redis.NewClient(opts)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -179,6 +181,20 @@ func (s *Store) RecordTwoFactorAttempt(ctx context.Context, userID uuid.UUID, wi
 // correct code.
 func (s *Store) ResetTwoFactorAttempts(ctx context.Context, userID uuid.UUID) error {
 	return s.client.Del(ctx, "2fa_attempt:"+userID.String()).Err()
+}
+
+// RecordServiceAttempt shares the service API budgets between replicas.
+// The key distinguishes client requests from failed sign-ins by address.
+func (s *Store) RecordServiceAttempt(ctx context.Context, key string, window time.Duration) (int64, error) {
+	return s.reserveAttempt(ctx, "service_attempt:"+key, window)
+}
+
+func (s *Store) ServiceAttempts(ctx context.Context, key string) (int64, error) {
+	v, err := s.client.Get(ctx, "service_attempt:"+key).Int64()
+	if err == redis.Nil {
+		return 0, nil
+	}
+	return v, err
 }
 
 func (s *Store) reserveAttempt(ctx context.Context, key string, window time.Duration) (int64, error) {

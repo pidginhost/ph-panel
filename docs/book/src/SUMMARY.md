@@ -21,6 +21,7 @@
 
 # Reference
 
+- [Service API](service-api.md)
 - [API Reference](api-reference.md)
 - [Panel ↔ Agent Contract](panel-agent-contract.md)
 - [phpanelctl CLI](phpanelctl.md)

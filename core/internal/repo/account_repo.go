@@ -21,8 +21,18 @@ func NewAccountRepo(db DBTX) *AccountRepo {
 	return &AccountRepo{db: db}
 }
 
+// BillingManaged checks who owns the limits while the caller holds the account lock.
+func (r *AccountRepo) BillingManaged(ctx context.Context, a *models.Account) (bool, error) {
+	if a.Kind != models.KindStatic {
+		return false, nil
+	}
+	var managed bool
+	err := r.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM service_accounts WHERE account_id=$1)", a.ID).Scan(&managed)
+	return managed, err
+}
+
 const accountColumns = `id, user_id, reseller_id, plan_id, node_id, main_domain, home_dir, status, kind,
-	suspension_reason, disk_used_mb, bandwidth_used_mb,
+	billing_hold, suspension_reason, disk_used_mb, bandwidth_used_mb,
 	cpu_pct_5min, concurrent_procs, error_count_5min,
 	memory_used_mb, memory_limit_mb,
 	override_disk_space_mb, override_bandwidth_mb,
@@ -43,7 +53,7 @@ func scanAccount(row interface {
 	var phpOverrides []byte
 	err := row.Scan(
 		&a.ID, &a.UserID, &a.ResellerID, &a.PlanID, &a.NodeID, &a.MainDomain, &a.HomeDir, &a.Status, &a.Kind,
-		&a.SuspensionReason, &a.DiskUsedMB, &a.BandwidthUsedMB,
+		&a.BillingHold, &a.SuspensionReason, &a.DiskUsedMB, &a.BandwidthUsedMB,
 		&a.CPUPct5Min, &a.ConcurrentProcs, &a.ErrorCount5Min,
 		&a.MemoryUsedMB, &a.MemoryLimitMB,
 		&a.OverrideDiskSpaceMB, &a.OverrideBandwidthMB,
