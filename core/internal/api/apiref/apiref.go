@@ -75,7 +75,7 @@ var Surfaces = []*Surface{
 		match:  []string{"/api/static-deploys/"},
 	},
 	{
-		Name: "Agent install", Caller: "A node being enrolled", Auth: "One-time bootstrap token in the token query parameter",
+		Name: "Agent install", Caller: "A node being enrolled", Auth: "Bootstrap token in the token query parameter. Bootstrap consumes the token. Downloading the script does not",
 		Scheme: "BootstrapToken",
 		match:  []string{"/api/install/agent.sh"},
 	},
@@ -102,7 +102,7 @@ type Operation struct {
 	Summary string
 }
 
-var methodOrder = []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions}
+var methodOrder = []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions, http.MethodTrace}
 
 // Walk lists every operation on router, sorted by path and method. docs maps
 // a handler's function name, as runtime.FuncForPC reports it, to its summary.
@@ -170,12 +170,31 @@ func funcName(h http.Handler) string {
 	return strings.TrimSuffix(fn.Name(), "-fm")
 }
 
-// paramPattern matches a chi parameter with a regexp, as in {id:[0-9]+}.
-var paramPattern = regexp.MustCompile(`\{([^}:]+):[^}]*\}`)
-
-// openAPIPath writes a chi pattern as an OpenAPI path template.
+// openAPIPath strips chi regexps, including nested braces in quantifiers
+// such as {id:[0-9]{2,4}}. The router has already checked brace balance.
 func openAPIPath(route string) string {
-	return paramPattern.ReplaceAllString(route, "{$1}")
+	var path strings.Builder
+	depth := 0
+	inRegexp := false
+	for _, r := range route {
+		switch r {
+		case '{':
+			depth++
+		case ':':
+			if depth > 0 {
+				inRegexp = true
+			}
+		case '}':
+			depth--
+			if depth == 0 {
+				inRegexp = false
+			}
+		}
+		if !inRegexp {
+			path.WriteRune(r)
+		}
+	}
+	return path.String()
 }
 
 var pathParam = regexp.MustCompile(`\{([^}]+)\}`)

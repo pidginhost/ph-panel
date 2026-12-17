@@ -59,7 +59,7 @@ func Docs(moduleDir string) (map[string]string, error) {
 				continue
 			}
 			if summary := summarize(synopsis.Synopsis(fn.Doc.Text()), fn.Name.Name); summary != "" {
-				docs[pkgPath+"."+qualifiedName(fn)] = summary
+				docs[pkgPath+"."+qualifiedName(fn)] = bookPunctuation.Replace(summary)
 			}
 		}
 		return nil
@@ -109,6 +109,9 @@ func qualifiedName(fn *ast.FuncDecl) string {
 	}
 	return ident.Name + "." + fn.Name.Name
 }
+
+// Older Go comments use punctuation outside the book's ASCII style.
+var bookPunctuation = strings.NewReplacer("\u2014", "--", "\u2013", "-", "\u2192", "to", "\u2194", "/")
 
 // summarize drops the leading declaration name Go doc comments start with,
 // so "ListPlans returns plans." reads "Returns plans.".

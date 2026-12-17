@@ -34,7 +34,7 @@
     },
     "securitySchemes": {
       "APIToken": {
-        "description": "Account API token (phpt_). Operations list the scopes that admit them.",
+        "description": "Account API token (phpt_). Any one scope in x-token-scopes admits the operation. An empty list means session only.",
         "scheme": "bearer",
         "type": "http"
       },
@@ -45,13 +45,13 @@
         "type": "http"
       },
       "BootstrapToken": {
-        "description": "One-time node bootstrap token.",
+        "description": "Node bootstrap token. The token remains valid until bootstrap or expiry.",
         "in": "query",
         "name": "token",
         "type": "apiKey"
       },
       "CSMSignature": {
-        "description": "sha256=\u003chex HMAC-SHA256 of the request body\u003e with the node's CSM secret.",
+        "description": "sha256=\u003chex HMAC-SHA256 of the request body\u003e with the node's webhook secret for findings or verdict secret for verdicts.",
         "in": "header",
         "name": "X-CSM-Signature",
         "type": "apiKey"
@@ -69,7 +69,7 @@
     }
   },
   "info": {
-    "description": "Generated from the panel router of the source it was published from. Request and response bodies are not described yet; JSON responses use the Envelope schema.",
+    "description": "Generated from the panel router of the source it was published from. Request and response bodies are not specified. Most JSON responses use the Envelope schema.",
     "license": {
       "identifier": "AGPL-3.0-or-later",
       "name": "AGPL-3.0-or-later"
@@ -83,7 +83,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [],
@@ -96,7 +96,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -104,11 +104,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "db:read",
-              "db:write"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -128,7 +124,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -136,10 +132,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "db:write"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -158,7 +151,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -166,11 +159,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "db:read",
-              "db:write"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "GET /agent-databases/list Returns the databases the calling tenant owns + can browse.",
@@ -191,7 +180,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -199,11 +188,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "db:read",
-              "db:write"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -223,7 +208,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -231,11 +216,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "db:read",
-              "db:write"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -255,7 +236,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -263,11 +244,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "db:read",
-              "db:write"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -287,7 +264,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -295,10 +272,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "files:write"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -317,7 +291,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -325,10 +299,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "files:write"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -347,7 +318,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -355,10 +326,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "files:write"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "POST /agent-files/copy",
@@ -378,7 +346,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -386,10 +354,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "files:write"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -408,7 +373,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -416,11 +381,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "files:read",
-              "files:write"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "GET /agent-files/directory-usage?path=\u003cpath\u003e Proxies to the agent's FileService.DirectoryUsage for a one-level, largest-first disk breakdown of a directory the tenant can drill into.",
@@ -441,7 +402,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -449,10 +410,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "files:write"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -471,7 +429,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -479,11 +437,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "files:read",
-              "files:write"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "GET /agent-files/list?path=\u003cpath\u003e",
@@ -504,7 +458,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -512,10 +466,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "files:write"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -534,7 +485,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -542,10 +493,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "files:write"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -564,7 +512,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -572,11 +520,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "files:read",
-              "files:write"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "GET /agent-files/read?path=\u003cpath\u003e Streams the file body back to the client.",
@@ -597,7 +541,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -605,11 +549,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "files:read",
-              "files:write"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -629,7 +569,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -637,11 +577,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "files:read",
-              "files:write"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "GET /agent-files/stat?path=\u003cpath\u003e",
@@ -662,7 +598,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -670,10 +606,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "files:write"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "POST /agent-files/write?path=\u003cpath\u003e Body is the raw file bytes.",
@@ -693,7 +626,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -713,7 +646,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -745,7 +678,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -777,7 +710,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -799,7 +732,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -807,10 +740,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "account:read"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Returns the apps enabled for this account.",
@@ -840,7 +770,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -862,7 +792,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -870,10 +800,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "account:read"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -902,7 +829,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -910,9 +837,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Streams a successful snapshot back to the tenant as a tar archive.",
@@ -941,7 +866,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -949,9 +874,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Starts a full restore of the tenant's own snapshot and answers 202 once it is recorded.",
@@ -970,7 +893,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -978,10 +901,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "account:read"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -998,7 +918,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -1006,9 +926,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -1036,7 +954,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -1044,9 +962,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -1072,7 +988,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -1080,9 +996,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -1100,7 +1014,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -1108,11 +1022,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "db:read",
-              "db:write"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -1130,7 +1040,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -1138,10 +1048,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "db:write"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -1170,7 +1077,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -1178,10 +1085,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "db:write"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -1210,7 +1114,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -1218,10 +1122,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "db:write"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -1250,7 +1151,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -1258,10 +1159,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "db:write"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -1280,7 +1178,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -1288,11 +1186,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "db:read",
-              "db:write"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Returns every database owned by the calling account, sorted by name.",
@@ -1311,7 +1205,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -1319,10 +1213,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "db:write"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Provisions a new database + user.",
@@ -1342,7 +1233,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -1350,11 +1241,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "db:read",
-              "db:write"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Tells the client which prefix new database and database-user names must start with, so the form can show it instead of deriving it from the username itself.",
@@ -1385,7 +1272,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -1393,10 +1280,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "db:write"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Drops the database + user on the agent and removes the panel row.",
@@ -1426,7 +1310,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -1434,11 +1318,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "db:read",
-              "db:write"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -1468,7 +1348,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -1476,10 +1356,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "db:write"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -1508,7 +1385,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -1516,10 +1393,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "db:write"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Sends a new transient database password to the owning agent.",
@@ -1549,7 +1423,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -1557,9 +1431,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Removes one rule by id, scoped to the caller.",
@@ -1578,7 +1450,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -1586,12 +1458,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "dns:read",
-              "dns:write",
-              "dns:domain:\u003cid\u003e"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Returns the fleet nameserver names to set at the registrar and the delegation status of each of the account's domains.",
@@ -1613,7 +1480,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -1621,12 +1488,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "dns:read",
-              "dns:write",
-              "dns:domain:\u003cid\u003e"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Returns all DNS zones for the account's domains.",
@@ -1648,7 +1510,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -1656,10 +1518,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "account:read"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Returns domains for the authenticated account.",
@@ -1677,7 +1536,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -1685,9 +1544,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Adds a domain to the account.",
@@ -1716,7 +1573,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -1724,9 +1581,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Deletes a domain and cascades to all attached resources: its forwarders, mailboxes and subdomains, and, when no other live site of the account serves its document root, the document_root files on the agent and the databases linked via domain_id.",
@@ -1753,7 +1608,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -1761,10 +1616,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "account:read"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Returns a single domain with its subdomains and email counts.",
@@ -1794,7 +1646,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -1802,10 +1654,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "account:read"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Returns parsed visitor analytics for a domain by asking the tenant's node agent to aggregate its access log.",
@@ -1835,7 +1684,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -1843,10 +1692,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "account:read"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Returns the apps installed on a domain owned by the authenticated account.",
@@ -1884,7 +1730,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -1892,9 +1738,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Is the generic app uninstall endpoint.",
@@ -1929,7 +1773,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -1937,10 +1781,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "account:read"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Polls the agent for the current state of an async install and finalizes the panel row (ready+url+cron, or failed+db-rollback) on first terminal state.",
@@ -1978,7 +1819,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -1986,9 +1827,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Is the generic one-click app installer.",
@@ -2017,7 +1856,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -2025,12 +1864,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "dns:read",
-              "dns:write",
-              "dns:domain:{domainID}"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Returns one domain's last delegation check.",
@@ -2062,7 +1896,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -2070,11 +1904,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "dns:write",
-              "dns:domain:{domainID}"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Checks one domain now.",
@@ -2105,7 +1935,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -2113,12 +1943,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "dns:read",
-              "dns:write",
-              "dns:domain:{domainID}"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Checks whether the domain's published mail DNS records (MX, SPF, DKIM, DMARC, MTA-STS) are actually resolvable in public DNS and match what the panel wrote into the zone.",
@@ -2150,7 +1975,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -2158,10 +1983,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "account:read"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Returns the domain's whole-site autoindex mode.",
@@ -2189,7 +2011,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -2197,9 +2019,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Sets the whole-site autoindex mode.",
@@ -2228,7 +2048,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -2236,10 +2056,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "account:read"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Returns the domain's per-directory listing overrides ordered by path.",
@@ -2267,7 +2084,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -2275,9 +2092,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Adds a per-directory listing override.",
@@ -2306,7 +2121,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -2314,12 +2129,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "dns:read",
-              "dns:write",
-              "dns:domain:{domainID}"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Returns or auto-creates the zone for a domain.",
@@ -2351,7 +2161,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -2359,12 +2169,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "dns:read",
-              "dns:write",
-              "dns:domain:{domainID}"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Returns or auto-creates the zone for a domain.",
@@ -2396,7 +2201,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -2404,12 +2209,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "dns:read",
-              "dns:write",
-              "dns:domain:{domainID}"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Exports all records in BIND zone file format.",
@@ -2441,7 +2241,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -2449,11 +2249,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "dns:write",
-              "dns:domain:{domainID}"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Imports records from BIND zone file format.",
@@ -2484,7 +2280,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -2492,12 +2288,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "dns:read",
-              "dns:write",
-              "dns:domain:{domainID}"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Returns all records in a domain's zone.",
@@ -2527,7 +2318,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -2535,11 +2326,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "dns:write",
-              "dns:domain:{domainID}"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Adds a new record to a domain's zone.",
@@ -2578,7 +2365,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -2586,11 +2373,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "dns:write",
-              "dns:domain:{domainID}"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Removes a record from a domain's zone.",
@@ -2627,7 +2410,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -2635,11 +2418,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "dns:write",
-              "dns:domain:{domainID}"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Modifies an existing record.",
@@ -2670,7 +2449,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -2678,9 +2457,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -2708,7 +2485,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -2716,10 +2493,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "account:read"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Returns the mailboxes of a domain owned by the caller.",
@@ -2747,7 +2521,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -2755,9 +2529,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Adds a mailbox under a domain owned by the caller.",
@@ -2786,7 +2558,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -2794,10 +2566,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "account:read"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -2824,7 +2593,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -2832,9 +2601,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -2862,7 +2629,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -2870,10 +2637,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "account:read"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Returns the custom error pages for a domain.",
@@ -2911,7 +2675,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -2919,9 +2683,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Removes the override for one status code.",
@@ -2956,7 +2718,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -2964,9 +2726,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Upserts the custom HTML for one status code.",
@@ -2995,7 +2755,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -3003,9 +2763,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Clears the domain's hotlink protection.",
@@ -3032,7 +2790,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -3040,10 +2798,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "account:read"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Returns the domain's hotlink protection, or a disabled default when none is configured.",
@@ -3071,7 +2826,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -3079,9 +2834,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Upserts the domain's hotlink protection.",
@@ -3110,7 +2863,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -3118,12 +2871,10 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
-        "summary": "Wipes a WordPress install — file tree on the agent, database row + agent-side DB DELETE on the panel — for the (domain, install_path) pair the caller specifies.",
+        "summary": "Wipes a WordPress install -- file tree on the agent, database row + agent-side DB DELETE on the panel -- for the (domain, install_path) pair the caller specifies.",
         "tags": [
           "Account"
         ],
@@ -3147,7 +2898,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -3155,10 +2906,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "account:read"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Reports every WordPress install present on the domain.",
@@ -3186,7 +2934,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -3194,9 +2942,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Provisions a database for the domain and drives the agent's AppInstallerService to lay down a fresh WordPress install.",
@@ -3225,7 +2971,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -3233,9 +2979,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -3263,7 +3007,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -3271,10 +3015,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "account:read"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Returns the domain's IP allow/deny rules in order.",
@@ -3302,7 +3043,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -3310,9 +3051,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Adds an allow/deny rule to a domain.",
@@ -3341,7 +3080,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -3349,10 +3088,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "account:read"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -3381,7 +3117,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -3389,10 +3125,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "account:read"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -3421,7 +3154,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -3429,10 +3162,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "account:read"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Returns the IMAP and SMTP settings for a domain of the caller: the same values autoconfig and autodiscover serve.",
@@ -3462,7 +3192,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -3470,9 +3200,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -3500,7 +3228,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -3508,9 +3236,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Sets a domain's MTA-STS policy mode (none|testing|enforce).",
@@ -3539,7 +3265,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -3547,10 +3273,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "account:read"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Returns the domain's PHP version override plus the context the SPA needs to render the selector (account default and catalog choices).",
@@ -3578,7 +3301,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -3586,9 +3309,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Sets or clears the domain's PHP version override (MultiPHP).",
@@ -3617,7 +3338,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -3625,10 +3346,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "account:read"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -3655,7 +3373,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -3663,9 +3381,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -3693,7 +3409,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -3701,10 +3417,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "account:read"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -3731,7 +3444,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -3739,9 +3452,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -3769,7 +3480,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -3777,9 +3488,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Flips a domain's HTTPS state after creation.",
@@ -3808,7 +3517,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -3816,9 +3525,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Reverts to ACME and drops the stored cert/key.",
@@ -3845,7 +3552,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -3853,12 +3560,10 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
-        "summary": "Pins a tenant cert/key to the domain (validates PEM, hostname coverage, key↔cert match, not-before/after).",
+        "summary": "Pins a tenant cert/key to the domain (validates PEM, hostname coverage, key/cert match, not-before/after).",
         "tags": [
           "Account"
         ],
@@ -3884,7 +3589,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -3892,9 +3597,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Turns static hosting off for a domain and gives it back the document root it had before its first deploy.",
@@ -3921,7 +3624,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -3929,13 +3632,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "sites:read",
-              "sites:deploy",
-              "account:read",
-              "sites:domain:{domainID}"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Reports static hosting on a domain: whether the node can serve it, whether it is on, and what the node serves.",
@@ -3966,7 +3663,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -3974,9 +3671,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Turns static hosting on for a domain, or sets the client-side routing of a site that has it on.",
@@ -4005,7 +3700,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -4013,11 +3708,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "sites:deploy",
-              "sites:domain:{domainID}"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Opens a deploy of a domain that has static hosting on and answers its one-time ticket.",
@@ -4056,7 +3747,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -4064,13 +3755,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "sites:read",
-              "sites:deploy",
-              "account:read",
-              "sites:domain:{domainID}"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Reports a deploy of the domain: the same state its ticket reads.",
@@ -4103,7 +3788,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -4111,13 +3796,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "sites:read",
-              "sites:deploy",
-              "account:read",
-              "sites:domain:{domainID}"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Lists the versions of a static site that are on the node, newest first.",
@@ -4158,7 +3837,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -4166,9 +3845,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Deletes a version that is not live from the node.",
@@ -4205,7 +3882,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -4213,11 +3890,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "sites:deploy",
-              "sites:domain:{domainID}"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Makes a version that is on the node the live one.",
@@ -4248,7 +3921,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -4256,10 +3929,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "account:read"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Returns subdomains for a domain owned by the caller.",
@@ -4287,7 +3957,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -4295,9 +3965,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Adds a subdomain under a domain owned by the caller.",
@@ -4326,7 +3994,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -4334,10 +4002,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "account:read"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Returns the domain's WAF mode.",
@@ -4365,7 +4030,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -4373,9 +4038,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Sets the domain's WAF mode (off / on / detect).",
@@ -4394,7 +4057,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -4402,10 +4065,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "account:read"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Returns the caller's mailboxes on all of its live domains.",
@@ -4435,7 +4095,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -4443,9 +4103,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -4471,7 +4129,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -4479,10 +4137,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "account:read"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Returns one live mailbox of the caller on a live domain.",
@@ -4512,7 +4167,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -4520,9 +4175,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -4550,7 +4203,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -4558,9 +4211,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -4588,7 +4239,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -4596,9 +4247,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -4626,7 +4275,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -4634,9 +4283,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -4664,7 +4311,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -4672,9 +4319,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -4702,7 +4347,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -4710,9 +4355,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -4740,7 +4383,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -4748,9 +4391,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Changes a mailbox's quota.",
@@ -4779,7 +4420,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -4787,9 +4428,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Replaces a mailbox's suspension flags: its login, its incoming mail and its outgoing mail, each withdrawn on its own.",
@@ -4818,7 +4457,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -4826,10 +4465,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "account:read"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -4848,7 +4484,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -4856,10 +4492,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "account:read"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Returns the caller's forwarders on all of its live domains.",
@@ -4889,7 +4522,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -4897,9 +4530,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -4925,7 +4556,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -4933,9 +4564,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Changes a forwarder's source or destination on its own domain.",
@@ -4954,7 +4583,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -4962,10 +4591,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "account:read"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Returns the account's stored repositories.",
@@ -4983,7 +4609,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -4991,9 +4617,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Clones or initialises a repo on the tenant's node, then persists the metadata.",
@@ -5022,7 +4646,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -5030,9 +4654,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Removes the repo on the node and the stored row.",
@@ -5061,7 +4683,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -5069,9 +4691,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Checks out the working tree into the deploy path.",
@@ -5100,7 +4720,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -5108,9 +4728,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Fast-forwards a repo on the tenant's node.",
@@ -5129,7 +4747,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -5137,10 +4755,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "account:read"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Returns the enabled app catalog entries in their tenant-safe projection (setup/fetch/env fields omitted).",
@@ -5170,7 +4785,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -5178,9 +4793,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Removes one IP rule by id, scoped to the caller.",
@@ -5199,7 +4812,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -5207,10 +4820,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "account:read"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -5227,7 +4837,7 @@
       "put": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -5235,9 +4845,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -5255,7 +4863,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -5263,10 +4871,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "account:read"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -5285,7 +4890,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -5293,9 +4898,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -5313,7 +4916,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -5321,9 +4924,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -5341,7 +4942,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -5349,9 +4950,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -5379,7 +4978,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -5387,10 +4986,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "account:read"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Returns preferences for an app.",
@@ -5418,7 +5014,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -5426,9 +5022,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Sets preferences for an app.",
@@ -5447,7 +5041,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -5455,10 +5049,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "account:read"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Returns the authenticated user's profile.",
@@ -5476,7 +5067,7 @@
       "put": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -5508,7 +5099,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -5516,9 +5107,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -5544,7 +5133,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -5552,9 +5141,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -5582,7 +5169,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -5590,9 +5177,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -5610,7 +5195,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -5618,10 +5203,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "account:read"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Returns the account's current runtime + the panel's supported (name, version) choices.",
@@ -5639,7 +5221,7 @@
       "put": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -5647,9 +5229,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Sets the tenant's runtime + version.",
@@ -5668,7 +5248,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -5676,10 +5256,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "account:read"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Returns current overrides + allowed-directive map.",
@@ -5697,7 +5274,7 @@
       "put": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -5705,9 +5282,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Replaces the map.",
@@ -5726,7 +5301,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -5757,7 +5332,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -5788,7 +5363,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -5796,9 +5371,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Deletes a subdomain owned by the caller.",
@@ -5835,7 +5408,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -5843,9 +5416,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Is the generic one-click installer scoped to a subdomain.",
@@ -5864,7 +5435,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -5872,10 +5443,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "account:read"
-            ]
+            "APIToken": []
           }
         ],
         "summary": "Returns the account's resource usage vs plan limits.",
@@ -5895,7 +5463,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -5903,10 +5471,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "account:read"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -5925,7 +5490,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -5933,10 +5498,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "account:read"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -5953,7 +5515,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -5961,9 +5523,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -5991,7 +5551,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -5999,9 +5559,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -6027,7 +5585,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -6035,9 +5593,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -6065,7 +5621,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -6073,10 +5629,7 @@
             "BearerJWT": []
           },
           {
-            "APIToken": [
-              "*",
-              "account:read"
-            ]
+            "APIToken": []
           }
         ],
         "tags": [
@@ -6095,7 +5648,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -6115,7 +5668,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -6134,7 +5687,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -6165,7 +5718,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -6194,7 +5747,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -6223,7 +5776,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -6254,7 +5807,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -6285,7 +5838,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -6316,7 +5869,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -6347,7 +5900,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -6377,7 +5930,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -6407,7 +5960,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -6428,7 +5981,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -6447,7 +6000,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -6468,7 +6021,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -6499,7 +6052,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -6528,7 +6081,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -6549,7 +6102,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -6570,7 +6123,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -6591,7 +6144,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -6612,7 +6165,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -6643,7 +6196,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -6674,7 +6227,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -6695,7 +6248,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -6715,7 +6268,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -6735,7 +6288,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -6754,7 +6307,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -6775,7 +6328,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -6806,7 +6359,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -6835,7 +6388,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -6866,7 +6419,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -6897,7 +6450,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -6926,7 +6479,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -6957,7 +6510,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -6988,7 +6541,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7019,7 +6572,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7040,7 +6593,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7071,7 +6624,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7092,7 +6645,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7110,7 +6663,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7140,7 +6693,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7170,7 +6723,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7201,7 +6754,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7221,7 +6774,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7240,7 +6793,7 @@
       "put": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7261,7 +6814,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7282,7 +6835,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7303,7 +6856,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7324,7 +6877,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7343,7 +6896,7 @@
       "put": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7364,7 +6917,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7383,7 +6936,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7404,7 +6957,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7425,7 +6978,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7444,7 +6997,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7465,7 +7018,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7486,7 +7039,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7516,7 +7069,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7547,7 +7100,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7568,7 +7121,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7588,7 +7141,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7607,7 +7160,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7638,7 +7191,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7667,7 +7220,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7698,7 +7251,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7719,7 +7272,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7750,7 +7303,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7758,7 +7311,7 @@
             "BearerJWT": []
           }
         ],
-        "summary": "Handles GET /api/admin/fleet/alerts/{id}/deliveries — used by the per-alert detail panel in the UI.",
+        "summary": "Handles GET /api/admin/fleet/alerts/{id}/deliveries -- used by the per-alert detail panel in the UI.",
         "tags": [
           "Owner"
         ],
@@ -7781,7 +7334,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7802,7 +7355,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7823,7 +7376,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7844,7 +7397,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7865,7 +7418,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7886,7 +7439,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7907,7 +7460,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7938,7 +7491,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7959,7 +7512,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -7980,7 +7533,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -8001,7 +7554,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -8019,7 +7572,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -8049,7 +7602,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -8077,7 +7630,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -8105,7 +7658,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -8135,7 +7688,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -8164,7 +7717,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -8195,7 +7748,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -8226,7 +7779,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -8234,7 +7787,7 @@
             "BearerJWT": []
           }
         ],
-        "summary": "Walks the Initiate → sign → Finalize handshake against the agent using an operator-supplied plaintext token.",
+        "summary": "Walks the Initiate to sign to Finalize handshake against the agent using an operator-supplied plaintext token.",
         "tags": [
           "Owner"
         ],
@@ -8257,7 +7810,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -8288,7 +7841,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -8319,7 +7872,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -8350,7 +7903,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -8381,7 +7934,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -8412,7 +7965,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -8443,7 +7996,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -8472,7 +8025,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -8503,7 +8056,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -8534,7 +8087,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -8565,7 +8118,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -8596,7 +8149,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -8627,7 +8180,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -8658,7 +8211,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -8696,7 +8249,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -8732,7 +8285,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -8752,7 +8305,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -8772,7 +8325,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -8791,7 +8344,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -8822,7 +8375,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -8851,7 +8404,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -8880,7 +8433,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -8901,7 +8454,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -8920,7 +8473,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -8951,7 +8504,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -8982,7 +8535,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -9013,7 +8566,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -9044,7 +8597,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -9074,7 +8627,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -9094,7 +8647,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -9113,7 +8666,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -9144,7 +8697,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -9173,7 +8726,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -9202,7 +8755,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -9233,7 +8786,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -9262,7 +8815,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -9283,7 +8836,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -9302,7 +8855,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -9323,7 +8876,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -9331,7 +8884,7 @@
             "BearerJWT": []
           }
         ],
-        "summary": "Returns the distinct set of labels across every node — used by the admin SPA's runtime-scope multi-select.",
+        "summary": "Returns the distinct set of labels across every node -- used by the admin SPA's runtime-scope multi-select.",
         "tags": [
           "Owner"
         ],
@@ -9344,7 +8897,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -9374,7 +8927,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -9403,7 +8956,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -9434,7 +8987,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -9455,7 +9008,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -9476,7 +9029,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -9497,7 +9050,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -9518,7 +9071,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -9537,7 +9090,7 @@
       "put": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -9558,7 +9111,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -9589,7 +9142,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -9620,7 +9173,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -9659,7 +9212,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -9680,7 +9233,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -9701,7 +9254,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -9722,7 +9275,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -9742,7 +9295,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -9760,7 +9313,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -9790,7 +9343,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -9818,7 +9371,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -9848,7 +9401,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -9868,7 +9421,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -9890,7 +9443,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -9913,7 +9466,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -9936,7 +9489,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -9959,7 +9512,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -9982,7 +9535,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -10005,7 +9558,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [],
@@ -10019,7 +9572,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [],
@@ -10033,7 +9586,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [],
@@ -10047,7 +9600,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -10067,7 +9620,7 @@
       "put": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -10100,7 +9653,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -10131,7 +9684,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -10154,7 +9707,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -10187,7 +9740,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -10210,7 +9763,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [],
@@ -10224,7 +9777,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [],
@@ -10238,7 +9791,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [],
@@ -10262,7 +9815,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -10289,7 +9842,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -10307,7 +9860,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -10324,7 +9877,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [],
@@ -10337,7 +9890,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [],
@@ -10350,7 +9903,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [],
@@ -10363,7 +9916,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [],
@@ -10377,7 +9930,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [],
@@ -10391,7 +9944,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -10418,7 +9971,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -10444,7 +9997,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -10462,7 +10015,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -10482,7 +10035,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -10514,7 +10067,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -10544,7 +10097,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -10576,7 +10129,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -10608,7 +10161,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -10648,7 +10201,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -10680,7 +10233,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -10720,7 +10273,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -10758,7 +10311,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -10790,7 +10343,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -10822,7 +10375,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -10854,7 +10407,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -10876,7 +10429,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -10898,7 +10451,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -10918,7 +10471,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -10940,7 +10493,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -10972,7 +10525,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -11002,7 +10555,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -11034,7 +10587,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -11066,7 +10619,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -11096,7 +10649,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -11128,7 +10681,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -11160,7 +10713,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -11192,7 +10745,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -11214,7 +10767,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -11235,7 +10788,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -11256,7 +10809,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -11275,7 +10828,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -11306,7 +10859,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -11335,7 +10888,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -11364,7 +10917,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -11395,7 +10948,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -11423,7 +10976,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -11451,7 +11004,7 @@
         ],
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -11469,7 +11022,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -11489,7 +11042,7 @@
       "put": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -11511,7 +11064,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [
@@ -11534,7 +11087,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [],
@@ -11545,7 +11098,7 @@
       "post": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [],
@@ -11558,7 +11111,7 @@
       "get": {
         "responses": {
           "default": {
-            "description": "See the summary. JSON responses use the Envelope schema."
+            "description": "Response format depends on the operation."
           }
         },
         "security": [],
@@ -11609,7 +11162,7 @@
       "name": "Static site deploy"
     },
     {
-      "description": "Caller: A node being enrolled. Authentication: One-time bootstrap token in the token query parameter.",
+      "description": "Caller: A node being enrolled. Authentication: Bootstrap token in the token query parameter. Bootstrap consumes the token. Downloading the script does not.",
       "name": "Agent install"
     },
     {

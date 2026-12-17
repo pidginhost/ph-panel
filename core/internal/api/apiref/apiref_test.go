@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/assert"
@@ -62,7 +63,7 @@ func panelRouter(t *testing.T) *chi.Mux {
 	caManager, err := ca.LoadOrGenerate(t.Context(), memPKIRepo{})
 	require.NoError(t, err)
 	return api.NewRouter(api.Deps{
-		Config:                config.Load(),
+		Config:                &config.Config{HeartbeatStaleAfter: time.Minute},
 		CA:                    caManager,
 		AgentBinaryPath:       "/nonexistent/phpanel-agent",
 		AgentToolBinaryPath:   "/nonexistent/phpanel-agent-tool",
@@ -108,6 +109,11 @@ func TestAPIReferenceUpToDate(t *testing.T) {
 	}
 }
 
+func TestReferenceIgnoresPanelEnvironment(t *testing.T) {
+	t.Setenv("PHPANEL_HEARTBEAT_STALE_AFTER", "0s")
+	require.NotPanics(t, func() { panelRouter(t) })
+}
+
 func TestWalkListsEveryRoute(t *testing.T) {
 	router := panelRouter(t)
 	routes := 0
@@ -117,6 +123,9 @@ func TestWalkListsEveryRoute(t *testing.T) {
 	}))
 	ops := operations(t)
 	assert.Len(t, ops, routes)
+	for _, op := range ops {
+		assert.Regexp(t, `^[[:ascii:]]*$`, op.Summary, "%s %s", op.Method, op.Path)
+	}
 
 	for _, s := range apiref.Surfaces {
 		found := false
@@ -203,7 +212,8 @@ func TestOpenAPIDocument(t *testing.T) {
 	assert.Len(t, ops, count)
 
 	write := doc.Paths["/api/account/agent-files/write"]["post"]
-	assert.Equal(t, []map[string][]string{{"BearerJWT": {}}, {"APIToken": {"*", "files:write"}}}, write.Security)
+	assert.Equal(t, []map[string][]string{{"BearerJWT": {}}, {"APIToken": {}}}, write.Security)
+	assert.Equal(t, []string{"*", "files:write"}, write.Scopes)
 	tokens := doc.Paths["/api/account/api-tokens"]["post"]
 	assert.Equal(t, []map[string][]string{{"BearerJWT": {}}}, tokens.Security)
 	assert.Empty(t, tokens.Scopes)
@@ -218,4 +228,44 @@ func pathParamNames(path string) []string {
 		names = append(names, m[1])
 	}
 	return names
+}
+
+func TestReferencePatternWithRepetitions(t *testing.T) {
+	router := chi.NewRouter()
+	router.Get("/api/admin/{kind:one|two}/{id:[0-9]{2,4}}", func(http.ResponseWriter, *http.Request) {})
+	ops, err := apiref.Walk(router, nil)
+	require.NoError(t, err)
+	assert.Contains(t, string(apiref.Markdown(ops)), `/api/admin/{kind:one\|two}/{id:[0-9]{2,4}}`)
+	spec, err := apiref.OpenAPI(ops)
+	require.NoError(t, err)
+	var doc struct {
+		Paths map[string]map[string]struct {
+			Parameters []struct{ Name string }
+		}
+	}
+	require.NoError(t, json.Unmarshal(spec, &doc))
+	params := doc.Paths["/api/admin/{kind}/{id}"]["get"].Parameters
+	require.Len(t, params, 2)
+	assert.Equal(t, "kind", params[0].Name)
+	assert.Equal(t, "id", params[1].Name)
+}
+
+func TestOpenAPIRejectsUnrepresentableRoutes(t *testing.T) {
+	for _, tt := range []struct{ method, path string }{
+		{http.MethodGet, "/api/admin/{id:[a-z]+}"},
+		{http.MethodPost, "/api/admin/{name}"},
+		{http.MethodGet, "/api/admin/files/*"},
+		{http.MethodConnect, "/api/admin/connect"},
+	} {
+		t.Run(tt.method+" "+tt.path, func(t *testing.T) {
+			router := chi.NewRouter()
+			handle := func(http.ResponseWriter, *http.Request) {}
+			router.Get("/api/admin/{id:[0-9]+}", handle)
+			router.MethodFunc(tt.method, tt.path, handle)
+			ops, err := apiref.Walk(router, nil)
+			require.NoError(t, err)
+			_, err = apiref.OpenAPI(ops)
+			require.ErrorContains(t, err, tt.path)
+		})
+	}
 }

@@ -3,22 +3,26 @@
 <!-- Generated from the panel router by core/internal/api/apiref. Do not edit;
 run make apiref in core/ after changing a route. -->
 
-This page lists every HTTP route the panel serves, grouped by who may call
-it. The same data is published as an OpenAPI 3.1 document,
+This page lists the panel API routes, including optional agent downloads
+and installation. Routes are grouped by who may call them. The same data
+is published as an OpenAPI 3.1 document,
 [openapi.json](api/openapi.json), which loads into Swagger UI, Redoc or a
 client generator.
 
-Requests and responses are JSON unless a summary says otherwise. A JSON
-response is an envelope: `data` holds the result, `error` a stable error
+Most routes use JSON. File transfers, mail configuration and installer
+downloads use other formats. Health and info return plain JSON objects.
+In the usual JSON envelope, `data` holds the result, `error` a stable error
 code, `detail` an optional human-readable reason and `meta` the paging of a
 list (`page`, `per_page`, `total`).
 
 Only the account routes accept API tokens (`phpt_`). A token passes a route
-when it holds any one of the scopes listed for it; `*` passes every route a
+when it holds any one of the scopes listed for it. `*` passes every route a
 token may call. Routes marked "session only" refuse every token. A scope
 such as `dns:domain:{domainID}` must name the domain in the URL, and
-`dns:domain:<id>` stands for any one domain. See [Security](security.md#api-tokens)
-for how scopes and allowed IP ranges work.
+`dns:domain:<id>` stands for any one domain. The zone list only includes
+domains the caller can read. See [Security](security.md#api-tokens)
+for scope and IP restrictions. In OpenAPI, `x-token-scopes`
+lists these alternatives. An empty list means session only.
 
 ## Public
 
@@ -143,7 +147,7 @@ Caller: Owner. Authentication: Session JWT.
 | DELETE | `/api/admin/fleet/alert-channels/{id}` | Handles DELETE /api/admin/fleet/alert-channels/{id}. |
 | POST | `/api/admin/fleet/alert-channels/{id}/test` | Handles POST /api/admin/fleet/alert-channels/{id}/test. |
 | GET | `/api/admin/fleet/alerts` | Handles GET /api/admin/fleet/alerts. |
-| GET | `/api/admin/fleet/alerts/{id}/deliveries` | Handles GET /api/admin/fleet/alerts/{id}/deliveries — used by the per-alert detail panel in the UI. |
+| GET | `/api/admin/fleet/alerts/{id}/deliveries` | Handles GET /api/admin/fleet/alerts/{id}/deliveries -- used by the per-alert detail panel in the UI. |
 | POST | `/api/admin/fleet/alerts/{id}/silence` | Handles POST /api/admin/fleet/alerts/{id}/silence. |
 | GET | `/api/admin/fleet/events` | Returns a filtered slice of node_events for the admin event-drill-down UI. |
 | GET | `/api/admin/fleet/health` | Lists every node with its latest heartbeat snapshot. |
@@ -162,7 +166,7 @@ Caller: Owner. Authentication: Session JWT.
 | GET | `/api/admin/nodes/{id}/backup-config` | Returns the panel-stored backup config for a node. |
 | PUT | `/api/admin/nodes/{id}/backup-config` | Upserts the per-node backup config and pushes the new effective settings to the agent before returning success. |
 | POST | `/api/admin/nodes/{id}/backup-config/init` | Proxies to the agent's InitRepo RPC. |
-| POST | `/api/admin/nodes/{id}/bootstrap` | Walks the Initiate → sign → Finalize handshake against the agent using an operator-supplied plaintext token. |
+| POST | `/api/admin/nodes/{id}/bootstrap` | Walks the Initiate to sign to Finalize handshake against the agent using an operator-supplied plaintext token. |
 | POST | `/api/admin/nodes/{id}/bootstrap/token` | Mints a fresh bootstrap token for the target node and returns it along with the CA fingerprint and a ready-to- paste agent-config snippet. |
 | GET | `/api/admin/nodes/{id}/csm/blocks` | Handles GET /api/admin/nodes/{id}/csm/blocks. |
 | GET | `/api/admin/nodes/{id}/csm/blocks/check` | Handles GET /api/admin/nodes/{id}/csm/blocks/check?ip=. |
@@ -201,7 +205,7 @@ Caller: Owner. Authentication: Session JWT.
 | PUT | `/api/admin/resellers/{id}/whitelabel` | Updates whitelabel settings for a reseller. |
 | GET | `/api/admin/runtimes` | Returns the operator catalog merged with the agent's built-in runtimes (php/node/python/static) as read-only entries, so the admin sees the same stacks tenants can already pick. |
 | POST | `/api/admin/runtimes` | Inserts a new (name, version) row. |
-| GET | `/api/admin/runtimes/labels` | Returns the distinct set of labels across every node — used by the admin SPA's runtime-scope multi-select. |
+| GET | `/api/admin/runtimes/labels` | Returns the distinct set of labels across every node -- used by the admin SPA's runtime-scope multi-select. |
 | POST | `/api/admin/runtimes/push` | - |
 | PUT | `/api/admin/runtimes/{id}` | Overwrites everything except the (name, version) identity. |
 | DELETE | `/api/admin/runtimes/{id}` | Refuses to drop a runtime that's currently pinned by an active account (`accounts.runtime_name + runtime_version`). |
@@ -353,7 +357,7 @@ Caller: Account user. Authentication: Session JWT, or an API token with one of t
 | DELETE | `/api/account/domains/{domainID}/hotlink-protection` | `*` | Clears the domain's hotlink protection. |
 | GET | `/api/account/domains/{domainID}/install/wordpress` | `*`, `account:read` | Reports every WordPress install present on the domain. |
 | POST | `/api/account/domains/{domainID}/install/wordpress` | `*` | Provisions a database for the domain and drives the agent's AppInstallerService to lay down a fresh WordPress install. |
-| DELETE | `/api/account/domains/{domainID}/install/wordpress` | `*` | Wipes a WordPress install — file tree on the agent, database row + agent-side DB DELETE on the panel — for the (domain, install_path) pair the caller specifies. |
+| DELETE | `/api/account/domains/{domainID}/install/wordpress` | `*` | Wipes a WordPress install -- file tree on the agent, database row + agent-side DB DELETE on the panel -- for the (domain, install_path) pair the caller specifies. |
 | POST | `/api/account/domains/{domainID}/install/wordpress/update` | `*` | - |
 | GET | `/api/account/domains/{domainID}/ip-rules` | `*`, `account:read` | Returns the domain's IP allow/deny rules in order. |
 | POST | `/api/account/domains/{domainID}/ip-rules` | `*` | Adds an allow/deny rule to a domain. |
@@ -369,7 +373,7 @@ Caller: Account user. Authentication: Session JWT, or an API token with one of t
 | GET | `/api/account/domains/{domainID}/redirects` | `*`, `account:read` | - |
 | POST | `/api/account/domains/{domainID}/redirects` | `*` | - |
 | PATCH | `/api/account/domains/{domainID}/ssl` | `*` | Flips a domain's HTTPS state after creation. |
-| PUT | `/api/account/domains/{domainID}/ssl/custom` | `*` | Pins a tenant cert/key to the domain (validates PEM, hostname coverage, key↔cert match, not-before/after). |
+| PUT | `/api/account/domains/{domainID}/ssl/custom` | `*` | Pins a tenant cert/key to the domain (validates PEM, hostname coverage, key/cert match, not-before/after). |
 | DELETE | `/api/account/domains/{domainID}/ssl/custom` | `*` | Reverts to ACME and drops the stored cert/key. |
 | GET | `/api/account/domains/{domainID}/static-site` | `*`, `sites:read`, `sites:deploy`, `account:read`, `sites:domain:{domainID}` | Reports static hosting on a domain: whether the node can serve it, whether it is on, and what the node serves. |
 | PUT | `/api/account/domains/{domainID}/static-site` | `*` | Turns static hosting on for a domain, or sets the client-side routing of a site that has it on. |
@@ -446,7 +450,7 @@ Caller: Holder of a deploy ticket. Authentication: Deploy ticket (phsd_) as a be
 
 ## Agent install
 
-Caller: A node being enrolled. Authentication: One-time bootstrap token in the token query parameter.
+Caller: A node being enrolled. Authentication: Bootstrap token in the token query parameter. Bootstrap consumes the token. Downloading the script does not.
 
 | Method | Path | Summary |
 |---|---|---|

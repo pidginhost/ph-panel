@@ -27,10 +27,12 @@ token in a masked CI secret named `FILES_TOKEN`. `files:write` can change
 any file in the account's home, including scripts the web server runs, so
 keep the allowed IPs as narrow as the runner allows.
 
-Set `PANEL` to the HTTPS account origin, for example
-`https://panel.example.com`. File paths are relative to the account's home
-directory. The deploy writes the archive, extracts it into the document
-root, and deletes the archive:
+The example uses Bash, curl, jq, od and tr. Set `PANEL` to the HTTPS account
+origin, for example `https://panel.example.com`. File paths are relative
+to the account's home directory. The script uploads the archive, extracts
+it into the document root and deletes it even if extraction fails. Run
+one deploy at a time per destination. Two extractions can overwrite each
+other.
 
 ```bash
 #!/usr/bin/env bash
@@ -39,25 +41,33 @@ set -euo pipefail
 [[ "$PANEL" =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?$ ]]
 archive="${1:?pass a .tar.gz, .tgz or .zip archive}"
 target="${2:-public_html}"
-# The server picks the archive format from the file name.
+# Give each job its own archive and preserve the format extension.
+id=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 case "$archive" in
-  *.zip) upload="deploy-$(date +%s).zip" ;;
-  *.tar.gz|*.tgz) upload="deploy-$(date +%s).tar.gz" ;;
+  *.zip) upload="deploy-$id.zip" ;;
+  *.tar.gz|*.tgz) upload="deploy-$id.tar.gz" ;;
   *) echo 'unsupported archive type' >&2; exit 1 ;;
 esac
 
 request() {
   printf 'Authorization: Bearer %s\n' "$FILES_TOKEN" |
-    curl -q -fsS --connect-timeout 10 --max-time 330 --header @- "$@"
+    curl -q -fsS --connect-timeout 10 --max-time 330 --header @- "$@" |
+    jq -es 'length == 1 and .[0].data.success == true' >/dev/null
 }
 api="$PANEL/api/account/agent-files"
+extract=$(jq -cn --arg path "$upload" --arg dest "$target" \
+  '{archive_path: $path, destination: $dest}')
+cleanup() {
+  request -H 'Content-Type: application/json' \
+    -d "{\"path\":\"$upload\"}" "$api/delete" || {
+      echo "Could not delete $upload" >&2
+      exit 1
+    }
+}
 request -H 'Content-Type: application/octet-stream' --data-binary "@$archive" \
-  "$api/write?path=$upload" >/dev/null
-request -H 'Content-Type: application/json' \
-  -d "{\"archive_path\":\"$upload\",\"destination\":\"$target\"}" \
-  "$api/extract" >/dev/null
-request -H 'Content-Type: application/json' \
-  -d "{\"path\":\"$upload\"}" "$api/delete" >/dev/null
+  "$api/write?path=$upload"
+trap cleanup EXIT
+request -H 'Content-Type: application/json' -d "$extract" "$api/extract"
 ```
 
 Keep shell tracing off so the token does not reach the job log. Pass the
@@ -66,8 +76,10 @@ archive and, optionally, the folder to extract into, for example
 
 What to expect:
 
-- Archives can be ZIP or gzip-compressed tar. Entries with absolute paths,
-  `..` components or symbolic links are refused.
+- Archives can be ZIP or gzip-compressed tar. Use relative entry names.
+  The server rejects absolute paths, symbolic links and paths that resolve
+  outside the destination or to the destination itself. List the contents
+  of the build directory without a top-level `./` entry.
 - Extraction writes over files with the same name and leaves every other
   file in place. Files removed from the build stay on the site until you
   delete them.
