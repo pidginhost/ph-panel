@@ -622,7 +622,7 @@ func (h *Handler) InstallStatus(w http.ResponseWriter, r *http.Request) {
 		// database. A concurrent uninstall or poll may have won instead.
 		err := h.installedApps.Update(r.Context(), row)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			slog.Error("install status: store failure", "install_id", installID, "error", err)
+			slog.Error("install status: store failure", "install_id", installID, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
 			httputil.RespondError(w, http.StatusInternalServerError, "install_update_failed")
 			return
 		}
@@ -667,7 +667,7 @@ func (h *Handler) markInstallReady(ctx context.Context, account *models.Account,
 	// needs to remove. The conditional update elects one writer.
 	tx, err := h.db.BeginTx(ctx, nil)
 	if err != nil {
-		slog.Error("install status: begin finalization", "install_id", row.ID, "error", err)
+		slog.Error("install status: begin finalization", "install_id", row.ID, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
 		return "install_update_failed"
 	}
 	defer tx.Rollback() //nolint:errcheck
@@ -685,13 +685,13 @@ func (h *Handler) markInstallReady(ctx context.Context, account *models.Account,
 		// Individual manifest entries are best effort. Isolate an insert
 		// error so it cannot abort the rest of the transaction.
 		if _, err := tx.ExecContext(ctx, "SAVEPOINT cron_entry"); err != nil {
-			slog.Error("install status: save cron entry", "install_id", row.ID, "error", err)
+			slog.Error("install status: save cron entry", "install_id", row.ID, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
 			return "install_update_failed"
 		}
 		if err := crons.Create(ctx, job); err != nil {
 			slog.Warn("install status: cron job create failed", "install_id", row.ID, "slug", row.AppSlug, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
 			if _, err := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT cron_entry"); err != nil {
-				slog.Error("install status: roll back cron entry", "install_id", row.ID, "error", err)
+				slog.Error("install status: roll back cron entry", "install_id", row.ID, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
 				return "install_update_failed"
 			}
 			continue
@@ -699,7 +699,7 @@ func (h *Handler) markInstallReady(ctx context.Context, account *models.Account,
 		created = append(created, job)
 	}
 	if err := tx.Commit(); err != nil {
-		slog.Error("install status: commit finalization", "install_id", row.ID, "error", err)
+		slog.Error("install status: commit finalization", "install_id", row.ID, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
 		return "install_update_failed"
 	}
 	for _, job := range created {

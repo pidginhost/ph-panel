@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A mistyped CAA record is now refused with the reason in the DNS tab and skipped in cPanel migrations, instead of stopping the domain's DNS updates.
 - A late installation check can no longer mark a working app as failed or delete its database.
-- Uninstalling an app protects nested WordPress sites after a folder change and leaves no scheduled jobs behind during concurrent installation checks.
+- Uninstalling an app no longer deletes a WordPress site inside its folder after the domain's folder changed, and leaves none of its scheduled jobs behind.
 - Scheduled jobs now run in the correct folder for apps installed on domains with a relative or default folder.
 - Uninstalling an app removes it from the folder it was installed into, even after the domain's folder changed, and its cron jobs keep using that folder.
 - Uninstalling an app no longer deletes other websites or apps in its folder; the panel names what is there and offers to keep the app's files.
