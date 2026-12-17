@@ -16,6 +16,7 @@ import (
 	"github.com/pidginhost/ph-panel/core/internal/redis_store"
 	"github.com/pidginhost/ph-panel/core/internal/repo"
 	"github.com/pidginhost/ph-panel/core/internal/service"
+	"github.com/pidginhost/ph-panel/core/internal/staticsite"
 	"github.com/pidginhost/ph-panel/pkg/agentclient"
 )
 
@@ -28,6 +29,7 @@ type appPusher interface {
 
 // Handler aggregates all admin route handlers.
 type Handler struct {
+	agentBinaryPath string
 	db              *sql.DB
 	plans           *repo.PlanRepo
 	users           *repo.UserRepo
@@ -76,6 +78,7 @@ type Handler struct {
 	nsStage         *service.NSStageService
 	dnsHealth       *service.DNSClusterHealthService
 	nsLookup        nameserverLookup
+	caa             *service.CAAService
 	runtimes        *repo.RuntimeRepo
 	reports         *repo.OperationalReportRepo
 	runtimePush     *service.RuntimePushService
@@ -92,11 +95,15 @@ type Handler struct {
 	audit           *service.AuditLogger
 	events          *service.EventDispatcher
 	config          *config.Config
+	staticSites     *staticsite.Service
 	encKeyring      *crypto.Keyring
 	agentDialTLS    *agentclient.NodeTLS
 	redis           *redis_store.Store // optional; nil disables impersonation handoff
 	// cpanelMigrations serves the owner half of the cPanel import API.
 	cpanelMigrations *cpanelmig.Handler
+	// caaReconcile wakes the publication worker after an issuer
+	// change; tests replace it so the shared database's zones stay put.
+	caaReconcile func()
 	// dnsClusterContributors add later DNS cluster sections to a node's
 	// DNS cluster status; empty until those stores exist.
 	dnsClusterContributors []dnsClusterStatusContributor
@@ -230,6 +237,8 @@ func NewHandler(db *sql.DB, cfg *config.Config, audit *service.AuditLogger, even
 		agentDialTLS:    agentDialTLS,
 	}
 	h.fleetNS = service.NewFleetNameserverService(h.settings, h.nodes, nil).WithEvents(events).WithCapacityCheck(db).WithStaging()
+	h.caa = service.NewCAAService(db, events)
+	h.caaReconcile = service.RequestCAAPublication
 	h.clusterCapacity = service.NewClusterSnapshotBuilder(nil)
 	h.clusterGuard = &service.DNSClusterGuard{}
 	// The handler only starts, cancels and reads jobs; the runner in main ticks them.
@@ -238,6 +247,7 @@ func NewHandler(db *sql.DB, cfg *config.Config, audit *service.AuditLogger, even
 	h.nsStage = service.NewNSStageService(db, encKeyring, h.applyPusher, h.fleetNS, cfg.HeartbeatStaleAfter, nil)
 	// Reads persisted health; the poller in main samples the agents.
 	h.dnsHealth = service.NewDNSClusterHealthService(db, encKeyring, h.applyPusher, nil)
+	h.staticSites = staticsite.NewServiceFromPusher(db, events, h.limits, h.applyPusher, cfg.HeartbeatStaleAfter)
 	// Send the preflighted tenant before replaying its resource events.
 	h.nodePush = service.NewNodePushService(db, encKeyring, events).WithPusher(h.applyPusher)
 	// Granular restore service — wires the agent's snapshot list /
@@ -311,6 +321,7 @@ func (h *Handler) Routes(r chi.Router) {
 	// Nodes
 	r.Get("/nodes", h.ListNodes)
 	r.Post("/nodes", h.CreateNode)
+	r.Get("/nodes/installer", h.NodeInstaller)
 	r.Get("/nodes/{id}", h.GetNode)
 	r.Put("/nodes/{id}", h.UpdateNode)
 	r.Delete("/nodes/{id}", h.DeleteNode)
@@ -410,6 +421,7 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Put("/accounts/{id}/plan", h.ChangeAccountPlan)
 	r.Post("/accounts/{id}/suspend", h.SuspendAccount)
 	r.Post("/accounts/{id}/activate", h.ActivateAccount)
+	r.Get("/accounts/{id}/move-dns", h.MoveDNS)
 	r.Post("/accounts/{id}/migrate", h.MigrateAccount)
 	r.Get("/accounts/{id}/migrations", h.ListAccountMigrationsForAccount)
 	r.Post("/accounts/{id}/db-cluster-migrate", h.MigrateAccountToCluster)
@@ -428,6 +440,8 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Post("/dns/nameservers/apply", h.StartDNSNameserverApply)
 	r.Get("/dns/nameservers/apply", h.GetDNSNameserverApply)
 	r.Post("/dns/nameservers/apply/cancel", h.CancelDNSNameserverApply)
+	r.Get("/dns/caa", h.GetDNSCAAIssuers)
+	r.Put("/dns/caa", h.PutDNSCAAIssuers)
 	r.Post("/dns/promote", h.DNSPromoteZone)
 	r.Get("/dns/dnssec", h.DNSSECStatus)
 	r.Put("/dns/dnssec", h.SetDNSSEC)

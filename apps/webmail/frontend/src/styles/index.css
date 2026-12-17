@@ -291,9 +291,21 @@ body[data-density="spacious"] {
   font-size: 0.75rem;
   line-height: 1rem;
 }
-.wm-pgp-status--signed {
-  background-color: #dbeafe;
-  color: #1e3a8a;
+.wm-pgp-status--verified {
+  background-color: #d1fae5;
+  color: #065f46;
+}
+.wm-pgp-status--invalid {
+  background-color: #fef3c7;
+  color: #92400e;
+}
+.wm-pgp-status--unknown {
+  background-color: #f4f4f5;
+  color: #3f3f46;
+}
+.wm-pgp-status--checking {
+  background-color: #f4f4f5;
+  color: #3f3f46;
 }
 .wm-pgp-status--encrypted {
   background-color: #fef3c7;

@@ -88,6 +88,17 @@ outbound HTTPS to the push services.
 Native mobile push (APNs/FCM) is not implemented; it is a tracked
 follow-up.
 
+## Remote images
+
+The image proxy checks the upstream `Content-Type` before reading the
+body. If present, it must give a single image type. Empty, repeated or
+malformed fields, wildcards and XML image types return HTTP 415.
+
+The proxy serves the type it detects from the image bytes. For unknown
+binary formats it uses the declared image type without parameters. If the
+server omits `Content-Type`, the proxy must recognize the image. Image
+responses use a sandbox policy and `nosniff`.
+
 ## Received attachments
 
 Email/get lists each attachment with a `download_url` of the form
@@ -148,6 +159,21 @@ OpenPGP signing runs in the browser (openpgpjs), where the private key is
 unlocked from its passphrase-wrapped bundle and never leaves the client;
 the server transmits the resulting cleartext-signed or inline-encrypted
 armor as-is.
+
+Webmail checks cleartext OpenPGP signatures in the browser. Verification
+requires one From address and a trusted, unrevoked public key saved for
+that address. Its fingerprint must match the keyring entry, and the key
+must have a valid user ID for the address. A display name alone cannot
+identify a sender. Webmail checks signed revocations across saved copies
+of the same key. It ignores keys included in the message, even before
+the signed text. A lone signed message header stays in the plain text.
+
+A verified message shows only the signed text. A bad signature or a
+signature from another sender shows a warning. A key outside the trusted
+ring leaves the signature unverified. Webmail rechecks the active
+mailbox's keyring when you reopen mail or switch accounts. It hides the
+verified badge during a refresh and warns if the refresh fails. The badge
+next to the sender only describes the saved key.
 
 Browser-side key management, signing, and decryption require WebCrypto,
 available over HTTPS or on localhost. Ordinary mail views and composition

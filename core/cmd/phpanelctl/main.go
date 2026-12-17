@@ -2437,6 +2437,7 @@ func agentEventDispatcherWithPusher(ctx context.Context, deps *cliDeps, domains 
 	)
 	hooks.WithMailDNS(mailDNS)
 	dnsHooks.WithMailDNS(mailDNS)
+	dnsHooks.WithCAA(service.NewCAAService(deps.db, events))
 	service.RegisterAgentPushHooks(events, hooks)
 	return events, applyPusher, nil
 }
@@ -3101,6 +3102,7 @@ func runTenantLifecycleSmoke(args []string) error {
 	)
 	hooks.WithMailDNS(mailDNS)
 	dnsHooks.WithMailDNS(mailDNS)
+	dnsHooks.WithCAA(service.NewCAAService(deps.db, events))
 	service.RegisterAgentPushHooks(events, hooks)
 
 	users := repo.NewUserRepo(deps.db)
@@ -3571,7 +3573,7 @@ func runMigrateAccount(args []string) error {
 		service.NewAccountService(deps.db, service.NewNodeProvisionService(deps.db), events),
 		events,
 		nil,
-	).WithDNSSEC(applyPusher)
+	).WithDNSSEC(applyPusher).WithHeartbeatStaleAfter(deps.cfg.HeartbeatStaleAfter)
 	// The move lasts as long as a snapshot plus a full restore. Ctrl-C or
 	// SIGTERM cancels it and the migration still rolls back before the
 	// command returns. Agent pushes run inline: the process exits when the
@@ -3854,6 +3856,7 @@ func transferViaAgent(
 		Size:        info.Size(),
 		Plan:        plan,
 		Credentials: creds,
+		StaticSites: cpanel.AccountStaticSites(db),
 	})
 }
 

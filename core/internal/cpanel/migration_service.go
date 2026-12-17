@@ -92,6 +92,9 @@ type MigrationDeps struct {
 	DatabaseCredentials DatabaseCredentialReader
 	Placement           NodePlacement
 	Nodes               NodeFinder
+	// StaticSites is runner-only too: the domains whose files a transfer
+	// leaves alone.
+	StaticSites StaticSiteReader
 	// Deny is the fleet address list every source client refuses.
 	Deny netguard.DenyFunc
 }
@@ -112,6 +115,7 @@ type MigrationService struct {
 	databaseCredentials DatabaseCredentialReader
 	placement           NodePlacement
 	nodes               NodeFinder
+	staticSites         StaticSiteReader
 	deny                netguard.DenyFunc
 }
 
@@ -128,6 +132,7 @@ func NewMigrationService(deps MigrationDeps) *MigrationService {
 		databaseCredentials: deps.DatabaseCredentials,
 		placement:           deps.Placement,
 		nodes:               deps.Nodes,
+		staticSites:         deps.StaticSites,
 		deny:                deps.Deny,
 	}
 }
@@ -566,13 +571,8 @@ func buildApplyWork(tenantID string, plan *MigrationPlan, creds map[string]Datab
 	// hours of wasted work on a large account.
 	seen := make(map[string]struct{}, len(plan.Domains))
 	for _, domain := range plan.Domains {
-		root := strings.TrimSpace(domain.DocumentRoot)
+		root := planRoot(domain)
 		if root == "" {
-			// Match the importer's default, so missing userdata never drops a site.
-			root = "public_html"
-		}
-		root, ok := cleanTransferRelPath(root)
-		if !ok {
 			return nil, fmt.Errorf("cpanel migration: document root for %q is not a safe tenant-relative path", domain.Name)
 		}
 		if _, dup := seen[root]; dup {

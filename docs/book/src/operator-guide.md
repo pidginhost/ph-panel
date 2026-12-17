@@ -496,8 +496,10 @@ not stop it. A second request for the same account gets `409` with
 A refused move answers with a code and no other text; the cause is in the
 panel log. `409`: `restore_in_progress`, `account_already_on_node`,
 `migration_node_unavailable` (the current or the chosen node is missing or
-has no agent address), `node_dns_only`, and `backup_repository_mismatch`,
-which also returns the failed row as `data.migration`. `404`:
+has no agent address), `node_dns_only`, `node_unsupported` (see
+[static sites](#static-sites-in-moves-restores-and-imports)), and
+`backup_repository_mismatch`, which also returns the failed row as
+`data.migration`. `404`:
 `account_not_found`. `503`: `panel_shutting_down`. Anything else is
 `500 account_migration_failed`.
 
@@ -646,6 +648,22 @@ that account until the wipe returns. Closing the browser does not cancel
 committed cleanup or deletion delivery. Failed wipes retain linked databases;
 check the panel logs and clean up remaining data manually. Repeating a delete
 for a removed domain returns 404 and does not retry data removal.
+
+A domain that had a static site also has its versions in `sites/<domain>`.
+Without `keep_files=true` that folder is deleted too, also when static hosting
+was turned off before and the versions were kept. The folder the domain used
+before its first deploy stays, with the databases linked to it. For domains with
+versions, `files` says `scheduled` for a deletion that
+was queued, `shared` when another site of the account serves from the folder,
+and `kept` when it was asked to stay or overlaps the folder from before. The
+panel deletes a queued folder once the server has dropped the domain, and
+tries again after 15 seconds up to every hour until it is gone, also after a
+restart of the panel. While the account is suspended the deletion waits. It is
+dropped, and the files stay, when the domain was added again, when another
+site uses the folder by then, when `sites` is a link, and when a backup of the
+account is restored first. `static_site_removals` holds what is still queued,
+with the last error. Versions copied into the folder with the file manager,
+on a domain whose static hosting is off, are not known to the panel and stay.
 Forwarder deletes name both the source and destination. Deploy the companion
 agent support before relying on destination-specific deletion; it also keeps
 multiple recipients in one alias map entry. Queued forwarder creates are
@@ -825,6 +843,15 @@ tenant-relative paths only, rejects absolute paths and `..` traversal, stores
 the normalized path, and emits a domain update so nginx/runtime state on the
 agent is re-rendered.
 
+The panel remembers which domain a parked domain shows. A parked domain added
+on another domain, or pointed at one later with `alias_target_domain_id` on
+`PATCH /domains/{id}/document-root`, follows that domain; a request that also
+sends a `document_root` is refused with `alias_target_or_document_root`. Giving
+the parked domain a folder of its own, removing the domain it shows, or moving
+that domain to another folder ends the link and leaves the parked domain on
+its folder. A cPanel import and an orphan adoption link a parked domain when
+exactly one main or addon domain of the account serves its folder.
+
 Subdomain document roots follow the same rules and are required. A subdomain
 may also be given the absolute path of a directory inside the account's own
 home (for example `/home/<user>/public_html/blog`); the panel stores it in the
@@ -898,6 +925,8 @@ domain, and the cPanel importer.
 - Names under a special-use or local-only top-level domain are refused:
   `localhost`, `localdomain`, `local`, `internal`, `invalid`, `onion`, `alt` and
   `arpa`. `test` and `example` stay allowed for lab installs.
+- Public suffixes such as `co.uk`, `com.ro` or `github.io` are refused, so
+  one account cannot block every other account from the names under them.
 - The panel's own hostnames and every name under them are refused: the hosts in
   `PHPANEL_PUBLIC_URL`, `PHPANEL_ACCOUNT_PUBLIC_URL`, `PHPANEL_ADMIN_PUBLIC_URL`,
   `APP_URLS` and `PHPANEL_GRPC_SERVER_ADDRS`, every node hostname, and every
@@ -1185,6 +1214,76 @@ The add-domain page never looks up the name being added. The DNS tab of a
 domain whose node does not serve DNS shows only the "not served" warning, with
 no nameserver section.
 
+## Certificate authority (CAA) records
+
+By default the panel adds these apex records to each zone, including zones
+created from the DNS tab.
+
+```
+@ 3600 CAA 0 issue "letsencrypt.org"
+@ 3600 CAA 0 issue "sectigo.com"
+```
+
+`letsencrypt.org` covers the `letsencrypt` and `letsencrypt-staging`
+providers, and `sectigo.com` covers `zerossl`, which issues through Sectigo.
+Both are published whatever a node's `ssl.acme.provider` is, so switching
+provider or moving an account to another node never breaks renewals. An
+`issue` record also allows wildcard certificates, so there is no `issuewild`
+record, and subdomains inherit the apex records. There is no `iodef` record.
+
+The rows are panel-managed, like the mail records: the panel only adds or
+removes its own rows, and a customer who edits one takes it over. When the
+zone has a CAA record of the customer's own at the apex, the panel publishes
+none, since its issuers would loosen the customer's policy. Adding, editing or
+removing a CAA record re-applies this: a customer's own apex record removes the
+panel's rows, and they come back once the customer has none. Adding or
+importing a matching issuer also transfers ownership to the customer. A
+panel row the customer deletes stays deleted until the setting is turned
+off and on again.
+Importing a zone file removes the panel's rows with the other records and
+then applies the setting again, so they come back unless the imported zone has
+its own apex CAA. A cPanel migration that brings an apex CAA
+removes them the same way.
+
+Customers turn the records off or on per domain with the "Restrict
+certificate issuers (CAA)" switch on the domain page, or with
+`PATCH /api/account/domains/{domainID}/caa`, body `{"enabled": false}`. The
+switch says when the customer's own apex records are in use instead. The
+change is audited, removes or adds the panel's rows, bumps the serial and
+pushes the zone. Turn it off (or add the CA's own record) before ordering a
+certificate from another CA.
+
+The DNS tab checks CAA data the way the node reads it and refuses a record
+the node would reject with `422 invalid_caa_record`, naming the problem: flags
+0 to 255, a tag of 1 to 15 letters and digits, and a value that is quoted or a
+single word. Use `\DDD` for a decimal byte or a backslash before a printable
+non-digit. Quoted values may contain tabs and spaces. Quote or escape
+semicolons and parentheses. Line breaks are invalid. A zone import and a cPanel
+migration skip such records and list them. Records stored before this check are left as they are.
+
+### Extra CAA issuers
+
+Nodes on `ssl.acme.provider: custom` order from a CA the panel does not know.
+Add that CA under Settings, Fleet, Certificate issuers (CAA), one domain
+name per line, or with `PUT /api/admin/dns/caa`, body
+`{"issuers": ["ca.example.net"]}`. Each value is the CA's domain name, as the CA
+documents it for CAA, up to 10 of them; `GET /api/admin/dns/caa` returns the
+list and the built-in issuers. Every domain with CAA records on gets one more
+`0 issue "<value>"` row for each value. Saving the list is audited and
+republishes the rows on every domain in the background, adding new values and
+removing the ones taken off the list, and pushes each changed zone.
+
+### Upgrading
+
+Agents before 1.3.0 reject CAA records. The panel waits for a heartbeat
+reporting a compatible version before sending CAA. Other records still sync.
+An unassigned domain can have CAA records before it has an address.
+
+At startup and after issuer changes the panel checks existing zones. It
+retries failed updates every minute and resumes unfinished work on restart.
+HTTP-only panels update local records and leave delivery pending for a
+panel with agent TLS.
+
 ## DNS transfer identity
 
 Each DNS node reports its zone transfer identity on every heartbeat: a pin of
@@ -1438,16 +1537,17 @@ a name to a different node, is refused with 409
 `publisher_retirement_unavailable`: removing a nameserver requires the later
 publisher retirement feature.
 
-The Nameservers card shows a stage as "Staging <names>: <n> of <total>
-zones copied" with what it waits for, and a "Cancel staging" button. After
+The Nameservers card shows `Staging <names>: <n> of <total> zones copied`,
+what the stage is waiting for and a **Cancel staging** button. After
 activation it shows the names as published until every node has applied the
 new list. Unsaved edits stay visible; reload the published list before saving
 again. A refused cancellation keeps its explanation after status refreshes.
 
 To cancel a stage that is not active yet, cancel it from the nameserver
-card. The card shows "Canceling <names>" until the cleanup below is
-confirmed, then "Staging of <names> canceled". The active list and its zones are not touched. The candidate loses its
-copies and peers stop trusting it; the card keeps showing "Canceling <names>"
+card. The card shows `Canceling <names>` until the cleanup below is
+confirmed, then `Staging of <names> canceled`. The active list and its zones
+stay unchanged. The candidate loses its copies and peers stop trusting it.
+The card keeps showing `Canceling <names>`
 until the candidate has applied the removal and reports standalone, and
 peers have acknowledged revoking its access. A lost apply reply also keeps
 the stage canceling until the peer's state is known and access is revoked.
@@ -1598,6 +1698,126 @@ grants only on databases with that same engine. Grant changes are pushed as
 password, while password rotations carry a transient credential just like
 database-owner rotations.
 
+## Add a dedicated static node
+
+1. Deploy a panel with migrations 197 and 198 and a matching agent bundle.
+   Check `GET /api/admin/nodes/installer` as an administrator. The response
+   must include `data.static=true`. A missing, unstamped or older Linux
+   amd64 agent blocks enrollment with `agent_too_old`. The minimum agent
+   version is 1.6.0. Use a release that includes the static profile.
+2. Start with a clean Debian or Ubuntu host and nginx 1.21.1 or later.
+   In **Nodes**, choose **Static**. Use the generated one-time installer
+   on that host. Provider provisioning also takes the selected node type.
+   The generated agent configuration sets `profile: "static"`. Run
+   `phpanel-agent --validate-bootstrap` on the node and check the result.
+3. Before placing an account, verify a recent heartbeat with both
+   `node_profile_static_v1` and `static_sites_v1`. The node must be
+   active, reachable by the panel, unrevoked and below its account limit.
+   Start with one pilot account. The agent's `scripts/load-static-node.sh
+   --dry-run 1000 2` previews the sizing fixture. Its live mode replaces
+   all desired state. Reserve that test for an empty disposable host.
+   No production capacity has been established.
+4. Create a **Static** plan with finite site, disk and transfer limits.
+   Create an account on the pilot node. For a reseller, include the node
+   in its allocation. Leave the account on the same kind of plan when
+   changing limits. Hosting and DNS-only nodes cannot receive this account.
+5. Add a test domain and a second name under **Names**. Follow the
+   [static site guide](static-sites.md) to set external DNS, publish twice
+   and activate the earlier version. Check the placeholder first, then
+   HTTP and HTTPS, the redirect path and query, asset bytes and a nested
+   route. Test restoration from a backup on a second compatible host.
+
+If a load balancer fronts the pilot, send only the pilot names to that
+site's owning node. Preserve the Host header and route ACME challenges
+to that node. A second node does not share the release directory. Check
+the origin directly before changing DNS or admitting customer traffic.
+
+## Static sites in moves, restores and imports
+
+An account with a live static site can move only to a server whose agent
+supports static sites and has reported recently. Otherwise the move, and a
+change of the account's server, answers `409 node_unsupported` before anything
+is changed. The same is checked when the job starts and again right before the
+account is switched to the new server; a refusal there ends the migration and
+the account stays on its server. On a hosting plan, an unpublished site does not
+stop a move. A dedicated static account always requires a ready static
+destination, including before the first deployment. Check the names that
+still resolve to the old node, verify unresolved names manually and update
+external DNS or the load balancer after the move.
+
+A full restore brings back the versions and the live one of the snapshot. The
+panel then reads from the server which version is live. When the snapshot has
+no version, the domain and its parked domains go back to their folder from
+before the first deploy, and static hosting stays on. If the server does not
+answer, the restore still succeeds, and the panel log names the account and
+the domain.
+
+A restore of single paths into `sites/<domain>` tells the panel nothing. Make
+a version restored that way live at once, through the account API: the server's
+hourly cleanup removes a version that is not among those a site keeps.
+
+A cPanel import leaves out every document root of a domain whose static
+hosting is on, and every one whose copy would write into that domain's
+folders. Nothing is copied into them. The report lists each as an error with
+the domain and the reason, and the rest is imported. To import the files, turn
+static hosting off for the domain and run the transfer again.
+
+## Publishing a static site
+
+Open **Domains**, choose a main or addon domain, then **Static hosting**.
+This tab only appears on a server that supports static sites. Turn hosting
+on, add an optional version note and drop a ZIP or tar.gz archive onto the
+upload area. Choosing a file starts the upload. Keep the tab open. The
+first successful deploy switches the domain and any parked domains linked
+to it. To link a parked domain, edit its document root and select its target.
+
+The routing option comes from `pidgin.toml` when the archive sets it. Change
+the file and deploy again to override that choice. **Versions** lets you
+publish an earlier version or delete an inactive one. Turning off static
+hosting restores the previous document root and offers to delete the versions.
+
+For a CI job, open **API tokens**, select **Only one site** and pick the
+site. The selector uses `GET /api/account/domains?static_sites=true`, which
+includes a site waiting for its first deploy. **Deploy static sites** grants
+access to all static sites of the account and includes read access.
+
+For archive rules, automation and error handling see the
+[static site guide](static-sites.md). Roll out the agent first and check
+the node reports `static_sites_v1` before troubleshooting a missing tab.
+
+### Validate a static site
+
+Use `scripts/smoke-test-static-sites.sh --help` for the environment. Run
+this only on an isolated validation panel. It moves the entire disposable
+account and removes its addon domain, including mail and subdomains.
+Set the exact domain name in `PHPANEL_STATIC_CONFIRM_DELETE`. Use a fresh
+addon with ACME enabled, two eligible nodes with working backups, and DNS
+that follows the move. Configure HTTP-01 and arrange a renewal during
+the test. The script waits for a new renewal event on the destination.
+It does not force issuance.
+
+The script publishes two archives and checks deep links, redirects and
+headers before and after rollback. It uses the migration's own snapshot
+and restore, checks the restored version and reads its file after
+`keep_files=true` deletion. It leaves the account on the destination.
+Revoke the test token and retire the disposable account after inspection.
+
+## Static site upload limits
+
+The owner can lower these limits in **Settings → Fleet → Static site upload
+limits**. Sizes in this form are in bytes.
+
+A static site deploy takes an archive of at most 512 MiB that unpacks to
+at most 2 GiB and 50,000 entries. An owner can lower these through the
+system settings API (`PUT /api/admin/settings`) with
+`static_sites.max_archive_bytes`, `static_sites.max_extracted_bytes` and
+`static_sites.max_entries`. Each must be a positive whole number no larger
+than its default; anything else is refused with `422 invalid_setting_value`.
+A lower value applies to every upload from then on, and the opening answer
+and the state of each deploy show the limits in force. To let a billing
+portal upload from the customer's browser, list its origin in
+`PHPANEL_UPLOAD_ORIGINS` (see [Security](security.md)).
+
 ## Delete a Git repository
 
 The account's Git page asks for confirmation before deleting a repository.
@@ -1611,12 +1831,12 @@ PH Panel's supported tenant file-management paths are:
 
 - the panel-integrated file-manager app for browser-based browse/read/write,
   search, archive, extract, chmod, move, copy, and delete workflows;
-- SSH/SFTP to the tenant system account for operators and users who need a
-  desktop client or scripted transfers.
+- the account API with a `files:write` token limited to the caller's
+  addresses, for scripted uploads (see [Developer access](developer-access.md));
+- static site deploys and git deploys.
 
-The first OSS release does not expose separate FTP account management. Operators
-should keep FTP disabled by default and use SFTP when a protocol-level file
-transfer path is required.
+Tenant system accounts have a `nologin` shell, and the agent configures no
+SSH, SFTP or FTP access for them. Keep FTP disabled on nodes.
 
 ## Mail client autoconfig
 

@@ -26,12 +26,6 @@ type appPayload struct {
 }
 
 // ListApps returns all app catalog entries sorted by name.
-// @Summary List app catalog entries
-// @Tags Admin
-// @Security BearerAuth
-// @Produce json
-// @Success 200 {object} api.jsonResponse
-// @Router /admin/apps [get]
 func (h *Handler) ListApps(w http.ResponseWriter, r *http.Request) {
 	rows, err := h.appCatalog.List(r.Context())
 	if err != nil {
@@ -43,14 +37,6 @@ func (h *Handler) ListApps(w http.ResponseWriter, r *http.Request) {
 
 // CreateApp inserts a new app catalog entry. All catalog columns are
 // derived from the validated manifest; enabled defaults to true.
-// @Summary Create app catalog entry
-// @Tags Admin
-// @Security BearerAuth
-// @Accept json
-// @Produce json
-// @Param body body appPayload true "App payload"
-// @Success 201 {object} api.jsonResponse
-// @Router /admin/apps [post]
 func (h *Handler) CreateApp(w http.ResponseWriter, r *http.Request) {
 	req, err := decodeAppPayload(r)
 	if err != nil {
@@ -89,15 +75,6 @@ func (h *Handler) CreateApp(w http.ResponseWriter, r *http.Request) {
 
 // UpdateApp overwrites all mutable fields of an existing catalog entry.
 // Slug and ID are immutable; the manifest is re-validated on every update.
-// @Summary Update app catalog entry
-// @Tags Admin
-// @Security BearerAuth
-// @Accept json
-// @Produce json
-// @Param id path string true "App ID"
-// @Param body body appPayload true "App payload"
-// @Success 200 {object} api.jsonResponse
-// @Router /admin/apps/{id} [put]
 func (h *Handler) UpdateApp(w http.ResponseWriter, r *http.Request) {
 	id, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
@@ -151,12 +128,6 @@ func (h *Handler) UpdateApp(w http.ResponseWriter, r *http.Request) {
 
 // DeleteApp removes an app catalog entry. Returns 204 on success,
 // 404 when no row matches the given ID.
-// @Summary Delete app catalog entry
-// @Tags Admin
-// @Security BearerAuth
-// @Param id path string true "App ID"
-// @Success 204
-// @Router /admin/apps/{id} [delete]
 func (h *Handler) DeleteApp(w http.ResponseWriter, r *http.Request) {
 	id, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
@@ -179,12 +150,6 @@ func (h *Handler) DeleteApp(w http.ResponseWriter, r *http.Request) {
 // PushApps triggers a synchronous fan-out of the app catalog to all
 // nodes. When no push service is wired (Task 5), it returns 200 with
 // {"pushed":0} so the endpoint is safe to call in all deployment modes.
-// @Summary Push app catalog to all nodes
-// @Tags Admin
-// @Security BearerAuth
-// @Produce json
-// @Success 200 {object} api.jsonResponse
-// @Router /admin/apps/push [post]
 func (h *Handler) PushApps(w http.ResponseWriter, r *http.Request) {
 	if h.appPush == nil {
 		httputil.RespondJSON(w, http.StatusOK, map[string]any{"pushed": 0})

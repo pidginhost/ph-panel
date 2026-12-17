@@ -17,6 +17,9 @@ import (
 // RestoreJobTimeout bounds one full tenant restore from a snapshot.
 const RestoreJobTimeout = 6 * time.Hour
 
+// staticSitesTimeout bounds reading the static sites after a restore.
+const staticSitesTimeout = 10 * time.Minute
+
 // ErrBackupNotRestorable marks a catalog row that has no successful snapshot.
 var ErrBackupNotRestorable = errors.New("backup: catalog row is not a successful snapshot")
 
@@ -52,6 +55,8 @@ type TenantRestoreService struct {
 	accounts   *repo.AccountRepo
 	catalog    *repo.BackupRepo
 	restores   *repo.BackupRestoreRepo
+	// staticSites makes the panel follow the restored static sites.
+	staticSites func(context.Context, uuid.UUID) error
 }
 
 // NewTenantRestoreService builds the service. accountSvc must carry the
@@ -70,6 +75,13 @@ func NewTenantRestoreService(db *sql.DB, backups *BackupService, accountSvc *Acc
 		catalog:    repo.NewBackupRepo(db),
 		restores:   repo.NewBackupRestoreRepo(db),
 	}
+}
+
+// WithStaticSites has fn read which static site versions the node has after
+// an account was restored, before the account resumes.
+func (s *TenantRestoreService) WithStaticSites(fn func(ctx context.Context, accountID uuid.UUID) error) *TenantRestoreService {
+	s.staticSites = fn
+	return s
 }
 
 // Start checks the restore can run and records it as running, which also
@@ -203,9 +215,15 @@ func (s *TenantRestoreService) Run(ctx context.Context, restore *models.BackupRe
 	if err := setPhase(models.BackupRestorePhaseRestoring); err != nil {
 		return fail(models.BackupRestorePhaseRestoring, err, true)
 	}
+	// The snapshot may bring back the folder of a domain removed since.
+	if err := keepStaticSiteFolders(runCtx, s.db, restore.TenantID); err != nil {
+		return fail(models.BackupRestorePhaseRestoring, err, true)
+	}
 	if err := s.backups.RunRestore(runCtx, *restore.BackupID); err != nil {
 		return fail(models.BackupRestorePhaseRestoring, err, errors.Is(err, ErrRestoreLiveDataUntouched))
 	}
+
+	s.readStaticSites(runCtx, restore.TenantID)
 
 	// The restore may have rewritten the zones on the node. Republish the
 	// panel's records with a new serial; in a cluster the publication is
@@ -228,6 +246,31 @@ func (s *TenantRestoreService) Run(ctx context.Context, restore *models.BackupRe
 		}
 	}
 	return finish(models.BackupRestoreStatusSuccess, models.BackupRestorePhaseCompleted, nil)
+}
+
+// keepStaticSiteFolders ends the removal of the static site folders of
+// domains that accountID no longer has. It waits for one at work, which a
+// suspension does too, and none starts while the account is suspended.
+func keepStaticSiteFolders(ctx context.Context, db *sql.DB, accountID uuid.UUID) error {
+	n, err := repo.NewStaticSiteRemovalRepo(db).CancelForAccount(ctx, accountID)
+	if err == nil && n > 0 {
+		slog.InfoContext(ctx, "static site folders of removed domains are kept, as the account is restored",
+			"account_id", accountID, "folders", n)
+	}
+	return err
+}
+
+// readStaticSites never fails the restore: the files are back, and the
+// node serves the version they hold whatever the panel names.
+func (s *TenantRestoreService) readStaticSites(ctx context.Context, accountID uuid.UUID) {
+	if s.staticSites == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, staticSitesTimeout)
+	defer cancel()
+	if err := s.staticSites(ctx, accountID); err != nil {
+		s.logger.ErrorContext(ctx, "backup restore: read the static sites", "account_id", accountID, "error", err)
+	}
 }
 
 // resume puts the tenant back online and waits for the agent to confirm. It

@@ -1,3 +1,5 @@
+import { NodeTypeField } from "../../components/NodeTypeField";
+import type { Node } from "@phpanel/core-shared/lib/types";
 import { useEffect, useState } from "react";
 import { useParams } from "react-router";
 import { useTranslation } from "react-i18next";
@@ -65,6 +67,7 @@ export function ProviderLaunchPage() {
   // Form state. Image / size are pre-selected when the lists load
   // (most operators will go with the default — the wizard exists to
   // make non-default choices possible, not to force a click).
+  const [nodeType, setNodeType] = useState<Node["node_type"]>("hosting");
   const [name, setName] = useState("");
   const [hostname, setHostname] = useState("");
   const [image, setImage] = useState("");
@@ -137,6 +140,7 @@ export function ProviderLaunchPage() {
     setSubmitting(true);
     try {
       const spec: ProvisionSpec = {
+        ...(nodeType !== "hosting" && { node_type: nodeType }),
         provider_id: id,
         hostname,
         image,
@@ -221,6 +225,7 @@ export function ProviderLaunchPage() {
         </CardHeader>
         <CardContent>
           <form className="space-y-4" onSubmit={submit}>
+            <NodeTypeField value={nodeType} onChange={setNodeType} />
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-1.5">
                 <Label htmlFor="node-name">{t("providerLaunch.nodeName")}</Label>

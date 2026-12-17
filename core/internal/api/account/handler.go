@@ -16,6 +16,7 @@ import (
 	"github.com/pidginhost/ph-panel/core/internal/repo"
 	"github.com/pidginhost/ph-panel/core/internal/service"
 	"github.com/pidginhost/ph-panel/core/internal/service/deliverability"
+	"github.com/pidginhost/ph-panel/core/internal/staticsite"
 )
 
 // CronJobStore is the full interface over cron-job persistence that the
@@ -47,6 +48,7 @@ type Handler struct {
 	dnsZones      *repo.DnsZoneRepo
 	dnsRecords    *repo.DnsRecordRepo
 	zoneCreator   *service.ZoneCreator
+	caa           *service.CAAService
 	protected     *repo.ProtectedDirectoryRepo
 	hotlink       *repo.DomainHotlinkRepo
 	ipRules       *repo.DomainIPRuleRepo
@@ -78,6 +80,8 @@ type Handler struct {
 	audit         *service.AuditLogger
 	events        *service.EventDispatcher
 	applyPusher   *service.ApplyChangePusher
+	staticSites   *staticsite.Service
+	staticDeploys *staticsite.Deploys
 	// tenants builds the Tenant CREATE the installers send, the same one
 	// account creation sends. It only builds; the handler pushes.
 	tenants     *service.AgentPushHooks
@@ -100,6 +104,7 @@ func NewHandler(db *sql.DB, cfg *config.Config, audit *service.AuditLogger, even
 	}
 	tenants := service.NewAgentPushHooks(nil, db, encKeyring, nil)
 	tenants.WithWhitelabelResolver(service.NewWhitelabelResolver(db))
+	limits := service.NewLimitChecker(db)
 	return &Handler{
 		db:            db,
 		accounts:      repo.NewAccountRepo(db),
@@ -117,6 +122,7 @@ func NewHandler(db *sql.DB, cfg *config.Config, audit *service.AuditLogger, even
 		dnsZones:      repo.NewDnsZoneRepo(db),
 		dnsRecords:    repo.NewDnsRecordRepo(db),
 		zoneCreator:   service.NewZoneCreator(db),
+		caa:           service.NewCAAService(db, events),
 		protected:     repo.NewProtectedDirectoryRepo(db),
 		hotlink:       repo.NewDomainHotlinkRepo(db),
 		ipRules:       repo.NewDomainIPRuleRepo(db),
@@ -139,12 +145,14 @@ func NewHandler(db *sql.DB, cfg *config.Config, audit *service.AuditLogger, even
 		runtimes:      repo.NewRuntimeRepo(db),
 		appCatalog:    repo.NewAppCatalogRepo(db),
 		installedApps: repo.NewInstalledAppRepo(db),
-		limits:        service.NewLimitChecker(db),
+		limits:        limits,
 		domainNames:   service.NewDomainNamePolicy(db, cfg.PanelHostnames()),
 		accountSvc:    service.NewAccountService(db, service.NewNodeProvisionService(db), events),
 		audit:         audit,
 		events:        events,
 		applyPusher:   applyPusher,
+		staticSites:   staticsite.NewServiceFromPusher(db, events, limits, applyPusher, cfg.HeartbeatStaleAfter).WithNamePolicy(service.NewDomainNamePolicy(db, cfg.PanelHostnames())),
+		staticDeploys: staticsite.NewDeploys(db, siteDialer(applyPusher), cfg.HeartbeatStaleAfter),
 		tenants:       tenants,
 		config:        cfg,
 		encKeyring:    encKeyring,
@@ -184,9 +192,12 @@ func (h *Handler) WithCronJobs(r CronJobStore) *Handler {
 
 // API-token policies for the account routes. Each area with its own
 // scope pair (DNS, files, databases) takes its read or write scope; a
-// write scope also covers the area's reads. Any other read takes
-// account:read, and any other change takes the "*" scope. Browser
-// (JWT) sessions are never restricted by these.
+// write scope also covers the area's reads. Static sites take
+// sites:read or sites:deploy, or sites:domain:<id> for one domain, and
+// account:read covers their reads; turning the feature on or off and
+// deleting a version take "*". Any other read takes account:read, and
+// any other change takes the "*" scope. Browser (JWT) sessions are
+// never restricted by these.
 var (
 	tokenAccountRead = mw.AnyScope("account:read")
 	tokenFullAccess  = mw.AnyScope("*")
@@ -197,6 +208,8 @@ var (
 	tokenDNSZones    = mw.AnyDNSScope()
 	tokenDNSRead     = mw.DNSDomainScope("domainID", false)
 	tokenDNSWrite    = mw.DNSDomainScope("domainID", true)
+	tokenSiteRead    = mw.StaticSiteScope("domainID", false)
+	tokenSiteDeploy  = mw.StaticSiteScope("domainID", true)
 
 	// tokenSessionOnly keeps credential and identity management out of
 	// reach of every token, "*" included: minting or rotating API
@@ -212,144 +225,163 @@ var (
 	tokenBulkExport = tokenFullAccess
 )
 
+func hostingOnly(p mw.ScopePolicy) mw.ScopePolicy { return mw.ServesKinds(p, models.KindHosting) }
+func bothKinds(p mw.ScopePolicy) mw.ScopePolicy {
+	return mw.ServesKinds(p, models.KindHosting, models.KindStatic)
+}
+
 // Routes registers the account API on r and returns the scoped router
 // that holds each route's API-token policy. API tokens are refused on
 // any route of r that is not registered through it.
 func (h *Handler) Routes(r chi.Router) *mw.ScopedRouter {
 	s := mw.NewScopedRouter(r)
+	s.GuardStatic(h.guardStaticDomain)
 
 	// Profile. Changing it can change the login email and password.
-	s.Get("/profile", tokenAccountRead, h.GetProfile)
-	s.Put("/profile", tokenSessionOnly, h.UpdateProfile)
+	s.Get("/profile", bothKinds(tokenAccountRead), h.GetProfile)
+	s.Put("/profile", bothKinds(tokenSessionOnly), h.UpdateProfile)
 
 	// Active sessions (list + revoke)
-	s.Get("/sessions", tokenSessionOnly, h.ListSessions)
-	s.Delete("/sessions/{id}", tokenSessionOnly, h.RevokeSession)
+	s.Get("/sessions", bothKinds(tokenSessionOnly), h.ListSessions)
+	s.Delete("/sessions/{id}", bothKinds(tokenSessionOnly), h.RevokeSession)
 
 	// Runtime selection (PHP version, etc.) — closes #41 v1 from
 	// the tenant side. Admin override lives at /admin/accounts/{id}.
-	s.Get("/runtime", tokenAccountRead, h.GetRuntime)
-	s.Put("/runtime", tokenFullAccess, h.UpdateRuntime)
-	s.Get("/runtime/ini-overrides", tokenAccountRead, h.GetPHPIniOverrides)
-	s.Put("/runtime/ini-overrides", tokenFullAccess, h.UpdatePHPIniOverrides)
+	s.Get("/runtime", hostingOnly(tokenAccountRead), h.GetRuntime)
+	s.Put("/runtime", hostingOnly(tokenFullAccess), h.UpdateRuntime)
+	s.Get("/runtime/ini-overrides", hostingOnly(tokenAccountRead), h.GetPHPIniOverrides)
+	s.Put("/runtime/ini-overrides", hostingOnly(tokenFullAccess), h.UpdatePHPIniOverrides)
 
 	// Usage
-	s.Get("/usage", tokenAccountRead, h.GetUsage)
+	s.Get("/usage", bothKinds(tokenAccountRead), h.GetUsage)
 
 	// First-login setup wizard state.
-	s.Get("/onboarding", tokenAccountRead, h.GetOnboarding)
-	s.Post("/onboarding/skip", tokenFullAccess, h.SkipOnboarding)
-	s.Post("/onboarding/resume", tokenFullAccess, h.ResumeOnboarding)
-	s.Post("/onboarding/complete", tokenFullAccess, h.CompleteOnboarding)
+	s.Get("/onboarding", bothKinds(tokenAccountRead), h.GetOnboarding)
+	s.Post("/onboarding/skip", bothKinds(tokenFullAccess), h.SkipOnboarding)
+	s.Post("/onboarding/resume", bothKinds(tokenFullAccess), h.ResumeOnboarding)
+	s.Post("/onboarding/complete", bothKinds(tokenFullAccess), h.CompleteOnboarding)
 
 	// Mail settings
-	s.Get("/mail/spam-policy", tokenAccountRead, h.GetMailSpamPolicy)
-	s.Put("/mail/spam-policy", tokenFullAccess, h.UpdateMailSpamPolicy)
+	s.Get("/mail/spam-policy", hostingOnly(tokenAccountRead), h.GetMailSpamPolicy)
+	s.Put("/mail/spam-policy", hostingOnly(tokenFullAccess), h.UpdateMailSpamPolicy)
 
 	// Domains
-	s.Get("/domains", tokenAccountRead, h.ListDomains)
-	s.Post("/domains", tokenFullAccess, h.AddDomain)
-	s.Get("/domains/{domainID}", tokenAccountRead, h.GetDomain)
-	s.Delete("/domains/{domainID}", tokenFullAccess, h.RemoveDomain)
-	s.Patch("/domains/{domainID}/document-root", tokenFullAccess, h.SetDomainDocumentRoot)
-	s.Patch("/domains/{domainID}/mail-routing", tokenFullAccess, h.SetDomainMailRouting)
-	s.Patch("/domains/{domainID}/mta-sts", tokenFullAccess, h.SetDomainMTASTSMode)
-	s.Get("/domains/{domainID}/mail-client-settings", tokenAccountRead, h.GetMailClientSettings)
-	s.Patch("/domains/{domainID}/ssl", tokenFullAccess, h.SetDomainSSL)
-	s.Put("/domains/{domainID}/ssl/custom", tokenFullAccess, h.UploadCustomSSL)
-	s.Delete("/domains/{domainID}/ssl/custom", tokenFullAccess, h.DeleteCustomSSL)
-	s.Get("/domains/{domainID}/redirects", tokenAccountRead, h.ListDomainRedirects)
-	s.Post("/domains/{domainID}/redirects", tokenFullAccess, h.CreateDomainRedirect)
-	s.Delete("/redirects/{redirectID}", tokenFullAccess, h.DeleteDomainRedirect)
-	s.Get("/domains/{domainID}/error-pages", tokenAccountRead, h.ListDomainErrorPages)
-	s.Put("/domains/{domainID}/error-pages/{code}", tokenFullAccess, h.SetDomainErrorPage)
-	s.Delete("/domains/{domainID}/error-pages/{code}", tokenFullAccess, h.DeleteDomainErrorPage)
-	s.Get("/domains/{domainID}/protected-directories", tokenAccountRead, h.ListProtectedDirectories)
-	s.Post("/domains/{domainID}/protected-directories", tokenFullAccess, h.CreateProtectedDirectory)
-	s.Put("/protected-directories/{protectedID}", tokenFullAccess, h.UpdateProtectedDirectory)
-	s.Delete("/protected-directories/{protectedID}", tokenFullAccess, h.DeleteProtectedDirectory)
+	s.Get("/domains", bothKinds(tokenAccountRead), h.ListDomains)
+	s.Post("/domains", bothKinds(tokenFullAccess), h.AddDomain)
+	s.Get("/domains/{domainID}", bothKinds(tokenAccountRead), h.GetDomain)
+	s.Delete("/domains/{domainID}", bothKinds(tokenFullAccess), h.RemoveDomain)
+	s.Patch("/domains/{domainID}/document-root", hostingOnly(tokenFullAccess), h.SetDomainDocumentRoot)
+	s.Get("/domains/{domainID}/static-site", bothKinds(tokenSiteRead), h.GetStaticSite)
+	s.Get("/domains/{domainID}/static-site/names", bothKinds(tokenSiteRead), h.StaticNames)
+	s.Put("/domains/{domainID}/static-site/names/{name}", bothKinds(tokenFullAccess), h.ChangeStaticName)
+	s.Delete("/domains/{domainID}/static-site/names/{name}", bothKinds(tokenFullAccess), h.ChangeStaticName)
+	s.Put("/domains/{domainID}/static-site/canonical", bothKinds(tokenFullAccess), h.SetStaticCanonical)
+	s.Put("/domains/{domainID}/static-site", bothKinds(tokenFullAccess), h.PutStaticSite)
+	s.Delete("/domains/{domainID}/static-site", bothKinds(tokenFullAccess), h.DeleteStaticSite)
+	s.Post("/domains/{domainID}/static-site/deploys", bothKinds(tokenSiteDeploy), h.OpenStaticDeploy)
+	s.Get("/domains/{domainID}/static-site/deploys/{id}", bothKinds(tokenSiteRead), h.GetStaticDeploy)
+	s.Get("/domains/{domainID}/static-site/releases", bothKinds(tokenSiteRead), h.ListStaticReleases)
+	s.Post("/domains/{domainID}/static-site/releases/{id}/activate", bothKinds(tokenSiteDeploy), h.ActivateStaticRelease)
+	s.Delete("/domains/{domainID}/static-site/releases/{id}", bothKinds(tokenFullAccess), h.DeleteStaticRelease)
+	s.Patch("/domains/{domainID}/mail-routing", hostingOnly(tokenFullAccess), h.SetDomainMailRouting)
+	s.Patch("/domains/{domainID}/mta-sts", hostingOnly(tokenFullAccess), h.SetDomainMTASTSMode)
+	s.Patch("/domains/{domainID}/caa", hostingOnly(tokenFullAccess), h.SetDomainCAA)
+	s.Get("/domains/{domainID}/mail-client-settings", hostingOnly(tokenAccountRead), h.GetMailClientSettings)
+	s.Patch("/domains/{domainID}/ssl", bothKinds(tokenFullAccess), h.SetDomainSSL)
+	s.Put("/domains/{domainID}/ssl/custom", bothKinds(tokenFullAccess), h.UploadCustomSSL)
+	s.Delete("/domains/{domainID}/ssl/custom", bothKinds(tokenFullAccess), h.DeleteCustomSSL)
+	s.Get("/domains/{domainID}/redirects", bothKinds(tokenAccountRead), h.ListDomainRedirects)
+	s.Post("/domains/{domainID}/redirects", bothKinds(tokenFullAccess), h.CreateDomainRedirect)
+	s.Delete("/redirects/{redirectID}", bothKinds(tokenFullAccess), h.DeleteDomainRedirect)
+	s.Get("/domains/{domainID}/error-pages", bothKinds(tokenAccountRead), h.ListDomainErrorPages)
+	s.Put("/domains/{domainID}/error-pages/{code}", bothKinds(tokenFullAccess), h.SetDomainErrorPage)
+	s.Delete("/domains/{domainID}/error-pages/{code}", bothKinds(tokenFullAccess), h.DeleteDomainErrorPage)
+	s.Get("/domains/{domainID}/protected-directories", bothKinds(tokenAccountRead), h.ListProtectedDirectories)
+	s.Post("/domains/{domainID}/protected-directories", bothKinds(tokenFullAccess), h.CreateProtectedDirectory)
+	s.Put("/protected-directories/{protectedID}", bothKinds(tokenFullAccess), h.UpdateProtectedDirectory)
+	s.Delete("/protected-directories/{protectedID}", bothKinds(tokenFullAccess), h.DeleteProtectedDirectory)
 	// Site controls: hotlink protection, IP allow/deny, directory index.
-	s.Get("/domains/{domainID}/hotlink-protection", tokenAccountRead, h.GetDomainHotlinkProtection)
-	s.Put("/domains/{domainID}/hotlink-protection", tokenFullAccess, h.SetDomainHotlinkProtection)
-	s.Delete("/domains/{domainID}/hotlink-protection", tokenFullAccess, h.DeleteDomainHotlinkProtection)
-	s.Get("/domains/{domainID}/ip-rules", tokenAccountRead, h.ListDomainIPRules)
-	s.Post("/domains/{domainID}/ip-rules", tokenFullAccess, h.CreateDomainIPRule)
-	s.Delete("/ip-rules/{ruleID}", tokenFullAccess, h.DeleteDomainIPRule)
-	s.Get("/domains/{domainID}/directory-index", tokenAccountRead, h.GetDomainDirectoryIndex)
-	s.Put("/domains/{domainID}/directory-index", tokenFullAccess, h.SetDomainDirectoryIndex)
-	s.Get("/domains/{domainID}/php-version", tokenAccountRead, h.GetDomainPHPVersion)
-	s.Put("/domains/{domainID}/php-version", tokenFullAccess, h.SetDomainPHPVersion)
-	s.Get("/domains/{domainID}/waf", tokenAccountRead, h.GetDomainWAF)
-	s.Put("/domains/{domainID}/waf", tokenFullAccess, h.SetDomainWAF)
-	s.Get("/domains/{domainID}/directory-index-rules", tokenAccountRead, h.ListDomainDirectoryIndexRules)
-	s.Post("/domains/{domainID}/directory-index-rules", tokenFullAccess, h.CreateDomainDirectoryIndexRule)
-	s.Delete("/directory-index-rules/{ruleID}", tokenFullAccess, h.DeleteDomainDirectoryIndexRule)
+	s.Get("/domains/{domainID}/hotlink-protection", bothKinds(tokenAccountRead), h.GetDomainHotlinkProtection)
+	s.Put("/domains/{domainID}/hotlink-protection", bothKinds(tokenFullAccess), h.SetDomainHotlinkProtection)
+	s.Delete("/domains/{domainID}/hotlink-protection", bothKinds(tokenFullAccess), h.DeleteDomainHotlinkProtection)
+	s.Get("/domains/{domainID}/ip-rules", bothKinds(tokenAccountRead), h.ListDomainIPRules)
+	s.Post("/domains/{domainID}/ip-rules", bothKinds(tokenFullAccess), h.CreateDomainIPRule)
+	s.Delete("/ip-rules/{ruleID}", bothKinds(tokenFullAccess), h.DeleteDomainIPRule)
+	s.Get("/domains/{domainID}/directory-index", hostingOnly(tokenAccountRead), h.GetDomainDirectoryIndex)
+	s.Put("/domains/{domainID}/directory-index", hostingOnly(tokenFullAccess), h.SetDomainDirectoryIndex)
+	s.Get("/domains/{domainID}/php-version", hostingOnly(tokenAccountRead), h.GetDomainPHPVersion)
+	s.Put("/domains/{domainID}/php-version", hostingOnly(tokenFullAccess), h.SetDomainPHPVersion)
+	s.Get("/domains/{domainID}/waf", bothKinds(tokenAccountRead), h.GetDomainWAF)
+	s.Put("/domains/{domainID}/waf", bothKinds(tokenFullAccess), h.SetDomainWAF)
+	s.Get("/domains/{domainID}/directory-index-rules", hostingOnly(tokenAccountRead), h.ListDomainDirectoryIndexRules)
+	s.Post("/domains/{domainID}/directory-index-rules", hostingOnly(tokenFullAccess), h.CreateDomainDirectoryIndexRule)
+	s.Delete("/directory-index-rules/{ruleID}", hostingOnly(tokenFullAccess), h.DeleteDomainDirectoryIndexRule)
 	// Git Version Control (per-account repositories)
-	s.Get("/git/repositories", tokenAccountRead, h.ListGitRepositories)
-	s.Post("/git/repositories", tokenFullAccess, h.CreateGitRepository)
-	s.Post("/git/repositories/{repoID}/pull", tokenFullAccess, h.PullGitRepository)
-	s.Post("/git/repositories/{repoID}/deploy", tokenFullAccess, h.DeployGitRepository)
-	s.Delete("/git/repositories/{repoID}", tokenFullAccess, h.DeleteGitRepository)
-	s.Get("/domains/{domainID}/logs/errors", tokenAccountRead, h.TailDomainErrorLog)
-	s.Get("/domains/{domainID}/logs/access/download", tokenAccountRead, h.DownloadDomainAccessLog)
-	s.Get("/domains/{domainID}/analytics", tokenAccountRead, h.GetDomainAccessStats)
-	s.Get("/domains/{domainID}/deliverability", tokenDNSRead, h.GetDomainDeliverability)
+	s.Get("/git/repositories", hostingOnly(tokenAccountRead), h.ListGitRepositories)
+	s.Post("/git/repositories", hostingOnly(tokenFullAccess), h.CreateGitRepository)
+	s.Post("/git/repositories/{repoID}/pull", hostingOnly(tokenFullAccess), h.PullGitRepository)
+	s.Post("/git/repositories/{repoID}/deploy", hostingOnly(tokenFullAccess), h.DeployGitRepository)
+	s.Delete("/git/repositories/{repoID}", hostingOnly(tokenFullAccess), h.DeleteGitRepository)
+	s.Get("/domains/{domainID}/logs/errors", bothKinds(tokenAccountRead), h.TailDomainErrorLog)
+	s.Get("/domains/{domainID}/logs/access/download", bothKinds(tokenAccountRead), h.DownloadDomainAccessLog)
+	s.Get("/domains/{domainID}/analytics", bothKinds(tokenAccountRead), h.GetDomainAccessStats)
+	s.Get("/domains/{domainID}/deliverability", hostingOnly(tokenDNSRead), h.GetDomainDeliverability)
 
 	// One-click app installer (closes #20 v1). WordPress only for
 	// now; future apps follow the same shape.
-	s.Get("/domains/{domainID}/install/wordpress", tokenAccountRead, h.WordPressStatus)
-	s.Post("/domains/{domainID}/install/wordpress", tokenFullAccess, h.InstallWordPress)
-	s.Post("/domains/{domainID}/install/wordpress/update", tokenFullAccess, h.UpdateWordPress)
-	s.Delete("/domains/{domainID}/install/wordpress", tokenFullAccess, h.UninstallWordPress)
+	s.Get("/domains/{domainID}/install/wordpress", hostingOnly(tokenAccountRead), h.WordPressStatus)
+	s.Post("/domains/{domainID}/install/wordpress", hostingOnly(tokenFullAccess), h.InstallWordPress)
+	s.Post("/domains/{domainID}/install/wordpress/update", hostingOnly(tokenFullAccess), h.UpdateWordPress)
+	s.Delete("/domains/{domainID}/install/wordpress", hostingOnly(tokenFullAccess), h.UninstallWordPress)
 
 	// Subdomains
-	s.Get("/domains/{domainID}/subdomains", tokenAccountRead, h.ListSubdomains)
-	s.Post("/domains/{domainID}/subdomains", tokenFullAccess, h.AddSubdomain)
-	s.Delete("/subdomains/{subdomainID}", tokenFullAccess, h.RemoveSubdomain)
-	s.Post("/subdomains/{subdomainID}/apps/{slug}/install", tokenFullAccess, h.InstallAppOnSubdomain)
+	s.Get("/domains/{domainID}/subdomains", hostingOnly(tokenAccountRead), h.ListSubdomains)
+	s.Post("/domains/{domainID}/subdomains", hostingOnly(tokenFullAccess), h.AddSubdomain)
+	s.Delete("/subdomains/{subdomainID}", hostingOnly(tokenFullAccess), h.RemoveSubdomain)
+	s.Post("/subdomains/{subdomainID}/apps/{slug}/install", hostingOnly(tokenFullAccess), h.InstallAppOnSubdomain)
 
 	// Email accounts
-	s.Get("/email-accounts", tokenAccountRead, h.ListAccountEmailAccounts)
-	s.Get("/domains/{domainID}/email-accounts", tokenAccountRead, h.ListEmailAccounts)
-	s.Post("/domains/{domainID}/email-accounts", tokenFullAccess, h.CreateEmailAccount)
-	s.Get("/email-accounts/{emailID}", tokenAccountRead, h.GetEmailAccount)
-	s.Patch("/email-accounts/{emailID}/password", tokenFullAccess, h.ResetEmailAccountPassword)
-	s.Patch("/email-accounts/{emailID}/quota", tokenFullAccess, h.UpdateEmailAccountQuota)
-	s.Patch("/email-accounts/{emailID}/suspension", tokenFullAccess, h.UpdateEmailAccountSuspension)
-	s.Patch("/email-accounts/{emailID}/autoresponder", tokenFullAccess, h.UpdateEmailAccountAutoresponder)
-	s.Put("/email-accounts/{emailID}/filters", tokenFullAccess, h.UpdateEmailAccountFilters)
-	s.Get("/email-accounts/{emailID}/export", tokenBulkExport, h.ExportMailbox)
-	s.Post("/email-accounts/{emailID}/import", tokenFullAccess, h.ImportMailbox)
-	s.Get("/email-accounts/{emailID}/usage", tokenAccountRead, h.GetMailboxUsage)
-	s.Post("/email-accounts/{emailID}/cleanup", tokenFullAccess, h.CleanupMailbox)
-	s.Delete("/email-accounts/{emailID}", tokenFullAccess, h.DeleteEmailAccount)
+	s.Get("/email-accounts", hostingOnly(tokenAccountRead), h.ListAccountEmailAccounts)
+	s.Get("/domains/{domainID}/email-accounts", hostingOnly(tokenAccountRead), h.ListEmailAccounts)
+	s.Post("/domains/{domainID}/email-accounts", hostingOnly(tokenFullAccess), h.CreateEmailAccount)
+	s.Get("/email-accounts/{emailID}", hostingOnly(tokenAccountRead), h.GetEmailAccount)
+	s.Patch("/email-accounts/{emailID}/password", hostingOnly(tokenFullAccess), h.ResetEmailAccountPassword)
+	s.Patch("/email-accounts/{emailID}/quota", hostingOnly(tokenFullAccess), h.UpdateEmailAccountQuota)
+	s.Patch("/email-accounts/{emailID}/suspension", hostingOnly(tokenFullAccess), h.UpdateEmailAccountSuspension)
+	s.Patch("/email-accounts/{emailID}/autoresponder", hostingOnly(tokenFullAccess), h.UpdateEmailAccountAutoresponder)
+	s.Put("/email-accounts/{emailID}/filters", hostingOnly(tokenFullAccess), h.UpdateEmailAccountFilters)
+	s.Get("/email-accounts/{emailID}/export", hostingOnly(tokenBulkExport), h.ExportMailbox)
+	s.Post("/email-accounts/{emailID}/import", hostingOnly(tokenFullAccess), h.ImportMailbox)
+	s.Get("/email-accounts/{emailID}/usage", hostingOnly(tokenAccountRead), h.GetMailboxUsage)
+	s.Post("/email-accounts/{emailID}/cleanup", hostingOnly(tokenFullAccess), h.CleanupMailbox)
+	s.Delete("/email-accounts/{emailID}", hostingOnly(tokenFullAccess), h.DeleteEmailAccount)
 
 	// Email forwarders
-	s.Get("/email-forwarders", tokenAccountRead, h.ListAccountEmailForwarders)
-	s.Get("/domains/{domainID}/email-forwarders", tokenAccountRead, h.ListEmailForwarders)
-	s.Post("/domains/{domainID}/email-forwarders", tokenFullAccess, h.CreateEmailForwarder)
-	s.Patch("/email-forwarders/{forwarderID}", tokenFullAccess, h.UpdateEmailForwarder)
-	s.Delete("/email-forwarders/{forwarderID}", tokenFullAccess, h.DeleteEmailForwarder)
+	s.Get("/email-forwarders", hostingOnly(tokenAccountRead), h.ListAccountEmailForwarders)
+	s.Get("/domains/{domainID}/email-forwarders", hostingOnly(tokenAccountRead), h.ListEmailForwarders)
+	s.Post("/domains/{domainID}/email-forwarders", hostingOnly(tokenFullAccess), h.CreateEmailForwarder)
+	s.Patch("/email-forwarders/{forwarderID}", hostingOnly(tokenFullAccess), h.UpdateEmailForwarder)
+	s.Delete("/email-forwarders/{forwarderID}", hostingOnly(tokenFullAccess), h.DeleteEmailForwarder)
 
 	// DNS Zones (account-level). The handler drops zones outside a
 	// per-domain token's scope.
-	s.Get("/dns/zones", tokenDNSZones, h.ListDNSZones)
+	s.Get("/dns/zones", hostingOnly(tokenDNSZones), h.ListDNSZones)
 	// Fleet nameserver names and each domain's parent delegation. The
 	// list drops domains outside a per-domain token's scope.
-	s.Get("/dns/nameservers", tokenDNSZones, h.ListNameservers)
-	s.Get("/domains/{domainID}/delegation", tokenDNSRead, h.GetDomainDelegation)
-	s.Post("/domains/{domainID}/delegation/check", tokenDNSWrite, h.CheckDomainDelegation)
+	s.Get("/dns/nameservers", hostingOnly(tokenDNSZones), h.ListNameservers)
+	s.Get("/domains/{domainID}/delegation", hostingOnly(tokenDNSRead), h.GetDomainDelegation)
+	s.Post("/domains/{domainID}/delegation/check", hostingOnly(tokenDNSWrite), h.CheckDomainDelegation)
 
 	// DNS per domain. The zone endpoint answers with and without the
 	// trailing slash, as it did when these routes sat on a sub-router.
-	s.Get("/domains/{domainID}/dns", tokenDNSRead, h.GetDNSZone)
-	s.Get("/domains/{domainID}/dns/", tokenDNSRead, h.GetDNSZone)
-	s.Get("/domains/{domainID}/dns/records", tokenDNSRead, h.ListDNSRecords)
-	s.Post("/domains/{domainID}/dns/records", tokenDNSWrite, h.CreateDNSRecord)
-	s.Put("/domains/{domainID}/dns/records/{recordID}", tokenDNSWrite, h.UpdateDNSRecord)
-	s.Delete("/domains/{domainID}/dns/records/{recordID}", tokenDNSWrite, h.DeleteDNSRecord)
-	s.Get("/domains/{domainID}/dns/export", tokenDNSRead, h.ExportDNSZone)
-	s.Post("/domains/{domainID}/dns/import", tokenDNSWrite, h.ImportDNSZone)
+	s.Get("/domains/{domainID}/dns", hostingOnly(tokenDNSRead), h.GetDNSZone)
+	s.Get("/domains/{domainID}/dns/", hostingOnly(tokenDNSRead), h.GetDNSZone)
+	s.Get("/domains/{domainID}/dns/records", hostingOnly(tokenDNSRead), h.ListDNSRecords)
+	s.Post("/domains/{domainID}/dns/records", hostingOnly(tokenDNSWrite), h.CreateDNSRecord)
+	s.Put("/domains/{domainID}/dns/records/{recordID}", hostingOnly(tokenDNSWrite), h.UpdateDNSRecord)
+	s.Delete("/domains/{domainID}/dns/records/{recordID}", hostingOnly(tokenDNSWrite), h.DeleteDNSRecord)
+	s.Get("/domains/{domainID}/dns/export", hostingOnly(tokenDNSRead), h.ExportDNSZone)
+	s.Post("/domains/{domainID}/dns/import", hostingOnly(tokenDNSWrite), h.ImportDNSZone)
 
 	// Agent database and file-ops proxies, used by the panel-side
 	// db-manager and file-manager services to forward per-tenant
@@ -357,86 +389,86 @@ func (h *Handler) Routes(r chi.Router) *mw.ScopedRouter {
 	// resolves the caller's account -> node -> agent gRPC service. See
 	// databases_proxy.go and files_proxy.go. Several read operations
 	// are POSTs because they carry a request body.
-	s.Get("/agent-databases/list", tokenDBRead, h.AgentDatabasesList)
-	s.Post("/agent-databases/execute", tokenDBWrite, h.AgentDatabasesExecute)
-	s.Post("/agent-databases/tables", tokenDBRead, h.AgentDatabasesTables)
-	s.Post("/agent-databases/columns", tokenDBRead, h.AgentDatabasesColumns)
-	s.Post("/agent-databases/table-data", tokenDBRead, h.AgentDatabasesTableData)
-	s.Post("/agent-databases/slow-queries", tokenDBRead, h.AgentDatabasesSlowQueries)
-	s.Get("/agent-files/list", tokenFilesRead, h.AgentFilesList)
-	s.Get("/agent-files/directory-usage", tokenFilesRead, h.AgentFilesDirectoryUsage)
-	s.Get("/agent-files/stat", tokenFilesRead, h.AgentFilesStat)
-	s.Get("/agent-files/read", tokenFilesRead, h.AgentFilesRead)
-	s.Post("/agent-files/write", tokenFilesWrite, h.AgentFilesWrite)
-	s.Post("/agent-files/mkdir", tokenFilesWrite, h.AgentFilesMkdir)
-	s.Post("/agent-files/delete", tokenFilesWrite, h.AgentFilesDelete)
-	s.Post("/agent-files/move", tokenFilesWrite, h.AgentFilesMove)
-	s.Post("/agent-files/copy", tokenFilesWrite, h.AgentFilesCopy)
-	s.Post("/agent-files/chmod", tokenFilesWrite, h.AgentFilesChmod)
-	s.Post("/agent-files/search", tokenFilesRead, h.AgentFilesSearch)
-	s.Post("/agent-files/archive", tokenFilesWrite, h.AgentFilesArchive)
-	s.Post("/agent-files/extract", tokenFilesWrite, h.AgentFilesExtract)
+	s.Get("/agent-databases/list", hostingOnly(tokenDBRead), h.AgentDatabasesList)
+	s.Post("/agent-databases/execute", hostingOnly(tokenDBWrite), h.AgentDatabasesExecute)
+	s.Post("/agent-databases/tables", hostingOnly(tokenDBRead), h.AgentDatabasesTables)
+	s.Post("/agent-databases/columns", hostingOnly(tokenDBRead), h.AgentDatabasesColumns)
+	s.Post("/agent-databases/table-data", hostingOnly(tokenDBRead), h.AgentDatabasesTableData)
+	s.Post("/agent-databases/slow-queries", hostingOnly(tokenDBRead), h.AgentDatabasesSlowQueries)
+	s.Get("/agent-files/list", bothKinds(tokenFilesRead), h.AgentFilesList)
+	s.Get("/agent-files/directory-usage", bothKinds(tokenFilesRead), h.AgentFilesDirectoryUsage)
+	s.Get("/agent-files/stat", bothKinds(tokenFilesRead), h.AgentFilesStat)
+	s.Get("/agent-files/read", bothKinds(tokenFilesRead), h.AgentFilesRead)
+	s.Post("/agent-files/write", bothKinds(tokenFilesWrite), h.AgentFilesWrite)
+	s.Post("/agent-files/mkdir", bothKinds(tokenFilesWrite), h.AgentFilesMkdir)
+	s.Post("/agent-files/delete", bothKinds(tokenFilesWrite), h.AgentFilesDelete)
+	s.Post("/agent-files/move", bothKinds(tokenFilesWrite), h.AgentFilesMove)
+	s.Post("/agent-files/copy", bothKinds(tokenFilesWrite), h.AgentFilesCopy)
+	s.Post("/agent-files/chmod", bothKinds(tokenFilesWrite), h.AgentFilesChmod)
+	s.Post("/agent-files/search", bothKinds(tokenFilesRead), h.AgentFilesSearch)
+	s.Post("/agent-files/archive", bothKinds(tokenFilesWrite), h.AgentFilesArchive)
+	s.Post("/agent-files/extract", bothKinds(tokenFilesWrite), h.AgentFilesExtract)
 
 	// Databases. Database credentials only reach the tenant's own
 	// databases, so creating or rotating them stays within db:write.
-	s.Get("/databases", tokenDBRead, h.ListDatabases)
-	s.Post("/databases", tokenDBWrite, h.CreateDatabase)
-	s.Get("/databases/naming", tokenDBRead, h.GetDatabaseNaming)
-	s.Get("/databases/{databaseID}/export", tokenDBRead, h.ExportDatabaseDump)
-	s.Post("/databases/{databaseID}/import", tokenDBWrite, h.ImportDatabaseDump)
-	s.Patch("/databases/{databaseID}/password", tokenDBWrite, h.RotateDatabasePassword)
-	s.Delete("/databases/{databaseID}", tokenDBWrite, h.DeleteDatabase)
-	s.Get("/database-users", tokenDBRead, h.ListDatabaseUsers)
-	s.Post("/database-users", tokenDBWrite, h.CreateDatabaseUser)
-	s.Put("/database-users/{userID}/grants", tokenDBWrite, h.UpdateDatabaseUserGrants)
-	s.Patch("/database-users/{userID}/password", tokenDBWrite, h.RotateDatabaseUserPassword)
-	s.Delete("/database-users/{userID}", tokenDBWrite, h.DeleteDatabaseUser)
+	s.Get("/databases", hostingOnly(tokenDBRead), h.ListDatabases)
+	s.Post("/databases", hostingOnly(tokenDBWrite), h.CreateDatabase)
+	s.Get("/databases/naming", hostingOnly(tokenDBRead), h.GetDatabaseNaming)
+	s.Get("/databases/{databaseID}/export", hostingOnly(tokenDBRead), h.ExportDatabaseDump)
+	s.Post("/databases/{databaseID}/import", hostingOnly(tokenDBWrite), h.ImportDatabaseDump)
+	s.Patch("/databases/{databaseID}/password", hostingOnly(tokenDBWrite), h.RotateDatabasePassword)
+	s.Delete("/databases/{databaseID}", hostingOnly(tokenDBWrite), h.DeleteDatabase)
+	s.Get("/database-users", hostingOnly(tokenDBRead), h.ListDatabaseUsers)
+	s.Post("/database-users", hostingOnly(tokenDBWrite), h.CreateDatabaseUser)
+	s.Put("/database-users/{userID}/grants", hostingOnly(tokenDBWrite), h.UpdateDatabaseUserGrants)
+	s.Patch("/database-users/{userID}/password", hostingOnly(tokenDBWrite), h.RotateDatabaseUserPassword)
+	s.Delete("/database-users/{userID}", hostingOnly(tokenDBWrite), h.DeleteDatabaseUser)
 
 	// Cron Jobs (GitLab #42). Per-tenant recurring tasks, pushed to
 	// the agent cron provisioner via the ApplyChange hooks in
 	// internal/service/agent_push_hooks.go and included in SyncState.
-	s.Get("/cron-jobs", tokenAccountRead, h.ListCronJobs)
-	s.Post("/cron-jobs", tokenFullAccess, h.CreateCronJob)
-	s.Put("/cron-jobs/{jobID}", tokenFullAccess, h.UpdateCronJob)
-	s.Delete("/cron-jobs/{jobID}", tokenFullAccess, h.DeleteCronJob)
+	s.Get("/cron-jobs", hostingOnly(tokenAccountRead), h.ListCronJobs)
+	s.Post("/cron-jobs", hostingOnly(tokenFullAccess), h.CreateCronJob)
+	s.Put("/cron-jobs/{jobID}", hostingOnly(tokenFullAccess), h.UpdateCronJob)
+	s.Delete("/cron-jobs/{jobID}", hostingOnly(tokenFullAccess), h.DeleteCronJob)
 
 	// Backups. Tenant self-restore is plan gated by
 	// models.PlanFeatureBackupSelfRestore and always performs a
 	// suspend -> restore -> resume lifecycle through the agent.
-	s.Get("/backups", tokenAccountRead, h.ListBackups)
-	s.Get("/backups/{id}/download", tokenBulkExport, h.DownloadBackup)
-	s.Post("/backups/{id}/restore", tokenFullAccess, h.RestoreBackup)
+	s.Get("/backups", bothKinds(tokenAccountRead), h.ListBackups)
+	s.Get("/backups/{id}/download", bothKinds(tokenBulkExport), h.DownloadBackup)
+	s.Post("/backups/{id}/restore", bothKinds(tokenFullAccess), h.RestoreBackup)
 
 	// API Tokens
-	s.Get("/api-tokens", tokenSessionOnly, h.ListAPITokens)
-	s.Post("/api-tokens", tokenSessionOnly, h.CreateAPIToken)
-	s.Post("/api-tokens/{tokenID}/rotate", tokenSessionOnly, h.RotateAPIToken)
-	s.Delete("/api-tokens/{tokenID}", tokenSessionOnly, h.DeleteAPIToken)
+	s.Get("/api-tokens", bothKinds(tokenSessionOnly), h.ListAPITokens)
+	s.Post("/api-tokens", bothKinds(tokenSessionOnly), h.CreateAPIToken)
+	s.Post("/api-tokens/{tokenID}/rotate", bothKinds(tokenSessionOnly), h.RotateAPIToken)
+	s.Delete("/api-tokens/{tokenID}", bothKinds(tokenSessionOnly), h.DeleteAPIToken)
 
 	// Generic panel-event webhooks.
-	s.Get("/webhook-events", tokenAccountRead, h.ListWebhookEvents)
-	s.Get("/webhooks", tokenAccountRead, h.ListWebhooks)
-	s.Post("/webhooks", tokenFullAccess, h.CreateWebhook)
-	s.Put("/webhooks/{webhookID}", tokenFullAccess, h.UpdateWebhook)
-	s.Delete("/webhooks/{webhookID}", tokenFullAccess, h.DeleteWebhook)
-	s.Get("/webhooks/{webhookID}/deliveries", tokenAccountRead, h.ListWebhookDeliveries)
+	s.Get("/webhook-events", bothKinds(tokenAccountRead), h.ListWebhookEvents)
+	s.Get("/webhooks", bothKinds(tokenAccountRead), h.ListWebhooks)
+	s.Post("/webhooks", bothKinds(tokenFullAccess), h.CreateWebhook)
+	s.Put("/webhooks/{webhookID}", bothKinds(tokenFullAccess), h.UpdateWebhook)
+	s.Delete("/webhooks/{webhookID}", bothKinds(tokenFullAccess), h.DeleteWebhook)
+	s.Get("/webhooks/{webhookID}/deliveries", bothKinds(tokenAccountRead), h.ListWebhookDeliveries)
 
 	// Apps (legacy app-connection registry). The session endpoint
 	// mints a panel access token and decrypts stored connection
 	// credentials for the app launch.
-	s.Get("/apps", tokenAccountRead, h.ListApps)
-	s.Get("/apps/{app}/session", tokenSessionOnly, h.GetAppSession)
+	s.Get("/apps", hostingOnly(tokenAccountRead), h.ListApps)
+	s.Get("/apps/{app}/session", bothKinds(tokenSessionOnly), h.GetAppSession)
 
 	// App installer catalog (tenant-facing installable apps + per-domain installs)
-	s.Get("/installable-apps", tokenAccountRead, h.ListInstallableApps)
-	s.Get("/domains/{domainID}/apps", tokenAccountRead, h.ListInstalledApps)
-	s.Post("/domains/{domainID}/apps/{slug}/install", tokenFullAccess, h.InstallApp)
-	s.Get("/domains/{domainID}/apps/installs/{installID}", tokenAccountRead, h.InstallStatus)
-	s.Delete("/domains/{domainID}/apps/installs/{installID}", tokenFullAccess, h.UninstallApp)
+	s.Get("/installable-apps", hostingOnly(tokenAccountRead), h.ListInstallableApps)
+	s.Get("/domains/{domainID}/apps", hostingOnly(tokenAccountRead), h.ListInstalledApps)
+	s.Post("/domains/{domainID}/apps/{slug}/install", hostingOnly(tokenFullAccess), h.InstallApp)
+	s.Get("/domains/{domainID}/apps/installs/{installID}", hostingOnly(tokenAccountRead), h.InstallStatus)
+	s.Delete("/domains/{domainID}/apps/installs/{installID}", hostingOnly(tokenFullAccess), h.UninstallApp)
 
 	// Preferences
-	s.Get("/preferences/{app}", tokenAccountRead, h.GetPreferences)
-	s.Put("/preferences/{app}", tokenFullAccess, h.SetPreferences)
+	s.Get("/preferences/{app}", bothKinds(tokenAccountRead), h.GetPreferences)
+	s.Put("/preferences/{app}", bothKinds(tokenFullAccess), h.SetPreferences)
 
 	return s
 }

@@ -37,6 +37,11 @@ type recordingProvisioning struct {
 	calls    atomic.Int64
 }
 
+// ListResources answers as a node that holds nothing.
+func (s *recordingProvisioning) ListResources(context.Context, *agentv1.ListResourcesRequest) (*agentv1.ListResourcesResponse, error) {
+	return &agentv1.ListResourcesResponse{}, nil
+}
+
 func (s *recordingProvisioning) ApplyChange(_ context.Context, req *agentv1.ChangeRequest) (*agentv1.ChangeResult, error) {
 	s.calls.Add(1)
 	s.mu.Lock()

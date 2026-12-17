@@ -3,7 +3,7 @@
 # docker build -f deploy/Dockerfile -t phpanel .
 
 # ── Stage 1: Build all Go binaries ──
-FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS build-backend
+FROM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS build-backend
 
 ARG BUILD_VERSION=dev
 
@@ -65,7 +65,7 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
 # ── Stage 2: Build all frontends ──
 FROM node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS build-frontend
 
-RUN npm install -g pnpm@12.26.0
+RUN npm install -g pnpm@12.28.0
 
 WORKDIR /monorepo
 
@@ -88,9 +88,9 @@ RUN cd apps/dns-manager/frontend && VITE_BASE=/dns-manager/ pnpm build --base=/d
 RUN cd apps/db-manager/frontend && VITE_BASE=/db-manager/ pnpm build --base=/db-manager/
 
 # ── Stage 3: Final image ──
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 
-RUN apk add --no-cache ca-certificates tzdata
+RUN apk add --no-cache 'busybox>=1.37.0-r33' ca-certificates tzdata
 
 RUN adduser -D -u 1001 phpanel
 

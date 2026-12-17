@@ -5,6 +5,7 @@ import (
 
 	"github.com/pidginhost/ph-panel/core/internal/httputil"
 	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
+	"github.com/pidginhost/ph-panel/core/internal/models"
 )
 
 type onboardingStep struct {
@@ -27,29 +28,38 @@ func (h *Handler) GetOnboarding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	domains, _ := h.domains.ListByAccount(r.Context(), accountID)
-	emails, _ := h.emails.ListByAccount(r.Context(), accountID)
-	databases, _ := h.databases.ListByAccount(r.Context(), accountID)
+	static := account.Kind == models.KindStatic
 
 	hasDomain := len(domains) > 0
 	hasDNS := false
 	hasSSL := false
 	for _, domain := range domains {
+		if static && domain.Type == models.DomainTypeParked {
+			continue
+		}
 		if domain.SSLEnabled {
 			hasSSL = true
+		}
+		if static {
+			continue
 		}
 		if zone, err := h.dnsZones.FindByDomainID(r.Context(), domain.ID); err == nil && zone != nil {
 			hasDNS = true
 		}
 	}
-	hasRuntime := account.RuntimeName != "" && account.RuntimeVersion != ""
-	steps := []onboardingStep{
-		{Key: "domain", Label: "Primary domain", Complete: hasDomain, Href: "/domains/new"},
-		{Key: "dns", Label: "DNS zone", Complete: hasDNS, Href: "/domains"},
-		{Key: "mailbox", Label: "First mailbox", Complete: len(emails) > 0, Href: "/email"},
-		{Key: "database", Label: "First database", Complete: len(databases) > 0, Href: "/databases"},
-		{Key: "runtime", Label: "App runtime", Complete: hasRuntime, Href: "/runtime"},
-		{Key: "ssl", Label: "SSL", Complete: hasSSL, Href: "/domains"},
+	steps := []onboardingStep{{Key: "domain", Label: "Primary domain", Complete: hasDomain, Href: "/domains/new"}}
+	if !static {
+		emails, _ := h.emails.ListByAccount(r.Context(), accountID)
+		databases, _ := h.databases.ListByAccount(r.Context(), accountID)
+		hasRuntime := account.RuntimeName != "" && account.RuntimeVersion != ""
+		steps = append(steps, []onboardingStep{
+			{Key: "dns", Label: "DNS zone", Complete: hasDNS, Href: "/domains"},
+			{Key: "mailbox", Label: "First mailbox", Complete: len(emails) > 0, Href: "/email"},
+			{Key: "database", Label: "First database", Complete: len(databases) > 0, Href: "/databases"},
+			{Key: "runtime", Label: "App runtime", Complete: hasRuntime, Href: "/runtime"},
+		}...)
 	}
+	steps = append(steps, onboardingStep{Key: "ssl", Label: "SSL", Complete: hasSSL, Href: "/domains"})
 	completed := true
 	for _, step := range steps {
 		if !step.Complete {
