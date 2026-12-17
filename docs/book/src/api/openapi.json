@@ -1842,6 +1842,43 @@
         ]
       }
     },
+    "/api/account/domains/{domainID}/caa": {
+      "patch": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "domainID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response format depends on the operation."
+          }
+        },
+        "security": [
+          {
+            "BearerJWT": []
+          },
+          {
+            "APIToken": []
+          }
+        ],
+        "summary": "Turns the panel's CAA records on or off for a domain and pushes the zone when its records change.",
+        "tags": [
+          "Account"
+        ],
+        "x-roles": [
+          "account"
+        ],
+        "x-token-scopes": [
+          "*"
+        ]
+      }
+    },
     "/api/account/domains/{domainID}/delegation": {
       "get": {
         "parameters": [
@@ -6956,6 +6993,46 @@
             "BearerJWT": []
           }
         ],
+        "tags": [
+          "Owner"
+        ],
+        "x-roles": [
+          "owner"
+        ]
+      }
+    },
+    "/api/admin/dns/caa": {
+      "get": {
+        "responses": {
+          "default": {
+            "description": "Response format depends on the operation."
+          }
+        },
+        "security": [
+          {
+            "BearerJWT": []
+          }
+        ],
+        "summary": "Returns the extra CAA issuers published next to the built-in ones.",
+        "tags": [
+          "Owner"
+        ],
+        "x-roles": [
+          "owner"
+        ]
+      },
+      "put": {
+        "responses": {
+          "default": {
+            "description": "Response format depends on the operation."
+          }
+        },
+        "security": [
+          {
+            "BearerJWT": []
+          }
+        ],
+        "summary": "Replaces the extra issuer list and republishes the CAA records of every domain in the background.",
         "tags": [
           "Owner"
         ],

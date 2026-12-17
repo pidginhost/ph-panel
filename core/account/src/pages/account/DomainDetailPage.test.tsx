@@ -1768,6 +1768,30 @@ describe("DomainDetailPage add forms", () => {
     expect(toast.success).toHaveBeenCalledWith("DNS record added");
   });
 
+  it("shows a refused CAA record under the content field", async () => {
+    apiMocks.dnsCreateRecord.mockRejectedValueOnce(
+      new ApiError("This CAA record is not valid: unquoted ';' in value", "invalid_caa_record", 422),
+    );
+    const user = userEvent.setup();
+    installRadixSelectDOMStubs();
+    renderDomainDetailPage();
+    await user.click(await screen.findByRole("tab", { name: /^dns/i }));
+    await user.click(screen.getByRole("combobox", { name: "Type" }));
+    await user.click(await screen.findByRole("option", { name: "CAA" }));
+
+    const content = screen.getByPlaceholderText('0 issue "letsencrypt.org"');
+    await user.type(screen.getByPlaceholderText("@"), "@");
+    await user.type(content, "0 issue x;y");
+    await user.click(within(content.closest("form") as HTMLElement).getByRole("button", { name: "Add" }));
+
+    expect(await screen.findByText("This CAA record is not valid: unquoted ';' in value")).toBeInTheDocument();
+    expect(content).toHaveAttribute("aria-invalid", "true");
+    expect(toast.error).not.toHaveBeenCalled();
+
+    await user.type(content, "z");
+    expect(screen.queryByText("This CAA record is not valid: unquoted ';' in value")).not.toBeInTheDocument();
+  });
+
   it("lets the form be used again after a failed add", async () => {
     apiMocks.subdomainsAdd.mockRejectedValueOnce(new Error("Subdomain already exists")).mockResolvedValue({ data: {} });
     const user = userEvent.setup();
@@ -2736,6 +2760,7 @@ it("offers site names, DNS instructions and protection without querying hosting 
     expect(screen.getByRole("tab", { name })).toBeVisible();
   }
   expect(screen.queryByRole("tab", { name: /DNS|Subdomains|Apps/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("switch", { name: /CAA/ })).not.toBeInTheDocument();
   for (const call of [apiMocks.dnsListRecords, apiMocks.domainPhpVersionGet, apiMocks.wordPressStatus, apiMocks.directoryIndexRulesList]) {
     expect(call).not.toHaveBeenCalled();
   }

@@ -78,6 +78,7 @@ type Handler struct {
 	nsStage         *service.NSStageService
 	dnsHealth       *service.DNSClusterHealthService
 	nsLookup        nameserverLookup
+	caa             *service.CAAService
 	runtimes        *repo.RuntimeRepo
 	reports         *repo.OperationalReportRepo
 	runtimePush     *service.RuntimePushService
@@ -100,6 +101,9 @@ type Handler struct {
 	redis           *redis_store.Store // optional; nil disables impersonation handoff
 	// cpanelMigrations serves the owner half of the cPanel import API.
 	cpanelMigrations *cpanelmig.Handler
+	// caaReconcile wakes the publication worker after an issuer
+	// change; tests replace it so the shared database's zones stay put.
+	caaReconcile func()
 	// dnsClusterContributors add later DNS cluster sections to a node's
 	// DNS cluster status; empty until those stores exist.
 	dnsClusterContributors []dnsClusterStatusContributor
@@ -233,6 +237,8 @@ func NewHandler(db *sql.DB, cfg *config.Config, audit *service.AuditLogger, even
 		agentDialTLS:    agentDialTLS,
 	}
 	h.fleetNS = service.NewFleetNameserverService(h.settings, h.nodes, nil).WithEvents(events).WithCapacityCheck(db).WithStaging()
+	h.caa = service.NewCAAService(db, events)
+	h.caaReconcile = service.RequestCAAPublication
 	h.clusterCapacity = service.NewClusterSnapshotBuilder(nil)
 	h.clusterGuard = &service.DNSClusterGuard{}
 	// The handler only starts, cancels and reads jobs; the runner in main ticks them.
@@ -434,6 +440,8 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Post("/dns/nameservers/apply", h.StartDNSNameserverApply)
 	r.Get("/dns/nameservers/apply", h.GetDNSNameserverApply)
 	r.Post("/dns/nameservers/apply/cancel", h.CancelDNSNameserverApply)
+	r.Get("/dns/caa", h.GetDNSCAAIssuers)
+	r.Put("/dns/caa", h.PutDNSCAAIssuers)
 	r.Post("/dns/promote", h.DNSPromoteZone)
 	r.Get("/dns/dnssec", h.DNSSECStatus)
 	r.Put("/dns/dnssec", h.SetDNSSEC)

@@ -125,6 +125,8 @@ Caller: Owner. Authentication: Session JWT.
 | GET | `/api/admin/db-clusters/{id}` | - |
 | POST | `/api/admin/db-clusters/{id}/bootstrap` | Triggers agent-driven cluster bootstrap. |
 | POST | `/api/admin/db-clusters/{id}/members` | - |
+| GET | `/api/admin/dns/caa` | Returns the extra CAA issuers published next to the built-in ones. |
+| PUT | `/api/admin/dns/caa` | Replaces the extra issuer list and republishes the CAA records of every domain in the background. |
 | GET | `/api/admin/dns/dnssec` | Returns Knot's DNSSEC signing state and DS/key material for one agent-hosted zone. |
 | PUT | `/api/admin/dns/dnssec` | Enables or disables automatic DNSSEC signing for one zone. |
 | POST | `/api/admin/dns/dnssec/ksk-submitted` | Tells Knot that the parent DS has been published for a pending KSK rollover. |
@@ -331,6 +333,7 @@ Caller: Account user. Authentication: Session JWT, or an API token with one of t
 | GET | `/api/account/domains/{domainID}/apps/installs/{installID}` | `*`, `account:read` | Polls the agent for the current state of an async install and finalizes the panel row (ready+url+cron, or failed+db-rollback) on first terminal state. |
 | DELETE | `/api/account/domains/{domainID}/apps/installs/{installID}` | `*` | Is the generic app uninstall endpoint. |
 | POST | `/api/account/domains/{domainID}/apps/{slug}/install` | `*` | Is the generic one-click app installer. |
+| PATCH | `/api/account/domains/{domainID}/caa` | `*` | Turns the panel's CAA records on or off for a domain and pushes the zone when its records change. |
 | GET | `/api/account/domains/{domainID}/delegation` | `*`, `dns:read`, `dns:write`, `dns:domain:{domainID}` | Returns one domain's last delegation check. |
 | POST | `/api/account/domains/{domainID}/delegation/check` | `*`, `dns:write`, `dns:domain:{domainID}` | Checks one domain now. |
 | GET | `/api/account/domains/{domainID}/deliverability` | `*`, `dns:read`, `dns:write`, `dns:domain:{domainID}` | Checks whether the domain's published mail DNS records (MX, SPF, DKIM, DMARC, MTA-STS) are actually resolvable in public DNS and match what the panel wrote into the zone. |

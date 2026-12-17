@@ -151,6 +151,8 @@ export interface Domain {
   status: string;
   mail_routing: "local" | "remote";
   mta_sts_mode?: "none" | "testing" | "enforce";
+  // Whether the panel publishes CAA records for its certificate issuers.
+  caa_enabled?: boolean;
   directory_index_mode?: "default" | "enabled" | "disabled";
   php_version?: string;
   ssl_enabled: boolean;
