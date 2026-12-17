@@ -217,7 +217,7 @@ integration-mail:
   cache:
     - *cache_go
   services:
-    - name: greenmail/standalone:2.1.15@sha256:309ba544ea482e5d4265d09921cdab07c8dad2cc4481d715c9b8ff5d3f0a149f
+    - name: greenmail/standalone:2.1.17@sha256:5ea864820ea8f3ab478c816690ca5c7aded46f57d063100daf28a74ec785f103
       alias: greenmail
   variables:
     GREENMAIL_OPTS: "-Dgreenmail.setup.test.all -Dgreenmail.auth.disabled -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.startup.timeout=30000 -Dgreenmail.verbose"
