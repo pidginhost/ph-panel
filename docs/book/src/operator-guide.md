@@ -162,6 +162,52 @@ load failure does not block edits to the node details.
 Opening another node or New starts a separate form. Unsaved edits and late save
 responses from the previous node cannot fill the new form.
 
+## Dedicated IP addresses
+
+A plan with **Dedicated IP address** turned on gives each of its accounts an
+IPv4 address of its own, and an IPv6 address when the node has a free one. The
+account's sites answer on that address, its main domain answers a request for
+the bare address, and its DNS records point at it. Mail uses the node's shared
+address until all dedicated addresses have the same reverse DNS name. For
+dual-stack accounts, set the same name on both addresses. The mail server
+announces one name for both.
+
+Changing the setting on a plan updates its existing accounts together. If any
+account lacks a node or cannot get an IPv4 address, enabling the setting fails
+for the whole plan. A reseller cannot change this setting.
+
+Each node keeps its own pool. A node's own addresses cannot be pool addresses.
+If a provider assigns a pool address to a new server, provisioning stops.
+Resolve the conflict and retry to continue with the same server.
+
+To add an address:
+
+1. Configure the address on the node's network interface. The panel asks the
+   node's agent which addresses it carries and refuses one it does not.
+2. Open the node in **Nodes**, find **Dedicated IP pool**, and add the address
+   with its reverse DNS name.
+3. When the node was created through a provider, use **Set PTR record** to set
+   the reverse DNS at the provider. Otherwise set it at the hosting company.
+
+The card shows the account that holds each address, whether the node still
+carries it, and whether its reverse DNS and blocklist checks pass. An address an
+account holds cannot be removed. Changing its reverse DNS name updates the
+holder's mail at once.
+
+Creating an account on such a plan, moving an account onto one, or moving an
+account to another node is refused with `no_dedicated_ip_available` when the
+node has no free IPv4 address. Automatic placement skips those nodes. A move
+releases the address on the source and takes one on the destination. A rollback
+or a return to the plan prefers the previous address if it is still free.
+If the source has no free IPv4 address on rollback, the account uses the
+shared address. Check the pool before retrying the move.
+Deleting an account or moving it to a plan without a dedicated IP returns the
+address to the pool.
+
+Other outgoing connections, such as those of cron jobs and scripts, still leave
+from the node's shared address. Accounts without a dedicated IP get no IPv6
+address on their sites.
+
 ## Runtime catalog changes
 
 Runtime rows in the admin UI are the panel-managed layer pushed to
@@ -506,17 +552,16 @@ The same holds for cPanel imports: while a pending or running import targets
 the node, delete gets `409 node_cpanel_migration_in_progress`.
 Concurrent migration or import admission cannot bypass these deletion guards.
 
-DNS follows a completed migration or an owner assigning or changing the node
-under Accounts. Every A record in the tenant's zones that holds the old node's
-address is repointed to the new node, and the panel-managed mail records follow
-on the mail DNS pass that runs right after. Migration provisioning replays defer
-mail DNS until cutover; failed migrations leave existing address records
-unchanged. The migration CLI waits for DNS and agent pushes before exiting and
-reports their failures.
+DNS follows a completed migration, an owner changing the node under Accounts,
+or a plan change that assigns or releases dedicated addresses. The panel updates
+site records pointing to the previous addresses and removes the old AAAA records
+if the account loses its dedicated IPv6 address. Mail records follow separately.
+Migration provisioning defers mail DNS until cutover. A rollback updates DNS if
+the account returns with different addresses. The migration CLI waits for DNS
+and agent pushes before exiting and reports their failures.
 
-Records the tenant aimed anywhere else, such as a CDN in front of the site, are
-left alone. Other account changes (runtime, php.ini, plan, spam policy) never
-touch DNS. The default `@` and `www` A records, and the A record for a new
+Records the tenant aimed elsewhere, such as a CDN, stay in place.
+The default `@` and `www` A records, and the A record for a new
 subdomain, are only created where the name has no A, AAAA or CNAME record yet,
 so domain creation and Push config never add the node's address next to a record
 the tenant published. These checks and writes hold the zone lock so concurrent
@@ -546,7 +591,9 @@ has no agent address), `node_dns_only`, `node_unsupported` (see
 [static sites](#static-sites-in-moves-restores-and-imports)), and
 `backup_repository_mismatch`, which also returns the failed row as
 `data.migration`. `404`:
-`account_not_found`. `503`: `panel_shutting_down`. Anything else is
+`account_not_found`. A destination without a free IPv4 address for a dedicated
+plan returns `422 no_dedicated_ip_available`. Shutdown returns
+`503 panel_shutting_down`. Anything else is
 `500 account_migration_failed`.
 
 A failure before the source delete is sent rolls the migration back. The panel
@@ -615,7 +662,8 @@ a forwarder, `<engine>:<username>` for a database user, and the cron job id.
 Deleting a forwarder orphan removes only that destination of its source.
 Forwarder ownership checks preserve the destination local part's case, and
 adoption requires the agent to return the requested source and destination.
-Soft-deleted rows do not count as panel resources.
+Soft-deleted rows do not count as panel resources. The scan expects
+forwarders only for verified domains.
 
 A resource only the agent holds becomes an `orphan_detected` event; one only
 the panel holds becomes `resource_missing`. Both appear on the admin Drift &
@@ -629,10 +677,10 @@ background cannot reach the agent, or a scan finds a `resource_missing`
 resource, the panel replays the account's current state to its node one minute
 later, then retries after 5, 15 and 30 minutes. The replay only sends changes
 to the agent: it fires no webhooks and does not recreate DNS records the
-tenant removed. The one exception is a mailbox whose create or mail DNS
-never completed, including one a scan finds missing: its domain gets the mail
-records a new mailbox gets. Once published by a repair or live mailbox creation,
-those records are not recreated by retries for other resources. Each delivery
+tenant removed. It finishes pending mail DNS for verified domains after a
+failed verification delivery or mailbox setup, including a mailbox the scan
+finds missing. Once published, those records are not recreated by retries
+for other resources. Each delivery
 checks current state after waiting for live changes, so removed resources stay
 removed and current account status is preserved. A background failure during
 a repair queues another pass. An agent rejection stops that retry sequence.
@@ -917,7 +965,7 @@ stays allowed, does not move them. API answers do not show it. A subdomain
 install without a recorded folder uses the subdomain's root, which cannot
 change.
 
-Migration 000203 fills in the folder for older installs as follows.
+Migration 000205 fills in the folder for older installs as follows.
 Subdomain installs use the subdomain's nonempty root. Domain installs use
 the current root only if the audit log shows no root change since one hour
 before installation and either condition holds.
@@ -940,10 +988,16 @@ of the install, or removes it for an install on a path, but only when the node
 has confirmed that the install finished and wrote its files (status `ready`
 without `wrote_nothing`); for any other install it removes the record, the
 app's own new database and its cron jobs and keeps the files. For an install
-still marked `installing` it asks the node first: it answers 409
+still marked `installing` with a job ID, the panel asks the node first. It answers 409
 `app_install_in_progress` while the install runs and 502
 `app_install_state_unknown` when the node does not answer, and changes nothing.
-It also answers 409 when it must not empty the folder:
+
+Without a job ID, the panel cannot ask the node. For the first 16 minutes
+the status stays `installing` and uninstall returns 409 `install_in_progress`.
+After that, the next status check or uninstall marks the install `unconfirmed`.
+The files stay in place. Only uninstall removes the app's own database.
+
+Uninstall also returns 409 when it must not empty the folder:
 
 - `app_folder_unknown`: the panel does not know the folder.
 - `app_folder_shared`: the folder is also the folder of another live domain or
@@ -953,6 +1007,9 @@ It also answers 409 when it must not empty the folder:
   it is: `kind` (`site`, `app` or `app_unknown_folder`), `name`, and `app`. An
   install inside another site's folder is normal and is not refused. Parked
   domains that show the same site and apps of deleted domains do not count.
+  An unfinished install can reserve a folder before it appears in the app
+  list. For imported subdomains the panel also checks the absolute folder
+  recorded with the database.
 
 After these two answers, `?keep_files=true` removes the record, the app's own
 database and its cron jobs and leaves every file in place, for the tenant to
@@ -963,10 +1020,20 @@ the panel, keep the files" after either answer.
 Files that were kept must be deleted before the app is installed there again:
 the node installs nothing where it finds an earlier install, and the record is
 marked `wrote_nothing`. An install that got its own new database then ends as
-failed. The panel asks the node to drop the unused database. If the node
-does not confirm the drop, the database stays linked for uninstall to
-retry. If the account has no node or the agent client is unavailable, the
-status check returns 503 and leaves the install pending.
+failed, and that database is removed. Releases before this one stored an
+install over existing files as a normal one, without the mark, so uninstalling
+such an entry still deletes those files.
+
+`GET` on the same address answers with the status of an install: `installing`,
+or one of the final `ready`, `failed` and `unconfirmed`. Only a failure that the
+node confirms removes the app's own new database. When the node no longer knows
+the install, after a restart of its agent or about an hour after the end, or the
+account has no node, the status is `unconfirmed`: the site may work, so the
+panel deletes nothing. Uninstalling such an entry keeps its files and removes
+its database. This protection holds only when every panel instance runs this
+version: an instance of the previous one still drops the database of an
+`installing` entry whose job the node does not know, and treats an
+`unconfirmed` entry like any other at uninstall, so it may delete its files.
 
 The account stays locked while the node removes the files, for at most 30
 seconds. A removal that takes longer goes on at the node, but the panel no
@@ -1017,6 +1084,85 @@ agent through wp-cli, including available update versions. Inventory failures
 are shown per install so one broken WordPress tree does not hide other installs
 on the domain.
 
+Each WordPress install also records the folder it was sent to
+(`databases.document_root`), and uninstall, update and the list use that folder
+after the domain's root changes. The links in the list still open the domain,
+which may show another site by then. Migration 000206 filled in existing
+installs by the rules of migration 000205 above, with the same remaining risk;
+installs of deleted domains and those stored by a panel of the previous version
+stay unknown (NULL). For an unknown folder, list and update look in the
+domain's current root. An update first checks, like an uninstall below, that the
+WordPress there is this one, and otherwise answers 409
+`wordpress_update_not_found`.
+
+`DELETE /api/account/domains/{id}/install/wordpress` works only on a WordPress
+the panel has a record of. For any other, one uploaded by hand included, it
+answers 404 `wordpress_install_not_found` and deletes nothing, so sending the
+same uninstall twice never removes what is in the folder by then.
+
+The panel locks the account and the WordPress database record while it checks
+the folder and waits for the node to remove the files. A separate request to
+delete the database waits for this check and removal to finish.
+
+The following cases return 409 without deleting anything, with one exception
+in the last case.
+
+- `app_folder_unknown`: the panel does not know the folder.
+- `app_folder_shared`: the folder is also the folder of another live site or
+  install of the account, one of them is inside its `wp-admin`, `wp-content` or
+  `wp-includes`, or another install of the account is in an unknown folder;
+  `data.blocked_by` names the first one, as for apps. The node removes only
+  WordPress's own files, so sites in other folders inside it do not count. In
+  the same way a WordPress in an unknown folder blocks the removal of the files
+  of the account's other apps.
+- `wordpress_files_not_found`: the folder has no `wp-config.php`, or one that
+  names another database. The site may have been moved and still use this one.
+- `wordpress_files_unreadable`: the `wp-config.php` there cannot be opened, or
+  does not say in plain text which database it uses (`DB_NAME` from the
+  environment, from another file, or defined twice with different names).
+- `app_install_in_progress`: the panel has no answer of the node to an install
+  started less than 10 minutes ago.
+- `wordpress_managed_as_app`: an installed app owns the database; uninstall that
+  app instead.
+- `wordpress_database_in_use`: an app on any live domain of the account was
+  installed into this database; `data.blocked_by` names it. Uninstall it first.
+  The panel checks this again right before it drops the database. If an app was
+  installed into it while the node removed the files, only the database and the
+  record are left; `data.files` is then `wiped`, and the next uninstall after
+  that of the app finishes.
+
+After one of the first four, and after a 502
+`wordpress_uninstall_failed_on_agent` that left the WordPress in place, for
+example because its folder is a link, `?keep_files=true` drops the database,
+removes the record and leaves every file in place; for a WordPress the panel can
+remove it answers 409 `app_keep_files_not_needed`. The domain page offers this
+only after such an answer.
+
+The panel makes up the database name for each install and only the node gets it,
+so the name in `wp-config.php` also proves which files belong to installs from
+before this release. Comments in that file do not count. Only the node's answer
+that the file does not exist counts as missing. When the node cannot be asked or
+fails to look, the answer is 502 and nothing changes: `app_install_state_unknown`
+for an install whose result is not recorded, `wordpress_uninstall_failed` for any
+other.
+
+`databases.files_state` records what became of the files:
+
+| Value | Meaning | Next uninstall |
+|---|---|---|
+| `written` | the node finished the install | removes the files, then the database |
+| `failed` | the install did not finish | removes only the database and the record |
+| `none` | the node found a WordPress already there | removes only the database and the record |
+| `removing` | a removal was sent and did not end clearly | tries again while this WordPress is there; when its `wp-config.php` is gone, finishes within a day of the removal and asks after that; asks when another WordPress is there |
+| `refused` | the node could not remove the install, which is still there | tries again; accepts `keep_files` |
+| `removed` | the node removed the files, the database drop failed | drops the database |
+| NULL | not known, as for older installs | as `written`, if the config names the database |
+
+The answer says in `files` what happened: `wiped`, `kept`, or `partial` when an
+earlier try may have deleted some of the files that `keep_files` left. When the
+panel stops while the node is removing files, nothing is recorded; the next
+uninstall then answers `wordpress_files_not_found`.
+
 ## Domain names
 
 Every path that creates a domain checks the name the same way: a tenant adding
@@ -1042,8 +1188,8 @@ domain, and the cPanel importer.
   one account cannot block every other account from the names under them.
 - The panel's own hostnames and every name under them are refused: the hosts in
   `PHPANEL_PUBLIC_URL`, `PHPANEL_ACCOUNT_PUBLIC_URL`, `PHPANEL_ADMIN_PUBLIC_URL`,
-  `APP_URLS` and `PHPANEL_GRPC_SERVER_ADDRS`, every node hostname, and every
-  reseller's branded panel hostname.
+  `APP_URLS` and `PHPANEL_GRPC_SERVER_ADDRS`, every node hostname, every
+  reseller's branded panel hostname, and every fleet nameserver name.
 - Names compare case-insensitively. A name another account already hosts, as a
   domain or as a subdomain, is refused whatever its case, and so is a name under
   a domain another account hosts (`www.example.com` when another account has
@@ -1078,6 +1224,71 @@ WHERE status <> 'deleted'
 GROUP BY lower(name)
 HAVING count(*) > 1;
 ```
+
+### Domain ownership
+
+Anyone can add a domain they do not control. Its website, DNS zone and
+certificate work at once, but its mail stays off until the panel has verified
+that the account owns the domain: the node does not deliver mail for it, keeps
+no forwarders for it, lets no mailbox send as it and does not sign for it, and
+the panel publishes no mail DNS records for it. The
+domain's mailboxes are created and kept; they start working when it verifies.
+
+A domain verifies when one of these is true:
+
+- Its delegation points at the fleet nameservers, fully or in part.
+- It publishes the TXT record `_phpanel-verify.<domain>` with the value
+  `phpanel-verify=<token>`. The account's domain page shows both, with a
+  Check now button. The API is `GET /api/account/domains/{id}/ownership` and
+  `POST /api/account/domains/{id}/ownership/check`, which shares the
+  delegation check's rate limits.
+- It is created under a verified domain of the same account. A parent marked
+  `legacy` does not count.
+- An owner-run cPanel import created it, or `phpanelctl import-cpanel` did.
+
+A reseller's import and an owner or reseller creating an account do not verify
+the domains they create. The panel checks unverified domains every 10 minutes
+for their first 30 days and hourly afterwards.
+
+Delegation and TXT records cannot verify a domain that equals or is a parent
+of a panel, node, branded or fleet nameserver hostname. An owner can verify
+an unverified domain with the Verify button on the admin Domains page.
+The owner API, `POST /api/admin/domains/{id}/ownership/verify`, can also
+confirm a domain still marked `legacy`. The action is audited.
+
+After verification the panel updates the domain on the node, sends its
+forwarders and publishes mail DNS. A failed delivery can be retried even
+when the domain has no mailboxes.
+
+The upgrade marks existing domains as `legacy`. At startup and hourly, the
+panel withdraws only this verification for names that equal or are parents
+of operator hostnames. It sends the domain to the node with mail disabled.
+An owner can restore mail by confirming the domain. A failed lookup does
+not prevent checks of other domains.
+
+To review legacy domains whose delegation does not point at the fleet:
+
+```sql
+SELECT d.name, u.username, COALESCE(c.status, 'unchecked') AS delegation
+FROM domains d
+JOIN accounts a ON a.id = d.account_id
+JOIN users u ON u.id = a.user_id
+LEFT JOIN domain_delegation_checks c ON c.domain_id = d.id
+WHERE d.status <> 'deleted'
+  AND d.ownership_verified_via = 'legacy'
+  AND COALESCE(c.status, 'unknown') <> 'pointed'
+ORDER BY d.name;
+```
+
+To withdraw legacy verification manually, clear both columns. If the update
+changes a row, push the node's state again with `POST /api/admin/nodes/{id}/push`.
+
+```sql
+UPDATE domains SET ownership_verified_at = NULL, ownership_verified_via = NULL
+WHERE id = '<domain id>' AND status <> 'deleted' AND ownership_verified_via = 'legacy';
+```
+
+Registration expiry and delegation changes alone do not withdraw verification.
 
 ## DNS cluster health
 
@@ -1981,12 +2192,19 @@ which takes them from the same place as the discovery endpoints
 (`core/internal/mailclient`), so the two cannot disagree. A remotely routed
 domain gets no servers there, only a pointer to its provider.
 
-When `PHPANEL_PUBLIC_URL` is configured, mail DNS automation also publishes
-`autoconfig.<domain>` and `autodiscover.<domain>` CNAME records to the panel
-host, unless the tenant already has records at those names. Otherwise, route the
-standard discovery hostnames or the domain's `.well-known/autoconfig` path to
-the panel origin manually. The mail DNS automation already publishes
-`mail.<domain>` for the actual IMAP/SMTP service endpoint.
+For locally routed mail, set `PHPANEL_PUBLIC_URL` to a public panel URL with a
+DNS hostname. Mail DNS publishes `autoconfig.<domain>` and
+`autodiscover.<domain>` CNAMEs to that host and
+`_autodiscover._tcp SRV 0 0 443 <panel host>.`. Each name with a tenant record
+is skipped independently. If the panel hostname changes, the next mail DNS
+run updates the records the panel owns.
+
+Serve `/autodiscover/autodiscover.xml` over HTTPS on port 443 of the panel
+host. Outlook can use the SRV target and check that host's certificate even
+when the certificate does not cover `autodiscover.<domain>`. Without a public
+panel hostname, route the discovery hostnames or the domain's
+`.well-known/autoconfig` path to the panel manually. IMAP and SMTP still use
+`mail.<domain>`.
 
 The same automation also publishes the RFC 6186 / RFC 6764 service-discovery
 records so Apple Mail, Thunderbird, and similar clients can configure themselves
@@ -2014,8 +2232,9 @@ from DNS alone:
 
 JMAP is not published because the stack exposes no JMAP endpoint.
 
-Mail DNS runs when a domain is created, when a mailbox is added, when the
-MTA-STS mode changes, and on every Push config or account migration replay.
+Mail DNS starts when a domain verifies, including at creation. For verified
+domains it also runs when a mailbox is added, when the MTA-STS mode changes
+and on every Push config or account migration replay.
 Each run only writes rows the panel owns. A row the automation creates is
 marked managed; it is the only kind of row the automation updates (for example
 when the node's mail IP changes) or removes (stale MTA-STS records). Any record

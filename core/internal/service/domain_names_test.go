@@ -252,3 +252,49 @@ func TestDomainNamePolicyZoneNameLength(t *testing.T) {
 	// A subdomain lives in its parent's zone; only zones are capped.
 	require.NoError(t, f.policy.CheckNewSubdomain(t.Context(), f.owner, "www", &models.Domain{Name: longest}))
 }
+
+// The panel's, the nodes', the brands' and the fleet nameservers' own names
+// and their parents are the operator's: a tenant may host them, but only the
+// owner can verify that it owns them. The nameserver names themselves, and
+// names under them, cannot be hosted at all.
+func TestDomainNamePolicyOperatorReserved(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newDomainNameFixture(t)
+	label := uuid.NewString()[:8]
+	nsParent := "dns-" + label + ".example.org"
+	useFleetNameservers(t, "ns1."+nsParent, "ns2."+nsParent)
+
+	for _, name := range []string{
+		"ns1." + nsParent, "www.ns2." + nsParent, "NS1." + strings.ToUpper(nsParent),
+	} {
+		_, err := f.policy.CheckNewDomain(t.Context(), f.owner, name)
+		require.ErrorIs(t, err, service.ErrDomainNameReserved, name)
+	}
+
+	for name, want := range map[string]bool{
+		f.panelDom:                        true,
+		"Example.NET":                     true,
+		"hosting.example.net":             true,
+		f.nodeHost:                        true,
+		"reseller.example.org":            true,
+		nsParent:                          true,
+		"ns1." + nsParent + ".":           true,
+		"other-" + label + ".example.net": false,
+		"shop." + f.panelDom:              false,
+		"free-" + label + ".example.com":  false,
+	} {
+		got, err := f.policy.OperatorReserved(t.Context(), name)
+		require.NoError(t, err)
+		require.Equal(t, want, got, name)
+	}
+
+	// Without fleet nameservers nothing is refused or reserved for them.
+	useFleetNameservers(t)
+	got, err := f.policy.OperatorReserved(t.Context(), nsParent)
+	require.NoError(t, err)
+	require.False(t, got)
+	_, err = f.policy.CheckNewDomain(t.Context(), f.owner, "ns1."+nsParent)
+	require.NoError(t, err)
+}

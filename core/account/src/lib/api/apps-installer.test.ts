@@ -32,3 +32,19 @@ describe("apps_installer.uninstallApp", () => {
     });
   });
 });
+
+describe("apps_installer.uninstallWordPress", () => {
+  it.each([
+    [undefined, "/api/account/domains/domain-1/install/wordpress"],
+    [{ keepFiles: true }, "/api/account/domains/domain-1/install/wordpress?keep_files=true"],
+  ])("asks the server to keep the files only when told to: %o", async (opts, url) => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ data: { success: true } }), { status: 200 }),
+    );
+    await apps_installer.uninstallWordPress("domain-1", { path: "/blog" }, opts);
+    const [calledURL, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(calledURL).toBe(url);
+    expect(init.method).toBe("DELETE");
+    expect(init.body).toBe(JSON.stringify({ path: "/blog" }));
+  });
+});

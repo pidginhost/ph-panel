@@ -95,6 +95,10 @@ func (h *Handler) CreateAccount(w http.ResponseWriter, r *http.Request) {
 			httputil.RespondError(w, http.StatusUnprocessableEntity, "no_eligible_node")
 			return
 		}
+		if errors.Is(err, service.ErrNoDedicatedIPAvailable) {
+			httputil.RespondError(w, http.StatusUnprocessableEntity, "no_dedicated_ip_available")
+			return
+		}
 		httputil.RespondError(w, http.StatusConflict, err.Error())
 		return
 	}
@@ -125,8 +129,19 @@ func (h *Handler) GetAccount(w http.ResponseWriter, r *http.Request) {
 		httputil.RespondError(w, http.StatusNotFound, "account_not_found")
 		return
 	}
+	ips, err := repo.NewNodeIPRepo(h.db).ByAccounts(r.Context(), []uuid.UUID{id})
+	if err != nil {
+		httputil.RespondError(w, http.StatusInternalServerError, "account_lookup_failed")
+		return
+	}
 
-	httputil.RespondJSON(w, http.StatusOK, account)
+	httputil.RespondJSON(w, http.StatusOK, accountWithIPs{Account: account, DedicatedIPs: ips[id]})
+}
+
+// accountWithIPs is an account with the dedicated addresses it holds.
+type accountWithIPs struct {
+	*models.Account
+	DedicatedIPs []string `json:"dedicated_ips"`
 }
 
 type updateAccountRequest struct {
@@ -292,6 +307,7 @@ func (h *Handler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	previousNodeID := account.NodeID
+	previousPlanID := account.PlanID
 
 	if req.Email != "" {
 		user.Email = req.Email
@@ -417,6 +433,18 @@ func (h *Handler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
 		httputil.RespondError(w, http.StatusInternalServerError, "account_update_failed")
 		return
 	}
+	// A new plan or node needs a free dedicated address; an unchanged one
+	// keeps the account editable while none is free.
+	addrs, err := service.SyncDedicatedIPs(r.Context(), tx, account,
+		!sameNode(previousPlanID, account.PlanID) || !sameNode(previousNodeID, account.NodeID))
+	if errors.Is(err, service.ErrNoDedicatedIPAvailable) {
+		httputil.RespondError(w, http.StatusUnprocessableEntity, "no_dedicated_ip_available")
+		return
+	}
+	if err != nil {
+		httputil.RespondError(w, http.StatusInternalServerError, "account_update_failed")
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "account_update_failed")
 		return
@@ -426,11 +454,18 @@ func (h *Handler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
 		Type: service.EventAccountUpdated, AccountID: account.ID,
 		Account: account, User: user,
 	})
+	if addrs.Changed && sameNode(previousNodeID, account.NodeID) && account.NodeID != nil {
+		h.events.Emit(r.Context(), service.Event{
+			Type: service.EventAccountAddressChanged, AccountID: account.ID,
+			Account: account, User: user,
+			NodeID: account.NodeID, PreviousNodeID: account.NodeID, PreviousIPs: addrs.Previous,
+		})
+	}
 	if !sameNode(previousNodeID, account.NodeID) {
 		h.events.Emit(r.Context(), service.Event{
 			Type: service.EventAccountNodeChanged, AccountID: account.ID,
 			Account: account, User: user,
-			NodeID: account.NodeID, PreviousNodeID: previousNodeID,
+			NodeID: account.NodeID, PreviousNodeID: previousNodeID, PreviousIPs: addrs.Previous,
 		})
 	}
 	h.audit.Log(r, models.AuditUpdate, "account", id.String(), auditDetailsOrNil(auditDetails))
@@ -573,6 +608,9 @@ func (h *Handler) ChangeAccountPlan(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, service.ErrAccountBusy):
 		httputil.RespondError(w, http.StatusConflict, "account_busy")
 		return
+	case errors.Is(err, service.ErrNoDedicatedIPAvailable):
+		httputil.RespondError(w, http.StatusUnprocessableEntity, "no_dedicated_ip_available")
+		return
 	default:
 		httputil.RespondError(w, http.StatusInternalServerError, "plan_change_failed")
 		return
@@ -702,6 +740,8 @@ func (h *Handler) MigrateAccount(w http.ResponseWriter, r *http.Request) {
 func respondMoveRefusal(w http.ResponseWriter, r *http.Request, accountID uuid.UUID, migration *models.AccountMigration, err error) {
 	status, code := http.StatusInternalServerError, "account_migration_failed"
 	switch {
+	case errors.Is(err, service.ErrNoDedicatedIPAvailable):
+		status, code = http.StatusUnprocessableEntity, "no_dedicated_ip_available"
 	case errors.Is(err, service.ErrMigrationAccountNotFound):
 		status, code = http.StatusNotFound, "account_not_found"
 	case errors.Is(err, service.ErrMigrationSameNode):

@@ -184,6 +184,30 @@ a conflicting assignment.
 Rolling back 000197 requires that no static plans, accounts or nodes remain.
 Static sites on hosting accounts predate the migration and can stay.
 
+### node_ip_addresses
+
+Dedicated addresses of a node, held by accounts on a plan with `dedicated_ip`
+(000208). An account holds at most one address per family, always on its own
+node: the foreign key on `(account_id, node_id)` is checked at commit, so a
+node change that keeps an address fails.
+
+```sql
+ALTER TABLE accounts ADD CONSTRAINT accounts_id_node_id_key UNIQUE (id, node_id);
+
+CREATE TABLE node_ip_addresses (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    node_id         UUID NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    address         INET NOT NULL UNIQUE,                        -- host address only
+    hostname        TEXT NOT NULL DEFAULT '',                    -- reverse DNS name; empty keeps mail on the node address
+    account_id      UUID,                                        -- NULL = free
+    last_account_id UUID,                                        -- previous holder, preferred when it asks again
+    released_at     TIMESTAMPTZ,                                 -- set by trigger on release
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    FOREIGN KEY (account_id, node_id) REFERENCES accounts (id, node_id)
+        ON DELETE SET NULL (account_id) DEFERRABLE INITIALLY DEFERRED
+);
+```
+
 ### domains
 
 Domains owned by accounts.
@@ -207,10 +231,18 @@ CREATE TABLE domains (
     -- Removing the domain, or giving the parked domain a folder of its own,
     -- clears it; the parked domain keeps its folder.
     alias_target_domain_id UUID REFERENCES domains(id) ON DELETE SET NULL,
+    -- Ownership verification (000207). The domain's mail stays off while
+    -- ownership_verified_at is NULL. Existing domains were set to 'legacy'.
+    ownership_verified_at  TIMESTAMPTZ,
+    ownership_verified_via TEXT
+        CHECK (ownership_verified_via IN ('legacy','delegation','txt','parent','owner','import')),
+    ownership_token        TEXT NOT NULL DEFAULT replace(gen_random_uuid()::text, '-', ''),
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     CONSTRAINT domains_alias_target_parked
-        CHECK (alias_target_domain_id IS NULL OR (type = 'parked' AND alias_target_domain_id <> id))
+        CHECK (alias_target_domain_id IS NULL OR (type = 'parked' AND alias_target_domain_id <> id)),
+    CONSTRAINT domains_ownership_verified_pair
+        CHECK ((ownership_verified_at IS NULL) = (ownership_verified_via IS NULL))
 );
 
 -- Soft-deleted rows do not hold the name (000045).
@@ -218,6 +250,8 @@ CREATE UNIQUE INDEX idx_domains_name_active ON domains(name) WHERE status <> 'de
 CREATE INDEX idx_domains_account ON domains(account_id);
 CREATE INDEX idx_domains_alias_target ON domains(alias_target_domain_id)
     WHERE alias_target_domain_id IS NOT NULL;
+CREATE INDEX idx_domains_ownership_unverified ON domains (created_at)
+    WHERE ownership_verified_at IS NULL AND status <> 'deleted';
 ```
 
 Migration 000196 filled in the target of existing parked domains when exactly

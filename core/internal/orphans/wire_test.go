@@ -104,11 +104,12 @@ func seedScanFixture(t *testing.T, db *sql.DB) scanFixture {
 	})
 
 	domain := &models.Domain{
-		AccountID:    accountID,
-		Name:         domainName,
-		Type:         models.DomainTypeAddon,
-		DocumentRoot: "/home/scan/public_html",
-		Status:       models.DomainStatusActive,
+		AccountID:            accountID,
+		Name:                 domainName,
+		OwnershipVerifiedVia: models.OwnershipViaLegacy,
+		Type:                 models.DomainTypeAddon,
+		DocumentRoot:         "/home/scan/public_html",
+		Status:               models.DomainStatusActive,
 	}
 	require.NoError(t, repo.NewDomainRepo(db).Create(ctx, domain))
 	sub := &models.Subdomain{
@@ -405,4 +406,28 @@ func TestBuildDialFnOnlyTalksToTheScannedNodesAgent(t *testing.T) {
 	require.Error(t, err, "nothing speaks gRPC behind the test listener")
 	catest.RequireHandshake(t, handshake)
 	require.NoError(t, lister.Close())
+}
+
+func TestPanelResourcesOmitsWithheldForwarders(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	db := openOrphansTestDB(t)
+	fix := seedScanFixture(t, db)
+	_, err := db.Exec("UPDATE domains SET ownership_verified_at=NULL, ownership_verified_via=NULL WHERE account_id=$1", fix.accountID)
+	require.NoError(t, err)
+	refs := repo.NewResourceRefRepo(db)
+	got, err := orphans.BuildPanelResourcesFn(refs)(t.Context(), fix.nodeID)
+	require.NoError(t, err)
+	var expected []orphans.Ref
+	for _, ref := range refsOf(fix.agentRefs) {
+		if ref.ResourceType == "email_forwarder" {
+			owners, err := refs.Owners(t.Context(), ref.ResourceType, ref.ResourceID)
+			require.NoError(t, err)
+			require.Contains(t, owners, fix.accountID)
+		} else {
+			expected = append(expected, ref)
+		}
+	}
+	require.ElementsMatch(t, expected, got)
 }

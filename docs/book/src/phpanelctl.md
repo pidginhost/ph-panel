@@ -380,7 +380,8 @@ refuses to touch a pre-existing account of the same username or active domains
 owned by another account. cPanel password hashes are not portable, so it
 generates fresh account/database/mailbox passwords and prints them once —
 capture them. Database credentials use the database name as the generated owner
-username. Forwarders with non-address cPanel targets are skipped with warnings.
+username. Every domain it creates is verified as owned by the account, so its
+mail works at once. Forwarders with non-address cPanel targets are skipped with warnings.
 
 `--transfer-data` uploads the archive once to the account's node. The node
 extracts document roots, imports MySQL and PostgreSQL dumps, and repacks each

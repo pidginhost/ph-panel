@@ -43,7 +43,7 @@ func TestStaticNodePlacementAndProvisioning(t *testing.T) {
 		_, err = db.Exec("DELETE FROM plans WHERE id IN ($1,$2)", host.ID, plan.ID)
 		require.NoError(t, err)
 	})
-	placer := service.NewPlacer(nodes, health, 0)
+	placer := service.NewPlacer(db, 0)
 	allowed := []uuid.UUID{n.ID}
 	svc := service.NewAccountService(db, service.NewNodeProvisionService(db), nil)
 	input := service.CreateAccountInput{Username: marker, Email: marker + "@example.test", Password: "testpass", ResellerID: owner, PlanID: &plan.ID, NodeID: &n.ID, MainDomain: marker + ".example.test"}

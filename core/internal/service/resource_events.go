@@ -128,7 +128,7 @@ func currentResourceEvent(ctx context.Context, db repo.DBTX, e Event) (*Event, e
 			}
 		}
 		return &e, nil
-	case EventDomainCreated, EventDomainUpdated, EventDomainSSLChanged, EventDomainMailPolicyChanged:
+	case EventDomainCreated, EventDomainUpdated, EventDomainSSLChanged, EventDomainMailPolicyChanged, EventDomainOwnershipVerified, EventDomainOwnershipWithdrawn:
 		if e.Domain == nil {
 			return nil, nil
 		}
@@ -137,6 +137,9 @@ func currentResourceEvent(ctx context.Context, db repo.DBTX, e Event) (*Event, e
 			return nil, fmt.Errorf("load replay domain: %w", err)
 		}
 		if domain == nil || domain.AccountID != e.AccountID || domain.Status == models.DomainStatusDeleted {
+			return nil, nil
+		}
+		if e.Type == EventDomainOwnershipVerified && domain.OwnershipVerifiedAt == nil {
 			return nil, nil
 		}
 		e.Domain = domain

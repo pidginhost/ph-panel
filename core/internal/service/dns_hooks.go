@@ -65,6 +65,9 @@ func RegisterDNSHooks(d *EventDispatcher, dnsZones *repo.DnsZoneRepo, dnsRecords
 	// migrated to another node. Other account edits (runtime, php.ini,
 	// spam policy, plan) never reach DNS.
 	d.On(EventAccountNodeChanged, h.onAccountNodeChanged)
+	// The same pass follows the dedicated addresses an account gains or
+	// releases on its node.
+	d.On(EventAccountAddressChanged, h.onAccountNodeChanged)
 	// A domain's MTA-STS mode change re-runs the mail-DNS reconcile so
 	// the _mta-sts TXT id + host records are republished (or retracted
 	// when set to none) to match the new policy.
@@ -176,12 +179,12 @@ func (h *DNSHooks) seedDomain(ctx context.Context, accountID uuid.UUID, domain *
 	if nodeID == uuid.Nil {
 		return true
 	}
-	ip := h.nodeIP(ctx, &nodeID)
-	if ip == "" {
+	addrs := h.accountAddresses(ctx, accountID, nodeID)
+	if addrs.v4 == "" {
 		return true
 	}
-	h.ensureDefaultA(ctx, zone.ID, domain.Name, "@", ip)
-	h.ensureDefaultA(ctx, zone.ID, domain.Name, "www", ip)
+	h.ensureDefaultAddresses(ctx, zone.ID, domain.Name, "@", addrs)
+	h.ensureDefaultAddresses(ctx, zone.ID, domain.Name, "www", addrs)
 	if err := h.dnsZones.IncrementSerial(ctx, zone.ID); err != nil {
 		// Serial bump failure is recoverable (next full-state sync
 		// re-derives the right serial), but the AgentPushHooks fires
@@ -249,11 +252,14 @@ func (h *DNSHooks) onDomainCreated(ctx context.Context, e Event) {
 	h.seedDomain(ctx, e.AccountID, e.Domain, h.accountNodeID(ctx, e.AccountID))
 }
 
-// onAccountNodeChanged moves the account's DNS to its new node. In every
-// zone the account owns, A records that pointed at the previous node's
-// address are repointed to the new node's; records the tenant aimed
-// anywhere else are left alone. The default @ and www A records are then
-// filled in where the name has no address or CNAME record yet (the
+// onAccountNodeChanged moves the account's DNS to its new node or to the
+// dedicated addresses it now holds. In every zone the account owns, A
+// records that pointed at the previous or current node's address or at a
+// pool address of either node the account held are repointed to the
+// account's IPv4 address, and AAAA records at such a pool address to its
+// dedicated IPv6 address, or removed when it has none. Records the tenant
+// aimed anywhere else are left alone. The default @ and www records are
+// then filled in where the name has no address or CNAME record yet (the
 // "account had no node" case), and the mail DNS pass reruns so the
 // panel-managed mail records follow the node too.
 func (h *DNSHooks) onAccountNodeChanged(ctx context.Context, e Event) {
@@ -261,17 +267,15 @@ func (h *DNSHooks) onAccountNodeChanged(ctx context.Context, e Event) {
 		// Unassigned: there is no node to point anything at.
 		return
 	}
-	oldIP := ""
-	if e.PreviousNodeID != nil {
-		node, err := h.nodes.FindByID(ctx, *e.PreviousNodeID)
-		if err != nil {
-			recordPushError(ctx, err)
-			slog.Warn("dns hooks: previous node lookup failed", "node_id", e.PreviousNodeID, "error", err)
-			return
-		}
-		if node != nil {
-			oldIP = node.IPAddress
-		}
+	nodeIDs := []uuid.UUID{*e.NodeID}
+	if e.PreviousNodeID != nil && *e.PreviousNodeID != *e.NodeID {
+		nodeIDs = append(nodeIDs, *e.PreviousNodeID)
+	}
+	old, err := h.formerAddresses(ctx, e.PreviousIPs, nodeIDs)
+	if err != nil {
+		recordPushError(ctx, err)
+		slog.Warn("dns hooks: previous addresses lookup failed", "account_id", e.AccountID, "error", err)
+		return
 	}
 	domains, err := h.domains.ListByAccount(ctx, e.AccountID)
 	if err != nil {
@@ -302,24 +306,37 @@ func (h *DNSHooks) onAccountNodeChanged(ctx context.Context, e Event) {
 			}
 			// Events can arrive out of order after concurrent account edits.
 			// Follow the committed placement, held stable through this pass.
-			node, err := h.nodes.FindByID(ctx, *nodeID)
+			addrs, err := lookupAccountAddresses(ctx, records.Nodes(), e.AccountID, *nodeID)
 			if err != nil {
 				return fmt.Errorf("lookup DNS destination: %w", err)
 			}
-			if node == nil || node.IPAddress == "" {
+			if addrs.v4 == "" {
 				return nil
 			}
-			touched, err = repointNodeAddress(ctx, records, zone.ID, oldIP, node.IPAddress)
+			touched, err = repointAddresses(ctx, records, zone.ID, d.Name, "A", old.v4, addrs.v4, addrs.node)
 			if err != nil {
 				return err
 			}
-			for _, owner := range []string{"@", "www"} {
-				created, err := createDefaultA(ctx, records, zone.ID, d.Name, owner, node.IPAddress)
-				if err != nil {
-					return err
-				}
-				touched = touched || created
+			moved, err := repointAddresses(ctx, records, zone.ID, d.Name, "AAAA", old.v6, addrs.v6, "")
+			if err != nil {
+				return err
 			}
+			touched = touched || moved
+			owners := []string{"@", "www"}
+			if addrs.v6 != "" {
+				subs, err := records.Subdomains().ListByDomain(ctx, d.ID)
+				if err != nil {
+					return fmt.Errorf("list DNS subdomains: %w", err)
+				}
+				for _, sub := range subs {
+					owners = append(owners, sub.Prefix)
+				}
+			}
+			created, err := createDefaultAddresses(ctx, records, zone.ID, d.Name, owners, addrs)
+			if err != nil {
+				return err
+			}
+			touched = touched || created
 			if touched {
 				return records.IncrementZoneSerial(ctx)
 			}
@@ -339,39 +356,51 @@ func (h *DNSHooks) onAccountNodeChanged(ctx context.Context, e Event) {
 	}
 }
 
-// repointNodeAddress rewrites every A record in the zone whose address is
-// oldIP to newIP. When the same name already has an A record for newIP
-// the old row is dropped instead, since the pair would otherwise collide
-// on the record identity. Returns true if any row changed.
-func repointNodeAddress(ctx context.Context, records *repo.DnsRecordRepo, zoneID uuid.UUID, oldIP, newIP string) (bool, error) {
-	if oldIP == "" || oldIP == newIP {
+// repointAddresses rewrites every record of type rtype (A or AAAA) in the
+// zone whose address is in old to siteIP, or removes it when siteIP is
+// empty. The mail and MTA-STS hosts answer on the node, never on a
+// dedicated address: they go to mailIP instead, and are left alone when it
+// is empty. When the same name already has a record for the target the old
+// row is dropped instead, since the pair would otherwise collide on the
+// record identity. Returns true if any row changed.
+func repointAddresses(ctx context.Context, records *repo.DnsRecordRepo, zoneID uuid.UUID, domain, rtype string, old map[string]bool, siteIP, mailIP string) (bool, error) {
+	if len(old) == 0 {
 		return false, nil
 	}
 	current, err := records.ListByZone(ctx, zoneID)
 	if err != nil {
 		return false, fmt.Errorf("list node address records: %w", err)
 	}
+	mailHosts := map[string]bool{zoneOwner("mail", domain): true, zoneOwner(mtaSTSHostLabel, domain): true}
+	target := func(rec *models.DnsRecord) (string, bool) {
+		if mailHosts[zoneOwner(rec.Name, domain)] {
+			return mailIP, mailIP != ""
+		}
+		return siteIP, true
+	}
 	hasNew := make(map[string]bool)
-	for _, rec := range current {
-		if dnsRecordType(rec.Type) == "A" && rec.Content == newIP {
+	for i := range current {
+		rec := &current[i]
+		if ip, _ := target(rec); dnsRecordType(rec.Type) == rtype && rec.Content == ip {
 			hasNew[rec.Name+"\x00"+strconv.Itoa(rec.Priority)] = true
 		}
 	}
 	changed := false
 	for i := range current {
 		rec := &current[i]
-		if dnsRecordType(rec.Type) != "A" || rec.Content != oldIP {
+		newIP, move := target(rec)
+		if !move || dnsRecordType(rec.Type) != rtype || rec.Content == newIP || !old[rec.Content] {
 			continue
 		}
 		key := rec.Name + "\x00" + strconv.Itoa(rec.Priority)
-		if hasNew[key] {
+		if newIP == "" || hasNew[key] {
 			if err := records.Delete(ctx, rec.ID); err != nil {
-				return false, fmt.Errorf("drop old node A %s: %w", rec.Name, err)
+				return false, fmt.Errorf("drop old %s %s: %w", rtype, rec.Name, err)
 			}
 		} else {
 			rec.Content = newIP
 			if err := records.Update(ctx, rec); err != nil {
-				return false, fmt.Errorf("repoint A %s: %w", rec.Name, err)
+				return false, fmt.Errorf("repoint %s %s: %w", rtype, rec.Name, err)
 			}
 			hasNew[key] = true
 		}
@@ -409,8 +438,8 @@ func (h *DNSHooks) seedSubdomain(ctx context.Context, e Event) bool {
 	if err != nil || zone == nil {
 		return false
 	}
-	ip := h.accountNodeIP(ctx, e.AccountID)
-	if ip == "" {
+	addrs := h.accountAddresses(ctx, e.AccountID, h.accountNodeID(ctx, e.AccountID))
+	if addrs.v4 == "" {
 		return false
 	}
 	parent, err := h.domains.FindByID(ctx, e.Subdomain.DomainID)
@@ -419,7 +448,7 @@ func (h *DNSHooks) seedSubdomain(ctx context.Context, e Event) bool {
 			"domain_id", e.Subdomain.DomainID, "error", err)
 		return false
 	}
-	if !h.ensureDefaultA(ctx, zone.ID, parent.Name, e.Subdomain.Prefix, ip) {
+	if !h.ensureDefaultAddresses(ctx, zone.ID, parent.Name, e.Subdomain.Prefix, addrs) {
 		return false
 	}
 	if err := h.dnsZones.IncrementSerial(ctx, zone.ID); err != nil {
@@ -433,7 +462,7 @@ func (h *DNSHooks) seedSubdomain(ctx context.Context, e Event) bool {
 	return true
 }
 
-// onSubdomainDeleted removes the A record for the subdomain prefix. A
+// onSubdomainDeleted removes the default address records for the subdomain prefix. A
 // subdomain removed with its domain is skipped: the domain's zone goes
 // with it, and republishing it would push an update for a domain the
 // node is about to drop.
@@ -454,22 +483,32 @@ func (h *DNSHooks) onSubdomainDeleted(ctx context.Context, e Event) {
 	if err != nil || zone == nil {
 		return
 	}
-	records, err := h.dnsRecords.ListByZone(ctx, zone.ID)
+	// Resource delivery already holds the account lock. Keep custom
+	// addresses at the same owner intact.
+	addrs, err := lookupAccountAddresses(ctx, h.nodes, e.AccountID, h.accountNodeID(ctx, e.AccountID))
+	if err == nil {
+		err = h.dnsRecords.WithZoneLock(ctx, zone.ID, func(records *repo.DnsRecordRepo) error {
+			current, err := records.ListByZone(ctx, zone.ID)
+			if err != nil {
+				return err
+			}
+			for _, rec := range current {
+				if rec.Name != e.Subdomain.Prefix {
+					continue
+				}
+				if (rec.Type == "A" && rec.Content == addrs.v4) || (rec.Type == "AAAA" && rec.Content == addrs.v6) {
+					if err := records.Delete(ctx, rec.ID); err != nil {
+						return err
+					}
+				}
+			}
+			return records.IncrementZoneSerial(ctx)
+		})
+	}
 	if err != nil {
+		recordPushError(ctx, err)
+		slog.Warn("dns hooks: remove subdomain addresses", "zone_id", zone.ID, "error", err)
 		return
-	}
-	for _, rec := range records {
-		if rec.Type == "A" && rec.Name == e.Subdomain.Prefix {
-			h.dnsRecords.Delete(ctx, rec.ID) //nolint:errcheck
-		}
-	}
-	if err := h.dnsZones.IncrementSerial(ctx, zone.ID); err != nil {
-		// Serial bump failure is recoverable (next full-state sync
-		// re-derives the right serial), but the AgentPushHooks fires
-		// right after this and would otherwise push records with a
-		// stale serial silently. Log loudly so divergence is visible.
-		slog.Warn("dns hooks: IncrementSerial failed; agent may receive records with stale serial",
-			"zone_id", zone.ID, "error", err)
 	}
 	h.emitDnsChanged(ctx, e.AccountID, e.Subdomain.DomainID)
 }
@@ -517,15 +556,13 @@ func (h *DNSHooks) ensureZone(ctx context.Context, domain *models.Domain) *model
 	return zone
 }
 
-// ensureDefaultA publishes "<owner> A <ip>" unless the name already has
-// an A, AAAA or CNAME record. A name the tenant pointed elsewhere (a CDN,
-// another host) keeps its records, and no A is ever added next to a
-// CNAME (RFC 1034 3.6.2). Returns true when a row was added.
-func (h *DNSHooks) ensureDefaultA(ctx context.Context, zoneID uuid.UUID, domain, owner, ip string) bool {
+// ensureDefaultAddresses publishes the account's default address records
+// for owner (see createDefaultAddresses). Returns true when a row was added.
+func (h *DNSHooks) ensureDefaultAddresses(ctx context.Context, zoneID uuid.UUID, domain, owner string, addrs siteAddresses) bool {
 	created := false
 	err := h.dnsRecords.WithZoneLock(ctx, zoneID, func(records *repo.DnsRecordRepo) error {
 		var err error
-		created, err = createDefaultA(ctx, records, zoneID, domain, owner, ip)
+		created, err = createDefaultAddresses(ctx, records, zoneID, domain, []string{owner}, addrs)
 		return err
 	})
 	if err != nil {
@@ -536,33 +573,132 @@ func (h *DNSHooks) ensureDefaultA(ctx context.Context, zoneID uuid.UUID, domain,
 	return created
 }
 
-func createDefaultA(ctx context.Context, records *repo.DnsRecordRepo, zoneID uuid.UUID, domain, owner, ip string) (bool, error) {
+// createDefaultAddresses publishes "<owner> A <v4>" unless the name already
+// has an A, AAAA or CNAME record, then "<owner> AAAA <v6>" for a dedicated
+// IPv6 address unless the name has an AAAA or CNAME record or an A record
+// for another address. A name the tenant pointed elsewhere (a CDN, another
+// host) keeps its records, and no address is ever added next to a CNAME
+// (RFC 1034 3.6.2). Returns true when a row was added.
+func createDefaultAddresses(ctx context.Context, records *repo.DnsRecordRepo, zoneID uuid.UUID, domain string, owners []string, addrs siteAddresses) (bool, error) {
 	current, err := records.ListByZone(ctx, zoneID)
 	if err != nil {
 		return false, fmt.Errorf("list default address records: %w", err)
 	}
-	want := zoneOwner(owner, domain)
+	byName := make(map[string][]models.DnsRecord)
 	for _, rec := range current {
-		if zoneOwner(rec.Name, domain) != want {
+		key := zoneOwner(rec.Name, domain)
+		byName[key] = append(byName[key], rec)
+	}
+	changed := false
+	seen := map[string]bool{}
+	for _, owner := range owners {
+		key := zoneOwner(owner, domain)
+		if seen[key] {
 			continue
 		}
+		seen[key] = true
+		created, err := createOwnerAddresses(ctx, records, zoneID, owner, addrs, byName[key])
+		if err != nil {
+			return false, err
+		}
+		changed = changed || created
+	}
+	return changed, nil
+}
+
+func createOwnerAddresses(ctx context.Context, records *repo.DnsRecordRepo, zoneID uuid.UUID, owner string, addrs siteAddresses, current []models.DnsRecord) (bool, error) {
+	var hasA, hasAAAA, foreign bool
+	for _, rec := range current {
 		switch dnsRecordType(rec.Type) {
-		case "A", "AAAA", "CNAME":
+		case "A":
+			hasA = true
+			foreign = foreign || rec.Content != addrs.v4
+		case "AAAA":
+			hasAAAA = true
+		case "CNAME":
 			return false, nil
 		}
 	}
-	if err := records.Create(ctx, &models.DnsRecord{ZoneID: zoneID, Type: "A", Name: owner, Content: ip, TTL: 3600}); err != nil {
-		return false, fmt.Errorf("create default A %s: %w", owner, err)
+	created := false
+	if !hasA && !hasAAAA {
+		if err := records.Create(ctx, &models.DnsRecord{ZoneID: zoneID, Type: "A", Name: owner, Content: addrs.v4, TTL: 3600}); err != nil {
+			return false, fmt.Errorf("create default A %s: %w", owner, err)
+		}
+		hasA, created = true, true
 	}
-	return true, nil
+	if addrs.v6 != "" && hasA && !hasAAAA && !foreign {
+		if err := records.Create(ctx, &models.DnsRecord{ZoneID: zoneID, Type: "AAAA", Name: owner, Content: addrs.v6, TTL: 3600}); err != nil {
+			return false, fmt.Errorf("create default AAAA %s: %w", owner, err)
+		}
+		created = true
+	}
+	return created, nil
 }
 
-func (h *DNSHooks) accountNodeIP(ctx context.Context, accountID uuid.UUID) string {
-	acct, err := h.accounts.FindByID(ctx, accountID)
-	if err != nil || acct == nil || acct.NodeID == nil {
-		return ""
+// siteAddresses are the addresses an account's sites answer on: its
+// dedicated IPv4 address or else its node's, and its dedicated IPv6
+// address if any. The node's own IPv6 address does not serve sites.
+type siteAddresses struct{ v4, v6, node string }
+
+// accountAddresses is lookupAccountAddresses for the seeding paths, which
+// skip the records on a failed read.
+func (h *DNSHooks) accountAddresses(ctx context.Context, accountID, nodeID uuid.UUID) siteAddresses {
+	if nodeID == uuid.Nil {
+		return siteAddresses{}
 	}
-	return h.nodeIP(ctx, acct.NodeID)
+	addrs, err := lookupAccountAddresses(ctx, h.nodes, accountID, nodeID)
+	if err != nil {
+		recordPushError(ctx, err)
+		slog.Warn("dns hooks: account address lookup failed", "account_id", accountID, "error", err)
+		return siteAddresses{}
+	}
+	return addrs
+}
+
+func lookupAccountAddresses(ctx context.Context, nodes *repo.NodeRepo, accountID, nodeID uuid.UUID) (siteAddresses, error) {
+	node, err := nodes.FindByID(ctx, nodeID)
+	if err != nil || node == nil {
+		return siteAddresses{}, err
+	}
+	held, err := nodes.IPPool().ForAccount(ctx, accountID, false)
+	if err != nil {
+		return siteAddresses{}, err
+	}
+	addrs := siteAddresses{v4: node.IPAddress, node: node.IPAddress}
+	for _, a := range held {
+		if a.NodeID != nodeID {
+			continue
+		}
+		if a.IsIPv6() {
+			addrs.v6 = a.Address
+		} else {
+			addrs.v4 = a.Address
+		}
+	}
+	return addrs, nil
+}
+
+// Use the committed transition. By the time DNS runs a released address
+// may have left the pool or be serving a different account.
+func (h *DNSHooks) formerAddresses(ctx context.Context, previous []string, nodeIDs []uuid.UUID) (struct{ v4, v6 map[string]bool }, error) {
+	out := struct{ v4, v6 map[string]bool }{map[string]bool{}, map[string]bool{}}
+	for _, addr := range previous {
+		if strings.Contains(addr, ":") {
+			out.v6[addr] = true
+		} else {
+			out.v4[addr] = true
+		}
+	}
+	for _, id := range nodeIDs {
+		node, err := h.nodes.FindByID(ctx, id)
+		if err != nil {
+			return out, err
+		}
+		if node != nil && node.IPAddress != "" {
+			out.v4[node.IPAddress] = true
+		}
+	}
+	return out, nil
 }
 
 // accountNodeID returns the agent node UUID an account is placed
@@ -573,15 +709,4 @@ func (h *DNSHooks) accountNodeID(ctx context.Context, accountID uuid.UUID) uuid.
 		return uuid.Nil
 	}
 	return *acct.NodeID
-}
-
-func (h *DNSHooks) nodeIP(ctx context.Context, nodeID *uuid.UUID) string {
-	if nodeID == nil {
-		return ""
-	}
-	node, err := h.nodes.FindByID(ctx, *nodeID)
-	if err != nil || node == nil {
-		return ""
-	}
-	return node.IPAddress
 }

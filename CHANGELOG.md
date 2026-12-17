@@ -15,10 +15,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Operators can add the certificate authority of a custom ACME setup to the CAA records of every domain.
 - The documentation now has an API reference and an OpenAPI file listing every panel route, who may call it, and the token scopes it accepts.
 - The node checks warn when they cannot confirm that a mail server's hostname authorizes its addresses to send forwarded mail.
+- Owners can give each server a pool of dedicated IP addresses and see whether the server carries each one, its reverse DNS and its blocklist status.
+- Accounts on a plan with a dedicated IP get an address from their server's pool, with their sites, DNS and mail on it.
+- Account lists show the dedicated addresses each account holds.
+- Outlook can now find the mail settings of hosted domains, and keeps finding them after the panel hostname changes.
 
 ### Changed
 
 - The broken Swagger page is no longer available in the panel.
+- Creating an account on a plan with a dedicated IP, or moving one to such a plan or to another server, is refused when the server has no free address.
 - Custom runtimes must serve the socket the server hands them; a runtime whose arguments name the socket path is refused when pushed. See the operator guide.
 
 ### Security
@@ -37,6 +42,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An app's cron jobs are no longer lost when the panel cannot read the database at the moment the install finishes.
 - Installing an app over files left by an earlier install of it now fails with the reason when the app got a new database.
 - Uninstalling a failed app install, or one over files that were already there, keeps the files, and a running install cannot be uninstalled.
+- When the server can no longer say how an app install ended, the app is listed as not confirmed and keeps its database until you uninstall it.
+- A failed install keeps its new database when it cannot be deleted at once, and uninstalling the entry tries again.
+- The audit log no longer loses the actions of clients with a long IPv6 address.
+- Uninstalling an app no longer deletes the folders of imported subdomains inside its own.
+- Uninstalling WordPress removes the installation and its database from the folder it was installed into, even after the domain's folder changed.
+- Uninstalling WordPress deletes files only of a WordPress the panel installed that uses its database; other WordPress sites in the folder stay.
+- Uninstalling WordPress keeps its database when the server does not find it in its folder, and offers to remove both after a second confirmation.
+- Uninstalling WordPress no longer deletes a database that an app uses; the panel names the app to uninstall first.
+- When the server removed a WordPress but could not report it, the next uninstall finishes the job and reports the files as deleted.
+- Uninstalling a failed WordPress install, or one that found another WordPress in the folder, removes only its entry and new database; a running install cannot be uninstalled.
+- Uninstalling WordPress deletes nothing when the panel does not know its folder or another site uses it, and offers to keep the files.
+- A WordPress installed from the app catalog can now be uninstalled only from the list of installed apps.
+- The WordPress list and updates keep working after the domain's folder changes, and an update no longer changes another WordPress in that folder.
+- Customers can no longer add a fleet nameserver or a name below it as a domain.
+- Mail and saved forwarders for a new domain stay off until the account verifies ownership.
+- Mail stops for existing domains that match or contain operator hostnames unless an owner confirms them.
 
 ## [1.6.0] - 2026-12-17
 

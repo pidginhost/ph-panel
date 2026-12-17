@@ -200,6 +200,25 @@ export const nameservers = {
     apiPost<DelegationView>(`/api/account/domains/${domainId}/delegation/check`, {}),
 };
 
+// Whether the account's ownership of a domain is verified, and the TXT
+// record that verifies it. The domain's mail stays off until it is.
+export interface OwnershipView {
+  domain_id: string;
+  name: string;
+  verified: boolean;
+  via: string;
+  verified_at: string | null;
+  txt_name: string;
+  txt_value: string;
+}
+
+export const ownership = {
+  get: (domainId: string) => apiGet<OwnershipView>(`/api/account/domains/${domainId}/ownership`),
+  // A refused check throws an ApiError with status 429 and retryAfter set.
+  checkNow: (domainId: string) =>
+    apiPost<OwnershipView>(`/api/account/domains/${domainId}/ownership/check`, {}),
+};
+
 export interface OnboardingStep {
   key: string;
   label: string;
@@ -697,7 +716,8 @@ export interface APIToken {
 
 // InstallRecord is the installed_apps row returned immediately (202) by the
 // async install endpoint. Poll GET …/installs/{id} until status is "ready"
-// (url present) or "failed" (message set).
+// (url present), "failed" (message set) or "unconfirmed" (nobody can tell how
+// it ended; the site may work and its database is kept).
 export interface InstallRecord {
   id: string;
   status: string;
@@ -705,6 +725,9 @@ export interface InstallRecord {
   message?: string;
   app_slug?: string;
   agent_job_id?: string;
+  database_id?: string;
+  // True when the install created its database.
+  database_owned?: boolean;
   // True when the folder has the files of an earlier install, so nothing was installed.
   wrote_nothing?: boolean;
 }
@@ -743,6 +766,12 @@ export interface WordPressInstallEntry {
   themes?: WordPressExtension[];
   inventory_error?: string;
   ssl_pending?: boolean;
+  // Installed from the app catalog: the server uninstalls it only as an app.
+  managed_as_app?: boolean;
+  // An install that did not finish, or that found a WordPress already there.
+  // Its uninstall deletes no files.
+  status?: "failed";
+  wrote_nothing?: boolean;
 }
 export interface WordPressExtension {
   name: string;
@@ -770,6 +799,8 @@ export interface UninstallWordPressInput {
   path?: string;
 }
 export interface UninstallWordPressResult {
+  // partial: an earlier try may have deleted some.
+  files?: "wiped" | "kept" | "partial";
   success: boolean;
   already_uninstalled: boolean;
   path: string;
@@ -787,15 +818,21 @@ export const apps_installer = {
     apiPost<InstallWordPressResult>(`/api/account/domains/${domainID}/install/wordpress`, body),
   updateWordPress: (domainID: string, body: { path?: string }) =>
     apiPost<UpdateWordPressResult>(`/api/account/domains/${domainID}/install/wordpress/update`, body),
-  uninstallWordPress: (domainID: string, body: UninstallWordPressInput) =>
-    apiDelete<UninstallWordPressResult>(`/api/account/domains/${domainID}/install/wordpress`, body),
+  // keepFiles removes only the database and the entry in the panel. The server
+  // accepts it only for an uninstall it refuses with app_folder_unknown,
+  // app_folder_shared or wordpress_files_not_found.
+  uninstallWordPress: (domainID: string, body: UninstallWordPressInput, opts?: { keepFiles?: boolean }) =>
+    apiDelete<UninstallWordPressResult>(
+      `/api/account/domains/${domainID}/install/wordpress${opts?.keepFiles ? "?keep_files=true" : ""}`,
+      body,
+    ),
   wordPressStatus: (domainID: string) =>
     apiGet<WordPressStatus>(`/api/account/domains/${domainID}/install/wordpress`),
   // Generic app installer (Plan 2 / app-installer backend).
   listInstallableApps: () =>
     apiGet<{ apps: InstallableApp[] }>("/api/account/installable-apps"),
   // Returns 202 with an InstallRecord (status:"installing"). Poll
-  // installStatus until status is "ready" or "failed".
+  // installStatus until status is "ready", "failed" or "unconfirmed".
   installApp: (
     domainID: string,
     slug: string,
@@ -812,7 +849,7 @@ export const apps_installer = {
     ),
   // Poll this endpoint after a 202 install. Returns the install row;
   // status transitions: "installing" → "ready" (url set) | "failed"
-  // (message set). Stop polling on any terminal state.
+  // (message set) | "unconfirmed". Stop polling on any terminal state.
   installStatus: (domainID: string, installID: string) =>
     apiGet<InstallRecord>(`/api/account/domains/${domainID}/apps/installs/${installID}`),
   listInstalledApps: (domainID: string) =>
@@ -857,6 +894,8 @@ export interface InstalledAppEntry {
   app_slug: string;
   app_version: string;
   install_path: string;
+  // Set for an install on a subdomain of the domain.
+  subdomain_id?: string;
   database_id?: string;
   // True when the install created its database; uninstall removes only such a database.
   database_owned?: boolean;

@@ -150,6 +150,10 @@ func (h *Handler) CreateNode(w http.ResponseWriter, r *http.Request) {
 
 	clearStaticServices(node)
 	if err := h.nodes.Create(r.Context(), node); err != nil {
+		if errors.Is(err, repo.ErrIPAddressExists) {
+			httputil.RespondError(w, http.StatusConflict, "ip_address_in_use")
+			return
+		}
 		httputil.RespondError(w, http.StatusConflict, "node_create_failed")
 		return
 	}
@@ -276,6 +280,10 @@ func (h *Handler) UpdateNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if errors.Is(err, repo.ErrIPAddressExists) {
+		httputil.RespondError(w, http.StatusConflict, "ip_address_in_use")
+		return
+	}
 	if errors.Is(err, service.ErrDNSClusterCapacity) {
 		httputil.RespondErrorDetail(w, http.StatusConflict, "dns_cluster_capacity", err.Error())
 		return
