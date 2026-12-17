@@ -1774,15 +1774,19 @@ which takes them from the same place as the discovery endpoints
 (`core/internal/mailclient`), so the two cannot disagree. A remotely routed
 domain gets no servers there, only a pointer to its provider.
 
-When `PHPANEL_PUBLIC_URL` is configured, mail DNS automation also publishes
-`autoconfig.<domain>` and `autodiscover.<domain>` CNAME records to the panel
-host, and `_autodiscover._tcp SRV 0 0 443 <panel host>.`, unless the tenant
-already has records at those names. The panel has no certificate for
-`autodiscover.<domain>`, so Outlook's HTTPS request to that name fails; it then
-follows the SRV record and checks the panel host's own certificate. Otherwise, route the
-standard discovery hostnames or the domain's `.well-known/autoconfig` path to
-the panel origin manually. The mail DNS automation already publishes
-`mail.<domain>` for the actual IMAP/SMTP service endpoint.
+For locally routed mail, set `PHPANEL_PUBLIC_URL` to a public panel URL with a
+DNS hostname. Mail DNS publishes `autoconfig.<domain>` and
+`autodiscover.<domain>` CNAMEs to that host and
+`_autodiscover._tcp SRV 0 0 443 <panel host>.`. Each name with a tenant record
+is skipped independently. If the panel hostname changes, the next mail DNS
+run updates the records the panel owns.
+
+Serve `/autodiscover/autodiscover.xml` over HTTPS on port 443 of the panel
+host. Outlook can use the SRV target and check that host's certificate even
+when the certificate does not cover `autodiscover.<domain>`. Without a public
+panel hostname, route the discovery hostnames or the domain's
+`.well-known/autoconfig` path to the panel manually. IMAP and SMTP still use
+`mail.<domain>`.
 
 The same automation also publishes the RFC 6186 / RFC 6764 service-discovery
 records so Apple Mail, Thunderbird, and similar clients can configure themselves

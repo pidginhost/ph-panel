@@ -69,7 +69,8 @@ Status legend: SHIPPED (in `main`), PARTIAL (some sub-work remains), N/A.
 | Forwarders with multiple destinations and catch-all, autoresponders (Sieve), filters (Sieve); forwarded mail rewritten with SRS on the node hostname (agent, Debian family), with a preflight warning when SPF authorization cannot be confirmed | yes | yes | SHIPPED: SRS requires the companion agent update |
 | Destination-specific forwarder deletion; queued creates skip removed forwarders and domains | yes | yes | SHIPPED: requires the companion agent update |
 | Per-tenant spam controls: mode, allow/block sender lists, score override (rspamd) | yes | yes | SHIPPED |
-| Per-domain mail routing (local/remote), mail DNS automation (including client autoconfig and the Outlook `_autodiscover._tcp` SRV), MTA-STS | yes | yes | SHIPPED |
+| Per-domain mail routing (local/remote), mail DNS automation, MTA-STS | yes | yes | SHIPPED |
+| Outlook discovery through the panel hostname | yes | yes | UNRELEASED |
 | Mailbox import/export (Maildir archive) | yes | yes | SHIPPED |
 | [Versioned static site uploads](book/src/static-sites.md), rollback, scoped deploy tokens and upload limits | yes | yes | UNRELEASED: requires `static_sites_v1` |
 | PHP/Python/Node/static runtimes, version switching, PHP INI overrides | yes | yes | SHIPPED |
