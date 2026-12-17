@@ -11,10 +11,10 @@ import (
 )
 
 type DomainDirectoryIndexRuleRepo struct {
-	db *sql.DB
+	db DBTX
 }
 
-func NewDomainDirectoryIndexRuleRepo(db *sql.DB) *DomainDirectoryIndexRuleRepo {
+func NewDomainDirectoryIndexRuleRepo(db DBTX) *DomainDirectoryIndexRuleRepo {
 	return &DomainDirectoryIndexRuleRepo{db: db}
 }
 

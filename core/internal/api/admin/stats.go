@@ -11,6 +11,7 @@ import (
 	"github.com/pidginhost/ph-panel/core/internal/impersonation"
 	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
 	"github.com/pidginhost/ph-panel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
 )
 
 type statsResponse struct {
@@ -39,12 +40,13 @@ func (h *Handler) GetStats(w http.ResponseWriter, r *http.Request) {
 
 type enrichedAccount struct {
 	models.Account
-	Username         string  `json:"username"`
-	Email            string  `json:"email"`
-	Role             string  `json:"role"`
-	ResellerUsername string  `json:"reseller_username"`
-	PlanName         *string `json:"plan_name"`
-	NodeName         *string `json:"node_name"`
+	Username         string   `json:"username"`
+	Email            string   `json:"email"`
+	Role             string   `json:"role"`
+	ResellerUsername string   `json:"reseller_username"`
+	PlanName         *string  `json:"plan_name"`
+	NodeName         *string  `json:"node_name"`
+	DedicatedIPs     []string `json:"dedicated_ips"`
 }
 
 // ListAllAccounts returns a paginated list of all accounts with user details.
@@ -56,9 +58,19 @@ func (h *Handler) ListAllAccounts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ids := make([]uuid.UUID, 0, len(accounts))
+	for _, a := range accounts {
+		ids = append(ids, a.ID)
+	}
+	ips, err := repo.NewNodeIPRepo(h.db).ByAccounts(r.Context(), ids)
+	if err != nil {
+		httputil.RespondError(w, http.StatusInternalServerError, "accounts_list_failed")
+		return
+	}
+
 	result := make([]enrichedAccount, 0, len(accounts))
 	for _, a := range accounts {
-		ea := enrichedAccount{Account: a}
+		ea := enrichedAccount{Account: a, DedicatedIPs: ips[a.ID]}
 
 		// Get user info
 		if user, _ := h.users.FindByID(r.Context(), a.UserID); user != nil {

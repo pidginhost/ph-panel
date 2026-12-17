@@ -309,30 +309,6 @@ func (p *ApplyChangePusher) WordPressInventory(ctx context.Context, nodeID uuid.
 	return client.WordPressInventory(ctx, req)
 }
 
-// UninstallWordPress wipes a WordPress install from a tenant
-// docroot. Panel-side caller is responsible for cleaning up the
-// associated database (ApplyChange{Database DELETE}); the agent
-// only owns the file tree. Use after a failed install (operator
-// retries with a different config) or to repurpose a docroot.
-func (p *ApplyChangePusher) UninstallWordPress(ctx context.Context, nodeID uuid.UUID, req *agentv1.UninstallWordPressRequest) (*agentv1.UninstallWordPressResponse, error) {
-	node, err := p.nodes.FindByID(ctx, nodeID)
-	if err != nil {
-		return nil, fmt.Errorf("lookup node %s: %w", nodeID, err)
-	}
-	if node == nil {
-		return nil, fmt.Errorf("node %s not found", nodeID)
-	}
-	if node.AgentURL == "" {
-		return nil, fmt.Errorf("node %s has no agent_url", nodeID)
-	}
-	client, err := p.dial(node.ID, node.AgentURL)
-	if err != nil {
-		return nil, fmt.Errorf("dial agent %s: %w", node.AgentURL, err)
-	}
-	defer func() { _ = client.Close() }()
-	return client.UninstallWordPress(ctx, req)
-}
-
 // SetFleetConfig pushes panel-owned, fleet-scoped settings (today
 // the ACME registration email) to the agent managing nodeID. The
 // agent persists the values in bbolt; consumers (the renewer, future
@@ -472,7 +448,7 @@ func (p *ApplyChangePusher) InstallAppStatus(ctx context.Context, nodeID uuid.UU
 // UninstallApp removes a generic app's file tree from a tenant docroot.
 // Panel-side caller is responsible for cleaning up the associated database
 // (ApplyChange{Database DELETE}) and cron jobs; the agent only owns the
-// file tree. Mirrors UninstallWordPress's node-resolution pattern exactly.
+// file tree.
 func (p *ApplyChangePusher) UninstallApp(ctx context.Context, nodeID uuid.UUID, req *agentv1.UninstallAppRequest) (*agentv1.UninstallAppResponse, error) {
 	node, err := p.nodes.FindByID(ctx, nodeID)
 	if err != nil {
@@ -695,6 +671,21 @@ func (p *ApplyChangePusher) CSMListBlocks(ctx context.Context, nodeID uuid.UUID)
 	}
 	defer func() { _ = client.Close() }()
 	return client.CSM().ListCSMBlocks(ctx, &agentv1.ListCSMBlocksRequest{})
+}
+
+// NodeHostAddresses returns the addresses the node's interfaces carry, as
+// its agent reports them.
+func (p *ApplyChangePusher) NodeHostAddresses(ctx context.Context, nodeID uuid.UUID) ([]string, error) {
+	client, err := p.dialNode(ctx, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = client.Close() }()
+	resp, err := agentv1.NewHealthServiceClient(client.Conn()).ServerStatus(ctx, &agentv1.ServerStatusRequest{})
+	if err != nil {
+		return nil, err
+	}
+	return resp.GetAddresses(), nil
 }
 
 // CSMCheckBlock returns the node's CSM blocks that cover ip, subnet blocks

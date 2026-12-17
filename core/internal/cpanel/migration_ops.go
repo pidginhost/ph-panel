@@ -444,13 +444,14 @@ func NewMigrationRunnerService(
 ) *MigrationService {
 	jobs := repo.NewCpanelMigrationRepo(db)
 	nodes := repo.NewNodeRepo(db)
-	placer := service.NewPlacer(nodes, repo.NewNodeHealthRepo(db), 0)
+	placer := service.NewPlacer(db, 0)
+	importer := NewImporter(db, events, names).WithKeyring(keyring)
 	return NewMigrationService(MigrationDeps{
 		Store:               jobs,
 		Directory:           jobs,
 		Keyring:             keyring,
 		Agent:               NodeMigrationDialer(pusher),
-		Importer:            NewImporter(db, events, names),
+		Importer:            importer,
 		Tenants:             NodeTenantProbe(pusher),
 		Allocation:          OperatorNodeAllocation(repo.NewUserRepo(db)),
 		DatabaseCredentials: NodeDatabaseCredentials(pusher),

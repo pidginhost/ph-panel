@@ -15,6 +15,7 @@ import (
 	"github.com/pidginhost/ph-panel/core/internal/impersonation"
 	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
 	"github.com/pidginhost/ph-panel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
 	"github.com/pidginhost/ph-panel/core/internal/service"
 )
 
@@ -42,10 +43,20 @@ func (h *Handler) ListAccounts(w http.ResponseWriter, r *http.Request) {
 	for _, u := range users {
 		logins[u.ID] = u
 	}
+	ids := make([]uuid.UUID, 0, len(accounts))
+	for _, a := range accounts {
+		ids = append(ids, a.ID)
+	}
+	ips, err := repo.NewNodeIPRepo(h.db).ByAccounts(r.Context(), ids)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "list reseller accounts: load dedicated addresses", "reseller_id", resellerID, "error", err)
+		httputil.RespondError(w, http.StatusInternalServerError, "accounts_list_failed")
+		return
+	}
 	out := make([]listedAccount, 0, len(accounts))
 	for _, a := range accounts {
 		login := logins[a.UserID]
-		out = append(out, listedAccount{Account: a, Username: login.Username, Email: login.Email})
+		out = append(out, listedAccount{Account: a, Username: login.Username, Email: login.Email, DedicatedIPs: ips[a.ID]})
 	}
 	httputil.RespondList(w, out, pg.Page, pg.PerPage, total)
 }
@@ -53,8 +64,9 @@ func (h *Handler) ListAccounts(w http.ResponseWriter, r *http.Request) {
 // listedAccount is an account plus the login of the user it belongs to.
 type listedAccount struct {
 	models.Account
-	Username string `json:"username"`
-	Email    string `json:"email"`
+	Username     string   `json:"username"`
+	Email        string   `json:"email"`
+	DedicatedIPs []string `json:"dedicated_ips"`
 }
 
 type createAccountRequest struct {
@@ -159,6 +171,8 @@ func (h *Handler) CreateAccount(w http.ResponseWriter, r *http.Request) {
 			httputil.RespondError(w, http.StatusForbidden, "node_not_allowed")
 		case errors.Is(err, service.ErrNoEligibleNode):
 			httputil.RespondError(w, http.StatusUnprocessableEntity, "no_eligible_node")
+		case errors.Is(err, service.ErrNoDedicatedIPAvailable):
+			httputil.RespondError(w, http.StatusUnprocessableEntity, "no_dedicated_ip_available")
 		default:
 			httputil.RespondError(w, http.StatusConflict, err.Error())
 		}
@@ -234,8 +248,16 @@ func (h *Handler) GetAccount(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	ips, err := repo.NewNodeIPRepo(h.db).ByAccounts(r.Context(), []uuid.UUID{accountID})
+	if err != nil {
+		httputil.RespondError(w, http.StatusInternalServerError, "account_lookup_failed")
+		return
+	}
 
-	httputil.RespondJSON(w, http.StatusOK, account)
+	httputil.RespondJSON(w, http.StatusOK, struct {
+		*models.Account
+		DedicatedIPs []string `json:"dedicated_ips"`
+	}{account, ips[accountID]})
 }
 
 type updateAccountRequest struct {
@@ -382,6 +404,8 @@ func respondAccountServiceError(w http.ResponseWriter, err error, fallback strin
 		httputil.RespondError(w, http.StatusForbidden, "suspension_not_owned")
 	case errors.Is(err, service.ErrAccountBusy):
 		httputil.RespondError(w, http.StatusConflict, "account_busy")
+	case errors.Is(err, service.ErrNoDedicatedIPAvailable):
+		httputil.RespondError(w, http.StatusUnprocessableEntity, "no_dedicated_ip_available")
 	default:
 		slog.Error("reseller account change failed", "error", err)
 		httputil.RespondError(w, http.StatusInternalServerError, fallback)

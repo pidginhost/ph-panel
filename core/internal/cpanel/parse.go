@@ -72,6 +72,14 @@ func parseTar(r io.Reader) (*MigrationPlan, error) {
 				return nil, fmt.Errorf("database %q has an archive path the node cannot match", db.Name)
 			}
 		}
+		// Match the agent's slash-separated path before the generic suffix
+		// matcher can mistake a site's .htaccess for account metadata.
+		if path.Base(name) == ".htaccess" || path.Base(hdr.Name) == ".htaccess" {
+			if rel, ok := htaccessArchivePath(path.Clean(hdr.Name)); ok {
+				c.readHtaccess(rel, hdr, tr)
+			}
+			continue
+		}
 		c.handle(name, hdr.Size, tr)
 	}
 
@@ -97,7 +105,10 @@ type collector struct {
 	quotaRaw   map[string]map[string]int64 // domain -> localpart -> bytes
 	forwarders map[string]struct{}         // "src|dst" dedupe
 	fwdOrder   []ForwarderEntry
-	plan       *MigrationPlan
+	htaccess   []htaccessFile
+	// htaccessSkipped counts .htaccess files past the report's limit.
+	htaccessSkipped int
+	plan            *MigrationPlan
 }
 
 // mainUserData mirrors the parts of cPanel's userdata/main we consume.
@@ -397,6 +408,8 @@ func (c *collector) assemble() *MigrationPlan {
 	p.Forwarders = append(p.Forwarders, c.fwdOrder...)
 	p.DNSZones = sortedKeys(c.dnsZones)
 	p.DNSRecords = append(p.DNSRecords, c.dnsRecords...)
+
+	c.reportHtaccess(p)
 
 	if p.MainDomain == "" {
 		p.Warnings = append(p.Warnings, "no main domain found (missing cp/USER and userdata/main)")

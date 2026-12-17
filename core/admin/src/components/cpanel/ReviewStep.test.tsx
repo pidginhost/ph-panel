@@ -82,4 +82,41 @@ describe("ReviewStep", () => {
     );
     expect(screen.getAllByText(/none found/i).length).toBeGreaterThan(0);
   });
+
+  it("reports each site's .htaccess rules with what the panel does about them", () => {
+    render(
+      <ReviewStep
+        plan={{
+          ...plan,
+          htaccess: [
+            {
+              domain: "shop.example.com",
+              file: "public_html/shop/.htaccess",
+              line: 3,
+              directive: "Redirect",
+              text: "Redirect 301 /old https://shop.example.com/new",
+              status: "equivalent",
+              feature: "redirect",
+            },
+            {
+              domain: "shop.example.com",
+              file: "public_html/shop/big/.htaccess",
+              line: 0,
+              directive: "",
+              text: "",
+              status: "unsupported",
+              feature: "not_checked",
+            },
+          ],
+        }}
+        onApply={onApply}
+      />,
+    );
+    expect(screen.getByRole("heading", { name: /\.htaccess rules/i })).toBeInTheDocument();
+    expect(screen.getByText("public_html/shop/.htaccess:3")).toBeInTheDocument();
+    expect(screen.getByText("Redirect 301 /old https://shop.example.com/new")).toBeInTheDocument();
+    expect(screen.getByText(/exact equivalent/i)).toBeInTheDocument();
+    expect(screen.getByText(/redirect on the domain page/i)).toBeInTheDocument();
+    expect(screen.getByText(/the file was not checked/i)).toBeInTheDocument();
+  });
 });

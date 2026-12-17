@@ -18,6 +18,7 @@ import (
 	"github.com/pidginhost/ph-panel/core/internal/httputil"
 	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
 	"github.com/pidginhost/ph-panel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
 	"github.com/pidginhost/ph-panel/core/internal/service"
 )
 
@@ -96,7 +97,27 @@ func (h *Handler) UploadCustomSSL(w http.ResponseWriter, r *http.Request) {
 	sum := sha256.Sum256(leaf.Raw)
 	fingerprint := "sha256:" + hex.EncodeToString(sum[:])
 
-	if err := h.domains.SetCustomSSL(r.Context(), domainID, certEnc, keyEnc, leaf.NotAfter, leaf.Issuer.CommonName, fingerprint); err != nil {
+	tx := h.beginSiteWrite(w, r, domain, false)
+	if tx == nil {
+		return
+	}
+	defer tx.Rollback() //nolint:errcheck
+	// A preferred name makes the node serve www.<domain> with this
+	// certificate too.
+	siteRules, err := repo.NewDomainSiteRuleRepo(tx).ListByDomain(r.Context(), domain.ID)
+	if err != nil {
+		httputil.RespondError(w, http.StatusInternalServerError, "site_rules_list_failed")
+		return
+	}
+	if splitSiteRules(siteRules).CanonicalName != "" && !certCoversName(leaf, "www."+domain.Name) {
+		httputil.RespondError(w, http.StatusUnprocessableEntity, "cert_does_not_cover_www")
+		return
+	}
+	if err := repo.NewDomainRepo(tx).SetCustomSSL(r.Context(), domainID, certEnc, keyEnc, leaf.NotAfter, leaf.Issuer.CommonName, fingerprint); err != nil {
+		httputil.RespondError(w, http.StatusInternalServerError, "custom_ssl_save_failed")
+		return
+	}
+	if err := tx.Commit(); err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "custom_ssl_save_failed")
 		return
 	}

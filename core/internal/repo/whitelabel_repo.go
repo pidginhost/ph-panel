@@ -72,6 +72,12 @@ func (r *WhitelabelRepo) ClientHostnameIn(ctx context.Context, names []string) (
 	return canonicalHostnameIn(ctx, r.db, `SELECT client_hostname FROM whitelabel_settings WHERE client_hostname != ''`, names)
 }
 
+// ClientHostnameCoveredBy reports whether a branded panel hostname equals
+// name or sits under it.
+func (r *WhitelabelRepo) ClientHostnameCoveredBy(ctx context.Context, name string) (bool, error) {
+	return canonicalHostnameCoveredBy(ctx, r.db, `SELECT client_hostname FROM whitelabel_settings WHERE client_hostname != ''`, name)
+}
+
 // Upsert creates or updates whitelabel settings for a user. It returns
 // ErrWhitelabelHostnameTaken when another user already claims the client
 // hostname.

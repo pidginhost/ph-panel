@@ -2916,7 +2916,7 @@
             "APIToken": []
           }
         ],
-        "summary": "Wipes a WordPress install -- file tree on the agent, database row + agent-side DB DELETE on the panel -- for the (domain, install_path) pair the caller specifies.",
+        "summary": "Removes the WordPress recorded for the (domain, install_path) pair the caller names: its files on the node, then its database.",
         "tags": [
           "Account"
         ],
@@ -3293,6 +3293,85 @@
         ]
       }
     },
+    "/api/account/domains/{domainID}/ownership": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "domainID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response format depends on the operation."
+          }
+        },
+        "security": [
+          {
+            "BearerJWT": []
+          },
+          {
+            "APIToken": []
+          }
+        ],
+        "summary": "Returns whether the account's ownership of a domain is verified and the TXT record that verifies it.",
+        "tags": [
+          "Account"
+        ],
+        "x-roles": [
+          "account"
+        ],
+        "x-token-scopes": [
+          "*",
+          "dns:read",
+          "dns:write",
+          "dns:domain:{domainID}"
+        ]
+      }
+    },
+    "/api/account/domains/{domainID}/ownership/check": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "domainID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response format depends on the operation."
+          }
+        },
+        "security": [
+          {
+            "BearerJWT": []
+          },
+          {
+            "APIToken": []
+          }
+        ],
+        "summary": "Checks a domain's delegation and TXT record now.",
+        "tags": [
+          "Account"
+        ],
+        "x-roles": [
+          "account"
+        ],
+        "x-token-scopes": [
+          "*",
+          "dns:write",
+          "dns:domain:{domainID}"
+        ]
+      }
+    },
     "/api/account/domains/{domainID}/php-version": {
       "get": {
         "parameters": [
@@ -3497,6 +3576,116 @@
             "APIToken": []
           }
         ],
+        "tags": [
+          "Account"
+        ],
+        "x-roles": [
+          "account"
+        ],
+        "x-token-scopes": [
+          "*"
+        ]
+      }
+    },
+    "/api/account/domains/{domainID}/site-rules": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "domainID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response format depends on the operation."
+          }
+        },
+        "security": [
+          {
+            "BearerJWT": []
+          },
+          {
+            "APIToken": []
+          }
+        ],
+        "summary": "Returns the domain's headers, denied paths and front controllers, and its asset caching and preferred name settings.",
+        "tags": [
+          "Account"
+        ],
+        "x-roles": [
+          "account"
+        ],
+        "x-token-scopes": [
+          "*",
+          "account:read"
+        ]
+      },
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "domainID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response format depends on the operation."
+          }
+        },
+        "security": [
+          {
+            "BearerJWT": []
+          },
+          {
+            "APIToken": []
+          }
+        ],
+        "summary": "Adds a header, a denied path or a front controller.",
+        "tags": [
+          "Account"
+        ],
+        "x-roles": [
+          "account"
+        ],
+        "x-token-scopes": [
+          "*"
+        ]
+      }
+    },
+    "/api/account/domains/{domainID}/site-settings": {
+      "put": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "domainID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response format depends on the operation."
+          }
+        },
+        "security": [
+          {
+            "BearerJWT": []
+          },
+          {
+            "APIToken": []
+          }
+        ],
+        "summary": "Turns asset caching on or off and sets the preferred name: \"www\", \"apex\" or \"\" to serve the domain's name only.",
         "tags": [
           "Account"
         ],
@@ -5554,6 +5743,43 @@
         "x-token-scopes": []
       }
     },
+    "/api/account/site-rules/{ruleID}": {
+      "delete": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "ruleID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response format depends on the operation."
+          }
+        },
+        "security": [
+          {
+            "BearerJWT": []
+          },
+          {
+            "APIToken": []
+          }
+        ],
+        "summary": "Removes one rule by id, scoped to the caller.",
+        "tags": [
+          "Account"
+        ],
+        "x-roles": [
+          "account"
+        ],
+        "x-token-scopes": [
+          "*"
+        ]
+      }
+    },
     "/api/account/subdomains/{subdomainID}": {
       "delete": {
         "parameters": [
@@ -7393,6 +7619,37 @@
         ]
       }
     },
+    "/api/admin/domains/{domainID}/ownership/verify": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "domainID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response format depends on the operation."
+          }
+        },
+        "security": [
+          {
+            "BearerJWT": []
+          }
+        ],
+        "summary": "Marks a domain as owned by its account on the owner's word, the only way to verify a name the automatic checks refuse, such as one under the panel's or the fleet's own names.",
+        "tags": [
+          "Owner"
+        ],
+        "x-roles": [
+          "owner"
+        ]
+      }
+    },
     "/api/admin/emails": {
       "get": {
         "responses": {
@@ -8330,6 +8587,181 @@
           }
         ],
         "summary": "Mints a fresh bootstrap token for the node and returns the curl one-liner an operator pastes on the new VM.",
+        "tags": [
+          "Owner"
+        ],
+        "x-roles": [
+          "owner"
+        ]
+      }
+    },
+    "/api/admin/nodes/{id}/ip-addresses": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response format depends on the operation."
+          }
+        },
+        "security": [
+          {
+            "BearerJWT": []
+          }
+        ],
+        "summary": "Handles GET /api/admin/nodes/{id}/ip-addresses: the node's dedicated address pool, each address with whether the node carries it, its reverse DNS and its blocklist status.",
+        "tags": [
+          "Owner"
+        ],
+        "x-roles": [
+          "owner"
+        ]
+      },
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response format depends on the operation."
+          }
+        },
+        "security": [
+          {
+            "BearerJWT": []
+          }
+        ],
+        "summary": "Handles POST /api/admin/nodes/{id}/ip-addresses.",
+        "tags": [
+          "Owner"
+        ],
+        "x-roles": [
+          "owner"
+        ]
+      }
+    },
+    "/api/admin/nodes/{id}/ip-addresses/{ipID}": {
+      "delete": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "ipID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response format depends on the operation."
+          }
+        },
+        "security": [
+          {
+            "BearerJWT": []
+          }
+        ],
+        "summary": "Handles DELETE /api/admin/nodes/{id}/ip-addresses/{ipID}.",
+        "tags": [
+          "Owner"
+        ],
+        "x-roles": [
+          "owner"
+        ]
+      },
+      "put": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "ipID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response format depends on the operation."
+          }
+        },
+        "security": [
+          {
+            "BearerJWT": []
+          }
+        ],
+        "summary": "Handles PUT /api/admin/nodes/{id}/ip-addresses/{ipID}: the reverse DNS name, which mail sent from the address announces.",
+        "tags": [
+          "Owner"
+        ],
+        "x-roles": [
+          "owner"
+        ]
+      }
+    },
+    "/api/admin/nodes/{id}/ip-addresses/{ipID}/ptr": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "ipID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response format depends on the operation."
+          }
+        },
+        "security": [
+          {
+            "BearerJWT": []
+          }
+        ],
+        "summary": "Handles POST /api/admin/nodes/{id}/ip-addresses/{ipID}/ptr: the node's provider sets the address's reverse DNS to its name.",
         "tags": [
           "Owner"
         ],

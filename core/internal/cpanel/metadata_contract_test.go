@@ -48,3 +48,22 @@ func TestParseFindsDatabasesFromZeroLengthDumpEntries(t *testing.T) {
 	require.ElementsMatch(t, []string{"bob_wp", "bob_shop"}, names,
 		"Parse must discover databases from the dump entry name alone")
 }
+
+// The agent sends each .htaccess of the home with its body, or as a bare name
+// marked with the PHPANEL.omitted PAX record when it is too large or past its
+// count. The marker's key and values are shared with the agent's filter
+// (internal/migration/metadata.go); a marked file must read as not checked,
+// never as an empty file.
+func TestParseReadsTheAgentsOmittedHtaccessMark(t *testing.T) {
+	archive := buildPAXArchive(t, []paxEntry{
+		{name: "cpmove-bob/userdata/main", body: "main_domain: example.com\n"},
+		{name: "cpmove-bob/userdata/bob/example.com", body: "documentroot: /home/bob/public_html\n"},
+		{name: "cpmove-bob/homedir/public_html/.htaccess", omitted: "too-large"},
+		{name: "cpmove-bob/homedir/public_html/empty/.htaccess", body: ""},
+	})
+	plan, err := Parse(bytes.NewReader(archive))
+	require.NoError(t, err)
+	require.Len(t, plan.Htaccess, 1)
+	require.Equal(t, "public_html/.htaccess", plan.Htaccess[0].File)
+	require.Equal(t, "not_checked", plan.Htaccess[0].Feature)
+}

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"sort"
@@ -43,6 +44,7 @@ var ErrNodeNotAllowed = errors.New("placer: node not allowed")
 // useful we add them as predicate + scoring extensions; this
 // scaffold is the floor.
 type Placer struct {
+	db         *sql.DB
 	nodes      *repo.NodeRepo
 	health     *repo.NodeHealthRepo
 	staleAfter time.Duration
@@ -55,13 +57,14 @@ type Placer struct {
 // defaults to 2 minutes (long enough to absorb a transient
 // network blip; short enough that a real outage drops the node
 // out within one tick).
-func NewPlacer(nodes *repo.NodeRepo, health *repo.NodeHealthRepo, staleAfter time.Duration) *Placer {
+func NewPlacer(db *sql.DB, staleAfter time.Duration) *Placer {
 	if staleAfter <= 0 {
 		staleAfter = 2 * time.Minute
 	}
 	return &Placer{
-		nodes:      nodes,
-		health:     health,
+		db:         db,
+		nodes:      repo.NewNodeRepo(db),
+		health:     repo.NewNodeHealthRepo(db),
 		staleAfter: staleAfter,
 		now:        time.Now,
 	}
@@ -71,7 +74,8 @@ func NewPlacer(nodes *repo.NodeRepo, health *repo.NodeHealthRepo, staleAfter tim
 // no node clears the predicates, returns ErrNoEligibleNode and
 // the caller is expected to 422 the request.
 //
-// A missing plan selects ordinary hosting.
+// A missing plan selects ordinary hosting. A plan with a dedicated IP only
+// lands on a node with a free IPv4 address in its pool.
 func (p *Placer) PickNode(ctx context.Context, planID *uuid.UUID) (*models.Node, error) {
 	return p.PickNodeAllowed(ctx, planID, nil)
 }
@@ -94,6 +98,11 @@ func (p *Placer) PickNodeAllowed(ctx context.Context, planID *uuid.UUID, allowed
 			allow[id] = true
 		}
 	}
+	dedicated, err := planHasDedicatedIP(ctx, p.db, planID)
+	if err != nil {
+		return nil, err
+	}
+	ips := repo.NewNodeIPRepo(p.db)
 	var candidates []models.Node
 	for offset := 0; ; {
 		page, total, err := p.nodes.List(ctx, 1000, offset)
@@ -114,6 +123,7 @@ func (p *Placer) PickNodeAllowed(ctx context.Context, planID *uuid.UUID, allowed
 		hasLoad bool
 	}
 	var pool []scored
+	var exhausted bool
 	cutoff := p.now().Add(-p.staleAfter)
 
 	for i := range candidates {
@@ -124,7 +134,6 @@ func (p *Placer) PickNodeAllowed(ctx context.Context, planID *uuid.UUID, allowed
 		if !n.Hosts(kind) || !p.eligible(ctx, &n, cutoff) {
 			continue
 		}
-
 		used, err := p.nodes.AccountCount(ctx, n.ID)
 		if err != nil {
 			// Skip rather than fail the whole pick on a single
@@ -136,6 +145,16 @@ func (p *Placer) PickNodeAllowed(ctx context.Context, planID *uuid.UUID, allowed
 			continue
 		}
 
+		if dedicated {
+			free, err := ips.HasFree(ctx, n.ID, 4)
+			if err != nil {
+				return nil, err
+			}
+			if !free {
+				exhausted = true
+				continue
+			}
+		}
 		s := scored{node: n, used: used, max: n.MaxAccounts}
 		health, err := p.health.Get(ctx, n.ID)
 		if err == nil && health != nil && health.CPUPct.Valid {
@@ -167,6 +186,9 @@ func (p *Placer) PickNodeAllowed(ctx context.Context, planID *uuid.UUID, allowed
 	}
 
 	if len(pool) == 0 {
+		if exhausted {
+			return nil, fmt.Errorf("%w: %w", ErrNoEligibleNode, ErrNoDedicatedIPAvailable)
+		}
 		return nil, ErrNoEligibleNode
 	}
 

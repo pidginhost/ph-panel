@@ -140,6 +140,7 @@ func StaticDocumentRoot(site string) string { return "sites/" + site + "/current
 // LiveStaticSite is a domain whose static site has a live version, with
 // what a push needs to name it to the node.
 type LiveStaticSite struct {
+	AccountKind   AccountKind
 	Aliases       []string
 	CanonicalName string
 	Placeholder   bool

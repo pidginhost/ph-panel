@@ -46,7 +46,7 @@ func NewAccountService(db *sql.DB, nodeProvision *NodeProvisionService, events *
 		domains:       repo.NewDomainRepo(db),
 		nodeProvision: nodeProvision,
 		events:        events,
-		placer:        NewPlacer(repo.NewNodeRepo(db), repo.NewNodeHealthRepo(db), 0),
+		placer:        NewPlacer(db, 0),
 		dbClusters:    repo.NewDbClusterRepo(db),
 	}
 }
@@ -70,6 +70,10 @@ type CreateAccountInput struct {
 	NodeLocalDatabases bool
 	ResellerID         uuid.UUID
 	MainDomain         string
+	// MainDomainVerified, when set, is how the creator already verified
+	// that the account owns MainDomain (models.OwnershipViaImport for an
+	// owner-run import). Empty leaves the domain to verify itself.
+	MainDomainVerified string
 	// AllowedNodeIDs, when non-empty, restricts placement to this set of
 	// nodes. Set by the reseller create path from the reseller's
 	// allowed_node_ids allocation; empty means unrestricted (owner/admin).
@@ -134,6 +138,9 @@ func (s *AccountService) CreateAccount(ctx context.Context, input CreateAccountI
 
 	if input.NodeID == nil && s.placer != nil {
 		picked, err := s.placer.PickNodeAllowed(ctx, input.PlanID, input.AllowedNodeIDs)
+		if errors.Is(err, ErrNoDedicatedIPAvailable) {
+			return nil, nil, ErrNoDedicatedIPAvailable
+		}
 		if err != nil {
 			return nil, nil, err
 		}
@@ -223,6 +230,9 @@ func (s *AccountService) CreateAccount(ctx context.Context, input CreateAccountI
 		}
 		return nil, nil, fmt.Errorf("create account: %w", err)
 	}
+	if _, err := SyncDedicatedIPs(ctx, tx, account, true); err != nil {
+		return nil, nil, err
+	}
 
 	// The login, account and main domain commit together. A failed domain or
 	// pinned-id collision must not leave a login that blocks the next attempt.
@@ -237,7 +247,8 @@ func (s *AccountService) CreateAccount(ctx context.Context, input CreateAccountI
 			// HTTPS-by-default. Mirrors the per-domain create
 			// handler — see account/domains.go and #17 in fleet
 			// roadmap. Tenants can opt out post-create.
-			SSLEnabled: true,
+			SSLEnabled:           true,
+			OwnershipVerifiedVia: input.MainDomainVerified,
 		}
 		if kind == models.KindStatic {
 			if err := insertStaticDomain(ctx, tx, initialDomain, models.StaticSPAModeAuto); err != nil {
@@ -294,13 +305,17 @@ func (s *AccountService) ProvisionAccount(ctx context.Context, account *models.A
 // then emits EventAccountUpdated so agent-side tenant limits converge.
 func (s *AccountService) ChangeAccountPlan(ctx context.Context, accountID, planID uuid.UUID) (*models.Account, *models.User, *models.Plan, error) {
 	var plan *models.Plan
-	account, user, err := s.withAccountUpdate(ctx, accountID, LockAccountForChange, func(tx *sql.Tx, account *models.Account) ([]EventType, error) {
+	account, user, err := s.withAccountUpdate(ctx, accountID, LockAccountForChange, func(tx *sql.Tx, account *models.Account) ([]Event, error) {
+		var addrs DedicatedIPChange
 		var err error
-		plan, err = changeAccountPlan(ctx, tx, account, planID, true)
+		plan, addrs, err = changeAccountPlan(ctx, tx, account, planID, true)
 		if err != nil {
 			return nil, err
 		}
-		return []EventType{EventAccountUpdated}, nil
+		if addrs.Changed {
+			return []Event{{Type: EventAccountUpdated}, {Type: EventAccountAddressChanged, PreviousIPs: addrs.Previous}}, nil
+		}
+		return []Event{{Type: EventAccountUpdated}}, nil
 	})
 	if err != nil {
 		return nil, nil, nil, err
@@ -335,11 +350,11 @@ func (s *AccountService) activateForJob(ctx context.Context, accountID uuid.UUID
 func (s *AccountService) setStatus(ctx context.Context, accountID uuid.UUID, status string,
 	lock func(context.Context, *sql.Tx, uuid.UUID) (*models.Account, error),
 ) error {
-	_, _, err := s.withAccountUpdate(ctx, accountID, lock, func(tx *sql.Tx, account *models.Account) ([]EventType, error) {
+	_, _, err := s.withAccountUpdate(ctx, accountID, lock, func(tx *sql.Tx, account *models.Account) ([]Event, error) {
 		if _, err := setAccountStatus(ctx, tx, account, status, true); err != nil {
 			return nil, err
 		}
-		return []EventType{EventTenantStatusChanged}, nil
+		return []Event{{Type: EventTenantStatusChanged}}, nil
 	})
 	return err
 }
@@ -483,7 +498,7 @@ func (s *AccountService) ActivateAccountAsReseller(ctx context.Context, accountI
 }
 
 func (s *AccountService) setStatusAsReseller(ctx context.Context, accountID uuid.UUID, status string) error {
-	_, _, err := s.withAccountUpdate(ctx, accountID, LockAccountForChange, func(tx *sql.Tx, account *models.Account) ([]EventType, error) {
+	_, _, err := s.withAccountUpdate(ctx, accountID, LockAccountForChange, func(tx *sql.Tx, account *models.Account) ([]Event, error) {
 		changed, err := setAccountStatus(ctx, tx, account, status, false)
 		if err != nil {
 			return nil, err
@@ -491,7 +506,7 @@ func (s *AccountService) setStatusAsReseller(ctx context.Context, accountID uuid
 		if !changed {
 			return nil, nil
 		}
-		return []EventType{EventTenantStatusChanged}, nil
+		return []Event{{Type: EventTenantStatusChanged}}, nil
 	})
 	return err
 }

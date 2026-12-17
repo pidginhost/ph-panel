@@ -572,7 +572,7 @@ func TestImporter_ResourceIdempotency(t *testing.T) {
 		t.Fatalf("load domain ids: %v", err)
 	}
 	res2 := &ImportResult{Summary: map[string]int{}}
-	im.importDomains(ctx, plan, accountID, res2, domainIDs)
+	im.importDomains(ctx, plan, accountID, res2, domainIDs, "")
 	if res2.Summary["create"] != 0 {
 		t.Fatalf("second domain run created %d rows, want 0 (all skipped)", res2.Summary["create"])
 	}

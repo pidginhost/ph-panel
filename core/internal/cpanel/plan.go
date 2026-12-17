@@ -34,6 +34,9 @@ type MigrationPlan struct {
 	Forwarders    []ForwarderEntry    `json:"forwarders"`
 	DNSZones      []string            `json:"dns_zones"`
 	DNSRecords    []DNSRecordEntry    `json:"dns_records"`
+	// Htaccess reports, per site, the .htaccess rules the account used and
+	// what PH Panel does about each.
+	Htaccess []HtaccessFinding `json:"htaccess"`
 	// Warnings collects non-fatal parse issues (unknown layout, a
 	// malformed line, a referenced-but-missing file) so the operator
 	// sees what was skipped without the run failing.
@@ -100,6 +103,7 @@ func newPlan() *MigrationPlan {
 		Forwarders:    []ForwarderEntry{},
 		DNSZones:      []string{},
 		DNSRecords:    []DNSRecordEntry{},
+		Htaccess:      []HtaccessFinding{},
 		Warnings:      []string{},
 	}
 }

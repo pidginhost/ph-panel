@@ -106,6 +106,22 @@ export interface CpanelPlanForwarder {
   destination: string;
 }
 
+/** How PH Panel handles one .htaccess rule the site used. */
+export type CpanelHtaccessStatus = "covered" | "equivalent" | "manual" | "unsupported";
+
+/** One .htaccess rule as it applies to one site. line is 0 for a finding
+ *  about the whole file; feature is translated as
+ *  cpanelMigrations.htaccess.feature.<feature>. */
+export interface CpanelHtaccessFinding {
+  domain: string;
+  file: string;
+  line: number;
+  directive: string;
+  text: string;
+  status: CpanelHtaccessStatus;
+  feature: string;
+}
+
 export interface CpanelMigrationPlan {
   username: string;
   main_domain: string;
@@ -116,6 +132,7 @@ export interface CpanelMigrationPlan {
   email_accounts?: CpanelPlanEmail[];
   forwarders?: CpanelPlanForwarder[];
   dns_zones?: string[];
+  htaccess?: CpanelHtaccessFinding[];
   warnings?: string[];
 }
 

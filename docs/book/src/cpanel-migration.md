@@ -234,7 +234,7 @@ phpanelctl import-cpanel --archive cpmove-USER.tar.gz --json # machine-readable
 The output is a migration plan: the account user, main domain, plan name, and
 contact; every addon/parked/subdomain with its document root; databases and
 database users; mailboxes with quotas; forwarders; and the DNS zones present in
-the backup. Unsupported configuration is listed under `warnings`. Ambiguous
+the backup; and the `.htaccess` report described under [.htaccess rules](#htaccess-rules). Unsupported configuration is listed under `warnings`. Ambiguous
 database dump names, or dump paths the destination node cannot match, fail parsing before
 provisioning or transfer.
 
@@ -381,7 +381,14 @@ phpanelctl import-cpanel --archive cpmove-USER.tar.gz --transfer-data
 ```
 
 Mailbox repacking and import run on the node. A mailbox with no Maildir in the
-archive is recorded as skipped. Existing messages with the same path are
+archive is recorded as skipped.
+
+Mail for an imported domain works only once the panel verifies the account owns
+the domain. An import the owner starts, from the panel or with `phpanelctl`,
+verifies every domain it creates. A reseller's import does not: each domain's
+mail starts when its delegation reaches the fleet nameservers or its TXT record
+is published (see [Domain ownership](operator-guide.md#domain-ownership)). Its
+mailboxes and their mail are imported either way. Existing messages with the same path are
 replaced; other messages stay in place.
 
 To move a single mailbox by hand instead, use Account -> Email to export it as a
@@ -424,16 +431,63 @@ the zone in BIND format and import it through DNS-manager:
 whmapi1 dumpzone domain=example.com > example.com.zone
 ```
 
-## Redirects
+## .htaccess rules
 
-Record redirect rules from cPanel before cutover:
+PH Panel serves sites with nginx. The importer reports `.htaccess` rules
+without running them. The review step and `phpanelctl import-cpanel` show the
+report. Use `--json` to read the `htaccess` list. An applied import creates
+the panel rows of exact equivalents on main and addon domains and lists each
+one in its result; a dry run lists what it would create.
 
-```bash
-uapi --user=USER Mime list_redirects
-```
+Each file belongs to the sites with the closest enclosing document root.
+Sites below its folder inherit it. A missing root defaults to `public_html`.
 
-Recreate each redirect under Account -> Domains -> Redirects: source path,
-absolute `http`/`https` target, status code, and whether to preserve the path.
+- **Covered by default**: every PH Panel site already behaves this way. This
+  includes the WordPress and Laravel front controllers at the document root,
+  passing the `Authorization` header to PHP, HTTP to HTTPS redirects once the
+  certificate is ready, `Options -Indexes`, `DirectoryIndex index.php
+  index.html`, and blocking dot files.
+- **Exact equivalent** means a domain setting does the same, and the import
+  creates it: a site-wide list of blocked addresses, a fixed path that always
+  redirects to the same absolute URL regardless of the incoming query string,
+  a `Header always set` header (or `Header set Cache-Control`), a subfolder
+  application such as WordPress in `/blog`, and a 301 to HTTPS on the www or
+  bare name. Rules inside `<IfModule>` for `mod_rewrite`, `mod_headers` or
+  `mod_alias` count, since cPanel always loads them. Folder headers apply
+  after their parent settings regardless of archive order.
+- **Set up by hand** means you need to choose how to handle the rule.
+  Check redirects that depend on the host, preserve query strings, use
+  relative targets or match a path prefix, and headers sent only on
+  successful answers. Error pages need their content
+  and protected directories need new passwords. `AddHandler` for a cPanel PHP version
+  becomes the domain's PHP version, and `php_value`/`php_flag` move to a
+  `.user.ini` file in the same folder, which PHP-FPM reads.
+- **Unsupported**: there is no equivalent. Each domain with unsupported rules
+  gets a line under `warnings`.
+
+The import skips existing entries and domains with static hosting enabled.
+It skips redirects that conflict with protected folders, PHP apps inside
+protected folders and address blocks that overlap an existing allow entry.
+A preferred name requires a free www name. Any uploaded certificate must
+cover both names.
+
+Inherited rules never count as exact equivalents. Review conditional changes,
+competing header values and redirects affected by earlier exceptions by hand.
+The report groups caching plugin blocks into one finding each. It shortens
+long previews and hides environment values, PHP settings, private headers
+and redirect queries. Check the source file for the full text.
+
+The node sends up to 256 KiB per file for the first 2,000 files. Larger
+files and binary files appear as unchecked. A warning counts files past
+the limit. The report reads up to 10,000 lines per file and shows up to
+200 findings per file per site, including any truncation notice. A warning
+appears if the report exceeds 5,000 findings across all sites.
+
+Redirects are recreated under Account -> Domains -> Redirects: source path,
+target, status code, and whether to preserve the path. A source ending in `/*`
+covers a folder, with `:splat` in the target for the rest of the path. Headers,
+blocked paths, subfolder applications, browser caching and the preferred www
+or bare name are under the domain's Site rules tab.
 The panel stores them as tenant-owned rows and pushes them to the agent, which
 renders the matching nginx rules. Custom 403/404/500 error pages migrate the
 same way under the domain's Error pages tab.
