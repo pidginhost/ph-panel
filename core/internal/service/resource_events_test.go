@@ -39,7 +39,9 @@ func resourceEventFixture(t *testing.T) (*sql.DB, uuid.UUID, uuid.UUID) {
 	require.NoError(t, err)
 	_, err = db.Exec(`INSERT INTO accounts (id, user_id, reseller_id, node_id, main_domain, home_dir) VALUES ($1, $2, $2, $3, 'example.com', '/home/test')`, account, user, node)
 	require.NoError(t, err)
-	_, err = db.Exec(`INSERT INTO domains (id, account_id, name, document_root) VALUES ($1, $2, $3, '/home/test/public_html')`, domain, account, domain.String()+".example.com")
+	// A domain that predates ownership verification: verified as legacy.
+	_, err = db.Exec(`INSERT INTO domains (id, account_id, name, document_root, ownership_verified_at, ownership_verified_via)
+		VALUES ($1, $2, $3, '/home/test/public_html', NOW(), 'legacy')`, domain, account, domain.String()+".example.com")
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		_, err := db.Exec(`DELETE FROM accounts WHERE id=$1`, account)

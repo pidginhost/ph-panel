@@ -72,6 +72,8 @@ const apiMocks = vi.hoisted(() => ({
   deliverabilityGet: vi.fn(),
   usageGet: vi.fn(),
   nameserversList: vi.fn(),
+  ownershipGet: vi.fn(),
+  ownershipCheckNow: vi.fn(),
   nameserversGet: vi.fn(),
   nameserversCheckNow: vi.fn(),
 }));
@@ -191,6 +193,10 @@ vi.mock("../../lib/api/account", () => ({
     get: apiMocks.nameserversGet,
     checkNow: apiMocks.nameserversCheckNow,
   },
+  ownership: {
+    get: apiMocks.ownershipGet,
+    checkNow: apiMocks.ownershipCheckNow,
+  },
 }));
 
 vi.mock("sonner", () => ({
@@ -236,6 +242,8 @@ const baseDomain = {
   status: "active",
   mail_routing: "local" as const,
   ssl_enabled: false,
+  ownership_verified_at: "2026-06-05T00:00:00Z",
+  ownership_verified_via: "legacy",
   created_at: "2026-06-05T00:00:00Z",
 };
 
@@ -308,6 +316,10 @@ function mockDomainDetail() {
   apiMocks.siteRulesList.mockResolvedValue({ data: { rules: [], asset_cache: false, canonical_name: "" } });
   apiMocks.analyticsGet.mockResolvedValue({ data: mockAccessStats({ log_present: false }) });
   apiMocks.nameserversList.mockResolvedValue({ data: { configured: false, nameservers: [], domains: [] } });
+  apiMocks.ownershipGet.mockResolvedValue({ data: {
+    domain_id: "domain-1", name: "example.com", verified: false, via: "", verified_at: null,
+    txt_name: "_phpanel-verify.example.com", txt_value: "phpanel-verify=0123abcd",
+  } });
   apiMocks.deliverabilityGet.mockResolvedValue({
     data: {
       domain: "example.com",
@@ -1335,18 +1347,21 @@ describe("DomainDetailPage app uninstall the panel refuses", () => {
     ["ready", {}, "domainDetail.uninstallAppReady"],
     ["installing", { status: "installing" }, "domainDetail.uninstallAppInstalling"],
     ["failed", { status: "failed" }, "domainDetail.uninstallAppFailed"],
+    ["unconfirmed", { status: "unconfirmed" }, "domainDetail.uninstallAppUnconfirmed"],
     ["failed, wrote nothing", { status: "failed", wrote_nothing: true }, "domainDetail.uninstallAppNothing"],
     ["ready, wrote nothing", { wrote_nothing: true }, "domainDetail.uninstallAppNothing"],
   ] as const)("says before the confirmation what happens to the files: %s", async (_, overrides, key) => {
     const { dialog } = await openUninstall(installedApp(overrides));
-    const texts = ["Ready", "Installing", "Failed", "Nothing"].map((state) => `domainDetail.uninstallApp${state}` as keyof typeof en);
+    const texts = ["Ready", "Installing", "Failed", "Unconfirmed", "Nothing"].map((state) => `domainDetail.uninstallApp${state}` as keyof typeof en);
     for (const text of texts) {
       expect(en[text]).toBeTruthy();
       expect(ro[text]).toBeTruthy();
       if (text === key) expect(within(dialog).getByText(en[text])).toBeInTheDocument();
       else expect(within(dialog).queryByText(en[text])).not.toBeInTheDocument();
     }
-    expect(within(dialog).getByText(en["domainDetail.appKeepFilesRemoves"])).toBeInTheDocument();
+    // A site may work while its install is not confirmed, so the loss of its database is spelled out.
+    const mayWork = "status" in overrides && (overrides.status === "installing" || overrides.status === "unconfirmed");
+    expect(within(dialog).getByText(en[mayWork ? "domainDetail.uninstallAppRemovesDatabase" : "domainDetail.appKeepFilesRemoves"])).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: /^delete$/i })).toBeEnabled();
   });
 
@@ -1354,6 +1369,44 @@ describe("DomainDetailPage app uninstall the panel refuses", () => {
     const { dialog } = await openUninstall(installedApp({ status: "failed", database_id: undefined }));
     expect(within(dialog).getByText(en["domainDetail.appKeepFilesRemovesNoDatabase"])).toBeInTheDocument();
     expect(within(dialog).queryByText(/its database/i)).not.toBeInTheDocument();
+  });
+
+  it("says that only a confirmed install loses its files", () => {
+    expect(en["domainDetail.uninstallAppInstalling"]).toMatch(/if the server confirms that the app was installed/i);
+    expect(ro["domainDetail.uninstallAppInstalling"]).toMatch(/dacă serverul confirmă că aplicația a fost instalată/i);
+  });
+
+  it("tells in the list that an unconfirmed install may work", async () => {
+    const { dialog } = await openUninstall(installedApp({ status: "unconfirmed", database_owned: false }));
+    expect(screen.getByText(en["domainDetail.appStatus.unconfirmed"])).toBeInTheDocument();
+    expect(screen.getByText(en["domainDetail.appUnconfirmedHint"])).toBeInTheDocument();
+    expect(within(dialog).getByText(en["domainDetail.appKeepFilesRemovesNoDatabase"])).toBeInTheDocument();
+  });
+
+  it.each([
+    ["an install on a path", false, {}, "http://example.com/shop"],
+    ["a domain with a certificate", true, { install_path: "" }, "https://example.com"],
+    ["an install on a subdomain", true, { install_path: "", subdomain_id: "sub-1" }, "https://blog.example.com"],
+  ])("links an unconfirmed install to its site: %s", async (_, ssl, overrides, url) => {
+    apiMocks.domainsGet.mockResolvedValue({
+      data: {
+        domain: { ...baseDomain, ssl_enabled: ssl },
+        subdomains: [{ id: "sub-1", domain_id: "domain-1", prefix: "blog", document_root: "public_html/blog", status: "active" }],
+        emails: [], forwarders: [], redirects: [], dns_supported: true,
+      },
+    });
+    await openUninstall(installedApp({ status: "unconfirmed", url: "", ...overrides }));
+    expect(screen.getByText(url).closest("a")).toHaveAttribute("href", url);
+  });
+
+  it("shows no link for an unconfirmed install on a subdomain that is gone", async () => {
+    await openUninstall(installedApp({ status: "unconfirmed", url: "", install_path: "", subdomain_id: "gone" }));
+    expect(screen.queryByText(/^https?:\/\//)).not.toBeInTheDocument();
+  });
+
+  it("says that the scheduled tasks of an unconfirmed install were not set up", () => {
+    expect(en["domainDetail.appUnconfirmedHint"]).toMatch(/if the app uses scheduled tasks \(cron jobs\), they were not set up/i);
+    expect(ro["domainDetail.appUnconfirmedHint"]).toMatch(/dacă aplicația folosește sarcini programate \(cron\), acestea nu au fost configurate/i);
   });
 
   it("says afterwards that the files were kept", async () => {
@@ -1926,6 +1979,34 @@ describe("DomainDetailPage nameservers", () => {
   });
 });
 
+describe("DomainDetailPage ownership verification", () => {
+  it("asks for verification only while the domain is unverified", async () => {
+    const unverified = { ...baseDomain, ownership_verified_at: undefined, ownership_verified_via: undefined };
+    apiMocks.domainsGet.mockResolvedValue({
+      data: { domain: unverified, subdomains: [], emails: [], forwarders: [], redirects: [], dns_supported: true },
+    });
+    apiMocks.ownershipCheckNow.mockResolvedValue({ data: {
+      domain_id: "domain-1", name: "example.com", verified: true, via: "txt", verified_at: "2026-12-17T10:00:00Z",
+      txt_name: "_phpanel-verify.example.com", txt_value: "phpanel-verify=0123abcd",
+    } });
+    const user = userEvent.setup();
+    renderDomainDetailPage();
+
+    expect(await screen.findByText("Verify that you own this domain")).toBeInTheDocument();
+    expect(apiMocks.ownershipGet).toHaveBeenCalledWith("domain-1");
+    await user.click(screen.getByRole("button", { name: "Check now" }));
+    await waitFor(() => expect(screen.queryByText("Verify that you own this domain")).not.toBeInTheDocument());
+  });
+
+  it("leaves a verified domain alone", async () => {
+    renderDomainDetailPage();
+    expect(await screen.findByText("example.com", { selector: "h1, h2" })).toBeInTheDocument();
+    await act(() => Promise.resolve());
+    expect(apiMocks.ownershipGet).not.toHaveBeenCalled();
+    expect(screen.queryByText("Verify that you own this domain")).not.toBeInTheDocument();
+  });
+});
+
 describe("DomainDetailPage load failure", () => {
   it("shows the error with a retry instead of loading forever", async () => {
     apiMocks.domainsGet.mockRejectedValueOnce(new ApiError("Domain not found", "domain_not_found", 404));
@@ -2276,6 +2357,131 @@ describe("DomainDetailPage delete confirmations", () => {
     await act(async () => { finish({ data: {} }); });
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
     expect(toast.success).toHaveBeenCalledWith("Deleted");
+  });
+
+  const blog = { path: "/blog", installed: true, site_url: "https://example.com/blog", login_url: "https://example.com/blog/wp-admin", db_name: "db", db_user: "user", ssl_pending: false };
+
+  async function refusedUninstall(code: string, data?: object) {
+    apiMocks.wordPressStatus.mockResolvedValue({ data: { installs: [blog] } });
+    apiMocks.wordPressUninstall.mockReset();
+    apiMocks.wordPressUninstall
+      .mockRejectedValueOnce(new ApiError((en as Record<string, string>)[`errors.${code}`], code, 409, undefined, data))
+      .mockResolvedValueOnce({ data: { success: true } });
+    const user = userEvent.setup();
+    renderDomainDetailPage();
+    await user.click(await screen.findByRole("tab", { name: /^apps/i }));
+    await user.click(await screen.findByRole("button", { name: "Uninstall WordPress" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).queryByRole("button", { name: /keep the files/i })).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+    return { user, dialog };
+  }
+
+  it.each([
+    ["app_folder_unknown", /does not know which folder/i, true],
+    ["app_folder_shared", /other websites or apps/i, true],
+    ["wordpress_files_not_found", /did not find this WordPress.*moved the site/i, false],
+    ["wordpress_files_unreadable", /could not tell which database/i, true],
+    ["wordpress_uninstall_failed_on_agent: uninstall failed: open docroot: not a directory", /some of its files may already be deleted/i, true],
+  ])("offers to keep the files of a WordPress after %s", async (code, reason, filesRemain) => {
+    const { user, dialog } = await refusedUninstall(code);
+
+    const choice = await within(dialog).findByRole("button", { name: /remove from the panel, keep the files/i });
+    expect(choice).toBeDisabled();
+    expect(dialog).toHaveTextContent(reason);
+    expect(dialog).toHaveTextContent(/export it from Databases first/i);
+    expect(/delete the app's own files yourself/i.test(dialog.textContent ?? "")).toBe(filesRemain);
+    expect(apiMocks.wordPressUninstall).toHaveBeenCalledTimes(1);
+    expect(apiMocks.wordPressUninstall).toHaveBeenCalledWith("domain-1", { path: "/blog" });
+
+    await waitFor(() => expect(choice).toBeEnabled(), { timeout: 3000 });
+    await user.click(choice);
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    expect(apiMocks.wordPressUninstall).toHaveBeenLastCalledWith("domain-1", { path: "/blog" }, { keepFiles: true });
+    expect(toast.success).toHaveBeenCalledWith("Deleted");
+  });
+
+  it("names the website that keeps a WordPress from being deleted", async () => {
+    const { dialog } = await refusedUninstall("app_folder_shared", { blocked_by: { kind: "site", name: "cdn.example.com" } });
+    expect(await within(dialog).findByText(/the website cdn\.example\.com is in this app's folder/i)).toBeInTheDocument();
+  });
+
+  it("names the app that uses the database of a WordPress", async () => {
+    const { dialog } = await refusedUninstall("wordpress_database_in_use", { blocked_by: { kind: "app", name: "shop.example.com", app: "joomla" } });
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/joomla on shop\.example\.com uses the database/i)));
+    expect(within(dialog).queryByRole("button", { name: /keep the files/i })).not.toBeInTheDocument();
+  });
+
+  it("says that the files are gone when an app took the database meanwhile", async () => {
+    await refusedUninstall("wordpress_database_in_use", { blocked_by: { kind: "app", name: "shop.example.com", app: "joomla" }, files: "wiped" });
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/files of this WordPress are deleted.*joomla on shop\.example\.com uses its database/i)));
+  });
+
+  it("does not say only Deleted when files of a WordPress may remain", async () => {
+    const { user, dialog } = await refusedUninstall("wordpress_files_not_found");
+    apiMocks.wordPressUninstall.mockReset();
+    apiMocks.wordPressUninstall.mockResolvedValue({ data: { success: true, files: "partial" } });
+    const choice = await within(dialog).findByRole("button", { name: /remove from the panel, keep the files/i });
+    await waitFor(() => expect(choice).toBeEnabled(), { timeout: 3000 });
+    await user.click(choice);
+
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Removed from the panel. Some files may still be in the folder."));
+  });
+
+  it("drops a WordPress that is already uninstalled from the list", async () => {
+    await refusedUninstall("wordpress_install_not_found");
+
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    expect(toast.error).toHaveBeenCalledWith(en["errors.wordpress_install_not_found"]);
+    await waitFor(() => expect(apiMocks.wordPressStatus.mock.calls.length).toBeGreaterThan(1));
+  });
+
+  it("offers no update for an entry that found another WordPress", async () => {
+    apiMocks.wordPressStatus.mockResolvedValue({ data: { installs: [{ ...blog, wrote_nothing: true }] } });
+    const user = userEvent.setup();
+    renderDomainDetailPage();
+    await user.click(await screen.findByRole("tab", { name: /^apps/i }));
+    await screen.findByRole("button", { name: "Uninstall WordPress" });
+    expect(screen.queryByRole("button", { name: "Update WordPress" })).not.toBeInTheDocument();
+  });
+
+  it("only reports other failures of a WordPress uninstall", async () => {
+    const { dialog } = await refusedUninstall("wordpress_uninstall_failed");
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(en["errors.wordpress_uninstall_failed"]));
+    expect(within(dialog).getByRole("button", { name: "Delete" })).toBeEnabled();
+    expect(within(dialog).queryByRole("button", { name: /keep the files/i })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    [{ status: "failed" as const }, "domainDetail.uninstallAppFailed" as const],
+    [{ wrote_nothing: true }, "domainDetail.uninstallAppNothing" as const],
+  ])("says that the uninstall of an unfinished WordPress keeps the files: %j", async (state, text) => {
+    apiMocks.wordPressStatus.mockResolvedValue({ data: { installs: [{ ...blog, ...state }] } });
+    apiMocks.wordPressUninstall.mockResolvedValue({ data: { success: true, files: "kept" } });
+    const user = userEvent.setup();
+    renderDomainDetailPage();
+    await user.click(await screen.findByRole("tab", { name: /^apps/i }));
+    await user.click(await screen.findByRole("button", { name: "Uninstall WordPress" }));
+
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText(en[text])).toBeInTheDocument();
+    expect(within(dialog).getByText(en["domainDetail.appKeepFilesRemoves"])).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith(en["domainDetail.uninstallAppFilesKept"]));
+  });
+
+  it("sends the WordPress of an installed app to the list of installed apps", async () => {
+    apiMocks.wordPressStatus.mockResolvedValue({ data: { installs: [{ ...blog, managed_as_app: true }] } });
+    const user = userEvent.setup();
+    renderDomainDetailPage();
+    await user.click(await screen.findByRole("tab", { name: /^apps/i }));
+
+    expect(await screen.findByText(/uninstall it from the Installed apps list/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Uninstall WordPress" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Update WordPress" })).toBeInTheDocument();
   });
 
   it("asks before updating WordPress and reports it without a backup ID", async () => {

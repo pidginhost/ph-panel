@@ -36,7 +36,8 @@ func IsDomainNameConflict(err error) bool {
 
 const domainColumns = `id, account_id, name, type, document_root, status,
 	mail_routing, ssl_enabled, ssl_expires_at, ssl_issuer, ssl_fingerprint, ssl_mode,
-	mta_sts_mode, directory_index_mode, php_version, waf_mode, caa_enabled, alias_target_domain_id, created_at, updated_at`
+	mta_sts_mode, directory_index_mode, php_version, waf_mode, caa_enabled, alias_target_domain_id,
+	ownership_verified_at, COALESCE(ownership_verified_via, ''), ownership_token, created_at, updated_at`
 
 // ErrAliasTargetInvalid refuses a parked domain target that is not a live
 // main or addon domain of the same account.
@@ -48,7 +49,8 @@ func scanDomain(row interface {
 	d := &models.Domain{}
 	err := row.Scan(&d.ID, &d.AccountID, &d.Name, &d.Type, &d.DocumentRoot,
 		&d.Status, &d.MailRouting, &d.SSLEnabled, &d.SSLExpiresAt, &d.SSLIssuer, &d.SSLFingerprint, &d.SSLMode,
-		&d.MTASTSMode, &d.DirectoryIndexMode, &d.PHPVersion, &d.WAFMode, &d.CAAEnabled, &d.AliasTargetDomainID, &d.CreatedAt, &d.UpdatedAt)
+		&d.MTASTSMode, &d.DirectoryIndexMode, &d.PHPVersion, &d.WAFMode, &d.CAAEnabled, &d.AliasTargetDomainID,
+		&d.OwnershipVerifiedAt, &d.OwnershipVerifiedVia, &d.OwnershipToken, &d.CreatedAt, &d.UpdatedAt)
 	return d, err
 }
 
@@ -58,7 +60,8 @@ func scanDomainWithUser(rows interface {
 	d := &models.Domain{}
 	err := rows.Scan(&d.ID, &d.AccountID, &d.Name, &d.Type, &d.DocumentRoot,
 		&d.Status, &d.MailRouting, &d.SSLEnabled, &d.SSLExpiresAt, &d.SSLIssuer, &d.SSLFingerprint, &d.SSLMode,
-		&d.MTASTSMode, &d.DirectoryIndexMode, &d.PHPVersion, &d.WAFMode, &d.CAAEnabled, &d.AliasTargetDomainID, &d.Username, &d.CreatedAt, &d.UpdatedAt)
+		&d.MTASTSMode, &d.DirectoryIndexMode, &d.PHPVersion, &d.WAFMode, &d.CAAEnabled, &d.AliasTargetDomainID,
+		&d.OwnershipVerifiedAt, &d.OwnershipVerifiedVia, &d.OwnershipToken, &d.Username, &d.CreatedAt, &d.UpdatedAt)
 	return d, err
 }
 
@@ -70,7 +73,8 @@ func (r *DomainRepo) ListAll(ctx context.Context, limit, offset int) ([]models.D
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT d.id, d.account_id, d.name, d.type, d.document_root, d.status,
 		        d.mail_routing, d.ssl_enabled, d.ssl_expires_at, d.ssl_issuer, d.ssl_fingerprint, d.ssl_mode,
-		        d.mta_sts_mode, d.directory_index_mode, d.php_version, d.waf_mode, d.caa_enabled, d.alias_target_domain_id, COALESCE(u.username,''), d.created_at, d.updated_at
+		        d.mta_sts_mode, d.directory_index_mode, d.php_version, d.waf_mode, d.caa_enabled, d.alias_target_domain_id,
+		        d.ownership_verified_at, COALESCE(d.ownership_verified_via, ''), d.ownership_token, COALESCE(u.username,''), d.created_at, d.updated_at
 		 FROM domains d
 		 LEFT JOIN accounts a ON a.id = d.account_id
 		 LEFT JOIN users u ON u.id = a.user_id
@@ -101,7 +105,8 @@ func (r *DomainRepo) ListByReseller(ctx context.Context, resellerID uuid.UUID, l
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT d.id, d.account_id, d.name, d.type, d.document_root, d.status,
 		        d.mail_routing, d.ssl_enabled, d.ssl_expires_at, d.ssl_issuer, d.ssl_fingerprint, d.ssl_mode,
-		        d.mta_sts_mode, d.directory_index_mode, d.php_version, d.waf_mode, d.caa_enabled, d.alias_target_domain_id, COALESCE(u.username,''), d.created_at, d.updated_at
+		        d.mta_sts_mode, d.directory_index_mode, d.php_version, d.waf_mode, d.caa_enabled, d.alias_target_domain_id,
+		        d.ownership_verified_at, COALESCE(d.ownership_verified_via, ''), d.ownership_token, COALESCE(u.username,''), d.created_at, d.updated_at
 		 FROM domains d
 		 LEFT JOIN accounts a ON a.id = d.account_id
 		 LEFT JOIN users u ON u.id = a.user_id
@@ -387,14 +392,152 @@ func (r *DomainRepo) Create(ctx context.Context, d *models.Domain) error {
 				return ErrAliasTargetInvalid
 			}
 		}
-		return query.QueryRowContext(ctx,
+		if err := query.QueryRowContext(ctx,
 			`INSERT INTO domains (account_id, name, type, document_root, status, mail_routing, ssl_enabled, mta_sts_mode, directory_index_mode, php_version, waf_mode, alias_target_domain_id)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-		 RETURNING id, caa_enabled, created_at, updated_at`,
+		 RETURNING id, caa_enabled, ownership_token, created_at, updated_at`,
 			d.AccountID, d.Name, d.Type, d.DocumentRoot, d.Status, d.MailRouting, d.SSLEnabled,
 			d.MTASTSMode, d.DirectoryIndexMode, d.PHPVersion, d.WAFMode, uuidOrNil(d.AliasTargetDomainID),
-		).Scan(&d.ID, &d.CAAEnabled, &d.CreatedAt, &d.UpdatedAt)
+		).Scan(&d.ID, &d.CAAEnabled, &d.OwnershipToken, &d.CreatedAt, &d.UpdatedAt); err != nil {
+			return err
+		}
+		return createOwnership(ctx, query, d)
 	})
+}
+
+// createOwnership records the verification a trusted creator names in
+// d.OwnershipVerifiedVia, or else 'parent' when the account already
+// verified a domain this one sits under. Otherwise d stays unverified.
+func createOwnership(ctx context.Context, query DBTX, d *models.Domain) error {
+	via := d.OwnershipVerifiedVia
+	d.OwnershipVerifiedVia, d.OwnershipVerifiedAt = "", nil
+	if d.Status == models.DomainStatusDeleted {
+		return nil
+	}
+	if via == "" {
+		// Use the admission lookup for legacy trailing dots and IDNA names.
+		parents := domainname.Ancestors(domainname.LookupNames([]string{d.Name})[0])
+		if len(parents) == 0 {
+			return nil
+		}
+		found, err := canonicalHostnameIn(ctx, query, `
+			SELECT name FROM domains WHERE account_id = $1 AND status <> 'deleted'
+			  AND ownership_verified_at IS NOT NULL AND ownership_verified_via <> 'legacy'
+			  FOR SHARE`, parents, d.AccountID)
+		if err != nil {
+			return fmt.Errorf("look up verified parents of %s: %w", d.Name, err)
+		}
+		if !found {
+			return nil
+		}
+		via = models.OwnershipViaParent
+	}
+	err := query.QueryRowContext(ctx, `
+		UPDATE domains SET ownership_verified_at = NOW(), ownership_verified_via = $2
+		 WHERE id = $1 RETURNING ownership_verified_at, ownership_verified_via`,
+		d.ID, via).Scan(&d.OwnershipVerifiedAt, &d.OwnershipVerifiedVia)
+	if err != nil {
+		return fmt.Errorf("record ownership of %s: %w", d.Name, err)
+	}
+	return nil
+}
+
+// MarkOwnershipVerified records that the account owns domain id, proved by
+// via. Only explicit owner confirmation may replace a legacy verification.
+// Repeated confirmations and removed domains leave the row unchanged.
+func (r *DomainRepo) MarkOwnershipVerified(ctx context.Context, id uuid.UUID, via string) (bool, error) {
+	res, err := r.db.ExecContext(ctx, `UPDATE domains
+		SET ownership_verified_at = NOW(), ownership_verified_via = $2, updated_at = NOW()
+		WHERE id = $1 AND status <> 'deleted'
+		  AND (ownership_verified_at IS NULL OR (ownership_verified_via = 'legacy' AND $2 = 'owner'))`, id, via)
+	if err != nil {
+		return false, fmt.Errorf("mark ownership of %s verified: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("mark ownership of %s verified: %w", id, err)
+	}
+	return n == 1, nil
+}
+
+// OwnershipVerified reports whether domain id is verified, read fresh so a
+// push never relies on a partially loaded model. A missing domain is not.
+func (r *DomainRepo) OwnershipVerified(ctx context.Context, id uuid.UUID) (bool, error) {
+	var verified bool
+	err := r.db.QueryRowContext(ctx,
+		`SELECT ownership_verified_at IS NOT NULL FROM domains WHERE id = $1`, id).Scan(&verified)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read ownership of %s: %w", id, err)
+	}
+	return verified, nil
+}
+
+// LegacyOwnership is a live domain the upgrade marked verified.
+type LegacyOwnership struct {
+	ID        uuid.UUID
+	AccountID uuid.UUID
+	Name      string
+}
+
+// ListOwnershipLegacy pages live domains verified as legacy by ID.
+func (r *DomainRepo) ListOwnershipLegacy(ctx context.Context, after uuid.UUID, limit int) ([]LegacyOwnership, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT id, account_id, name FROM domains
+		WHERE ownership_verified_via = 'legacy' AND status <> 'deleted'
+		  AND id > $1 ORDER BY id LIMIT $2`, after, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list legacy verified domains: %w", err)
+	}
+	defer rows.Close() //nolint:errcheck
+	var out []LegacyOwnership
+	for rows.Next() {
+		var l LegacyOwnership
+		if err := rows.Scan(&l.ID, &l.AccountID, &l.Name); err != nil {
+			return nil, fmt.Errorf("scan legacy verified domain: %w", err)
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+// WithdrawLegacyOwnership clears a legacy verification. A domain verified
+// any other way since keeps it.
+func (r *DomainRepo) WithdrawLegacyOwnership(ctx context.Context, id uuid.UUID) (bool, error) {
+	res, err := r.db.ExecContext(ctx, `UPDATE domains
+		SET ownership_verified_at = NULL, ownership_verified_via = NULL, updated_at = NOW()
+		WHERE id = $1 AND ownership_verified_via = 'legacy' AND status <> 'deleted'`, id)
+	if err != nil {
+		return false, fmt.Errorf("withdraw legacy ownership of %s: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("withdraw legacy ownership of %s: %w", id, err)
+	}
+	return n == 1, nil
+}
+
+// ListOwnershipUnverified pages live unverified domains by ID. Rows can
+// leave the result set as workers verify them, so offsets would skip rows.
+func (r *DomainRepo) ListOwnershipUnverified(ctx context.Context, includeOld bool, after uuid.UUID, limit int) ([]uuid.UUID, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT id FROM domains
+		WHERE ownership_verified_at IS NULL AND status <> 'deleted'
+		  AND ($1 OR created_at > NOW() - INTERVAL '30 days')
+		  AND id > $2 ORDER BY id LIMIT $3`, includeOld, after, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list unverified domains: %w", err)
+	}
+	defer rows.Close() //nolint:errcheck
+	var ids []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan unverified domain: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 // liveAliasTarget is the condition a parked domain's target meets: a live

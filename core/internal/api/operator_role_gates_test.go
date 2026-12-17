@@ -41,6 +41,7 @@ func TestOperatorRoutesRefuseLowerRoles_Integration(t *testing.T) {
 		{http.MethodPost, "/api/admin/runtimes/" + id + "/migrate", `{}`},
 		{http.MethodPost, "/api/admin/cpanel-migrations/probe", `{}`},
 		{http.MethodPost, "/api/admin/cpanel-migrations", `{}`},
+		{http.MethodPost, "/api/admin/domains/" + id + "/ownership/verify", ""},
 	}
 	operatorOnly := []route{
 		{http.MethodGet, "/api/reseller/accounts", ""},

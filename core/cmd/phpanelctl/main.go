@@ -3657,7 +3657,9 @@ func runImportCpanel(args []string) error {
 		return nil
 	}
 
-	opts := cpanel.ImportOptions{Apply: *apply}
+	// The operator runs phpanelctl on the panel host, so the domains it
+	// imports are as trusted as an owner-run import's.
+	opts := cpanel.ImportOptions{Apply: *apply, TrustDomains: true}
 	if *apply {
 		if *resellerFlag == "" {
 			return fmt.Errorf("--reseller-id <uuid> is required with --apply")

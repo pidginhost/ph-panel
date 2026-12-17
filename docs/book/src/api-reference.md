@@ -143,6 +143,7 @@ Caller: Owner. Authentication: Session JWT.
 | GET | `/api/admin/domains` | - |
 | GET | `/api/admin/domains/{domainID}/dns` | Returns the DNS zone for a domain (admin view). |
 | GET | `/api/admin/domains/{domainID}/dns/records` | Returns all DNS records for a domain (admin view). |
+| POST | `/api/admin/domains/{domainID}/ownership/verify` | Marks a domain as owned by its account on the owner's word, the only way to verify a name the automatic checks refuse, such as one under the panel's or the fleet's own names. |
 | GET | `/api/admin/emails` | - |
 | GET | `/api/admin/fleet/alert-channels` | Handles GET /api/admin/fleet/alert-channels. |
 | POST | `/api/admin/fleet/alert-channels` | Handles POST /api/admin/fleet/alert-channels. |
@@ -368,7 +369,7 @@ Caller: Account user. Authentication: Session JWT, or an API token with one of t
 | DELETE | `/api/account/domains/{domainID}/hotlink-protection` | `*` | Clears the domain's hotlink protection. |
 | GET | `/api/account/domains/{domainID}/install/wordpress` | `*`, `account:read` | Reports every WordPress install present on the domain. |
 | POST | `/api/account/domains/{domainID}/install/wordpress` | `*` | Provisions a database for the domain and drives the agent's AppInstallerService to lay down a fresh WordPress install. |
-| DELETE | `/api/account/domains/{domainID}/install/wordpress` | `*` | Wipes a WordPress install -- file tree on the agent, database row + agent-side DB DELETE on the panel -- for the (domain, install_path) pair the caller specifies. |
+| DELETE | `/api/account/domains/{domainID}/install/wordpress` | `*` | Removes the WordPress recorded for the (domain, install_path) pair the caller names: its files on the node, then its database. |
 | POST | `/api/account/domains/{domainID}/install/wordpress/update` | `*` | - |
 | GET | `/api/account/domains/{domainID}/ip-rules` | `*`, `account:read` | Returns the domain's IP allow/deny rules in order. |
 | POST | `/api/account/domains/{domainID}/ip-rules` | `*` | Adds an allow/deny rule to a domain. |
@@ -377,6 +378,8 @@ Caller: Account user. Authentication: Session JWT, or an API token with one of t
 | GET | `/api/account/domains/{domainID}/mail-client-settings` | `*`, `account:read` | Returns the IMAP and SMTP settings for a domain of the caller: the same values autoconfig and autodiscover serve. |
 | PATCH | `/api/account/domains/{domainID}/mail-routing` | `*` | - |
 | PATCH | `/api/account/domains/{domainID}/mta-sts` | `*` | Sets a domain's MTA-STS policy mode (none\|testing\|enforce). |
+| GET | `/api/account/domains/{domainID}/ownership` | `*`, `dns:read`, `dns:write`, `dns:domain:{domainID}` | Returns whether the account's ownership of a domain is verified and the TXT record that verifies it. |
+| POST | `/api/account/domains/{domainID}/ownership/check` | `*`, `dns:write`, `dns:domain:{domainID}` | Checks a domain's delegation and TXT record now. |
 | GET | `/api/account/domains/{domainID}/php-version` | `*`, `account:read` | Returns the domain's PHP version override plus the context the SPA needs to render the selector (account default and catalog choices). |
 | PUT | `/api/account/domains/{domainID}/php-version` | `*` | Sets or clears the domain's PHP version override (MultiPHP). |
 | GET | `/api/account/domains/{domainID}/protected-directories` | `*`, `account:read` | - |
