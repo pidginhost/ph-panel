@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-17
+
+Paired with server agent 1.6.0. Customers can publish a static site from the domain page or with `phctl static deploy` and a site token. Operators can enroll a dedicated static node with the bundled agent.
+
 ### Added
 
 - Developers can test phctl publishing and rollback locally on both hosting and dedicated static accounts.
@@ -31,9 +35,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Uninstalling an app installed on a subdomain now clears the subdomain's folder instead of its parent domain's.
-
-### Fixed
-
 - A crafted link to a remote image can no longer run scripts in a signed-in webmail session.
 - Webmail skips remote images when the sender's server reports an empty, repeated or wildcard image type.
 - Webmail now marks a PGP-signed message as verified only when its signature checks out against a trusted key for the sender, and warns otherwise.
