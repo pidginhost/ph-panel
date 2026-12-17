@@ -18,14 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The broken Swagger page is no longer available in the panel.
+- Custom runtimes must serve the socket the server hands them; a runtime whose arguments name the socket path is refused when pushed. See the operator guide.
 
 ### Security
 
 - The panel reads forwarded client addresses from the trusted end of the proxy chain. The HTTPS installer trusts its local nginx unless the operator has already configured trusted proxies.
-
-### Changed
-
-- Custom runtimes must serve the socket the server hands them; a runtime whose arguments name the socket path is refused when pushed. See the operator guide.
 
 ### Fixed
 
