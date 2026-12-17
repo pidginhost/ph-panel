@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -19,9 +20,10 @@ type ipBucket struct {
 // workflow-specific enforcement, while this catches obvious high-volume abuse
 // before it reaches handlers.
 type IPRateLimiter struct {
-	limit  int
-	window time.Duration
-	now    func() time.Time
+	limit          int
+	window         time.Duration
+	now            func() time.Time
+	exemptPrefixes []string
 
 	mu        sync.Mutex
 	buckets   map[string]ipBucket
@@ -39,8 +41,10 @@ func NewIPRateLimiter(limit int, window time.Duration) *IPRateLimiter {
 	}
 }
 
-func PerIPRateLimit(limit int, window time.Duration) func(http.Handler) http.Handler {
-	return NewIPRateLimiter(limit, window).Middleware
+func PerIPRateLimit(limit int, window time.Duration, exemptPrefixes ...string) func(http.Handler) http.Handler {
+	limiter := NewIPRateLimiter(limit, window)
+	limiter.exemptPrefixes = exemptPrefixes
+	return limiter.Middleware
 }
 
 func (l *IPRateLimiter) Middleware(next http.Handler) http.Handler {
@@ -48,6 +52,12 @@ func (l *IPRateLimiter) Middleware(next http.Handler) http.Handler {
 		if l == nil || l.limit <= 0 || l.window <= 0 {
 			next.ServeHTTP(w, r)
 			return
+		}
+		for _, prefix := range l.exemptPrefixes {
+			if prefix != "" && strings.HasPrefix(r.URL.Path, prefix) {
+				next.ServeHTTP(w, r)
+				return
+			}
 		}
 		if !l.allow(RateLimitKey(r.RemoteAddr)) {
 			w.Header().Set("Retry-After", strconv.Itoa(int(l.window.Seconds())))
@@ -58,6 +68,15 @@ func (l *IPRateLimiter) Middleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// exhausted checks the budget before a credential lookup. Only a failed
+// sign-in spends a slot, so a valid request must leave the count unchanged.
+func (l *IPRateLimiter) exhausted(key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	b := l.buckets[key]
+	return b.count >= l.limit && l.now().Sub(b.start) < l.window
 }
 
 func (l *IPRateLimiter) allow(ip string) bool {

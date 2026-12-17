@@ -323,7 +323,7 @@ func (s *Service) removeFolder(ctx context.Context, tx *sql.Tx, item repo.Static
 	if account == nil || account.Status == models.StatusDeleted {
 		return removals.Delete(ctx, item.DomainID) // the home goes with the account
 	}
-	if account.Status != models.StatusActive {
+	if account.EffectiveStatus() != models.StatusActive {
 		return ErrAccountSuspended
 	}
 	folder, ok := siteFolder(item.Domain)

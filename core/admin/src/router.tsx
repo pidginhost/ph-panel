@@ -16,6 +16,7 @@ import { ResellersPage } from "./pages/admin/ResellersPage";
 import { ResellerFormPage } from "./pages/admin/ResellerFormPage";
 import { AccountsPage } from "./pages/admin/AccountsPage";
 import { AccountFormPage } from "./pages/admin/AccountFormPage";
+import { ServiceClientsPage } from "./pages/admin/ServiceClientsPage";
 import { AuditLogPage } from "./pages/admin/AuditLogPage";
 import { NodesPage } from "./pages/admin/NodesPage";
 import { NodeFormPage } from "./pages/admin/NodeFormPage";
@@ -104,6 +105,7 @@ function AdminRoutes() {
               <Route path="/plans" element={<PlansPage />} />
               <Route path="/plans/new" element={<PlanFormPage />} />
               <Route path="/plans/:id" element={<PlanFormPage />} />
+              <Route path="/service-clients" element={<ServiceClientsPage />} />
               <Route path="/resellers" element={<ResellersPage />} />
               <Route path="/resellers/new" element={<ResellerFormPage />} />
               <Route path="/resellers/:id" element={<ResellerFormPage />} />

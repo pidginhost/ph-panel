@@ -73,6 +73,14 @@ The proxy must preserve `Origin` and `Host` and overwrite
 `X-Forwarded-Proto` with the browser connection's scheme. Without a trusted
 proxy, HTTPS origin checks fail and cookies lose their `Secure` flag.
 
+The panel has its own setting, `PHPANEL_TRUSTED_PROXIES` in `/etc/phpanel/env`.
+The installer sets it to `127.0.0.1/32` and keeps a value that is already there.
+Without it the panel sees every request as coming from nginx: API token IP
+allowlists do not match, all users share one login failure counter and one
+request limit, and the session list shows `127.0.0.1`. A panel installed with an
+earlier release does not have it: add the line and restart `phpanel`, or run the
+installer again.
+
 Plain HTTP (`:80`) returns `301` to the HTTPS equivalent on every
 subdomain — except `/.well-known/acme-challenge/` which has to
 stay on HTTP for cert renewals.

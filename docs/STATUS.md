@@ -1,5 +1,11 @@
 # Implementation Status and Gap Analysis
 
+The [service API](book/src/service-api.md) lets a billing system provision
+static accounts, change quotas, apply holds, transfer ownership and manage
+sites, tickets, releases and CI tokens. It requires migrations 201 and 202,
+a billing client and a compatible agent on a static node. Package prices,
+customer orders and public sales are configured by the billing operator.
+
 Central status document for the PH Panel platform. Covers both repositories:
 
 - **ph-panel** (this repo): the control panel. Go core API, React SPAs (admin,

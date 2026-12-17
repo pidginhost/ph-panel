@@ -106,10 +106,7 @@ func (c *LimitChecker) AddDomain(ctx context.Context, d *models.Domain) error {
 	// The DNS fleet lock comes before the account row lock.
 	return c.lockAccount(ctx, d.AccountID, true, func(tx *sql.Tx, account *models.Account) error {
 		if account.Kind == models.KindStatic {
-			if err := checkCountLimits(ctx, tx, account, []countLimit{siteLimit}); err != nil {
-				return err
-			}
-			return insertStaticDomain(ctx, tx, d, models.StaticSPAModeAuto)
+			return AddStaticSite(ctx, tx, account, d, models.StaticSPAModeAuto)
 		}
 		if err := checkCountLimits(ctx, tx, account, limits); err != nil {
 			return err
@@ -127,6 +124,52 @@ func (c *LimitChecker) AddDomain(ctx context.Context, d *models.Domain) error {
 		}
 		return err
 	})
+}
+
+// AddStaticSite admits a new site under the fleet and account locks. Aliases
+// are counted separately by the name service.
+func AddStaticSite(ctx context.Context, tx *sql.Tx, account *models.Account, d *models.Domain, mode string) error {
+	if account.Kind != models.KindStatic || d.AccountID != account.ID {
+		return ErrNotOnStatic
+	}
+	if err := checkCountLimits(ctx, tx, account, []countLimit{siteLimit}); err != nil {
+		return err
+	}
+	if err := checkStaticUsage(account); err != nil {
+		return err
+	}
+	return insertStaticDomain(ctx, tx, d, mode)
+}
+
+func checkStaticUsage(a *models.Account) error {
+	if cap := a.OverrideDiskSpaceMB; cap != nil && *cap > 0 && a.DiskUsedMB > *cap {
+		return &LimitError{Resource: "disk", Count: int(a.DiskUsedMB), Limit: int(*cap)}
+	}
+	if cap := a.OverrideBandwidthMB; cap != nil && *cap > 0 && a.BandwidthUsedMB > *cap {
+		return &LimitError{Resource: "bandwidth", Count: int(a.BandwidthUsedMB), Limit: int(*cap)}
+	}
+	return nil
+}
+
+// CheckStaticDeployLimits runs under the account lock. A full plan still
+// permits publishing to existing sites unless usage exceeds a lowered cap.
+func CheckStaticDeployLimits(ctx context.Context, tx *sql.Tx, a *models.Account) error {
+	if a.Kind != models.KindStatic {
+		return nil
+	}
+	if err := checkStaticUsage(a); err != nil {
+		return err
+	}
+	if cap := a.OverrideMaxDomains; cap != nil && *cap > 0 {
+		n, err := siteLimit.count(ctx, tx, a.ID)
+		if err != nil {
+			return err
+		}
+		if n > *cap {
+			return &LimitError{Resource: "site", Count: n, Limit: *cap}
+		}
+	}
+	return nil
 }
 
 // AddSubdomain inserts s unless the account is at its subdomain limit.

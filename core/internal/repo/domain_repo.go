@@ -217,6 +217,18 @@ func (r *DomainRepo) FindByIDForUpdate(ctx context.Context, id uuid.UUID) (*mode
 	return d, err
 }
 
+// FindStaticSite returns only the target account's site. Dedicated static
+// sites store canonical ASCII names at creation, including IDNA conversion.
+func (r *DomainRepo) FindStaticSite(ctx context.Context, accountID uuid.UUID, name string) (*models.Domain, error) {
+	d, err := scanDomain(r.db.QueryRowContext(ctx, `SELECT `+domainColumns+` FROM domains
+  WHERE account_id=$1 AND name=$2 AND status!='deleted' AND type IN ('main','addon')
+  AND EXISTS(SELECT 1 FROM static_sites WHERE domain_id=domains.id)`, accountID, name))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return d, err
+}
+
 // FindByName prefers a live row and otherwise the most recently created one.
 // Canonical comparisons include legacy trailing dots and Unicode spellings.
 func (r *DomainRepo) FindByName(ctx context.Context, name string) (*models.Domain, error) {

@@ -31,6 +31,7 @@ import (
 	"github.com/pidginhost/ph-panel/core/internal/dnsprobe"
 	"github.com/pidginhost/ph-panel/core/internal/grpcsrv"
 	"github.com/pidginhost/ph-panel/core/internal/metrics"
+	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
 	"github.com/pidginhost/ph-panel/core/internal/models"
 	"github.com/pidginhost/ph-panel/core/internal/netguard"
 	"github.com/pidginhost/ph-panel/core/internal/orphans"
@@ -40,6 +41,7 @@ import (
 	"github.com/pidginhost/ph-panel/core/internal/repo"
 	"github.com/pidginhost/ph-panel/core/internal/retention"
 	"github.com/pidginhost/ph-panel/core/internal/service"
+	"github.com/pidginhost/ph-panel/core/internal/serviceaccess"
 	"github.com/pidginhost/ph-panel/core/internal/staticsite"
 	"github.com/pidginhost/ph-panel/core/internal/tracing"
 	"github.com/pidginhost/ph-panel/pkg/agentclient"
@@ -294,8 +296,9 @@ func main() {
 	// replicas share the work. Gated on the CA: the node unpacks and serves
 	// the version, over mTLS. Without it a finished deploy waits, visibly.
 	var (
-		wakeStaticDeploys func()
-		stopStaticDeploys func(context.Context) error
+		wakeStaticDeploys   func()
+		wakeServiceAccounts func()
+		stopStaticDeploys   func(context.Context) error
 	)
 	if caMgr != nil {
 		staticTLS, err := caMgr.AgentNodeTLS(context.Background(), ca.SplitSANs(cfg.GRPCServerAddrs))
@@ -314,10 +317,15 @@ func main() {
 		})
 		staticCtx, staticCancel := context.WithCancel(context.Background())
 		defer staticCancel()
+		billingRunner := serviceaccess.NewRunner(database, staticPusher, staticWiring.Replay)
+		wakeServiceAccounts = billingRunner.Wake
 		staticDone := make(chan struct{})
 		go func() {
 			defer close(staticDone)
+			billingDone := make(chan struct{})
+			go func() { defer close(billingDone); billingRunner.Start(staticCtx) }()
 			staticRunner.Start(staticCtx)
+			<-billingDone
 		}()
 		wakeStaticDeploys = staticRunner.Wake
 		stopStaticDeploys = func(ctx context.Context) error {
@@ -446,6 +454,8 @@ func main() {
 		Jobs:                  jobs,
 		Delegation:            delegation,
 		WakeStaticDeploys:     wakeStaticDeploys,
+		WakeServiceAccounts:   wakeServiceAccounts,
+		ServiceAuth:           mw.ServiceClientAuth(repo.NewServiceClientRepo(database), redis),
 	}
 
 	// Sweep nodes that were mid-bootstrapping when the panel

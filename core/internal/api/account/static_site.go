@@ -245,7 +245,12 @@ func (h *Handler) GetStaticDeploy(w http.ResponseWriter, r *http.Request) {
 }
 
 func respondStaticDeployError(w http.ResponseWriter, r *http.Request, domain *models.Domain, err error) {
+	var limit *service.LimitError
 	switch {
+	case errors.As(err, &limit):
+		httputil.RespondError(w, http.StatusConflict, "site_limit")
+	case errors.Is(err, staticsite.ErrInvalidIssuer):
+		httputil.RespondError(w, http.StatusUnauthorized, "unauthorized")
 	case errors.Is(err, staticsite.ErrStaticSiteOff):
 		httputil.RespondError(w, http.StatusConflict, "static_site_disabled")
 	case errors.Is(err, staticsite.ErrInvalidNote):
@@ -289,7 +294,7 @@ func (h *Handler) ActivateStaticRelease(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	out, err := h.staticSites.Activate(r.Context(), domain, release, func() {
+	out, err := h.staticSites.ActivateWithToken(r.Context(), domain, release, mw.APITokenIDFromCtx(r.Context()), func() {
 		h.audit.Log(r, models.AuditActivate, "static_release", release.String(), map[string]string{"domain": domain.Name})
 	})
 	if err != nil {
@@ -346,6 +351,8 @@ func respondStaticReleaseError(w http.ResponseWriter, r *http.Request, domain *m
 	switch {
 	case errors.As(err, &refused):
 		respondRefusedRelease(w, refused.Why)
+	case errors.Is(err, staticsite.ErrInvalidIssuer):
+		httputil.RespondError(w, http.StatusUnauthorized, "unauthorized")
 	case errors.Is(err, staticsite.ErrReleaseMissing):
 		httputil.RespondError(w, http.StatusNotFound, "release_missing")
 	case errors.Is(err, staticsite.ErrReleaseLive):

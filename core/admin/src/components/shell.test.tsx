@@ -288,7 +288,7 @@ describe("the shell in Romanian", () => {
       "Panou de control", "Conturi", "Reselleri", "Planuri", "Migrări", "Domenii", "Emailuri", "Coada de mail", "DNS",
       "Runtime-uri", "Aplicații", "Backup-uri", "Noduri", "Starea flotei", "Clustere de baze de date", "Evenimente noduri",
       "Resurse orfane", "Actualizări", "Alerte", "Securitate", "Rapoarte", "Jurnale de conexiuni", "Jurnal de audit",
-      "Webhook-uri", "Whitelabel", "Setări",
+      "Integrări de facturare", "Webhook-uri", "Whitelabel", "Setări",
     ]],
     ["reseller", "account", [
       "Panou de control", "Planuri", "Conturi", "Domenii", "Email", "Migrări cPanel", "Jurnal de audit", "Whitelabel", "Setări",

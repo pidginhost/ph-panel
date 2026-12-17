@@ -107,3 +107,22 @@ database. Its browser-facing surface adds the following controls.
   isolation or control-plane boundaries fail.
 - Full panel high availability. The single-panel deployment model treats
   Postgres backups and disaster recovery as the availability control.
+
+## Compromised service credential
+
+An attacker on an allowed network can create or remove accounts, change
+limits and holds, transfer accounts and publish code to sites belonging to
+the client. A stolen credential can also issue longer-lived site tokens.
+
+1. Pause the client with `phpanelctl service-client pause --client "$CLIENT"`.
+   Sites remain online. Preserve the audit log and identify the first suspect request.
+2. Revoke the exposed key. To revoke its derived tokens and cancel open
+   tickets from the incident window include the earliest suspect UTC time.
+   Use `phpanelctl service-client revoke --client "$CLIENT" --credential "$KEY" --also-created-since "$SINCE_RFC3339"`.
+3. Inspect already claimed deployments and live versions. Check aliases,
+   transfers, limits, removals and billing holds against billing records.
+   Restore known good versions and recover missing data from backups as needed.
+4. Secure the issuing host and source networks, issue a replacement credential
+   and update the billing backend. Resume with
+   `phpanelctl service-client resume --client "$CLIENT"`. Verify a read and
+   monitor audit entries for the new credential.

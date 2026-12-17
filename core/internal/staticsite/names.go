@@ -98,30 +98,97 @@ func (s *Service) RemoveName(ctx context.Context, d *models.Domain, raw string) 
 }
 
 func (s *Service) SetCanonical(ctx context.Context, d *models.Domain, raw string) error {
-	var name string
-	if raw != "" {
-		var err error
-		name, err = domainname.Normalize(raw)
-		if err != nil {
-			return ErrInvalidCanonical
-		}
+	return s.Configure(ctx, d, nil, &raw)
+}
+
+// Configure updates both settings under the site lock. An invalid canonical
+// name must leave the routing mode untouched.
+func (s *Service) Configure(ctx context.Context, d *models.Domain, mode, canonical *string) error {
+	if mode != nil && !validSPAMode(*mode) {
+		return ErrInvalidSPAMode
 	}
-	return s.changeNames(ctx, d, func(tx *sql.Tx, site *models.Domain, aliases []models.Domain) error {
-		allowed := name == "" || name == site.Name
-		for _, alias := range aliases {
-			if alias.Name == name && alias.AccountID == site.AccountID {
-				allowed = true
+	var name *string
+	if canonical != nil {
+		normalized := ""
+		if *canonical != "" {
+			var err error
+			normalized, err = domainname.Normalize(*canonical)
+			if err != nil {
+				return ErrInvalidCanonical
 			}
 		}
-		if !allowed {
-			return ErrInvalidCanonical
+		name = &normalized
+	}
+	return s.changeNames(ctx, d, func(tx *sql.Tx, site *models.Domain, aliases []models.Domain) error {
+		if name != nil && *name != "" && *name != site.Name {
+			allowed := false
+			for _, alias := range aliases {
+				if alias.Name == *name && alias.AccountID == site.AccountID {
+					allowed = true
+					break
+				}
+			}
+			if !allowed {
+				return ErrInvalidCanonical
+			}
 		}
-		_, err := tx.ExecContext(ctx, "UPDATE static_sites SET canonical_name=$2 WHERE domain_id=$1", site.ID, name)
+		_, err := tx.ExecContext(ctx, "UPDATE static_sites SET canonical_name=COALESCE($2,canonical_name),spa_mode=COALESCE($3,spa_mode),updated_at=now() WHERE domain_id=$1", site.ID, name, mode)
 		if err != nil {
-			return fmt.Errorf("set canonical name: %w", err)
+			return fmt.Errorf("set static site settings: %w", err)
 		}
 		return nil
 	})
+}
+
+// AddStaticSite creates a dedicated site's domain, routing and preferred
+// name in a single transaction. Name admission repeats under the write lock.
+func (s *Service) AddStaticSite(ctx context.Context, d *models.Domain, mode, canonical *string) error {
+	spa := models.StaticSPAModeAuto
+	if mode != nil {
+		spa = *mode
+	}
+	if !validSPAMode(spa) {
+		return ErrInvalidSPAMode
+	}
+	name, err := s.namePolicy.CheckNewDomain(ctx, d.AccountID, d.Name)
+	if err != nil {
+		return err
+	}
+	d.Name = name
+	if canonical != nil && *canonical != "" {
+		normalized, err := domainname.Normalize(*canonical)
+		if err != nil || normalized != name {
+			return ErrInvalidCanonical
+		}
+	}
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		if err := repo.LockDNSFleetActivation(ctx, tx); err != nil {
+			return err
+		}
+		a, err := repo.NewAccountRepo(tx).FindByIDForUpdate(ctx, d.AccountID)
+		if err != nil {
+			return err
+		}
+		if a == nil {
+			return ErrDomainGone
+		}
+		if a.EffectiveStatus() != models.StatusActive {
+			return ErrAccountSuspended
+		}
+		if err := service.AddStaticSite(ctx, tx, a, d, spa); err != nil {
+			return err
+		}
+		if canonical != nil && *canonical == "" {
+			if _, err := tx.ExecContext(ctx, "UPDATE static_sites SET canonical_name='' WHERE domain_id=$1", d.ID); err != nil {
+				return fmt.Errorf("unset canonical name: %w", err)
+			}
+		}
+		return nil
+	})
+	if err == nil && s.events != nil {
+		s.events.Emit(ctx, service.Event{Type: service.EventDomainCreated, AccountID: d.AccountID, Domain: d})
+	}
+	return err
 }
 
 // Lock in the same order as domain removal and publication. Re-read all
@@ -146,7 +213,7 @@ func (s *Service) changeNames(ctx context.Context, d *models.Domain, change func
 		if account == nil || account.Kind != models.KindStatic {
 			return ErrNotEligible
 		}
-		if account.Status != models.StatusActive {
+		if account.EffectiveStatus() != models.StatusActive {
 			return ErrAccountSuspended
 		}
 		domains := repo.NewDomainRepo(tx)
