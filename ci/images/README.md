@@ -16,7 +16,14 @@ means every pipeline starts from a hot toolchain.
 | `ci-alpine-tools` | `alpine:3.24` | bash, coreutils, curl, git, jq, make, tar, mdbook |
 | `ci-docker` | `docker:29.10.0-cli-alpine3.24` | bash, ca-certificates, git, jq for the webmail build-web job |
 
-All four publish to `registry.pidginhost.cloud/phpanel/<name>:<CI_IMAGES_TAG>`.
+main publishes all four to
+`registry.pidginhost.cloud/phpanel/<name>:<CI_IMAGES_TAG>` (and `:latest`,
+the build cache). Protect `CI_IMAGES_REGISTRY_USER` and
+`CI_IMAGES_REGISTRY_PASSWORD` in GitLab and scope both to `ci-images`.
+Remove any wildcard copies before enabling MR builds. Only the main
+publishers enter this environment. Configure Harbor to keep `v*` immutable.
+Main serializes publication per image and skips existing tags. If the tag
+lookup fails twice without confirming a missing tag, the job stops.
 
 ## Pinning
 
@@ -36,10 +43,21 @@ with the version used for installs.
 
 ## Bootstrap
 
-Changing `CI_IMAGES_TAG` in `ci/images/.gitlab-ci.yml` selects all four
-image builds. On main they run automatically. On a merge request, start
-each selected build manually. Checks and child pipelines wait for the
-selected builds to succeed.
+A merge request that changes anything under `ci/images/` builds all four
+images automatically with its job token and pushes them to this project's
+GitLab registry at
+`$CI_REGISTRY_IMAGE/ci-images/<name>:mr-<iid>-<commit-sha>`.
+[GitLab allows two path components after the project](https://docs.gitlab.com/user/packages/container_registry/#naming-convention-for-your-container-images).
+Putting the MR number and commit in the tag keeps the path within that
+limit and avoids stale runner caches across commits. The workflow sets
+`CI_IMAGES_REGISTRY` and `CI_IMAGES_TAG` for root and child jobs.
+MR builds never enter the publishing environment or push to Harbor.
+Configure the project's cleanup policy to expire old MR tags.
+
+On main, an image rebuilds when its own directory, `ci/images/.gitlab-ci.yml`
+or `ci/images/build-image.sh` changes. Edits to the root `.gitlab-ci.yml`
+do not rebuild images. Checks and child pipelines wait for the selected
+builds to succeed.
 
 Changing only the tag in a child pipeline can leave it pointing at an
 unpublished image. The runner then fails with `manifest unknown`.

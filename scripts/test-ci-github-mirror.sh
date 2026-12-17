@@ -36,8 +36,9 @@ if [[ "$job" != *"$rules" ]]; then
   fail=1
 fi
 # It uses no artifacts; expired ones would fail a later manual run.
+# GITHUB_TOKEN is scoped to the github environment.
 for line in '  stage: github' '  resource_group: github-mirror' '  dependencies: []' \
-  '  before_script: *mirror_tools'; do
+  '  before_script: *mirror_tools' '  environment: {name: github, action: prepare}'; do
   if ! grep -qxF "$line" <<<"$job"; then
     echo "deploy:github must have: $line" >&2
     fail=1
@@ -69,6 +70,7 @@ if [[ "$release_job" != *"$release_rules" ]]; then
   fail=1
 fi
 for line in '  stage: github' '  needs: ["deploy:github", deploy-bundle]' '  resource_group: github-mirror' \
+  '  environment: {name: github, action: prepare}' \
   '    - (cd dist && sha256sum -c phpanel-deploy.tar.gz.sha256)'; do
   if ! grep -qxF "$line" <<<"$release_job"; then
     echo "release:github must have: $line" >&2

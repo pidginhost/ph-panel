@@ -38,7 +38,8 @@ done
 
 # Each optional edge is required whenever its job exists in this pipeline.
 expected_needs="$(
-  for name in build-ci-image-go build-ci-image-node build-ci-image-alpine-tools build-ci-image-docker release:notes; do
+  for name in build-ci-image-go build-ci-image-node build-ci-image-alpine-tools build-ci-image-docker \
+    build-mr-image-go build-mr-image-node build-mr-image-alpine-tools build-mr-image-docker release:notes; do
     printf '  - job: %s\n    optional: true\n' "$name"
   done
 )"
@@ -47,23 +48,91 @@ if [[ "$(section '.trigger-needs: &trigger-needs')" != "$expected_needs" ]]; the
   fail=1
 fi
 
-# The root overrides the included image rules to make selected manual builds
-# blocking. Keep their main and MR path selection in sync with the producer.
-image_rules="$(section '.image-build-rules: &image-build-rules')"
+# Image builds keep their own rules: automatic and blocking on a merge
+# request, since they publish only to the merge request's registry path.
+# main rebuilds an image when its own files change, never for a root CI edit.
+images_ci="$ROOT_DIR/ci/images/.gitlab-ci.yml"
+if grep -qE '^(\.image-build-rules|build-(ci|mr)-image-[a-z-]+):' "$ci_file"; then
+  echo "the root pipeline must not override the image build rules" >&2
+  fail=1
+fi
+builder="$(section .image-builder: "$images_ci")"
+if ! grep -qxF '    - sh ci/images/build-image.sh' <<<"$builder" ||
+   grep -Eq '^  (extends|environment|allow_failure|when):' <<<"$builder"; then
+  echo "the shared builder must run build-image.sh automatically without a scoped environment" >&2
+  fail=1
+fi
+# shellcheck disable=SC2016 # Compare literal CI variables.
+if [[ "$(section .build-ci-image: "$images_ci")" != '  extends: .image-builder
+  resource_group: ci-images-$IMAGE_NAME
+  environment: {name: ci-images, action: prepare}' ]]; then
+  echo "only main should serialize publication and receive the ci-images environment" >&2
+  fail=1
+fi
+# shellcheck disable=SC2016 # Compare literal CI variables.
+if [[ "$(section .build-mr-image: "$images_ci")" != '  extends: .image-builder
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - ci/images/**/*' ]]; then
+  echo "MR builds must run automatically for all ci/images changes without a scoped environment" >&2
+  fail=1
+fi
 for image in go node alpine-tools docker; do
-  key="build-ci-image-$image:"
-  if ! grep -qxF '  rules: *image-build-rules' <<<"$(section "$key")"; then
-    echo "build-ci-image-$image must use the blocking image build rules" >&2
+  # shellcheck disable=SC2016 # Compare literal CI variables.
+  expected='  extends: .build-ci-image
+  variables:
+    IMAGE_NAME: "ci-'"$image"'"
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE != "merge_request_event"
+      changes:
+        - ci/images/ci-'"$image"'/**/*
+        - ci/images/.gitlab-ci.yml
+        - ci/images/build-image.sh'
+  if [[ "$(section "build-ci-image-$image:" "$images_ci")" != "$expected" ]]; then
+    echo "$image must publish only on main for changes to its build inputs" >&2
     fail=1
   fi
-  producer="$(section "$key" "$ROOT_DIR/ci/images/.gitlab-ci.yml")"
-  image_name="$(sed -n 's/^    IMAGE_NAME: "\([^"]*\)"$/\1/p' <<<"$producer")"
-  expected="$(sed -n '/^  rules:$/,$p' <<<"$producer" | sed '1d;s/^  //;s/allow_failure: true$/allow_failure: false/')"
-  if [[ -z "$image_name" || "${image_rules//\$IMAGE_NAME/$image_name}" != "$expected" ]]; then
-    echo "$key must retain its build paths and require a successful build" >&2
+  if [[ "$(section "build-mr-image-$image:" "$images_ci")" != '  extends: .build-mr-image
+  variables:
+    IMAGE_NAME: "ci-'"$image"'"' ]]; then
+    echo "$image must use the MR builder" >&2
     fail=1
   fi
 done
+
+# Environment-scoped credentials must stay with their publishers. Check
+# new jobs too, including those that inherit the main publisher template.
+scoped_jobs="$(awk '
+  /^[^ #]/ { job = $1 }
+  /^  environment:/ || /^  extends: .*\.build-ci-image/ { print job, $0 }
+' "$ci_file" "$images_ci" "$ROOT_DIR"/core/.gitlab-ci.yml "$ROOT_DIR"/apps/*/.gitlab-ci.yml)"
+if [[ "$scoped_jobs" != 'deploy:github:   environment: {name: github, action: prepare}
+release:github:   environment: {name: github, action: prepare}
+.build-ci-image:   environment: {name: ci-images, action: prepare}
+build-ci-image-go:   extends: .build-ci-image
+build-ci-image-node:   extends: .build-ci-image
+build-ci-image-alpine-tools:   extends: .build-ci-image
+build-ci-image-docker:   extends: .build-ci-image' ]]; then
+  echo "unexpected CI environment or publisher" >&2
+  fail=1
+fi
+
+# The merge request pipeline pulls from the path build-image.sh pushes to.
+workflow="$(section workflow:)"
+# shellcheck disable=SC2016 # Compare literal CI variables.
+mr_rule='    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - ci/images/**/*
+      variables:
+        CI_IMAGES_REGISTRY: "${CI_REGISTRY_IMAGE}/ci-images"
+        CI_IMAGES_TAG: "mr-${CI_MERGE_REQUEST_IID}-${CI_COMMIT_SHA}"'
+# shellcheck disable=SC2016 # Match the literal shell assignment.
+if [[ "$workflow" != *"$mr_rule"* ]] ||
+  ! grep -qF 'image="$CI_REGISTRY_IMAGE/ci-images/$IMAGE_NAME"' "$ROOT_DIR/ci/images/build-image.sh"; then
+  echo "a merge request that changes ci/images must pull its images from the path it pushed them to" >&2
+  fail=1
+fi
 
 # Without a needs override the bundle waits for both earlier stages.
 bundle="$(section deploy-bundle:)"

@@ -12,8 +12,14 @@ variables and registry credentials.
 | `CI_JOB_TOKEN` | GitLab provided | Clones the sibling agent repo during panel builds when the projects share a GitLab group. |
 | `PHPANEL_RELEASE_GPG_KEY` | protected, masked | ASCII-armored private key used only by release jobs that sign apt/RPM metadata. |
 | `PHPANEL_RELEASE_GPG_KEY_ID` | protected | Key id/fingerprint expected by package signing jobs. |
-| `PHPANEL_CONTAINER_REGISTRY_USER` | protected | Registry user for release image pushes when the GitLab defaults are not used. |
-| `PHPANEL_CONTAINER_REGISTRY_PASSWORD` | protected, masked | Registry password/token for release image pushes. |
+| `CI_IMAGES_REGISTRY_USER` | protected, environment `ci-images` | Push user for the CI images on main (`ci/images/build-image.sh`). Merge requests push their images to the project registry with the job token instead. |
+| `CI_IMAGES_REGISTRY_PASSWORD` | protected, masked, environment `ci-images` | Push password for the CI images on main. |
+
+Set the exact environment scopes before running pipelines. Remove wildcard
+copies of the push credentials, including inherited variables. Only main
+image publishers use `ci-images`. For internal mirrors, protect and mask
+`GITHUB_TOKEN` and scope it to `github` for `deploy:github` and
+`release:github` only.
 
 ## Optional Variables
 

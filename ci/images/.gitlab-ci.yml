@@ -9,19 +9,20 @@
 # an overwrite leaves cached older images in place on the runners.
 #
 # Bootstrap: consumers pin ${CI_IMAGES_TAG}, so the images carrying a new
-# tag must exist before any job that references them runs. CI_IMAGES_TAG
-# lives in this file, so every rule below also watches this file — without
-# that, bumping the tag could never rebuild the images from a merge
-# request and the MR would be unbuildable by construction. On an MR the
-# build jobs are manual: run all four before the rest of the pipeline. On
-# main they run automatically in the ci-images stage, ahead of the trigger
-# stage that spawns the child pipelines.
+# tag must exist before any job that references them runs. A merge request
+# that changes anything under ci/images builds all four images into this
+# project's registry. The root workflow sets CI_IMAGES_REGISTRY and a
+# commit-specific CI_IMAGES_TAG for all jobs, including child pipelines.
+# It never pushes to the shared registry. On main the images whose files
+# changed publish in the ci-images stage, ahead of the trigger stage that
+# spawns the child pipelines; a tag that is already published is skipped
+# (build-image.sh).
 
 variables:
   CI_IMAGES_REGISTRY: "registry.pidginhost.cloud/phpanel"
   CI_IMAGES_TAG: "v16"
 
-.build-ci-image:
+.image-builder:
   image:
     name: moby/buildkit:v0.35.0-rootless@sha256:5987568f92dafbfb679879de59c1cd8d26597f5f6635c314e166164e2615870c
     entrypoint: [""]
@@ -32,88 +33,82 @@ variables:
   stage: ci-images
   interruptible: true
   script:
-    - |
-      set -euo pipefail
-      # registry.pidginhost.cloud is external; $CI_REGISTRY_USER /
-      # $CI_REGISTRY_PASSWORD only authenticate against the GitLab
-      # Container Registry at $CI_REGISTRY. Project CI/CD variables
-      # CI_IMAGES_REGISTRY_USER + CI_IMAGES_REGISTRY_PASSWORD carry the
-      # phpanel/* push credentials; they go into the BuildKit auth file,
-      # never on a command line.
-      mkdir -p "$HOME/.docker"
-      printf '{"auths":{"%s":{"auth":"%s"}}}\n' "${CI_IMAGES_REGISTRY%%/*}" \
-        "$(printf '%s:%s' "$CI_IMAGES_REGISTRY_USER" "$CI_IMAGES_REGISTRY_PASSWORD" | base64 | tr -d '\n')" > "$HOME/.docker/config.json"
-      IMAGE="${CI_IMAGES_REGISTRY}/${IMAGE_NAME}"
-      buildctl-daemonless.sh build --progress plain \
-        --frontend dockerfile.v0 \
-        --local context="ci/images/${IMAGE_NAME}" --local dockerfile="ci/images/${IMAGE_NAME}" --opt filename=Dockerfile \
-        --import-cache "type=registry,ref=${IMAGE}:latest" --export-cache type=inline \
-        --output "type=image,\"name=${IMAGE}:${CI_IMAGES_TAG},${IMAGE}:latest\",push=true"
+    - sh ci/images/build-image.sh
+
+# Keep the environment off the shared builder, including for MRs between
+# protected branches. Serialize the tag check and push for each image.
+.build-ci-image:
+  extends: .image-builder
+  resource_group: ci-images-$IMAGE_NAME
+  environment: {name: ci-images, action: prepare}
+
+.build-mr-image:
+  extends: .image-builder
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - ci/images/**/*
 
 build-ci-image-go:
   extends: .build-ci-image
   variables:
     IMAGE_NAME: "ci-go"
   rules:
-    - if: $CI_COMMIT_BRANCH == "main"
+    - if: $CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE != "merge_request_event"
       changes:
         - ci/images/ci-go/**/*
         - ci/images/.gitlab-ci.yml
-        - .gitlab-ci.yml
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-      changes:
-        - ci/images/ci-go/**/*
-        - ci/images/.gitlab-ci.yml
-      when: manual
-      allow_failure: true
+        - ci/images/build-image.sh
+
+build-mr-image-go:
+  extends: .build-mr-image
+  variables:
+    IMAGE_NAME: "ci-go"
 
 build-ci-image-node:
   extends: .build-ci-image
   variables:
     IMAGE_NAME: "ci-node"
   rules:
-    - if: $CI_COMMIT_BRANCH == "main"
+    - if: $CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE != "merge_request_event"
       changes:
         - ci/images/ci-node/**/*
         - ci/images/.gitlab-ci.yml
-        - .gitlab-ci.yml
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-      changes:
-        - ci/images/ci-node/**/*
-        - ci/images/.gitlab-ci.yml
-      when: manual
-      allow_failure: true
+        - ci/images/build-image.sh
+
+build-mr-image-node:
+  extends: .build-mr-image
+  variables:
+    IMAGE_NAME: "ci-node"
 
 build-ci-image-alpine-tools:
   extends: .build-ci-image
   variables:
     IMAGE_NAME: "ci-alpine-tools"
   rules:
-    - if: $CI_COMMIT_BRANCH == "main"
+    - if: $CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE != "merge_request_event"
       changes:
         - ci/images/ci-alpine-tools/**/*
         - ci/images/.gitlab-ci.yml
-        - .gitlab-ci.yml
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-      changes:
-        - ci/images/ci-alpine-tools/**/*
-        - ci/images/.gitlab-ci.yml
-      when: manual
-      allow_failure: true
+        - ci/images/build-image.sh
+
+build-mr-image-alpine-tools:
+  extends: .build-mr-image
+  variables:
+    IMAGE_NAME: "ci-alpine-tools"
 
 build-ci-image-docker:
   extends: .build-ci-image
   variables:
     IMAGE_NAME: "ci-docker"
   rules:
-    - if: $CI_COMMIT_BRANCH == "main"
+    - if: $CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE != "merge_request_event"
       changes:
         - ci/images/ci-docker/**/*
         - ci/images/.gitlab-ci.yml
-        - .gitlab-ci.yml
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-      changes:
-        - ci/images/ci-docker/**/*
-        - ci/images/.gitlab-ci.yml
-      when: manual
-      allow_failure: true
+        - ci/images/build-image.sh
+
+build-mr-image-docker:
+  extends: .build-mr-image
+  variables:
+    IMAGE_NAME: "ci-docker"

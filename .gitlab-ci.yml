@@ -15,51 +15,32 @@ stages:
   - pages
   - github
 
-# CI_IMAGES_TAG was bumped to v16 (ci/images/.gitlab-ci.yml) so the
-# ci-node image with pnpm 12.28.0 is pulled fresh rather than served from a
-# runner's cached v15. Editing this file makes the build-ci-image-* jobs
-# fire so all four images publish at v16 in the ci-images stage, before the
-# trigger stage spawns child pipelines.
+# The CI images and their tag live in ci/images/.gitlab-ci.yml. Its build
+# jobs run in the ci-images stage, before the trigger stage spawns the child
+# pipelines.
 include:
   - local: ci/images/.gitlab-ci.yml
-
-# GitLab can skip a trigger that needs an unplayed optional manual job.
-# Keep MR image builds manual and require selected builds to pass.
-.image-build-rules: &image-build-rules
-  - if: $CI_COMMIT_BRANCH == "main"
-    changes:
-      - ci/images/$IMAGE_NAME/**/*
-      - ci/images/.gitlab-ci.yml
-      - .gitlab-ci.yml
-  - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-    changes:
-      - ci/images/$IMAGE_NAME/**/*
-      - ci/images/.gitlab-ci.yml
-    when: manual
-    allow_failure: false
-
-build-ci-image-go:
-  rules: *image-build-rules
-
-build-ci-image-node:
-  rules: *image-build-rules
-
-build-ci-image-alpine-tools:
-  rules: *image-build-rules
-
-build-ci-image-docker:
-  rules: *image-build-rules
 
 # A main pipeline diffs only against the push before it, so a cancelled
 # main pipeline leaves its commit untested and the next one can publish it.
 # Main pipelines are therefore never auto-cancelled, and every validation
 # job runs on main without a changes: filter
 # (scripts/test-ci-main-validates.sh).
+#
+# A merge request that changes ci/images builds its images into this
+# project's registry. Every job in its pipeline, and every child pipeline
+# through the trigger jobs, then pulls the images from there.
 workflow:
   rules:
     - if: $CI_COMMIT_BRANCH == "main"
       auto_cancel:
         on_new_commit: none
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - ci/images/**/*
+      variables:
+        CI_IMAGES_REGISTRY: "${CI_REGISTRY_IMAGE}/ci-images"
+        CI_IMAGES_TAG: "mr-${CI_MERGE_REQUEST_IID}-${CI_COMMIT_SHA}"
     - when: always
 
 # Pipelines run for merge requests, main and v* release tags. On a
@@ -361,6 +342,14 @@ release:
     optional: true
   - job: build-ci-image-docker
     optional: true
+  - job: build-mr-image-go
+    optional: true
+  - job: build-mr-image-node
+    optional: true
+  - job: build-mr-image-alpine-tools
+    optional: true
+  - job: build-mr-image-docker
+    optional: true
   - job: release:notes
     optional: true
 
@@ -489,9 +478,11 @@ webmail:
 # deploy:github publishes a filtered history to the public GitHub mirror
 # (ci/github-mirror/mirror.sh): on a release tag after everything else
 # passed, on main when run by hand. Needs GITHUB_TOKEN, a protected variable
-# with write access to the GitHub repository.
+# scoped to the github environment, with write access to the GitHub
+# repository.
 deploy:github:
   stage: github
+  environment: {name: github, action: prepare}
   image: alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
   resource_group: github-mirror
   dependencies: []
@@ -514,6 +505,7 @@ deploy:github:
 # release notes and the assets.
 release:github:
   stage: github
+  environment: {name: github, action: prepare}
   image: alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
   needs: ["deploy:github", deploy-bundle]
   resource_group: github-mirror
