@@ -108,6 +108,13 @@ func TestAccountRoutesRefuseTokensOutsideTheirScope(t *testing.T) {
 		{"dns write removes domain", http.MethodDelete, "/domains/" + routeScopeDomainA, []string{"dns:write"}, insufficientScopeBody},
 		{"dns write sets php version", http.MethodPut, "/domains/" + routeScopeDomainA + "/php-version", []string{"dns:write"}, insufficientScopeBody},
 		{"no scopes reads profile", http.MethodGet, "/profile", nil, insufficientScopeBody},
+		{"site domain scope reads its domain", http.MethodGet, "/domains/" + routeScopeDomainA, []string{"sites:domain:" + routeScopeDomainA}, insufficientScopeBody},
+		{"site domain scope lists domains", http.MethodGet, "/domains", []string{"sites:domain:" + routeScopeDomainA}, insufficientScopeBody},
+		{"site domain scope sets document root", http.MethodPatch, "/domains/" + routeScopeDomainA + "/document-root", []string{"sites:domain:" + routeScopeDomainA}, insufficientScopeBody},
+		{"site domain scope lists dns zones", http.MethodGet, "/dns/zones", []string{"sites:domain:" + routeScopeDomainA}, insufficientScopeBody},
+		{"sites deploy reads files", http.MethodGet, "/agent-files/read", []string{"sites:deploy"}, insufficientScopeBody},
+		{"sites deploy reads domain", http.MethodGet, "/domains/" + routeScopeDomainA, []string{"sites:deploy"}, insufficientScopeBody},
+		{"sites read reads usage", http.MethodGet, "/usage", []string{"sites:read"}, insufficientScopeBody},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -333,56 +340,166 @@ func TestAccountFullAccessTokenMatchesSessionExceptSessionOnlyRoutes(t *testing.
 	}
 }
 
-// Pins the area mapping for every route: DNS, file and database routes
-// take their own scopes (write covering read), other reads take
-// account:read, and every other change needs "*".
+// Pins the area mapping for every route: DNS, file, database and
+// static site routes take their own scopes (write covering read), other
+// reads take account:read, and every other change needs "*".
 func TestAccountRouteTokenPolicyTable(t *testing.T) {
 	s, routes := allAccountRoutes(t)
 
+	for _, rt := range routes {
+		t.Run(rt.String(), func(t *testing.T) {
+			assertRouteTokenPolicy(t, s, rt)
+		})
+	}
+}
+
+// siteScopes are the static site scopes. Outside the static site
+// routes they reach nothing.
+var siteScopes = []string{"sites:read", "sites:deploy", "sites:domain:" + routeScopeDomainA}
+
+func assertRouteTokenPolicy(t *testing.T, s *mw.ScopedRouter, rt accountRoute) {
+	t.Helper()
 	allowed := func(rt accountRoute, scopes ...string) bool {
 		return s.Allowed(tokenRequest(rt.method, rt.path(), scopes...))
 	}
 	domainA := "dns:domain:" + routeScopeDomainA
 	domainB := "dns:domain:" + routeScopeDomainB
-	nonFull := []string{"account:read", "dns:read", "dns:write", "files:read", "files:write", "db:read", "db:write", domainA}
+	nonFull := append([]string{"account:read", "dns:read", "dns:write", "files:read", "files:write", "db:read", "db:write", domainA}, siteScopes...)
+	others := func(scopes ...string) []string { return append(scopes, siteScopes...) }
 
-	for _, rt := range routes {
-		t.Run(rt.String(), func(t *testing.T) {
-			key := rt.String()
-			switch {
-			case sessionOnlyAccountRoutes[key]:
-				assert.False(t, allowed(rt, nonFull...), "session-only route admitted a token")
+	key := rt.String()
+	switch {
+	case sessionOnlyAccountRoutes[key]:
+		assert.False(t, allowed(rt, nonFull...), "session-only route admitted a token")
 
-			case isFilesRoute(rt.pattern):
-				assert.True(t, allowed(rt, "files:write"))
-				assert.Equal(t, fileReadAccountRoutes[key], allowed(rt, "files:read"))
-				assert.False(t, allowed(rt, "account:read", "dns:write", "db:write", domainA))
+	case isFilesRoute(rt.pattern):
+		assert.True(t, allowed(rt, "files:write"))
+		assert.Equal(t, fileReadAccountRoutes[key], allowed(rt, "files:read"))
+		assert.False(t, allowed(rt, others("account:read", "dns:write", "db:write", domainA)...))
 
-			case isDBRoute(rt.pattern):
-				assert.True(t, allowed(rt, "db:write"))
-				assert.Equal(t, dbReadAccountRoutes[key], allowed(rt, "db:read"))
-				assert.False(t, allowed(rt, "account:read", "dns:write", "files:write", domainA))
+	case isDBRoute(rt.pattern):
+		assert.True(t, allowed(rt, "db:write"))
+		assert.Equal(t, dbReadAccountRoutes[key], allowed(rt, "db:read"))
+		assert.False(t, allowed(rt, others("account:read", "dns:write", "files:write", domainA)...))
 
-			case isDNSRoute(rt.pattern):
-				read := rt.method == http.MethodGet
-				assert.True(t, allowed(rt, "dns:write"))
-				assert.Equal(t, read, allowed(rt, "dns:read"))
-				assert.True(t, allowed(rt, domainA), "per-domain scope refused on its own domain")
-				// Only the account-wide lists admit a scope for another
-				// domain; they filter their entries themselves.
-				assert.Equal(t, isDNSListRoute(rt.pattern), allowed(rt, domainB))
-				assert.False(t, allowed(rt, "account:read", "files:write", "db:write"))
+	case isDNSRoute(rt.pattern):
+		read := rt.method == http.MethodGet
+		assert.True(t, allowed(rt, "dns:write"))
+		assert.Equal(t, read, allowed(rt, "dns:read"))
+		assert.True(t, allowed(rt, domainA), "per-domain scope refused on its own domain")
+		// Only the account-wide lists admit a scope for another
+		// domain; they filter their entries themselves.
+		assert.Equal(t, isDNSListRoute(rt.pattern), allowed(rt, domainB))
+		assert.False(t, allowed(rt, others("account:read", "files:write", "db:write")...))
 
-			case bulkExportAccountRoutes[key]:
-				assert.False(t, allowed(rt, nonFull...), "bulk export admitted a narrow token")
+	case isStaticSiteRoute(rt.pattern):
+		assertStaticSiteRoutePolicy(t, s, rt)
 
-			case rt.method == http.MethodGet:
-				assert.True(t, allowed(rt, "account:read"))
-				assert.False(t, allowed(rt, "dns:write", "files:write", "db:write", domainA))
+	case bulkExportAccountRoutes[key]:
+		assert.False(t, allowed(rt, nonFull...), "bulk export admitted a narrow token")
 
-			default:
-				assert.False(t, allowed(rt, nonFull...), "change outside the scoped areas admitted a narrow token")
-			}
-		})
+	case rt.method == http.MethodGet:
+		assert.True(t, allowed(rt, "account:read"))
+		assert.False(t, allowed(rt, others("dns:write", "files:write", "db:write", domainA)...))
+
+	default:
+		assert.False(t, allowed(rt, nonFull...), "change outside the scoped areas admitted a narrow token")
 	}
+}
+
+func isStaticSiteRoute(p string) bool {
+	return p == "/domains/{domainID}/static-site" || strings.HasPrefix(p, "/domains/{domainID}/static-site/")
+}
+
+type staticSiteCall int
+
+const (
+	staticSiteRead staticSiteCall = iota
+	staticSiteDeploy
+	staticSiteFullAccess
+)
+
+// staticSiteCallKind sorts a static site route: reads, the two calls that
+// put a version live (open a deploy, activate a kept version), and
+// changes that need full access (turning the feature on or off, deleting
+// a version).
+func staticSiteCallKind(rt accountRoute) staticSiteCall {
+	switch {
+	case rt.method == http.MethodGet:
+		return staticSiteRead
+	case rt.method == http.MethodPost &&
+		(strings.HasSuffix(rt.pattern, "/static-site/deploys") || strings.HasSuffix(rt.pattern, "/activate")):
+		return staticSiteDeploy
+	default:
+		return staticSiteFullAccess
+	}
+}
+
+// staticSiteTokenAccess is what each token may call on the static site
+// of domain A.
+var staticSiteTokenAccess = []struct {
+	name   string
+	scopes []string
+	access map[staticSiteCall]bool
+}{
+	{"full access", []string{"*"}, map[staticSiteCall]bool{staticSiteRead: true, staticSiteDeploy: true, staticSiteFullAccess: true}},
+	{"account read", []string{"account:read"}, map[staticSiteCall]bool{staticSiteRead: true}},
+	{"sites read", []string{"sites:read"}, map[staticSiteCall]bool{staticSiteRead: true}},
+	{"sites deploy", []string{"sites:deploy"}, map[staticSiteCall]bool{staticSiteRead: true, staticSiteDeploy: true}},
+	{"this site", []string{"sites:domain:" + routeScopeDomainA}, map[staticSiteCall]bool{staticSiteRead: true, staticSiteDeploy: true}},
+	{"this site in capitals", []string{"sites:domain:" + strings.ToUpper(routeScopeDomainA)}, map[staticSiteCall]bool{staticSiteRead: true, staticSiteDeploy: true}},
+	{"other site", []string{"sites:domain:" + routeScopeDomainB}, nil},
+	{"dns of this domain", []string{"dns:domain:" + routeScopeDomainA}, nil},
+	{"files write", []string{"files:write"}, nil},
+	{"every other narrow scope", []string{"dns:read", "dns:write", "files:read", "files:write", "db:read", "db:write"}, nil},
+}
+
+func assertStaticSiteRoutePolicy(t *testing.T, s *mw.ScopedRouter, rt accountRoute) {
+	t.Helper()
+	kind := staticSiteCallKind(rt)
+	assert.True(t, s.Allowed(accountRequest(rt.method, rt.path(), "", mw.AuthMethodJWT)), "session refused on %s", rt)
+	for _, tc := range staticSiteTokenAccess {
+		got := s.Allowed(tokenRequest(rt.method, rt.path(), tc.scopes...))
+		assert.Equal(t, tc.access[kind], got, "%s token on %s", tc.name, rt)
+	}
+}
+
+// The static site routes join the account routes a few at a time, where
+// the route table checks each as it arrives. Until all are there, the
+// whole set is also checked on a router of the same shape, through the
+// same assertions.
+func TestStaticSiteRouteScopes(t *testing.T) {
+	router := chi.NewRouter()
+	s := mw.NewScopedRouter(router)
+	noContent := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
+	s.Get("/domains/{domainID}/static-site", tokenSiteRead, noContent)
+	s.Put("/domains/{domainID}/static-site", tokenFullAccess, noContent)
+	s.Delete("/domains/{domainID}/static-site", tokenFullAccess, noContent)
+	s.Post("/domains/{domainID}/static-site/deploys", tokenSiteDeploy, noContent)
+	s.Get("/domains/{domainID}/static-site/deploys/{deployID}", tokenSiteRead, noContent)
+	s.Get("/domains/{domainID}/static-site/releases", tokenSiteRead, noContent)
+	s.Post("/domains/{domainID}/static-site/releases/{releaseID}/activate", tokenSiteDeploy, noContent)
+	s.Delete("/domains/{domainID}/static-site/releases/{releaseID}", tokenFullAccess, noContent)
+
+	kinds := map[staticSiteCall]int{}
+	err := chi.Walk(router, func(method, pattern string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+		rt := accountRoute{method, pattern}
+		require.True(t, isStaticSiteRoute(rt.pattern), rt.String())
+		kinds[staticSiteCallKind(rt)]++
+		t.Run(rt.String(), func(t *testing.T) {
+			assertRouteTokenPolicy(t, s, rt)
+		})
+		return nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, map[staticSiteCall]int{staticSiteRead: 3, staticSiteDeploy: 2, staticSiteFullAccess: 3}, kinds)
+
+	// The gate itself, not only Allowed: a one-site token deploys to its
+	// site and nowhere else.
+	deploy := func(domainID string) int {
+		rec := serveAccount(router, tokenRequest(http.MethodPost, "/domains/"+domainID+"/static-site/deploys", "sites:domain:"+routeScopeDomainA))
+		return rec.Code
+	}
+	assert.Equal(t, http.StatusNoContent, deploy(routeScopeDomainA))
+	assert.Equal(t, http.StatusForbidden, deploy(routeScopeDomainB))
 }

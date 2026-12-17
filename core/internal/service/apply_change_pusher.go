@@ -829,6 +829,17 @@ func (p *ApplyChangePusher) ProvisioningClient(ctx context.Context, nodeID uuid.
 	return p.dialNode(ctx, nodeID)
 }
 
+// SitesClient dials the node agent and returns its SiteService client with
+// the function that closes the connection, which the caller must call. Its
+// signature is staticsite.SiteDialer's.
+func (p *ApplyChangePusher) SitesClient(ctx context.Context, nodeID uuid.UUID) (agentv1.SiteServiceClient, func() error, error) {
+	client, err := p.dialNode(ctx, nodeID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return client.Sites(), client.Close, nil
+}
+
 // GitClient dials the node agent and returns the raw client for the
 // GitService RPCs. The caller owns the connection and must Close it.
 func (p *ApplyChangePusher) GitClient(ctx context.Context, nodeID uuid.UUID) (*agentclient.Client, error) {

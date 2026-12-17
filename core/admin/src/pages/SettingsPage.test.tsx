@@ -411,3 +411,21 @@ describe("SettingsPage fleet tab", () => {
     }
   });
 });
+
+it("saves static hosting upload limits separately from the ACME address", async () => {
+  api.apiGet.mockImplementation(async (url: string) => ({
+    data: url.includes("static_sites.") ? { "static_sites.max_entries":"1000" } : {},
+  }));
+  api.apiPut.mockResolvedValue({data:{}});
+  const user = userEvent.setup();
+  renderSettings("/settings?tab=fleet");
+  const entries = await screen.findByDisplayValue("1000");
+  await user.clear(entries);
+  await user.type(entries, "2000");
+  await user.click(screen.getByRole("button", {name:"Save limits"}));
+  expect(api.apiPut).toHaveBeenCalledWith("/api/admin/settings", {
+    "static_sites.max_entries":"2000",
+    "static_sites.max_archive_bytes":"536870912",
+    "static_sites.max_extracted_bytes":"2147483648",
+  });
+});

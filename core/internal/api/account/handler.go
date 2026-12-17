@@ -16,6 +16,7 @@ import (
 	"github.com/pidginhost/ph-panel/core/internal/repo"
 	"github.com/pidginhost/ph-panel/core/internal/service"
 	"github.com/pidginhost/ph-panel/core/internal/service/deliverability"
+	"github.com/pidginhost/ph-panel/core/internal/staticsite"
 )
 
 // CronJobStore is the full interface over cron-job persistence that the
@@ -79,6 +80,8 @@ type Handler struct {
 	audit         *service.AuditLogger
 	events        *service.EventDispatcher
 	applyPusher   *service.ApplyChangePusher
+	staticSites   *staticsite.Service
+	staticDeploys *staticsite.Deploys
 	// tenants builds the Tenant CREATE the installers send, the same one
 	// account creation sends. It only builds; the handler pushes.
 	tenants     *service.AgentPushHooks
@@ -101,6 +104,7 @@ func NewHandler(db *sql.DB, cfg *config.Config, audit *service.AuditLogger, even
 	}
 	tenants := service.NewAgentPushHooks(nil, db, encKeyring, nil)
 	tenants.WithWhitelabelResolver(service.NewWhitelabelResolver(db))
+	limits := service.NewLimitChecker(db)
 	return &Handler{
 		db:            db,
 		accounts:      repo.NewAccountRepo(db),
@@ -141,12 +145,14 @@ func NewHandler(db *sql.DB, cfg *config.Config, audit *service.AuditLogger, even
 		runtimes:      repo.NewRuntimeRepo(db),
 		appCatalog:    repo.NewAppCatalogRepo(db),
 		installedApps: repo.NewInstalledAppRepo(db),
-		limits:        service.NewLimitChecker(db),
+		limits:        limits,
 		domainNames:   service.NewDomainNamePolicy(db, cfg.PanelHostnames()),
 		accountSvc:    service.NewAccountService(db, service.NewNodeProvisionService(db), events),
 		audit:         audit,
 		events:        events,
 		applyPusher:   applyPusher,
+		staticSites:   staticsite.NewServiceFromPusher(db, events, limits, applyPusher, cfg.HeartbeatStaleAfter),
+		staticDeploys: staticsite.NewDeploys(db, siteDialer(applyPusher), cfg.HeartbeatStaleAfter),
 		tenants:       tenants,
 		config:        cfg,
 		encKeyring:    encKeyring,
@@ -186,9 +192,12 @@ func (h *Handler) WithCronJobs(r CronJobStore) *Handler {
 
 // API-token policies for the account routes. Each area with its own
 // scope pair (DNS, files, databases) takes its read or write scope; a
-// write scope also covers the area's reads. Any other read takes
-// account:read, and any other change takes the "*" scope. Browser
-// (JWT) sessions are never restricted by these.
+// write scope also covers the area's reads. Static sites take
+// sites:read or sites:deploy, or sites:domain:<id> for one domain, and
+// account:read covers their reads; turning the feature on or off and
+// deleting a version take "*". Any other read takes account:read, and
+// any other change takes the "*" scope. Browser (JWT) sessions are
+// never restricted by these.
 var (
 	tokenAccountRead = mw.AnyScope("account:read")
 	tokenFullAccess  = mw.AnyScope("*")
@@ -199,6 +208,8 @@ var (
 	tokenDNSZones    = mw.AnyDNSScope()
 	tokenDNSRead     = mw.DNSDomainScope("domainID", false)
 	tokenDNSWrite    = mw.DNSDomainScope("domainID", true)
+	tokenSiteRead    = mw.StaticSiteScope("domainID", false)
+	tokenSiteDeploy  = mw.StaticSiteScope("domainID", true)
 
 	// tokenSessionOnly keeps credential and identity management out of
 	// reach of every token, "*" included: minting or rotating API
@@ -254,6 +265,14 @@ func (h *Handler) Routes(r chi.Router) *mw.ScopedRouter {
 	s.Get("/domains/{domainID}", tokenAccountRead, h.GetDomain)
 	s.Delete("/domains/{domainID}", tokenFullAccess, h.RemoveDomain)
 	s.Patch("/domains/{domainID}/document-root", tokenFullAccess, h.SetDomainDocumentRoot)
+	s.Get("/domains/{domainID}/static-site", tokenSiteRead, h.GetStaticSite)
+	s.Put("/domains/{domainID}/static-site", tokenFullAccess, h.PutStaticSite)
+	s.Delete("/domains/{domainID}/static-site", tokenFullAccess, h.DeleteStaticSite)
+	s.Post("/domains/{domainID}/static-site/deploys", tokenSiteDeploy, h.OpenStaticDeploy)
+	s.Get("/domains/{domainID}/static-site/deploys/{id}", tokenSiteRead, h.GetStaticDeploy)
+	s.Get("/domains/{domainID}/static-site/releases", tokenSiteRead, h.ListStaticReleases)
+	s.Post("/domains/{domainID}/static-site/releases/{id}/activate", tokenSiteDeploy, h.ActivateStaticRelease)
+	s.Delete("/domains/{domainID}/static-site/releases/{id}", tokenFullAccess, h.DeleteStaticRelease)
 	s.Patch("/domains/{domainID}/mail-routing", tokenFullAccess, h.SetDomainMailRouting)
 	s.Patch("/domains/{domainID}/mta-sts", tokenFullAccess, h.SetDomainMTASTSMode)
 	s.Patch("/domains/{domainID}/caa", tokenFullAccess, h.SetDomainCAA)

@@ -91,6 +91,10 @@ type Domain struct {
 	// CAAEnabled publishes the panel's CAA records at the zone apex, which
 	// limit certificate issuance to the CAs the panel orders from.
 	CAAEnabled bool `json:"caa_enabled"`
+	// AliasTargetDomainID is the main or addon domain whose site a parked
+	// domain shows. Nil for other types, and for a parked domain with a
+	// folder of its own or whose target was removed.
+	AliasTargetDomainID *uuid.UUID `json:"alias_target_domain_id,omitempty"`
 	// AES-256-GCM sealed PEM bytes when ssl_mode='custom'. Server-side only.
 	CustomCertEncrypted []byte    `json:"-"`
 	CustomKeyEncrypted  []byte    `json:"-"`

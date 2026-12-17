@@ -64,6 +64,8 @@ import { ArrowLeft, Plus, Trash2, AlertTriangle, Download, Pencil, RefreshCw, Lo
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@phpanel/ui/components/select";
+import { StaticSiteTab } from "./StaticSiteTab";
+import { staticSites, type SiteStatus } from "../../lib/api/static-sites";
 import { useQuota } from "../../hooks/useQuota";
 
 export const ERROR_PAGE_MAX_CONTENT_BYTES = 64 * 1024;
@@ -190,6 +192,8 @@ export function DomainDetailPage() {
   const [submittingForm, setSubmittingForm] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{ type: string; id: string; label: string } | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [aliasTargets, setAliasTargets] = useState<Domain[]>([]);
+  const [aliasTarget, setAliasTarget] = useState("");
   const [docRootOpen, setDocRootOpen] = useState(false);
   const [docRootValue, setDocRootValue] = useState("");
   const [savingDocRoot, setSavingDocRoot] = useState(false);
@@ -200,6 +204,25 @@ export function DomainDetailPage() {
   const [savingPhpVersionDomains, setSavingPhpVersionDomains] = useState<ReadonlySet<string>>(() => new Set());
   const currentDomainIDRef = useRef<string | undefined>(id);
   currentDomainIDRef.current = id;
+  const [site, setSite] = useState<{ domainID: string; status: SiteStatus }>();
+  const staticStatus = site && site.domainID === id ? site.status : undefined;
+  const siteRequest = useRef(0);
+  const refreshSite = useCallback(() => {
+    if (!id) return;
+    const seq = ++siteRequest.current;
+    staticSites.status(id).then(({ data }) => {
+      if (!data || id !== currentDomainIDRef.current || seq !== siteRequest.current) return;
+      setSectionError("staticSite");
+      setSite({ domainID: id, status: data });
+      setDomain(d => d?.id === id && data.document_root ? { ...d, document_root: data.document_root } : d);
+    }).catch(() => {
+      if (id === currentDomainIDRef.current && seq === siteRequest.current) {
+        setSectionErrors(errors => ({ ...errors, staticSite: t("errors.static_site_lookup_failed") }));
+      }
+    });
+  }, [id, t]);
+  const eligible = domain?.id === id && (domain?.type === "main" || domain?.type === "addon");
+  useEffect(() => { if (eligible) refreshSite(); }, [eligible, refreshSite]);
   const wafRequestRef = useRef(0);
   const phpInfoRequestRef = useRef(0);
   const hotlinkRequestRef = useRef(0);
@@ -344,6 +367,9 @@ export function DomainDetailPage() {
     if (errorPagesDomainRef.current !== domainID) {
       errorPagesDomainRef.current = domainID;
       loadedSectionsRef.current = new Set();
+      setDocRootOpen(false);
+      setAliasTarget("");
+      setSite(undefined);
       setSectionErrors({});
       setErrorPagesList([]);
       setErrorPageContent("");
@@ -463,6 +489,13 @@ export function DomainDetailPage() {
 
   function openDocRootEditor() {
     setDocRootValue(domain?.document_root || "public_html");
+    setAliasTarget(domain?.alias_target_domain_id || "");
+    setAliasTargets([]);
+    if (domain?.type === "parked") {
+      domainsApi.list().then(({ data }) => {
+        if (domain.id === currentDomainIDRef.current) setAliasTargets((data ?? []).filter(d => d.type !== "parked"));
+      }).catch(() => toast.error(t("errors.domains_list_failed")));
+    }
     setDocRootOpen(true);
   }
 
@@ -470,7 +503,10 @@ export function DomainDetailPage() {
     if (!id) return;
     setSavingDocRoot(true);
     try {
-      const r = await domainsApi.updateDocumentRoot(id, docRootValue);
+      const r = domain?.type === "parked" && aliasTarget
+        ? await domainsApi.follow(id, aliasTarget)
+        : await domainsApi.updateDocumentRoot(id, docRootValue);
+      if (id !== currentDomainIDRef.current) return;
       if (r.data) setDomain(r.data);
       toast.success(t("domainDetail.documentRootSaved"));
       setDocRootOpen(false);
@@ -919,10 +955,10 @@ export function DomainDetailPage() {
           <div><span className="text-muted-foreground w-28 inline-block">{t("domainDetail.type")}</span> {domainTypeLabel(domain.type)}</div>
           <div className="flex items-center gap-2">
             <span className="text-muted-foreground w-28 inline-block">{t("domainDetail.documentRoot")}</span>
-            <span>{domain.document_root || NO_VALUE}</span>
-            <IconButton tooltip={t("domainDetail.editDocumentRoot")} onClick={openDocRootEditor}>
+            <span className="min-w-0 break-all">{domain.document_root || NO_VALUE}</span>
+            {!staticStatus?.enabled && <IconButton tooltip={t("domainDetail.editDocumentRoot")} onClick={openDocRootEditor}>
               <Pencil className="h-3.5 w-3.5" />
-            </IconButton>
+            </IconButton>}
           </div>
           {domain.id === id && phpInfo?.runtime_name === "php" && (
             <div className="flex items-center gap-2">
@@ -967,8 +1003,9 @@ export function DomainDetailPage() {
         onUpdated={(d) => setDomain(d)}
       />
 
-      <Tabs value={activeTab} onValueChange={setActiveTab}>
-        <TabsList className="h-auto flex-wrap justify-start">
+      {sectionError("staticSite", refreshSite)}
+      <Tabs value={activeTab === "static" && !staticStatus?.available ? "subdomains" : activeTab} onValueChange={setActiveTab}>
+        <TabsList className="h-auto group-data-[orientation=horizontal]/tabs:h-auto flex-wrap justify-start">
           <TabsTrigger value="subdomains">{t("domainDetail.subdomains")} ({subs.length})</TabsTrigger>
           <TabsTrigger value="redirects">{t("domainDetail.redirects")} ({redirects.length})</TabsTrigger>
           <TabsTrigger value="error-pages">{t("domainDetail.errorPages")}{tabCount("errorPages", errorPagesList.length)}</TabsTrigger>
@@ -977,6 +1014,7 @@ export function DomainDetailPage() {
           <TabsTrigger value="site-controls">{t("domainDetail.siteControls")}</TabsTrigger>
           <TabsTrigger value="analytics">{t("domainDetail.analytics")}</TabsTrigger>
           <TabsTrigger value="logs">{t("domainDetail.logs")}</TabsTrigger>
+          {staticStatus?.available && <TabsTrigger value="static">{t("static.title")}</TabsTrigger>}
           <TabsTrigger value="apps">{t("domainDetail.apps")}</TabsTrigger>
         </TabsList>
 
@@ -1530,6 +1568,10 @@ export function DomainDetailPage() {
           </div>
         </TabsContent>
 
+        {staticStatus?.available && <TabsContent value="static" className="mt-4">
+          <StaticSiteTab key={domain.id} id={domain.id} status={staticStatus} onChange={refreshSite} />
+        </TabsContent>}
+
         <TabsContent value="apps" className="mt-4 space-y-4">
           {sectionError("wordpress") ?? sectionError("installedApps")}
           {wpInstalls.length > 0 && (
@@ -1737,10 +1779,20 @@ export function DomainDetailPage() {
           <DialogHeader>
             <DialogTitle>{t("domainDetail.editDocumentRoot")}</DialogTitle>
           </DialogHeader>
-          <div className="space-y-2">
+          {domain.type === "parked" && <div className="space-y-2">
+            <Label htmlFor="alias-target">{t("domainForm.aliasTarget")}</Label>
+            <Select value={aliasTarget || "custom"} onValueChange={value => setAliasTarget(value === "custom" ? "" : value)}>
+              <SelectTrigger id="alias-target"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="custom">{t("static.custom")}</SelectItem>
+                {aliasTargets.map(d => <SelectItem key={d.id} value={d.id}>{d.name}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>}
+          {!aliasTarget && <div className="space-y-2">
             <Label htmlFor="document-root">{t("domainDetail.documentRoot")}</Label>
             <Input id="document-root" value={docRootValue} onChange={(e) => setDocRootValue(e.target.value)} />
-          </div>
+          </div>}
           <DialogFooter>
             <Button variant="outline" onClick={() => setDocRootOpen(false)}>
               {t("common.cancel")}

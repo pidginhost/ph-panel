@@ -7,6 +7,7 @@
 - [Getting Started](getting-started.md)
 - [Architecture](architecture.md)
 - [Operator Guide](operator-guide.md)
+- [Static sites](static-sites.md)
 - [Webmail](webmail.md)
 - [Screenshots](screenshots.md)
 - [cPanel Migration Assistant](cpanel-migration.md)

@@ -253,7 +253,7 @@ func (c *dnsSerialFailureConn) QueryContext(_ context.Context, query string, _ [
 				"id", "account_id", "name", "type", "document_root", "status",
 				"mail_routing", "ssl_enabled", "ssl_expires_at", "ssl_issuer",
 				"ssl_fingerprint", "ssl_mode", "mta_sts_mode", "directory_index_mode",
-				"php_version", "waf_mode", "caa_enabled", "created_at", "updated_at",
+				"php_version", "waf_mode", "caa_enabled", "alias_target_domain_id", "created_at", "updated_at",
 			},
 			[]driver.Value{
 				c.state.domainID.String(),
@@ -273,6 +273,7 @@ func (c *dnsSerialFailureConn) QueryContext(_ context.Context, query string, _ [
 				"",
 				"",
 				true,
+				nil,
 				time.Now().UTC(),
 				time.Now().UTC(),
 			},

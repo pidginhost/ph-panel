@@ -16,6 +16,7 @@ import (
 	"github.com/pidginhost/ph-panel/core/internal/redis_store"
 	"github.com/pidginhost/ph-panel/core/internal/repo"
 	"github.com/pidginhost/ph-panel/core/internal/service"
+	"github.com/pidginhost/ph-panel/core/internal/staticsite"
 	"github.com/pidginhost/ph-panel/pkg/agentclient"
 )
 
@@ -93,6 +94,7 @@ type Handler struct {
 	audit           *service.AuditLogger
 	events          *service.EventDispatcher
 	config          *config.Config
+	staticSites     *staticsite.Service
 	encKeyring      *crypto.Keyring
 	agentDialTLS    *agentclient.NodeTLS
 	redis           *redis_store.Store // optional; nil disables impersonation handoff
@@ -244,6 +246,7 @@ func NewHandler(db *sql.DB, cfg *config.Config, audit *service.AuditLogger, even
 	h.nsStage = service.NewNSStageService(db, encKeyring, h.applyPusher, h.fleetNS, cfg.HeartbeatStaleAfter, nil)
 	// Reads persisted health; the poller in main samples the agents.
 	h.dnsHealth = service.NewDNSClusterHealthService(db, encKeyring, h.applyPusher, nil)
+	h.staticSites = staticsite.NewServiceFromPusher(db, events, h.limits, h.applyPusher, cfg.HeartbeatStaleAfter)
 	// Send the preflighted tenant before replaying its resource events.
 	h.nodePush = service.NewNodePushService(db, encKeyring, events).WithPusher(h.applyPusher)
 	// Granular restore service — wires the agent's snapshot list /

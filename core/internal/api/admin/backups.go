@@ -320,7 +320,8 @@ func (h *Handler) RestoreBackup(w http.ResponseWriter, r *http.Request) {
 	}
 
 	req := service.TenantRestoreRequest{CatalogID: id, AutoSuspend: payload.AutoSuspend, AutoResume: payload.AutoResume}
-	restoreSvc := service.NewTenantRestoreService(h.db, h.backupSvc, h.accountSvc, nil)
+	restoreSvc := service.NewTenantRestoreService(h.db, h.backupSvc, h.accountSvc, nil).
+		WithStaticSites(h.staticSites.AccountRestored)
 	restore, err := restoreSvc.Start(r.Context(), req)
 	if err != nil {
 		switch {

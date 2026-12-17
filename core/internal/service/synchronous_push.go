@@ -77,6 +77,15 @@ func SynchronousAgentPushes(ctx context.Context) (context.Context, func() error)
 	}
 }
 
+// AwaitedAgentPushes delivers the pushes started under the returned context
+// before Emit returns, in order, and collects their errors like
+// SynchronousAgentPushes. It is for a caller that must wait for the node,
+// but only reports a failure: a failed push still schedules the account
+// repair, as a background push does.
+func AwaitedAgentPushes(ctx context.Context) (context.Context, func() error) {
+	return backgroundAgentPushes(ctx)
+}
+
 // Internal ordering needs synchronous delivery, but has no waiting caller
 // to recover a lost push. Preserve that distinction through nested batches.
 func backgroundAgentPushes(ctx context.Context) (context.Context, func() error) {
@@ -91,6 +100,7 @@ type orderedPushes struct {
 	mu    sync.Mutex
 	spawn func(func())
 	jobs  []func(context.Context)
+	after func()
 	ran   bool
 }
 
@@ -105,7 +115,7 @@ func OrderedAgentPushes(ctx context.Context) (context.Context, func()) {
 	q := &orderedPushes{}
 	return context.WithValue(ctx, orderedPushesKey{}, q), func() {
 		q.mu.Lock()
-		jobs, spawn := q.jobs, q.spawn
+		jobs, spawn, after := q.jobs, q.spawn, q.after
 		q.jobs, q.ran = nil, true
 		q.mu.Unlock()
 		if len(jobs) == 0 {
@@ -119,7 +129,21 @@ func OrderedAgentPushes(ctx context.Context) (context.Context, func()) {
 					slog.WarnContext(ctx, "ordered agent push failed", "error", err)
 				}
 			}
+			if after != nil {
+				after()
+			}
 		})
+	}
+}
+
+// AfterOrderedPushes sets what the batch of ctx, from OrderedAgentPushes,
+// does after its last push, whatever came of the pushes. A batch without any
+// push does not do it.
+func AfterOrderedPushes(ctx context.Context, after func()) {
+	if q, ok := ctx.Value(orderedPushesKey{}).(*orderedPushes); ok {
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		q.after = after
 	}
 }
 

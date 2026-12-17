@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"net"
@@ -180,6 +181,12 @@ type Config struct {
 	// backstop, not a per-workflow quota.
 	IPRateLimitPerMinute int
 
+	// UploadOrigins lists the exact browser origins (PHPANEL_UPLOAD_ORIGINS,
+	// comma-separated) whose pages may call the static deploy ticket routes,
+	// such as a billing portal uploading from the customer's browser. Empty
+	// by default; it opens nothing else of the panel to them.
+	UploadOrigins []string
+
 	// OTLP tracing. Empty endpoint disables tracing.
 	OTLPEndpoint    string
 	OTLPInsecure    bool
@@ -243,6 +250,7 @@ func Load() *Config {
 			getEnv("PHPANEL_IP_RATE_LIMIT_PER_MINUTE", "600"),
 			600,
 		),
+		UploadOrigins:   parseCSV(getEnv("PHPANEL_UPLOAD_ORIGINS", "")),
 		OTLPEndpoint:    getEnv("PHPANEL_OTLP_ENDPOINT", ""),
 		OTLPInsecure:    parseBool(getEnv("PHPANEL_OTLP_INSECURE", "false")),
 		OTLPServiceName: getEnv("PHPANEL_OTLP_SERVICE_NAME", "phpanel-core"),
@@ -327,7 +335,70 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("PHPANEL_CSM_INFRA_IPS: %w", err)
 		}
 	}
+	if _, err := c.AllowedUploadOrigins(); err != nil {
+		return err
+	}
 	return nil
+}
+
+// AllowedUploadOrigins returns UploadOrigins in the form a browser sends
+// in its Origin header: lower-case scheme, ASCII host, and a port only
+// when it is not the scheme's own. A request's origin is compared with
+// them exactly. An entry that is not such an origin, or plain http outside
+// dev mode, is an error.
+func (c *Config) AllowedUploadOrigins() (map[string]bool, error) {
+	out := make(map[string]bool, len(c.UploadOrigins))
+	for _, entry := range c.UploadOrigins {
+		origin, err := uploadOrigin(entry, c.DevMode)
+		if err != nil {
+			return nil, fmt.Errorf("PHPANEL_UPLOAD_ORIGINS: %q %w", entry, err)
+		}
+		out[origin] = true
+	}
+	return out, nil
+}
+
+func uploadOrigin(entry string, devMode bool) (string, error) {
+	if strings.Contains(entry, "*") {
+		return "", errors.New("is a wildcard; list each origin exactly")
+	}
+	u, err := url.Parse(entry)
+	if err != nil || u.Opaque != "" || u.Hostname() == "" {
+		return "", errors.New("is not an origin such as https://billing.example.com")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	switch {
+	case scheme == "http" && !devMode:
+		return "", errors.New("uses http; only https is allowed outside dev mode")
+	case scheme != "https" && scheme != "http":
+		return "", errors.New("is not an origin such as https://billing.example.com")
+	case u.User != nil:
+		return "", errors.New("carries credentials")
+	case u.Path != "" || u.RawQuery != "" || u.Fragment != "" || strings.ContainsAny(entry, "?#"):
+		return "", errors.New("has a path, query or fragment; an origin is only scheme, host and port")
+	}
+	host := strings.ToLower(u.Hostname())
+	if strings.ContainsFunc(host, func(r rune) bool { return r > 127 }) {
+		if host, err = idna.Lookup.ToASCII(host); err != nil || host == "" {
+			return "", errors.New("has an invalid hostname")
+		}
+	}
+	port := u.Port()
+	if port != "" {
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+			return "", errors.New("has a port outside 1-65535")
+		}
+	}
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		port = ""
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port != "" {
+		host += ":" + port
+	}
+	return scheme + "://" + host, nil
 }
 
 // ParseCSMInfraIP returns an unzoned, non-catch-all prefix for csm_config.infra_ips.

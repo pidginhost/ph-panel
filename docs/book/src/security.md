@@ -218,8 +218,11 @@ call answers `{"error":"endpoint not available to api tokens"}`.
 | `files:write` | `files:read`, plus write, mkdir, delete, move, copy, chmod, archive, and extract. |
 | `db:read` | List databases and database users, browse tables and rows, read slow queries, export dumps. |
 | `db:write` | `db:read`, plus run SQL, import dumps, create and delete databases and database users, change grants, and rotate their passwords. |
-| `account:read` | Read-only access to everything outside DNS, files, and databases: profile, usage, domains and their settings, mail accounts and forwarders, cron jobs, git repositories, backup list, logs, analytics, webhooks, installed apps. |
-| `*` | Every route except the session-only ones. Changes outside DNS, files, and databases, and the backup and mailbox downloads, need it. |
+| `sites:read` | Read static sites: the live version and its settings, deploys, and kept versions. |
+| `sites:deploy` | `sites:read`, plus open a deploy and make a kept version live, on every domain. |
+| `sites:domain:<id>` | Read and deploy the static site of that one domain, and nothing else. It must name a domain of the account when the token is created. |
+| `account:read` | Read-only access to everything outside DNS, files, and databases: profile, usage, domains and their settings, static sites, mail accounts and forwarders, cron jobs, git repositories, backup list, logs, analytics, webhooks, installed apps. |
+| `*` | Every route except the session-only ones. Changes outside DNS, files, databases, and static site deploys, and the backup and mailbox downloads, need it. Turning static hosting on or off and deleting a kept version are such changes. |
 
 Session-only routes refuse every token, `*` included:
 
@@ -240,6 +243,10 @@ runs, so treat it as close to full control of the hosted sites.
 
 Domain scopes compare UUID identities: uppercase, compact, braced, and
 URN UUID forms accepted at token creation grant the same domain access.
+A `sites:domain:<id>` scope naming another account's domain, a deleted
+domain, or no domain is refused with `422`, and it is stored with the id
+in its canonical form. A domain removed and added again gets a new id, so
+an older token does not reach it.
 
 For developers: register every account route through the scoped router in
 `core/internal/api/account/handler.go`, with its policy. A route added to
@@ -247,6 +254,62 @@ the chi router directly, including a replacement for a declared handler,
 is refused to every token, and `TestAccountRoutesDeclareTokenPolicy` fails
 until it has a policy. Finish registration before serving requests or
 calling `Allowed`; the gate snapshots the final handler bindings once.
+
+## Static site deploy tickets
+
+Opening a static site deploy
+(`POST /api/account/domains/{id}/static-site/deploys`, a session or a token
+with `sites:deploy` or that domain's `sites:domain:<id>`) answers a ticket
+that starts with `phsd_`. The ticket is the only credential the routes
+under `/api/static-deploys/{id}` take, and they take nothing else: sessions
+and API tokens are refused there, and the ticket is refused on every other
+route. It appears once, in that answer; the panel stores its SHA-256 and
+never logs it. It uploads and finishes its own deploy for one hour, and
+until finish is accepted; it reads the deploy's state for 24 hours after
+opening. A wrong ticket, another deploy's ticket and an unknown id get the
+same `401 invalid_ticket`. A suspended account's tickets get `403`. Once
+the API token that opened a deploy is gone, revoked or deleted after it
+expired, its ticket gets `401 invalid_ticket` for good; a deploy still
+uploading then ends as `cancelled`, while one whose finish was accepted is
+applied all the same. An account holds at most ten tickets that still
+upload.
+
+Send `Authorization: Bearer <ticket>` on these three routes. The upload
+URL in the [customer guide](static-sites.md) contains only the deploy ID.
+
+| Route under `/api/static-deploys/{id}` | Payload |
+|---|---|
+| `PUT /archive` | Raw bytes, with `Content-Range: bytes start-end/total` (inclusive end) |
+| `GET` | No body. Returns state, accepted offset, limits, notices and error |
+| `POST /finish` | JSON with `sha256` for the whole archive. A repeat with the same digest is safe |
+
+Each address may make 300 requests a minute to these routes, beside the
+panel-wide limit, and a slice is at most 16 MiB. A slice is read whole into
+memory before it goes to the node, so each takes a place first: one per
+deploy (a second slice of the same deploy gets `409 upload_busy` before
+its body is read), two per account, and eight per panel process (128 MiB).
+Beyond that the panel answers `429 too_many_uploads` with `Retry-After`.
+Each panel process counts its own places. A body must arrive at 32 KiB/s
+or faster, after a 30-second allowance; a slower one is cut off with
+`408 slice_too_slow`. That is about nine minutes for a 16 MiB slice, so
+clients on a slow line should send smaller slices, such as 1 to 4 MiB.
+Writing the slice to the node has its own one-minute limit.
+
+That pace applies to whoever connects to the panel. The nginx that
+`deploy/panel-https/install.sh` sets up reads a whole request body before it
+passes the request on, so behind it a slow client never reaches the panel's
+pace: nginx's own timeouts bound the upload (`client_body_timeout`, by default
+60 seconds without any data), a slow client holds a connection and a temporary
+file of nginx instead of a place in the panel, and the client gets nginx's
+`408` page rather than `slice_too_slow`.
+
+A browser page on another origin, such as a billing portal, may call these
+routes when its origin is listed in `PHPANEL_UPLOAD_ORIGINS`
+(comma-separated, exact origins such as `https://billing.example.com`,
+empty by default). Only those routes answer it, also on errors and `429`;
+`*` and credentials are never allowed. The panel refuses to start with an
+entry that has a path, a wildcard or `null`, or that uses `http` outside
+dev mode.
 
 ## Tenant resource ownership
 
