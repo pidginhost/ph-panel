@@ -73,6 +73,18 @@ func (e *ownershipEnv) events() []uuid.UUID {
 	return append([]uuid.UUID(nil), e.verified...)
 }
 
+// eventsFor keeps the announcements of one domain: a sweep also checks
+// the domains other tests left in the shared database.
+func (e *ownershipEnv) eventsFor(id uuid.UUID) []uuid.UUID {
+	var out []uuid.UUID
+	for _, got := range e.events() {
+		if got == id {
+			out = append(out, got)
+		}
+	}
+	return out
+}
+
 func (e *ownershipEnv) named(t *testing.T, accountID uuid.UUID, name string) *models.Domain {
 	t.Helper()
 	d := &models.Domain{AccountID: accountID, Name: name, Type: models.DomainTypeAddon,
@@ -118,7 +130,7 @@ func TestDelegationOwnershipVerifiesPointedAndPartial(t *testing.T) {
 		_, err = svc.CheckNow(t.Context(), accountID, d.ID)
 		var limited service.ErrRateLimited
 		require.ErrorAs(t, err, &limited)
-		require.Equal(t, []uuid.UUID{d.ID}, e.events())
+		require.Equal(t, []uuid.UUID{d.ID}, e.eventsFor(d.ID))
 	}
 }
 
