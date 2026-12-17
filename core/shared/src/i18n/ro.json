@@ -1,4 +1,12 @@
 {
+  "billing.extraPlans": "Planuri statice suplimentare",
+  "billing.planGrant": "Fiecare plan bifat permite conturi noi și schimbări de pachet în limitele sale. La retragerea accesului, conturile existente își păstrează planul.",
+  "billing.savePlans": "Salvează planurile",
+  "billing.provider": "Furnizor",
+  "billing.direct": "Direct",
+  "billing.node": "Nod Static",
+  "billing.ownPlan": "Planul tău Static",
+  "errors.invalid_provider": "Alege un nod Static pentru facturarea directă sau un revânzător.",
   "errors.reseller_unavailable": "Alege un revânzător activ.",
   "errors.too_many_credentials": "Există deja două chei active. Revocă o cheie nefolosită înainte să emiți alta.",
   "errors.invalid_credential": "Verifică adresele IP permise și data expirării cheii.",
