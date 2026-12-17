@@ -96,9 +96,23 @@ if [[ -z "${CI_COMMIT_TAG:-}" ]]; then
     esac
 fi
 
+# Package versions other than main are immutable in the registry, so a
+# retried release job finds the files an earlier attempt uploaded.
+upload_version_file() {
+    local status
+    status="$(curl --silent --show-error --write-out '%{http_code}' --config "$tmp/curl.conf" \
+        --output /dev/null --upload-file "dist/$1" "$registry/$package_version/$1")" || return 1
+    [[ "$status" == 201 ]] && return 0
+    if [[ -n "${CI_COMMIT_TAG:-}" && "$status" == 4?? ]]; then
+        echo "publish-deploy-bundle: the registry refused $1 for version $package_version (HTTP $status);" \
+            "if an earlier run uploaded part of it, delete the partial package version, then retry" >&2
+    else
+        echo "publish-deploy-bundle: registry returned HTTP $status, expected 201" >&2
+    fi
+    return 1
+}
 for file in phpanel-deploy.tar.gz phpanel-deploy.tar.gz.sha256 BUILD-INFO; do
-    registry_request 201 --config "$tmp/curl.conf" --output /dev/null \
-        --upload-file "dist/$file" "$registry/$package_version/$file"
+    upload_version_file "$file"
 done
 if [[ -z "${CI_COMMIT_TAG:-}" ]]; then
     registry_request 201 --config "$tmp/curl.conf" --output /dev/null \

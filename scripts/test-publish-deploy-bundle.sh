@@ -206,6 +206,13 @@ check_snapshot "$REGISTRY/v1.0.0/BUILD-INFO"
 cmp "$tmp/new-manifest" "$REGISTRY/main/BUILD-INFO" || fail "tag publication moved main"
 [[ ! -s "$DELETE_LOG" ]] || fail "tag publication pruned builds"
 
+# Release versions are immutable in the registry. A retry after a partial
+# upload is refused and says how to recover.
+prepare 103 205
+REJECT_UPLOAD=v1.0.0/phpanel-deploy.tar.gz UPLOAD_STATUS=403 publish && fail "a refused release upload was ignored"
+grep -q 'v1.0.0 .*delete the partial package version' "$tmp/output" || fail "a refused release upload does not say how to recover"
+[[ ! -s "$UPLOAD_LOG" ]] || fail "a refused release upload went on uploading"
+
 export CI_COMMIT_TAG='' CI_COMMIT_BRANCH=feature
 prepare 104 206
 publish || fail "MR build failed"
