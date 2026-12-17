@@ -31,6 +31,7 @@ import (
 // is also migrated.
 type ApplyChangePusher struct {
 	nodes   *repo.NodeRepo
+	health  *repo.NodeHealthRepo
 	logger  *slog.Logger
 	connLog *ConnectionLogger
 
@@ -61,6 +62,7 @@ func NewApplyChangePusher(db *sql.DB, logger *slog.Logger, nodeTLS *agentclient.
 	}
 	return &ApplyChangePusher{
 		nodes:          repo.NewNodeRepo(db),
+		health:         repo.NewNodeHealthRepo(db),
 		logger:         logger,
 		connLog:        NewConnectionLogger(db),
 		dial:           newAgentDialer(nodeTLS),
@@ -132,7 +134,11 @@ func (p *ApplyChangePusher) Push(ctx context.Context, nodeID uuid.UUID, req *age
 	if req.OperationId == "" {
 		req.OperationId = p.newOperationID()
 	}
-	return p.dispatch(ctx, nodeID, req)
+	prepared, err := p.prepareChange(ctx, nodeID, req)
+	if err != nil {
+		return nil, err
+	}
+	return p.dispatch(ctx, nodeID, prepared)
 }
 
 // PushWithRetry sends the change and retries up to policy.Attempts
@@ -152,6 +158,10 @@ func (p *ApplyChangePusher) PushWithRetry(ctx context.Context, nodeID uuid.UUID,
 		req.OperationId = p.newOperationID()
 	}
 
+	prepared, err := p.prepareChange(ctx, nodeID, req)
+	if err != nil {
+		return nil, err
+	}
 	backoff := policy.InitialBackoff
 	var lastErr error
 	for i := 0; i < policy.Attempts; i++ {
@@ -161,7 +171,7 @@ func (p *ApplyChangePusher) PushWithRetry(ctx context.Context, nodeID uuid.UUID,
 			attemptCtx, cancel = context.WithTimeout(ctx, policy.PerCallTimeout)
 		}
 
-		result, err := p.dispatch(attemptCtx, nodeID, req)
+		result, err := p.dispatch(attemptCtx, nodeID, prepared)
 		if cancel != nil {
 			cancel()
 		}
@@ -848,6 +858,17 @@ func (p *ApplyChangePusher) GitClient(ctx context.Context, nodeID uuid.UUID) (*a
 		return nil, fmt.Errorf("dial agent %s: %w", node.AgentURL, err)
 	}
 	return client, nil
+}
+
+// All attempts for one operation ID must carry the same payload.
+func (p *ApplyChangePusher) prepareChange(ctx context.Context, nodeID uuid.UUID, req *agentv1.ChangeRequest) (*agentv1.ChangeRequest, error) {
+	return caaForAgent(req, func() (string, error) {
+		health, err := p.health.Get(ctx, nodeID)
+		if err != nil || health == nil {
+			return "", err
+		}
+		return health.AgentVersion, nil
+	})
 }
 
 // dispatch performs the actual dial+call. Isolated so Push and

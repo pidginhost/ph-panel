@@ -16,6 +16,8 @@ import (
 )
 
 var (
+	ErrPlanKindMismatch  = models.ErrPlanKindMismatch
+	ErrManagedAccount    = errors.New("account managed by billing")
 	ErrAccountNotFound   = errors.New("account not found")
 	ErrPlanNotFound      = errors.New("plan not found")
 	ErrPlanNotAssignable = errors.New("plan not owned by reseller")
@@ -72,6 +74,9 @@ type CreateAccountInput struct {
 	// nodes. Set by the reseller create path from the reseller's
 	// allowed_node_ids allocation; empty means unrestricted (owner/admin).
 	AllowedNodeIDs []uuid.UUID
+	// BeforeCommit persists a service reference and its initial limits atomically.
+	// When set, the durable service worker owns provisioning.
+	BeforeCommit func(context.Context, *sql.Tx, *models.Account) error `json:"-"`
 }
 
 // CreateAccount creates a user (role=account) and an associated account record.
@@ -110,13 +115,20 @@ func (s *AccountService) CreateAccount(ctx context.Context, input CreateAccountI
 			return nil, nil, ErrNodeNotAllowed
 		}
 	}
+	kind, err := repo.NewNodeRepo(s.db).PlanKind(ctx, input.PlanID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, ErrPlanNotFound
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("account plan: %w", err)
+	}
 	if input.NodeID != nil {
 		node, err := repo.NewNodeRepo(s.db).FindByID(ctx, *input.NodeID)
 		if err != nil {
 			return nil, nil, fmt.Errorf("load node: %w", err)
 		}
-		if node != nil && !node.HostsAccounts() {
-			return nil, nil, models.ErrNodeDNSOnly
+		if err := CheckPlacement(ctx, s.db, node, kind); err != nil {
+			return nil, nil, err
 		}
 	}
 
@@ -137,7 +149,10 @@ func (s *AccountService) CreateAccount(ctx context.Context, input CreateAccountI
 	// account still falls back to node_id, so assigning the pointer is safe
 	// even for accounts that never use PostgreSQL. NULL keeps legacy
 	// node-local placement when no cluster is ready.
-	if input.DbClusterID == nil && !input.NodeLocalDatabases && s.dbClusters != nil {
+	if kind == models.KindStatic && input.DbClusterID != nil {
+		return nil, nil, ErrNotOnStatic
+	}
+	if kind != models.KindStatic && input.DbClusterID == nil && !input.NodeLocalDatabases && s.dbClusters != nil {
 		cluster, err := s.dbClusters.PickWithCapacity(ctx, models.DbClusterEnginePostgreSQL)
 		if err != nil {
 			return nil, nil, fmt.Errorf("pick db cluster: %w", err)
@@ -173,6 +188,14 @@ func (s *AccountService) CreateAccount(ctx context.Context, input CreateAccountI
 			slog.ErrorContext(ctx, "roll back account creation", "error", err)
 		}
 	}()
+	if kind == models.KindStatic {
+		if input.NodeID == nil {
+			return nil, nil, ErrNoEligibleNode
+		}
+		if err := ReserveStaticSlot(ctx, tx, *input.NodeID); err != nil {
+			return nil, nil, err
+		}
+	}
 	if err := repo.NewUserRepo(tx).Create(ctx, user); err != nil {
 		return nil, nil, fmt.Errorf("create user: %w", err)
 	}
@@ -180,6 +203,7 @@ func (s *AccountService) CreateAccount(ctx context.Context, input CreateAccountI
 	// Create account
 	homeDir := fmt.Sprintf("/home/%s", input.Username)
 	account := &models.Account{
+		Kind:        models.AccountKind(kind),
 		UserID:      user.ID,
 		ResellerID:  input.ResellerID,
 		PlanID:      input.PlanID,
@@ -194,6 +218,9 @@ func (s *AccountService) CreateAccount(ctx context.Context, input CreateAccountI
 	}
 
 	if err := repo.NewAccountRepo(tx).Create(ctx, account); err != nil {
+		if errors.Is(err, models.ErrNodeKindMismatch) || errors.Is(err, models.ErrPlanKindMismatch) {
+			return nil, nil, err
+		}
 		return nil, nil, fmt.Errorf("create account: %w", err)
 	}
 
@@ -212,12 +239,24 @@ func (s *AccountService) CreateAccount(ctx context.Context, input CreateAccountI
 			// roadmap. Tenants can opt out post-create.
 			SSLEnabled: true,
 		}
-		if err := repo.NewDomainRepo(tx).Create(ctx, initialDomain); err != nil {
+		if kind == models.KindStatic {
+			if err := insertStaticDomain(ctx, tx, initialDomain, models.StaticSPAModeAuto); err != nil {
+				return nil, nil, err
+			}
+		} else if err := repo.NewDomainRepo(tx).Create(ctx, initialDomain); err != nil {
 			return nil, nil, fmt.Errorf("create initial domain: %w", err)
+		}
+	}
+	if input.BeforeCommit != nil {
+		if err := input.BeforeCommit(ctx, tx, account); err != nil {
+			return nil, nil, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, nil, fmt.Errorf("commit account creation: %w", err)
+	}
+	if input.BeforeCommit != nil {
+		return account, user, nil
 	}
 	if err := s.ProvisionAccount(ctx, account, user, initialDomain); err != nil {
 		return nil, nil, err
@@ -339,6 +378,16 @@ func (s *AccountService) setStatus(ctx context.Context, accountID uuid.UUID, sta
 // tenant from scratch. The admin SPA shows a confirmation modal
 // before invoking this endpoint.
 func (s *AccountService) TerminateAccount(ctx context.Context, accountID uuid.UUID) error {
+	return s.terminate(ctx, accountID, nil)
+}
+
+// TerminateRecords leaves the agent call to a durable worker with a saved tenant identity.
+func (s *AccountService) TerminateRecords(ctx context.Context, accountID, nodeID uuid.UUID) error {
+	return s.terminate(ctx, accountID, &nodeID)
+}
+
+func (s *AccountService) terminate(ctx context.Context, accountID uuid.UUID, expectedNode *uuid.UUID) error {
+	notify := expectedNode == nil
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin account termination: %w", err)
@@ -370,7 +419,19 @@ func (s *AccountService) TerminateAccount(ctx context.Context, accountID uuid.UU
 		return fmt.Errorf("load account user: %w", err)
 	}
 
-	if s.events != nil {
+	if notify {
+		managed, err := repo.NewAccountRepo(tx).BillingManaged(ctx, account)
+		if err != nil {
+			return err
+		}
+		if managed {
+			return ErrManagedAccount
+		}
+	}
+	if expectedNode != nil && (account.NodeID == nil || *account.NodeID != *expectedNode) {
+		return ErrAccountBusy
+	}
+	if notify && s.events != nil {
 		s.events.Emit(ctx, Event{
 			Type: EventTenantDeleted, AccountID: account.ID,
 			Account: account, User: user,
@@ -379,6 +440,12 @@ func (s *AccountService) TerminateAccount(ctx context.Context, accountID uuid.UU
 
 	if err := repo.NewAccountRepo(tx).HardDelete(ctx, account.ID); err != nil {
 		return fmt.Errorf("delete account: %w", err)
+	}
+	if !notify && user != nil && user.Role == models.RoleAccount {
+		if err := repo.NewUserRepo(tx).HardDelete(ctx, user.ID); err != nil {
+			return fmt.Errorf("delete service login: %w", err)
+		}
+		user = nil
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit account termination: %w", err)

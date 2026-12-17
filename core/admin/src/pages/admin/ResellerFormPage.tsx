@@ -99,7 +99,7 @@ function ResellerForm() {
   }
 
   // DNS-only nodes never host accounts and the server refuses them, so one saved earlier is dropped.
-  const hostingNodes = nodesList.filter((n) => n.node_type !== "dns_only");
+  const accountNodes = nodesList.filter((n) => n.node_type !== "dns_only");
   const dnsOnlyIds = new Set(nodesList.filter((n) => n.node_type === "dns_only").map((n) => n.id));
   const hostingNodeIds = allowedNodeIds.filter((nodeId) => !dnsOnlyIds.has(nodeId));
 
@@ -237,7 +237,7 @@ function ResellerForm() {
                   <SelectContent>
                     {systemPlans.map((p) => (
                       <SelectItem key={p.id} value={p.id}>
-                        {t("resellerForm.planOption", { name: p.name, disk: formatMB(p.disk_space_mb), count: p.max_domains })}
+                        {t("resellerForm.planOption", { name: p.kind === "static" ? p.name + " (" + t("nodeForm.nodeTypeStatic") + ")" : p.name, disk: formatMB(p.disk_space_mb), count: p.max_domains })}
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -249,11 +249,11 @@ function ResellerForm() {
               <div className="space-y-2">
                 <Label>{t("resellerForm.allowedNodes")}</Label>
                 <p className="text-xs text-muted-foreground">{t("resellerForm.allowedNodesHint")}</p>
-                {hostingNodes.length === 0 ? (
+                {accountNodes.length === 0 ? (
                   <p className="text-xs text-muted-foreground italic">{t("resellerForm.noNodes")}</p>
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-                    {hostingNodes.map((node) => (
+                    {accountNodes.map((node) => (
                       <label
                         key={node.id}
                         className="flex items-center gap-2 px-3 py-2 rounded-md border cursor-pointer hover:bg-accent/50 transition-colors"
@@ -264,6 +264,7 @@ function ResellerForm() {
                         />
                         <div className="min-w-0">
                           <span className="text-sm font-medium">{node.name}</span>
+                          {node.node_type === "static" && <span className="text-xs text-muted-foreground">{t("nodeForm.nodeTypeStatic")}</span>}
                           <span className="text-xs text-muted-foreground ml-2">{node.hostname}</span>
                         </div>
                       </label>

@@ -22,6 +22,8 @@ type EventWiring struct {
 	Push    *AgentPushHooks
 	DNS     *DNSHooks
 	MailDNS *MailDNSAutoConfig
+	// CAA owns the panel's CAA records; main runs its publication worker.
+	CAA *CAAService
 	// Repair re-sends an account's current state; failed background
 	// pushes and the orphan scan schedule it.
 	Repair *AccountRepairer
@@ -29,6 +31,7 @@ type EventWiring struct {
 	// through the same agent-only replay as Repair; a node whose agent
 	// comes back schedules it.
 	Resync *NodeResyncer
+	Replay *NodePushService
 }
 
 // WireEvents builds and registers the standard hook set on a fresh dispatcher.
@@ -69,6 +72,8 @@ func WireEvents(db *sql.DB, pusher *ApplyChangePusher, keyring *crypto.Keyring, 
 	// no-DKIM-wait variant; the push-hooks side keeps the wait, because the
 	// email push and DKIM key generation race.
 	dnsHooks.WithMailDNS(mailDNS)
+	caa := NewCAAService(db, events)
+	dnsHooks.WithCAA(caa)
 	RegisterAgentPushHooks(events, pushHooks)
 	// A repair replays only the agent pushes. The panel-side subscribers
 	// (DNS seeding, customer webhooks) ran when the change was made; an
@@ -87,8 +92,8 @@ func WireEvents(db *sql.DB, pusher *ApplyChangePusher, keyring *crypto.Keyring, 
 		logger,
 	))
 
-	return &EventWiring{Events: events, Pusher: pusher, Push: pushHooks, DNS: dnsHooks, MailDNS: mailDNS, Repair: repair,
-		Resync: NewNodeResyncer(replay.PushNodeState, logger)}
+	return &EventWiring{Events: events, Pusher: pusher, Push: pushHooks, DNS: dnsHooks, MailDNS: mailDNS, CAA: caa, Repair: repair,
+		Replay: replay, Resync: NewNodeResyncer(replay.PushNodeState, logger)}
 }
 
 func agentRepairEvents(events *EventDispatcher, live *AgentPushHooks) *EventDispatcher {

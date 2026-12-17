@@ -314,7 +314,7 @@ func (s *Service) switchRoots(ctx context.Context, domainID, release uuid.UUID, 
 		if account == nil || account.Status == models.StatusDeleted {
 			return ErrDomainGone
 		}
-		if account.Status != models.StatusActive {
+		if account.EffectiveStatus() != models.StatusActive {
 			return ErrAccountSuspended
 		}
 		if err := sites.MarkAccount(ctx, account.ID); err != nil {
@@ -535,6 +535,9 @@ func (s *Service) leftStatic(ctx context.Context, back *takenBack) error {
 		account, err := s.account(ctx, domain)
 		if err != nil {
 			return err
+		}
+		if account.Kind == models.KindStatic && domain.Type == models.DomainTypeParked {
+			continue
 		}
 		resp, err := s.readSite(ctx, nodeOf(account), account.ID.String(), domain.Name)
 		if err != nil {

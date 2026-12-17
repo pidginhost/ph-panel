@@ -21,8 +21,11 @@ const (
 )
 
 type AuditLog struct {
-	ID     uuid.UUID  `json:"id"`
-	UserID *uuid.UUID `json:"user_id"`
+	ActorType         string     `json:"actor_type"`
+	ActorCredentialID *uuid.UUID `json:"actor_credential_id,omitempty"`
+	OnBehalfOf        string     `json:"on_behalf_of,omitempty"`
+	ID                uuid.UUID  `json:"id"`
+	UserID            *uuid.UUID `json:"user_id"`
 	// Username and UserEmail name the acting user on list responses. They
 	// are read from the users table, not stored, and are empty once the
 	// user is gone.

@@ -9,6 +9,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Owners can give a billing system access to its own static accounts, sites and deployments, with separate billing holds and a record of each change.
+- Domains get CAA records that allow only Let's Encrypt and ZeroSSL, with a switch on the domain page to turn them off.
+- Operators can add the certificate authority of a custom ACME setup to the CAA records of every domain.
+- The documentation now has an API reference and an OpenAPI file listing every panel route, who may call it, and the token scopes it accepts.
+- The node checks warn when they cannot confirm that a mail server's hostname authorizes its addresses to send forwarded mail.
+
+### Changed
+
+- The broken Swagger page is no longer available in the panel.
+- Custom runtimes must serve the socket the server hands them; a runtime whose arguments name the socket path is refused when pushed. See the operator guide.
+
+### Fixed
+
+- A mistyped CAA record is now refused with the reason in the DNS tab and skipped in cPanel migrations, instead of stopping the domain's DNS updates.
+- PHP, Python and Node.js sites can no longer read other accounts' names or the server's configuration, and can now write large files. Needs the matching server agent.
+
+### Security
+
+- The panel reads forwarded client addresses from the trusted end of the proxy chain. The HTTPS installer trusts its local nginx unless the operator has already configured trusted proxies.
+
+## [1.6.0] - 2026-12-17
+
+Paired with server agent 1.6.0. Customers can publish a static site from the domain page or with `phctl static deploy` and a site token. Operators can enroll a dedicated static node with the bundled agent.
+
+### Added
+
+- Developers can test phctl publishing and rollback locally on both hosting and dedicated static accounts.
+- Operators can enroll dedicated static nodes and create static plans with separate account placement and limits.
+- Static accounts can publish each domain, add up to ten names per site and choose which name visitors see.
+- Static plans can accept new domains during a node outage. Recovery sends the unpublished page and reconciles aliases with the sites that own them.
 - Each GitHub release now includes its release notes, deploy bundle and checksum, and release candidates are marked as prereleases.
 - Static hosting can be turned on and off for a main or addon domain through the account API. Turning it on is refused while an application or WordPress lives in the domain's folder, and while it is on the panel refuses new installs on the domain and changes to its folder. Turning it off gives the domain and the parked domains that follow it their previous folder back, and can delete every uploaded version.
 - The account API can open a deploy of a static site and returns a one-time ticket that uploads the site's archive in parts, resumes an interrupted upload, and finishes it, from a CI job or from a listed billing page in the customer's browser. Operators can lower the size limits of an upload.
@@ -22,16 +52,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - When the agent refuses a rollback, the rollback log now points operators to both the node profile and DNS cluster state.
 - An app install that the server refuses no longer leaves behind the database created for it. When the server's answer is lost, the install is kept as in progress, and it can be uninstalled once the server's time limit for an install has passed.
-- Custom runtimes must serve the socket the server hands them; a runtime whose arguments name the socket path is refused when pushed. See the operator guide.
 - The panel now records which domain a parked domain shows, also for existing parked domains, and for parked domains created by a cPanel import or an orphan adoption, where only one site uses their folder. The account API can point a parked domain at another site after it was added, and moving a site to another folder stops its parked domains from following it.
 
 ### Fixed
 
+- The panel and app container images now require a BusyBox version patched for CVE-2026-38754.
 - Uninstalling an app installed on a subdomain now clears the subdomain's folder instead of its parent domain's.
-- PHP, Python and Node.js sites can no longer read other accounts' names or the server's configuration, and can now write large files. Needs the matching server agent.
-
-### Fixed
-
 - A crafted link to a remote image can no longer run scripts in a signed-in webmail session.
 - Webmail skips remote images when the sender's server reports an empty, repeated or wildcard image type.
 - Webmail now marks a PGP-signed message as verified only when its signature checks out against a trusted key for the sender, and warns otherwise.

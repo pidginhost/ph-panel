@@ -268,3 +268,21 @@ func (r *nodeUpdateReader) Read(p []byte) (int, error) {
 	}
 	return r.Reader.Read(p)
 }
+
+func TestStaticInstallerRequiredOnlyForNewStaticNodes(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration")
+	}
+	router, db, ownerID := setupTestRouter(t)
+	token := ownerToken(t, ownerID)
+	name := "static-" + uuid.NewString()[:8]
+	body := `{"name":"` + name + `","ip_address":"192.0.2.5","node_type":"static"}`
+	rec := nodeTypeRequest(t, router, token, "POST", "/nodes", body)
+	require.Equal(t, 409, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "agent_too_old")
+	n := &models.Node{Name: name, Hostname: name + ".test", IPAddress: "192.0.2.5", Mode: models.NodeModeAllInOne, NodeType: "static", Status: models.NodeStatusActive, AgentURL: "https://192.0.2.5:9443"}
+	require.NoError(t, repo.NewNodeRepo(db).Create(t.Context(), n))
+	t.Cleanup(func() { _, err := db.Exec("DELETE FROM nodes WHERE id=$1", n.ID); require.NoError(t, err) })
+	rec = nodeTypeRequest(t, router, token, "PUT", "/nodes/"+n.ID.String(), body)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+}

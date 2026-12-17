@@ -27,7 +27,7 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
 
 FROM node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS build-frontend
 
-RUN npm install -g pnpm@12.26.0
+RUN npm install -g pnpm@12.28.0
 
 WORKDIR /monorepo
 
@@ -39,9 +39,9 @@ RUN pnpm install --frozen-lockfile --filter @phpanel/dns-manager-frontend...
 
 RUN cd apps/dns-manager/frontend && pnpm build
 
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 
-RUN apk add --no-cache ca-certificates tzdata
+RUN apk add --no-cache 'busybox>=1.37.0-r33' ca-certificates tzdata
 
 RUN adduser -D -u 1001 phpanel
 

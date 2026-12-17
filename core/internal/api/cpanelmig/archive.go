@@ -15,12 +15,6 @@ import (
 
 // ArchiveOffset reports how much of the archive the node already holds, which
 // is where an interrupted upload continues from.
-// @Summary Read a cPanel migration's staged archive offset
-// @Tags Migrations
-// @Security BearerAuth
-// @Produce json
-// @Success 200 {object} httputil.JSONResponse
-// @Router /cpanel-migrations/{id}/archive [get]
 func (h *Handler) ArchiveOffset(w http.ResponseWriter, r *http.Request) {
 	job, ok := h.job(w, r)
 	if !ok {
@@ -44,13 +38,6 @@ func (h *Handler) ArchiveOffset(w http.ResponseWriter, r *http.Request) {
 // node's staging slot, so an archive larger than the panel's memory is not a
 // special case, and a dropped upload resumes from what the node holds rather
 // than from anything recorded here.
-// @Summary Upload part of a cPanel migration archive
-// @Tags Migrations
-// @Security BearerAuth
-// @Accept octet-stream
-// @Produce json
-// @Success 200 {object} httputil.JSONResponse
-// @Router /cpanel-migrations/{id}/archive [post]
 func (h *Handler) UploadArchive(w http.ResponseWriter, r *http.Request) {
 	job, ok := h.job(w, r)
 	if !ok {

@@ -1,3 +1,4 @@
+import { hasSection, useAccountKind } from "../../lib/account-kind";
 import { Fragment } from "react";
 import { NavLink, useLocation } from "react-router";
 import { useTranslation } from "react-i18next";
@@ -9,6 +10,7 @@ import { cn } from "@phpanel/ui";
 import { Button } from "@phpanel/ui/components/button";
 import { Separator } from "@phpanel/ui/components/separator";
 import {
+  FolderOpen,
   LayoutDashboard,
   CreditCard,
   Users,
@@ -88,6 +90,7 @@ const ownerNav: NavItem[] = [
   { labelKey: "nav.reports", to: "/operational-reports", icon: BarChart3 },
   { labelKey: "nav.connLogs", to: "/connection-logs", icon: Radio },
   { labelKey: "nav.auditLog", to: "/audit-log", icon: ScrollText },
+  { labelKey: "nav.serviceClients", to: "/service-clients", icon: Network },
   { labelKey: "nav.webhooks", to: "/webhooks", icon: Webhook },
 
   // Brand
@@ -126,6 +129,11 @@ const simpleAccountNav: NavItem[] = [
   { labelKey: "nav.simple.apps", to: "/apps", icon: AppWindow },
 ];
 
+const staticNav: NavItem[] = [
+  ...accountNav.filter(item => hasSection("static", item.to)),
+  { labelKey: "nav.files", to: "/files", icon: FolderOpen },
+];
+
 const settingsNav: NavItem = { labelKey: "nav.settings", to: "/settings", icon: Settings };
 
 type AppName = "admin" | "account";
@@ -151,6 +159,7 @@ function ownsPath(item: NavItem, pathname: string): boolean {
 
 /** Label key of the menu entry the current page belongs to, if any. */
 export function navLabelKeyFor(role: UserRole, app: AppName, uiMode: string, pathname: string): string | undefined {
+  if (app === "account" && pathname === "/files") return "nav.files";
   // The full menu comes second so a page that simple mode hides still gets its name.
   return [...navItemsFor(role, app, uiMode), ...navItemsFor(role, app, "advanced"), settingsNav]
     .find((item) => ownsPath(item, pathname))?.labelKey;
@@ -174,9 +183,10 @@ export function Sidebar({ onNavigate, app = "admin" }: SidebarProps) {
   const uiMode = usePreferencesStore((s) => s.uiMode);
   const setUiMode = usePreferencesStore((s) => s.setUiMode);
   const brandName = useWhitelabelStore((s) => s.settings?.brand_name);
+  const kind = useAccountKind();
   if (!user) return null;
 
-  const navItems = navItemsFor(user.role, app, uiMode);
+  const navItems = kind === "static" ? staticNav : navItemsFor(user.role, app, uiMode);
   // Simple mode hides pages; only the account menu has a simple variant.
   const hasSimpleMode = navItems === simpleAccountNav || navItems === accountNav;
 

@@ -244,9 +244,12 @@ func TestImportDNSZoneKeepsApexNSAndDropsSOA(t *testing.T) {
 	}
 	require.Equal(t, "SOA", resp.Data.Skipped[0].Type)
 
+	// The domain's CAA setting is on, so the panel's rows follow the import.
 	require.Equal(t, []string{
 		"A @ 192.0.2.10",
 		"A www 192.0.2.11",
+		"CAA @ 0 issue \"letsencrypt.org\"",
+		"CAA @ 0 issue \"sectigo.com\"",
 		"NS @ ns1.fleet.test.",
 		"NS @ ns2.fleet.test.",
 		"NS shop ns1.shop-host.test.",
