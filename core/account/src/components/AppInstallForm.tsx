@@ -38,6 +38,8 @@ export interface AppInstallFormProps {
   app: InstallableApp;
   domainId: string;
   onInstalled?: (r: InstallRecord) => void;
+  // A failed install stays in the list of installed apps until it is removed.
+  onFailed?: () => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -52,7 +54,7 @@ function initValues(fields: InstallableAppField[]): Record<string, string> {
 const POLL_INTERVAL_MS = 3_000;
 const POLL_TIMEOUT_MS = 10 * 60 * 1_000; // 10 minutes
 
-export function AppInstallForm({ app, domainId, onInstalled }: AppInstallFormProps) {
+export function AppInstallForm({ app, domainId, onInstalled, onFailed }: AppInstallFormProps) {
   const { t, i18n } = useTranslation();
   const [values, setValues] = useState<Record<string, string>>(() => initValues(app.inputs));
   const [path, setPath] = useState("");
@@ -153,7 +155,8 @@ export function AppInstallForm({ app, domainId, onInstalled }: AppInstallFormPro
           // Timer has already fired — no clearTimeout needed here.
           setInstalling(null);
           setSubmitting(false);
-          toast.error(record.message || t("appInstallForm.failed"));
+          toast.error(record.wrote_nothing ? t("appInstallForm.filesPresent", { name: app.name }) : record.message || t("appInstallForm.failed"));
+          onFailed?.();
         } else {
           // Still installing — schedule the next tick
           scheduleNextPoll(installId);

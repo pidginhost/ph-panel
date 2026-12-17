@@ -77,7 +77,8 @@ func (a *AuditLogger) record(r *http.Request, userID *uuid.UUID, role, action, r
 
 	entry.ActorType = "system"
 	if c, id, ok := mw.ServiceClientFromCtx(r.Context()); ok {
-		entry.UserID = &c.ResellerID
+		provider := c.ProviderID()
+		entry.UserID = &provider
 		entry.ActorType = "service"
 		entry.Role = "service"
 		entry.ActorCredentialID = &id
