@@ -1182,7 +1182,7 @@ export function DomainDetailPage() {
           {domain.ssl_enabled && domain.ssl_fingerprint && (
             <div><span className="text-muted-foreground w-28 inline-block">{t("domainDetail.sslFingerprint")}</span> <span className="font-mono text-xs">{domain.ssl_fingerprint}</span></div>
           )}
-          <DomainCAASwitch domain={domain} records={dnsRecords} onChanged={fetchData} />
+          {!staticAccount && <DomainCAASwitch domain={domain} records={dnsRecords} onChanged={fetchData} />}
         </CardContent>
       </Card>
 

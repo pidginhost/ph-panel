@@ -2760,6 +2760,7 @@ it("offers site names, DNS instructions and protection without querying hosting 
     expect(screen.getByRole("tab", { name })).toBeVisible();
   }
   expect(screen.queryByRole("tab", { name: /DNS|Subdomains|Apps/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("switch", { name: /CAA/ })).not.toBeInTheDocument();
   for (const call of [apiMocks.dnsListRecords, apiMocks.domainPhpVersionGet, apiMocks.wordPressStatus, apiMocks.directoryIndexRulesList]) {
     expect(call).not.toHaveBeenCalled();
   }
