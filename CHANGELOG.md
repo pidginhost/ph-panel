@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The account API lists the versions of a static site that are on its server, makes an earlier one live again, and deletes one that is not live. On a site without a live version, the one its server still points to can be deleted once it is the only one. When a version cannot go live, the answer says why, with the line for an error in its settings file, and the site goes on as it was.
 - Moves check the destination can serve live static sites, restores follow the version in the backup, and cPanel imports leave static sites alone. Removing a domain deletes its uploaded versions unless its files are shared or kept.
 - The static site guide includes a CI upload example, routing rules and help for failed deploys.
-- The node checks warn when a mail server's hostname has no SPF record, which forwarded mail now needs to pass SPF.
+- The node checks warn when they cannot confirm that a mail server's hostname authorizes its addresses to send forwarded mail.
 - The domain page now publishes static sites from ZIP and tar.gz archives and manages versions. Customers can limit a deploy token to one site, and owners can lower upload limits in Fleet settings.
 
 ### Changed

@@ -115,16 +115,12 @@ func (h *Handler) RunNodePreflight(w http.ResponseWriter, r *http.Request) {
 			defer wg.Done()
 			add(checkMailDNSBL(ctx, node.IPAddress))
 		}()
-	}
 
-	// 3b) SPF on the node hostname. The agent rewrites the sender of
-	// forwarded mail to an SRS address on that name; without an SPF
-	// record listing the node, receivers fail those messages anyway.
-	if node.MailEnabled {
+		// Forwarded mail uses the node hostname as its SRS domain.
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			add(checkSRSDomainSPF(ctx, node.Hostname, node.IPAddress))
+			add(checkSRSDomainSPFWithResolver(ctx, net.DefaultResolver, node.Hostname, node.IPAddress, node.IPv6Address))
 		}()
 	}
 
@@ -282,69 +278,6 @@ func checkMailDNSBLWithResolver(ctx context.Context, resolver hostLookupResolver
 	}
 	c.Status = "ok"
 	return c
-}
-
-type txtLookupResolver interface {
-	LookupTXT(ctx context.Context, name string) ([]string, error)
-}
-
-func checkSRSDomainSPF(ctx context.Context, hostname, ip string) PreflightCheck {
-	return checkSRSDomainSPFWithResolver(ctx, &net.Resolver{}, hostname, ip)
-}
-
-// checkSRSDomainSPFWithResolver passes when the hostname's SPF record
-// authorizes the node through a, mx, or an ip4/ip6 range holding its
-// address. include: and redirect= are not followed, so a record that
-// authorizes the node only through them warns.
-func checkSRSDomainSPFWithResolver(ctx context.Context, resolver txtLookupResolver, hostname, ip string) PreflightCheck {
-	c := PreflightCheck{Name: "SRS domain SPF"}
-	hostname = strings.TrimSuffix(strings.TrimSpace(hostname), ".")
-	addr := net.ParseIP(strings.TrimSpace(ip))
-	if hostname == "" || addr == nil {
-		c.Status = "pending"
-		c.Detail = "hostname or ip_address not yet known"
-		return c
-	}
-	c.Status = "warn"
-	c.Hint = "Publish \"v=spf1 a -all\" as a TXT record on " + hostname + ": forwarded mail is sent from SRS addresses on that name."
-	records, err := resolver.LookupTXT(ctx, hostname)
-	if err != nil && !isDNSNotFound(err) {
-		c.Detail = "TXT lookup error: " + err.Error()
-		return c
-	}
-	for _, record := range records {
-		fields := strings.Fields(record)
-		if len(fields) == 0 || !strings.EqualFold(fields[0], "v=spf1") {
-			continue
-		}
-		for _, term := range fields[1:] {
-			if spfTermAuthorizes(strings.ToLower(term), addr) {
-				c.Status, c.Hint = "ok", ""
-				return c
-			}
-		}
-		c.Detail = "SPF record does not list " + addr.String() + " through a, mx, ip4 or ip6 (include: is not evaluated): " + record
-		return c
-	}
-	c.Detail = "no SPF record on " + hostname
-	return c
-}
-
-func spfTermAuthorizes(term string, addr net.IP) bool {
-	term = strings.TrimPrefix(term, "+")
-	switch {
-	case term == "a" || term == "mx":
-		return true
-	case strings.HasPrefix(term, "ip4:") || strings.HasPrefix(term, "ip6:"):
-		value := term[len("ip4:"):]
-		if !strings.Contains(value, "/") {
-			other := net.ParseIP(value)
-			return other != nil && other.Equal(addr)
-		}
-		_, network, err := net.ParseCIDR(value)
-		return err == nil && network.Contains(addr)
-	}
-	return false
 }
 
 func reverseIPv4ForDNSBL(v4 net.IP) string {

@@ -116,12 +116,19 @@ zones for the node's IPv4 address and marks confirmed listings as failures.
 Transient DNSBL lookup errors are warnings so a resolver outage does not block
 bootstrap.
 
-Mail-enabled nodes also get an SPF check on the node hostname. The agent sends
-forwarded mail from SRS addresses on that name, so receivers check SPF against
-it. The check passes when the hostname's SPF record lists the node through
-`a`, `mx`, or an `ip4`/`ip6` range holding its address, and warns otherwise.
-It does not follow `include:` or `redirect=`. Publish `v=spf1 a -all` on the
-hostname to clear it. The warning never blocks bootstrap.
+On mail-enabled nodes, preflight checks SPF on the node hostname used for
+forwarded mail. Verify that this name matches Postfix's `myhostname` and that
+the configured IPv4 and IPv6 addresses are the ones that send mail.
+The check looks for one SPF record that authorizes each address in order
+of first match. It checks bare `a` against the hostname's A or AAAA records,
+bare `mx` against the mail exchangers' addresses, and `ip4` or `ip6` against
+the listed addresses or ranges. It does not follow `include:` or `redirect=`.
+Unsupported policies and DNS errors can cause warnings. SPF never blocks
+bootstrap.
+
+If the hostname has no SPF record and only its A and AAAA addresses send
+mail, publish `v=spf1 a -all` as a TXT record. Otherwise, check the existing
+policy and preserve other authorized senders. Never add a second SPF record.
 
 ## Edit a hosting server
 
