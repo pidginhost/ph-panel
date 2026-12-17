@@ -1,6 +1,7 @@
 package account
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -71,12 +72,15 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 	// uninstalled once the node's limit on an install has passed; the
 	// check ends it then, for a customer who never polled its status.
 	if row.Status == "installing" && row.AgentJobID == "" {
-		ended, err := h.installedApps.EndAbandoned(r.Context(), row.ID)
-		if err != nil {
+		if _, err := h.installedApps.EndAbandoned(r.Context(), row.ID); err != nil {
 			httputil.RespondError(w, http.StatusInternalServerError, "install_update_failed")
 			return
 		}
-		if !ended {
+		row = h.storedInstall(w, r, installID)
+		if row == nil {
+			return
+		}
+		if row.Status == "installing" {
 			httputil.RespondError(w, http.StatusConflict, "install_in_progress")
 			return
 		}
@@ -110,21 +114,15 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 			httputil.RespondError(w, status, code)
 			return
 		}
-		// Another request may have settled or removed it at the same moment.
-		row, err = h.installedApps.FindByID(r.Context(), installID)
-		if err != nil {
-			httputil.RespondError(w, http.StatusInternalServerError, "install_lookup_failed")
-			return
-		}
+		row = h.storedInstall(w, r, installID)
 		if row == nil {
-			httputil.RespondError(w, http.StatusNotFound, "install_not_found")
 			return
 		}
 	}
 
 	// Files are deleted only for an install the node has confirmed as finished
-	// and as having written them. A failed one may have written nothing, and
-	// its folder may hold a site the panel does not know.
+	// and as having written them. A failed or unconfirmed one may have written
+	// nothing, and its folder may hold a site the panel does not know.
 	confirmed := row.Status == "ready" && !row.WroteNothing
 	if !confirmed {
 		keepFiles = true
@@ -198,11 +196,7 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !keepFiles && refusal != nil {
-			if refusal.blockedBy == nil {
-				httputil.RespondError(w, http.StatusConflict, refusal.code)
-			} else {
-				httputil.RespondErrorData(w, http.StatusConflict, refusal.code, map[string]any{"blocked_by": refusal.blockedBy})
-			}
+			refusal.respond(w)
 			return
 		}
 		if nodeErr != nil {
@@ -363,17 +357,13 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 // decides from the stored row. It returns a status and an error code when the
 // install still runs or its outcome could not be learned or stored.
 func (h *Handler) settleInstall(ctx context.Context, account *models.Account, row *models.InstalledApp) (int, string) {
-	var st *agentv1.InstallAppStatusResponse // nil, without a job, reads as not found
-	if row.AgentJobID != "" {
-		var err error
-		nodeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		st, err = h.applyPusher.InstallAppStatus(nodeCtx, *account.NodeID, &agentv1.InstallAppStatusRequest{JobId: row.AgentJobID})
-		cancel()
-		if err != nil {
-			slog.Warn("app uninstall: install state unknown; nothing changed", // #nosec G706 -- slog JSON handler escapes structured values
-				"install_id", row.ID, "slug", row.AppSlug, "error", err)
-			return http.StatusBadGateway, "app_install_state_unknown"
-		}
+	nodeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	st, err := h.applyPusher.InstallAppStatus(nodeCtx, *account.NodeID, &agentv1.InstallAppStatusRequest{JobId: row.AgentJobID})
+	cancel()
+	if err != nil {
+		slog.Warn("app uninstall: install state unknown; nothing changed", // #nosec G706 -- slog JSON handler escapes structured values
+			"install_id", row.ID, "slug", row.AppSlug, "error", err)
+		return http.StatusBadGateway, "app_install_state_unknown"
 	}
 	switch {
 	case st.GetState() == agentv1.InstallJobState_RUNNING:
@@ -385,9 +375,13 @@ func (h *Handler) settleInstall(ctx context.Context, account *models.Account, ro
 		}
 		return http.StatusInternalServerError, code
 	}
-	row.Status = "failed"
-	row.WroteNothing = st.GetFound() && st.GetAlreadyInstalled()
-	if err := h.installedApps.Update(ctx, row); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	outcome, wroteNothing := "unconfirmed", false
+	if installFailed(row, st) {
+		outcome, wroteNothing = "failed", st.GetAlreadyInstalled()
+	}
+	// When another request stored an outcome first, that one stands: the
+	// caller reads the row again and decides from it.
+	if _, err := h.installedApps.MarkEnded(ctx, row.ID, outcome, wroteNothing); err != nil {
 		slog.Error("app uninstall: install state not stored; nothing removed", // #nosec G706 -- slog JSON handler escapes structured values
 			"install_id", row.ID, "slug", row.AppSlug, "error", err)
 		return http.StatusInternalServerError, "app_install_state_unknown"
@@ -424,8 +418,22 @@ const (
 
 // folderRefusal says why an uninstall may not empty the install's folder.
 type folderRefusal struct {
+	status    int // 409 when zero
 	code      string
 	blockedBy *folderUser // for app_folder_shared, when it is certain
+	files     string      // for wordpress_database_in_use: what became of the files, when known
+}
+
+func (f *folderRefusal) respond(w http.ResponseWriter) {
+	if f.blockedBy == nil {
+		httputil.RespondError(w, cmp.Or(f.status, http.StatusConflict), f.code)
+		return
+	}
+	data := map[string]any{"blocked_by": f.blockedBy}
+	if f.files != "" {
+		data["files"] = f.files
+	}
+	httputil.RespondErrorData(w, http.StatusConflict, f.code, data)
 }
 
 // folderUser is a site or an app of the account and its folder.
@@ -456,7 +464,24 @@ func (h *Handler) clearInstallFolder(
 		return "", nil, nil, fmt.Errorf("begin folder check: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck
-	folder, refusal, err = uninstallFolder(ctx, tx, row, sub)
+	account, err := repo.NewAccountRepo(tx).FindByIDForUpdate(ctx, row.AccountID)
+	if err != nil || account == nil {
+		return "", nil, nil, errors.Join(errors.New("lock account"), err)
+	}
+	// Another uninstall can finish between the first read and the
+	// account lock. Keep the row until the removal ends, so its path
+	// cannot be freed and reused while the node deletes files.
+	var id uuid.UUID
+	err = tx.QueryRowContext(ctx, `SELECT id FROM installed_apps
+		WHERE id = $1 AND account_id = $2 AND domain_id = $3 FOR UPDATE`,
+		row.ID, row.AccountID, row.DomainID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil, nil, errInstallGone
+	}
+	if err != nil {
+		return "", nil, nil, fmt.Errorf("lock install: %w", err)
+	}
+	folder, refusal, err = uninstallFolder(ctx, tx, account, row, sub, documentRootInUse)
 	if err != nil || refusal != nil || keepFiles {
 		return "", refusal, nil, err
 	}
@@ -467,31 +492,17 @@ func (h *Handler) clearInstallFolder(
 
 var errInstallGone = errors.New("install is gone")
 
-// uninstallFolder locks the account and returns the folder the uninstall of
+// The caller locks the account and the app or WordPress record first.
+// uninstallFolder returns the folder the uninstall of
 // row empties on the node, or the refusal: the folder is not known, or
 // another site or app is, or may be, in it. sub is the install's subdomain,
-// nil for an install on a domain; it may be deleted.
-func uninstallFolder(ctx context.Context, tx *sql.Tx, row *models.InstalledApp, sub *models.Subdomain) (string, *folderRefusal, error) {
-	account, err := repo.NewAccountRepo(tx).FindByIDForUpdate(ctx, row.AccountID)
-	if err != nil {
-		return "", nil, fmt.Errorf("lock account: %w", err)
-	}
-	if account == nil {
-		return "", nil, errors.New("account is gone")
-	}
-	// Another uninstall can finish between the initial read and this
-	// lock. Keep the row until removal finishes so its path cannot be
-	// freed and reused while the node is deleting files.
-	var id uuid.UUID
-	err = tx.QueryRowContext(ctx, `SELECT id FROM installed_apps
-		WHERE id = $1 AND account_id = $2 AND domain_id = $3 FOR UPDATE`,
-		row.ID, row.AccountID, row.DomainID).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil, errInstallGone
-	}
-	if err != nil {
-		return "", nil, fmt.Errorf("lock install: %w", err)
-	}
+// nil for an install on a domain; it may be deleted. inUse reports whether
+// the removal would take files of one of the other folders: an app's takes
+// everything in the folder, a WordPress's takes less.
+func uninstallFolder(
+	ctx context.Context, tx *sql.Tx, account *models.Account, row *models.InstalledApp, sub *models.Subdomain,
+	inUse func(home, root string, others []string) bool,
+) (string, *folderRefusal, error) {
 	folder, known := installFolder(row, sub)
 	if known {
 		_, known = homeRelativeDocumentRoot(account.HomeDir, domainDocumentRootOrDefault(folder))
@@ -505,7 +516,7 @@ func uninstallFolder(ctx context.Context, tx *sql.Tx, row *models.InstalledApp, 
 	}
 	for i := range others {
 		unknown := others[i].Kind == "app_unknown_folder"
-		if !unknown && !documentRootInUse(account.HomeDir, domainDocumentRootOrDefault(folder), []string{others[i].root}) {
+		if !unknown && !inUse(account.HomeDir, domainDocumentRootOrDefault(folder), []string{others[i].root}) {
 			continue
 		}
 		refusal := &folderRefusal{code: "app_folder_shared"}
@@ -613,12 +624,12 @@ func otherFolders(ctx context.Context, tx *sql.Tx, account *models.Account, row 
 	}
 
 	// WordPress has no installed_apps row: a database linked to a domain
-	// stands for the install at that path. Its folder is not recorded, so it
-	// counts in the domain's root and, on the domain of row, also under the
-	// root row was installed in.
+	// stands for the install at that path. When row is a WordPress, its own
+	// database is left out.
 	for i := range databases {
 		db := &databases[i]
-		if db.DomainID == nil || appDatabases[db.ID] || live[*db.DomainID] == nil {
+		if db.DomainID == nil || appDatabases[db.ID] || live[*db.DomainID] == nil ||
+			(row.DatabaseOwned && row.DatabaseID != nil && db.ID == *row.DatabaseID) || withoutFiles(db) {
 			continue
 		}
 		domain := live[*db.DomainID]
@@ -627,20 +638,29 @@ func otherFolders(ctx context.Context, tx *sql.Tx, account *models.Account, row 
 			others = append(others, folderUser{root: db.InstallPath})
 			continue
 		}
-		// Only the WordPress installer names databases wp_. Others are left
-		// from app installs that did not start, or are about to.
-		var user folderUser
 		if strings.HasPrefix(db.Name, "wp_") {
-			user = folderUser{Kind: "app", Name: domain.Name + db.InstallPath, App: "wordpress"}
-		}
-		user.root = domainDocumentRootOrDefault(domain.DocumentRoot) + db.InstallPath
-		others = append(others, user)
-		if domain.ID == row.DomainID && row.SubdomainID == nil {
-			// A path install records the full folder. WordPress paths
-			// are relative to the site's root, even after a move.
-			root := strings.TrimSuffix(domainDocumentRootOrDefault(folder), row.InstallPath)
-			user.root = root + db.InstallPath
+			user := folderUser{Kind: "app", Name: domain.Name + db.InstallPath, App: "wordpress"}
+			if db.DocumentRoot == nil {
+				user.Kind = "app_unknown_folder"
+			} else {
+				user.root = *db.DocumentRoot
+			}
 			others = append(others, user)
+			continue
+		}
+		// An imported subdomain can have an absolute folder. Its database
+		// key also looks like a URL path, so check both interpretations.
+		if _, ok := homeRelativeDocumentRoot(account.HomeDir, db.InstallPath); ok {
+			others = append(others, folderUser{root: db.InstallPath})
+		}
+		// An unlinked database has no recorded site root. Check the
+		// current root and the one in use when row was installed.
+		others = append(others, folderUser{root: domainDocumentRootOrDefault(domain.DocumentRoot) + db.InstallPath})
+		if domain.ID == row.DomainID && row.SubdomainID == nil {
+			// A path install records the full folder; database paths are
+			// relative to the site's root, even after a move.
+			root := strings.TrimSuffix(domainDocumentRootOrDefault(folder), row.InstallPath)
+			others = append(others, folderUser{root: root + db.InstallPath})
 		}
 	}
 	return others, nil

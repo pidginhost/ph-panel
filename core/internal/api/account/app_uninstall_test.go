@@ -409,14 +409,16 @@ func TestUninstallApp_SharedDB_NoDBDrop(t *testing.T) {
 	slug := "uninstall-shared-" + uuid.New().String()[:8]
 	seedInstallCatalogEntry(t, db, slug, makeNoDBManifest(slug), true)
 
-	// Create a standalone database row that the install should NOT touch.
+	// The database of a WordPress beside the app, which the uninstall must NOT
+	// touch.
 	dbRepo := repo.NewDatabaseRepo(db)
 	sharedDB := &models.Database{
-		AccountID: acctID,
-		DomainID:  &domain.ID,
-		Name:      "shared_db_" + uuid.New().String()[:8],
-		Engine:    "mariadb",
-		Username:  "shared_user_" + uniqueSuffix(),
+		AccountID:    acctID,
+		DomainID:     &domain.ID,
+		DocumentRoot: &domain.DocumentRoot,
+		Name:         "shared_db_" + uuid.New().String()[:8],
+		Engine:       "mariadb",
+		Username:     "shared_user_" + uniqueSuffix(),
 	}
 	if err := dbRepo.Create(t.Context(), sharedDB); err != nil {
 		t.Fatalf("create shared db: %v", err)

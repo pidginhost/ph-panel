@@ -118,15 +118,38 @@ const deleteDescriptionKeys: Record<string, string> = {
 function uninstallFilesKey(status?: string, wroteNothing?: boolean): string {
   if (wroteNothing) return "domainDetail.uninstallAppNothing";
   if (status === "ready") return "domainDetail.uninstallAppReady";
+  if (status === "unconfirmed") return "domainDetail.uninstallAppUnconfirmed";
   return status === "installing" ? "domainDetail.uninstallAppInstalling" : "domainDetail.uninstallAppFailed";
+}
+
+// What else it removes. A site whose install is not confirmed may work, and stops without its database.
+function uninstallRemovesKey(status?: string, databaseOwned?: boolean): string {
+  if (!databaseOwned) return "domainDetail.appKeepFilesRemovesNoDatabase";
+  return status === "installing" || status === "unconfirmed" ? "domainDetail.uninstallAppRemovesDatabase" : "domainDetail.appKeepFilesRemoves";
+}
+
+// The address of an install: the server's, or, as an unconfirmed install has
+// none, the site's. Empty when its subdomain is gone.
+function installURL(install: InstalledAppEntry, domain: Domain, subs: Subdomain[]): string {
+  if (install.url || install.status !== "unconfirmed") return install.url;
+  const prefix = subs.find((sub) => sub.id === install.subdomain_id)?.prefix;
+  if (install.subdomain_id && !prefix) return "";
+  return `${domain.ssl_enabled ? "https" : "http"}://${prefix ? `${prefix}.` : ""}${domain.name}${install.install_path ?? ""}`;
 }
 
 function sortDirectoryIndexRules(rules: DomainDirectoryIndexRule[]): DomainDirectoryIndexRule[] {
   return [...rules].sort((a, b) => a.path.localeCompare(b.path));
 }
 
-// The answers to an app uninstall that offer to keep the app's files.
-type KeepFilesReason = "app_folder_unknown" | "app_folder_shared";
+// The answers to an app or WordPress uninstall that offer to keep the files.
+const keepFilesReasonKeys = {
+  app_folder_unknown: "domainDetail.appKeepFilesReasonUnknown",
+  app_folder_shared: "domainDetail.appKeepFilesReasonShared",
+  wordpress_files_not_found: "wpInstall.keepFilesReasonNotFound",
+  wordpress_files_unreadable: "wpInstall.keepFilesReasonUnreadable",
+  wordpress_uninstall_failed_on_agent: "wpInstall.keepFilesReasonIncomplete",
+} as const;
+type KeepFilesReason = keyof typeof keepFilesReasonKeys;
 const KEEP_FILES_DELAY_MS = 1000;
 
 const blockerReasonKeys: Record<AppFolderBlocker["kind"], string> = {
@@ -592,7 +615,11 @@ export function DomainDetailPage() {
         // For WP, deleteTarget.id carries the install path so the
         // panel handler can disambiguate root vs sub-path installs
         // on the same domain. Empty path is the domain root.
-        await apps_installer.uninstallWordPress(id, { path: deleteTarget.id });
+        const res = deleteTarget.keepFiles
+          ? await apps_installer.uninstallWordPress(id, { path: deleteTarget.id }, { keepFiles: true })
+          : await apps_installer.uninstallWordPress(id, { path: deleteTarget.id });
+        if (res?.data?.files === "kept") done = t("domainDetail.uninstallAppFilesKept");
+        else if (res?.data?.files === "partial") done = t("wpInstall.uninstalledFilesPartial");
       } else if (deleteTarget.type === "app_install") {
         setUninstallingAppID(deleteTarget.id);
         try {
@@ -609,17 +636,25 @@ export function DomainDetailPage() {
       fetchData();
       refreshQuota();
     } catch (err) {
-      const code = apiErrorCode(err);
-      if (deleteTarget.type === "app_install" && !deleteTarget.keepFiles && (code === "app_folder_unknown" || code === "app_folder_shared")) {
-        // Nothing was deleted. The choice to keep the files is offered only
-        // now, so it cannot be picked by mistake for an app the panel can remove.
+      const code = apiErrorCode(err)?.split(":")[0]; // a detail of the server can follow
+      if (!deleteTarget.keepFiles && code && Object.hasOwn(keepFilesReasonKeys, code)) {
+        // The choice to keep the files is offered only now, so it cannot be
+        // picked by mistake for an app the panel can remove.
         // The page may have moved to another domain meanwhile.
-        setDeleteTarget((current) => (current === deleteTarget ? { ...deleteTarget, keepFiles: code, blockedBy: folderBlocker(err) } : current));
+        setDeleteTarget((current) => (current === deleteTarget ? { ...deleteTarget, keepFiles: code as KeepFilesReason, blockedBy: folderBlocker(err) } : current));
         return;
       }
       // The folder is free by now: start again from the normal uninstall.
       if (code === "app_keep_files_not_needed") setDeleteTarget(null);
-      toast.error(err instanceof Error ? err.message : t("domainDetail.deleteFailed"));
+      // Another tab, or an earlier try whose answer was lost, was faster.
+      if (code === "wordpress_install_not_found") {
+        setDeleteTarget(null);
+        fetchData();
+      }
+      const user = code === "wordpress_database_in_use" ? folderBlocker(err) : undefined;
+      // An app can start to use the database while the server removes the files.
+      const filesGone = (err as { data?: { files?: string } } | null)?.data?.files === "wiped";
+      toast.error(user ? t(filesGone ? "wpInstall.databaseInUseFilesGone" : "wpInstall.databaseInUse", { app: appName(user.app ?? ""), name: user.name }) : err instanceof Error ? err.message : t("domainDetail.deleteFailed"));
     } finally {
       setDeleting(false);
     }
@@ -1703,7 +1738,7 @@ export function DomainDetailPage() {
                             {t("wpInstall.fileMissing")}
                           </span>
                         )}
-                        {inst.installed && (
+                        {inst.installed && !inst.wrote_nothing && (
                           <IconButton
                             tooltip={t("wpInstall.update")}
                             disabled={wpUpdatingPath !== null}
@@ -1712,22 +1747,31 @@ export function DomainDetailPage() {
                             <RefreshCw className={`h-3.5 w-3.5 ${wpUpdatingPath === inst.path ? "animate-spin" : ""}`} />
                           </IconButton>
                         )}
-                        <IconButton
-                          tooltip={t("wpInstall.uninstall")}
-                          disabled={wpUpdatingPath !== null}
-                          onClick={() => setDeleteTarget({
-                            type: "wp_install",
-                            // Path doubles as the resource id for the
-                            // shared confirm dialog; empty string is
-                            // valid (it's the domain root install).
-                            id: inst.path,
-                            label: `WordPress ${inst.path === "" ? "/" : inst.path}`,
-                          })}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </IconButton>
+                        {!inst.managed_as_app && (
+                          <IconButton
+                            tooltip={t("wpInstall.uninstall")}
+                            disabled={wpUpdatingPath !== null}
+                            onClick={() => setDeleteTarget({
+                              type: "wp_install",
+                              // Path doubles as the resource id for the
+                              // shared confirm dialog; empty string is
+                              // valid (it's the domain root install).
+                              id: inst.path,
+                              // Every listed WordPress has its own database.
+                              databaseOwned: true,
+                              wroteNothing: inst.wrote_nothing,
+                              status: inst.status,
+                              label: `WordPress ${inst.path === "" ? "/" : inst.path}`,
+                            })}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </IconButton>
+                        )}
                       </div>
                     </div>
+                    {inst.managed_as_app && (
+                      <div className="text-xs text-muted-foreground">{t("wpInstall.managedAsApp")}</div>
+                    )}
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="text-muted-foreground">{t("wpInstall.siteURL")}</span>
                       <a className="text-primary underline break-all" href={inst.site_url} target="_blank" rel="noopener noreferrer">
@@ -1792,7 +1836,7 @@ export function DomainDetailPage() {
                 <CardTitle>{t("domainDetail.appsInstalledTitle")}</CardTitle>
               </CardHeader>
               <CardContent className="space-y-3">
-                {installedApps.map((install) => (
+                {installedApps.map((install) => ({ install, url: installURL(install, domain, subs) })).map(({ install, url }) => (
                   <div key={install.id} className="rounded-md border p-3 text-sm space-y-1">
                     <div className="flex items-center justify-between gap-2">
                       <div>
@@ -1820,15 +1864,18 @@ export function DomainDetailPage() {
                         <Trash2 className={`h-3.5 w-3.5 ${uninstallingAppID === install.id ? "animate-spin" : ""}`} />
                       </IconButton>
                     </div>
-                    {install.url && (
+                    {url && (
                       <div>
-                        <a className="text-primary underline break-all text-xs" href={install.url} target="_blank" rel="noopener noreferrer">
-                          {install.url}
+                        <a className="text-primary underline break-all text-xs" href={url} target="_blank" rel="noopener noreferrer">
+                          {url}
                         </a>
                       </div>
                     )}
                     {install.status && install.status !== "ready" && (
                       <div className="text-xs text-muted-foreground">{appStatusLabel(install.status)}</div>
+                    )}
+                    {install.status === "unconfirmed" && (
+                      <div className="text-xs text-muted-foreground">{t("domainDetail.appUnconfirmedHint")}</div>
                     )}
                   </div>
                 ))}
@@ -1929,18 +1976,20 @@ export function DomainDetailPage() {
                 <AlertDialogDescription>
                   <span className="block">{deleteTarget.blockedBy
                     ? t(blockerReasonKeys[deleteTarget.blockedBy.kind], { name: deleteTarget.blockedBy.name, app: appName(deleteTarget.blockedBy.app ?? "") })
-                    : t(deleteTarget.keepFiles === "app_folder_shared" ? "domainDetail.appKeepFilesReasonShared" : "domainDetail.appKeepFilesReasonUnknown")}</span>
+                    : t(keepFilesReasonKeys[deleteTarget.keepFiles])}</span>
                   <span className="mt-2 block">{t(deleteTarget.databaseOwned ? "domainDetail.appKeepFilesRemoves" : "domainDetail.appKeepFilesRemovesNoDatabase")}</span>
-                  <span className="mt-2 block">{t("domainDetail.appKeepFilesAfter")}</span>
+                  {deleteTarget.keepFiles !== "wordpress_files_not_found" && (
+                    <span className="mt-2 block">{t("domainDetail.appKeepFilesAfter")}</span>
+                  )}
                 </AlertDialogDescription>
               </>
             ) : (
               <>
                 <AlertDialogTitle className="break-words">{t("domainDetail.deleteTitle", { label: deleteTarget?.label })}</AlertDialogTitle>
-                {deleteTarget?.type === "app_install" ? (
+                {deleteTarget && (deleteTarget.type === "app_install" || deleteTarget.wroteNothing || deleteTarget.status === "failed") ? (
                   <AlertDialogDescription>
                     <span className="block">{t(uninstallFilesKey(deleteTarget.status, deleteTarget.wroteNothing))}</span>
-                    <span className="mt-2 block">{t(deleteTarget.databaseOwned ? "domainDetail.appKeepFilesRemoves" : "domainDetail.appKeepFilesRemovesNoDatabase")}</span>
+                    <span className="mt-2 block">{t(uninstallRemovesKey(deleteTarget.status, deleteTarget.databaseOwned))}</span>
                   </AlertDialogDescription>
                 ) : (
                   <AlertDialogDescription>{t(deleteDescriptionKeys[deleteTarget?.type ?? ""] ?? "domainDetail.deleteDescription")}</AlertDialogDescription>

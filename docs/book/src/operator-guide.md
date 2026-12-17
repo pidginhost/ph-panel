@@ -977,10 +977,16 @@ of the install, or removes it for an install on a path, but only when the node
 has confirmed that the install finished and wrote its files (status `ready`
 without `wrote_nothing`); for any other install it removes the record, the
 app's own new database and its cron jobs and keeps the files. For an install
-still marked `installing` it asks the node first: it answers 409
+still marked `installing` with a job ID, the panel asks the node first. It answers 409
 `app_install_in_progress` while the install runs and 502
 `app_install_state_unknown` when the node does not answer, and changes nothing.
-It also answers 409 when it must not empty the folder:
+
+Without a job ID, the panel cannot ask the node. For the first 16 minutes
+the status stays `installing` and uninstall returns 409 `install_in_progress`.
+After that, the next status check or uninstall marks the install `unconfirmed`.
+The files stay in place. Only uninstall removes the app's own database.
+
+Uninstall also returns 409 when it must not empty the folder:
 
 - `app_folder_unknown`: the panel does not know the folder.
 - `app_folder_shared`: the folder is also the folder of another live domain or
@@ -990,6 +996,9 @@ It also answers 409 when it must not empty the folder:
   it is: `kind` (`site`, `app` or `app_unknown_folder`), `name`, and `app`. An
   install inside another site's folder is normal and is not refused. Parked
   domains that show the same site and apps of deleted domains do not count.
+  An unfinished install can reserve a folder before it appears in the app
+  list. For imported subdomains the panel also checks the absolute folder
+  recorded with the database.
 
 After these two answers, `?keep_files=true` removes the record, the app's own
 database and its cron jobs and leaves every file in place, for the tenant to
@@ -1000,10 +1009,20 @@ the panel, keep the files" after either answer.
 Files that were kept must be deleted before the app is installed there again:
 the node installs nothing where it finds an earlier install, and the record is
 marked `wrote_nothing`. An install that got its own new database then ends as
-failed. The panel asks the node to drop the unused database. If the node
-does not confirm the drop, the database stays linked for uninstall to
-retry. If the account has no node or the agent client is unavailable, the
-status check returns 503 and leaves the install pending.
+failed, and that database is removed. Releases before this one stored an
+install over existing files as a normal one, without the mark, so uninstalling
+such an entry still deletes those files.
+
+`GET` on the same address answers with the status of an install: `installing`,
+or one of the final `ready`, `failed` and `unconfirmed`. Only a failure that the
+node confirms removes the app's own new database. When the node no longer knows
+the install, after a restart of its agent or about an hour after the end, or the
+account has no node, the status is `unconfirmed`: the site may work, so the
+panel deletes nothing. Uninstalling such an entry keeps its files and removes
+its database. This protection holds only when every panel instance runs this
+version: an instance of the previous one still drops the database of an
+`installing` entry whose job the node does not know, and treats an
+`unconfirmed` entry like any other at uninstall, so it may delete its files.
 
 The account stays locked while the node removes the files, for at most 30
 seconds. A removal that takes longer goes on at the node, but the panel no
@@ -1053,6 +1072,85 @@ The same list shows the current plugin and theme inventory reported by the
 agent through wp-cli, including available update versions. Inventory failures
 are shown per install so one broken WordPress tree does not hide other installs
 on the domain.
+
+Each WordPress install also records the folder it was sent to
+(`databases.document_root`), and uninstall, update and the list use that folder
+after the domain's root changes. The links in the list still open the domain,
+which may show another site by then. Migration 000206 filled in existing
+installs by the rules of migration 000205 above, with the same remaining risk;
+installs of deleted domains and those stored by a panel of the previous version
+stay unknown (NULL). For an unknown folder, list and update look in the
+domain's current root. An update first checks, like an uninstall below, that the
+WordPress there is this one, and otherwise answers 409
+`wordpress_update_not_found`.
+
+`DELETE /api/account/domains/{id}/install/wordpress` works only on a WordPress
+the panel has a record of. For any other, one uploaded by hand included, it
+answers 404 `wordpress_install_not_found` and deletes nothing, so sending the
+same uninstall twice never removes what is in the folder by then.
+
+The panel locks the account and the WordPress database record while it checks
+the folder and waits for the node to remove the files. A separate request to
+delete the database waits for this check and removal to finish.
+
+The following cases return 409 without deleting anything, with one exception
+in the last case.
+
+- `app_folder_unknown`: the panel does not know the folder.
+- `app_folder_shared`: the folder is also the folder of another live site or
+  install of the account, one of them is inside its `wp-admin`, `wp-content` or
+  `wp-includes`, or another install of the account is in an unknown folder;
+  `data.blocked_by` names the first one, as for apps. The node removes only
+  WordPress's own files, so sites in other folders inside it do not count. In
+  the same way a WordPress in an unknown folder blocks the removal of the files
+  of the account's other apps.
+- `wordpress_files_not_found`: the folder has no `wp-config.php`, or one that
+  names another database. The site may have been moved and still use this one.
+- `wordpress_files_unreadable`: the `wp-config.php` there cannot be opened, or
+  does not say in plain text which database it uses (`DB_NAME` from the
+  environment, from another file, or defined twice with different names).
+- `app_install_in_progress`: the panel has no answer of the node to an install
+  started less than 10 minutes ago.
+- `wordpress_managed_as_app`: an installed app owns the database; uninstall that
+  app instead.
+- `wordpress_database_in_use`: an app on any live domain of the account was
+  installed into this database; `data.blocked_by` names it. Uninstall it first.
+  The panel checks this again right before it drops the database. If an app was
+  installed into it while the node removed the files, only the database and the
+  record are left; `data.files` is then `wiped`, and the next uninstall after
+  that of the app finishes.
+
+After one of the first four, and after a 502
+`wordpress_uninstall_failed_on_agent` that left the WordPress in place, for
+example because its folder is a link, `?keep_files=true` drops the database,
+removes the record and leaves every file in place; for a WordPress the panel can
+remove it answers 409 `app_keep_files_not_needed`. The domain page offers this
+only after such an answer.
+
+The panel makes up the database name for each install and only the node gets it,
+so the name in `wp-config.php` also proves which files belong to installs from
+before this release. Comments in that file do not count. Only the node's answer
+that the file does not exist counts as missing. When the node cannot be asked or
+fails to look, the answer is 502 and nothing changes: `app_install_state_unknown`
+for an install whose result is not recorded, `wordpress_uninstall_failed` for any
+other.
+
+`databases.files_state` records what became of the files:
+
+| Value | Meaning | Next uninstall |
+|---|---|---|
+| `written` | the node finished the install | removes the files, then the database |
+| `failed` | the install did not finish | removes only the database and the record |
+| `none` | the node found a WordPress already there | removes only the database and the record |
+| `removing` | a removal was sent and did not end clearly | tries again while this WordPress is there; when its `wp-config.php` is gone, finishes within a day of the removal and asks after that; asks when another WordPress is there |
+| `refused` | the node could not remove the install, which is still there | tries again; accepts `keep_files` |
+| `removed` | the node removed the files, the database drop failed | drops the database |
+| NULL | not known, as for older installs | as `written`, if the config names the database |
+
+The answer says in `files` what happened: `wiped`, `kept`, or `partial` when an
+earlier try may have deleted some of the files that `keep_files` left. When the
+panel stops while the node is removing files, nothing is recorded; the next
+uninstall then answers `wordpress_files_not_found`.
 
 ## Domain names
 
