@@ -12,6 +12,7 @@ import (
 	"github.com/pidginhost/ph-panel/core/internal/httputil"
 	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
 	"github.com/pidginhost/ph-panel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
 	"github.com/pidginhost/ph-panel/core/internal/service"
 )
 
@@ -69,7 +70,13 @@ func (h *Handler) CreateDomainSiteRule(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, &req) {
 		return
 	}
-	existing, err := h.siteRules.ListByDomain(r.Context(), domain.ID)
+	tx := h.beginSiteWrite(w, r, domain, false)
+	if tx == nil {
+		return
+	}
+	defer tx.Rollback() //nolint:errcheck
+	rules := repo.NewDomainSiteRuleRepo(tx)
+	existing, err := rules.ListByDomain(r.Context(), domain.ID)
 	if err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "site_rules_list_failed")
 		return
@@ -102,7 +109,11 @@ func (h *Handler) CreateDomainSiteRule(w http.ResponseWriter, r *http.Request) {
 			code = models.SiteRuleLimit(existing, rule)
 		}
 		if code == "" {
-			status, code = h.frontControllerConflict(r, accountID, domain, rule.Path)
+			status = http.StatusConflict
+			code, err = rules.FrontControllerConflict(r.Context(), domain, rule.Path)
+			if err != nil {
+				status, code = http.StatusInternalServerError, "site_rule_save_failed"
+			}
 		}
 	default:
 		code = "site_rule_invalid_kind"
@@ -111,11 +122,15 @@ func (h *Handler) CreateDomainSiteRule(w http.ResponseWriter, r *http.Request) {
 		httputil.RespondError(w, status, code)
 		return
 	}
-	if err := h.siteRules.Create(r.Context(), rule); err != nil {
+	if err := rules.Create(r.Context(), rule); err != nil {
 		if isUniqueViolation(err) {
 			httputil.RespondError(w, http.StatusConflict, "site_rule_duplicate")
 			return
 		}
+		httputil.RespondError(w, http.StatusInternalServerError, "site_rule_save_failed")
+		return
+	}
+	if err := tx.Commit(); err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "site_rule_save_failed")
 		return
 	}
@@ -129,27 +144,26 @@ func (h *Handler) CreateDomainSiteRule(w http.ResponseWriter, r *http.Request) {
 	httputil.RespondJSON(w, http.StatusCreated, rule)
 }
 
-// frontControllerConflict refuses a front controller the node would reject:
-// one at or inside a protected folder, whose location would skip the
-// password, or one on the folder of a directory listing rule.
-func (h *Handler) frontControllerConflict(r *http.Request, accountID uuid.UUID, domain *models.Domain, path string) (int, string) {
-	protectedDirs, err := h.protected.ListByDomain(r.Context(), accountID, domain.ID)
+// Reload the domain under the same lock as the write. In particular,
+// certificate coverage must be checked against the current SSL mode.
+func (h *Handler) beginSiteWrite(w http.ResponseWriter, r *http.Request, domain *models.Domain, claimName bool) *sql.Tx {
+	tx, err := h.db.BeginTx(r.Context(), nil)
 	if err != nil {
-		return http.StatusInternalServerError, "site_rule_save_failed"
+		httputil.RespondError(w, http.StatusInternalServerError, "site_rule_save_failed")
+		return nil
 	}
-	if models.FrontControllerInsideProtected(path, protectedDirs) {
-		return http.StatusConflict, "site_rule_overlaps_protected_directory"
-	}
-	indexRules, err := h.dirIndexRules.ListByDomain(r.Context(), domain.ID)
+	current, err := repo.LockSiteDomain(r.Context(), tx, domain.AccountID, domain.ID, claimName)
 	if err != nil {
-		return http.StatusInternalServerError, "site_rule_save_failed"
-	}
-	for _, rule := range indexRules {
-		if rule.Path == path {
-			return http.StatusConflict, "site_rule_overlaps_directory_index_rule"
+		tx.Rollback() //nolint:errcheck
+		if errors.Is(err, sql.ErrNoRows) {
+			httputil.RespondError(w, http.StatusNotFound, "domain_not_found")
+		} else {
+			httputil.RespondError(w, http.StatusInternalServerError, "domain_lookup_failed")
 		}
+		return nil
 	}
-	return 0, ""
+	*domain = *current
+	return tx
 }
 
 // DeleteDomainSiteRule removes one rule by id, scoped to the caller.
@@ -174,7 +188,7 @@ func (h *Handler) DeleteDomainSiteRule(w http.ResponseWriter, r *http.Request) {
 		httputil.RespondError(w, http.StatusInternalServerError, "domain_lookup_failed")
 		return
 	}
-	if domain == nil || domain.AccountID != accountID {
+	if domain == nil || domain.AccountID != accountID || domain.Status == models.DomainStatusDeleted {
 		httputil.RespondError(w, http.StatusNotFound, "domain_not_found")
 		return
 	}
@@ -210,14 +224,27 @@ func (h *Handler) SetDomainSiteSettings(w http.ResponseWriter, r *http.Request) 
 	if !decodeJSONBody(w, r, &req) {
 		return
 	}
-	current, err := h.siteRules.ListByDomain(r.Context(), domain.ID)
+	canonical := strings.TrimSpace(req.CanonicalName)
+	if canonical != "" {
+		if _, err := h.domainNames.Validate(r.Context(), "www."+domain.Name); err != nil {
+			status, code := service.DomainNameErrorResponse(err)
+			httputil.RespondError(w, status, code)
+			return
+		}
+	}
+	tx := h.beginSiteWrite(w, r, domain, canonical != "")
+	if tx == nil {
+		return
+	}
+	defer tx.Rollback() //nolint:errcheck
+	rules := repo.NewDomainSiteRuleRepo(tx)
+	current, err := rules.ListByDomain(r.Context(), domain.ID)
 	if err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "site_rules_list_failed")
 		return
 	}
-	canonical := strings.TrimSpace(req.CanonicalName)
-	if canonical != "" && canonical != splitSiteRules(current).CanonicalName {
-		if status, code := h.checkCanonicalName(r, accountID, domain, canonical); code != "" {
+	if canonical != "" {
+		if status, code := h.checkCanonicalName(r, repo.NewDomainRepo(tx), domain, canonical, splitSiteRules(current).CanonicalName == ""); code != "" {
 			httputil.RespondError(w, status, code)
 			return
 		}
@@ -226,11 +253,15 @@ func (h *Handler) SetDomainSiteSettings(w http.ResponseWriter, r *http.Request) 
 	if req.AssetCache {
 		assetCache = "on"
 	}
-	if err := h.siteRules.SetSetting(r.Context(), accountID, domain.ID, models.SiteRuleAssetCache, assetCache); err != nil {
+	if err := rules.SetSetting(r.Context(), accountID, domain.ID, models.SiteRuleAssetCache, assetCache); err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "site_rule_save_failed")
 		return
 	}
-	if err := h.siteRules.SetSetting(r.Context(), accountID, domain.ID, models.SiteRuleCanonicalName, canonical); err != nil {
+	if err := rules.SetSetting(r.Context(), accountID, domain.ID, models.SiteRuleCanonicalName, canonical); err != nil {
+		httputil.RespondError(w, http.StatusInternalServerError, "site_rule_save_failed")
+		return
+	}
+	if err := tx.Commit(); err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "site_rule_save_failed")
 		return
 	}
@@ -245,7 +276,7 @@ func (h *Handler) SetDomainSiteSettings(w http.ResponseWriter, r *http.Request) 
 
 // checkCanonicalName allows a preferred name on a domain or addon domain
 // whose www name no account hosts: the node serves www.<domain> with it.
-func (h *Handler) checkCanonicalName(r *http.Request, accountID uuid.UUID, domain *models.Domain, canonical string) (int, string) {
+func (h *Handler) checkCanonicalName(r *http.Request, domains *repo.DomainRepo, domain *models.Domain, canonical string, acquiring bool) (int, string) {
 	if canonical != models.CanonicalWWW && canonical != models.CanonicalApex {
 		return http.StatusUnprocessableEntity, "site_rule_invalid_canonical_name"
 	}
@@ -253,15 +284,17 @@ func (h *Handler) checkCanonicalName(r *http.Request, accountID uuid.UUID, domai
 		return http.StatusUnprocessableEntity, "site_rule_canonical_name_unsupported"
 	}
 	www := "www." + domain.Name
-	if err := h.domains.CheckNameAvailable(r.Context(), accountID, www); err != nil {
-		if errors.Is(err, service.ErrDomainNameTaken) || errors.Is(err, service.ErrDomainNameForeignParent) {
-			return http.StatusConflict, "site_rule_www_name_taken"
+	if acquiring {
+		if err := domains.CheckNameAvailable(r.Context(), domain.AccountID, www); err != nil {
+			if errors.Is(err, service.ErrDomainNameTaken) || errors.Is(err, service.ErrDomainNameForeignParent) {
+				return http.StatusConflict, "site_rule_www_name_taken"
+			}
+			return http.StatusInternalServerError, "domain_lookup_failed"
 		}
-		return http.StatusInternalServerError, "domain_lookup_failed"
 	}
 	// The node serves both names with the domain's certificate.
 	if domain.SSLMode == "custom" {
-		certEnc, _, err := h.domains.LoadCustomSSL(r.Context(), domain.ID)
+		certEnc, _, err := domains.LoadCustomSSL(r.Context(), domain.ID)
 		if err != nil {
 			return http.StatusInternalServerError, "custom_ssl_load_failed"
 		}

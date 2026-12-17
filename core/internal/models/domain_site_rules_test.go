@@ -112,3 +112,14 @@ func TestSiteRuleLimit(t *testing.T) {
 	}
 	assert.Equal(t, "site_rules_limit_reached", SiteRuleLimit(deny, &DomainSiteRule{Kind: SiteRuleDeny, Path: "/x"}))
 }
+
+func TestSiteRulesRenderedLimits(t *testing.T) {
+	assert.Empty(t, CheckSiteHeader("X-Test", strings.Repeat("a", 2000)))
+	assert.Empty(t, CheckSiteHeader("X-Test", strings.Repeat("$", 333)))
+	assert.Equal(t, "site_rule_invalid_header_value", CheckSiteHeader("X-Test", strings.Repeat("$", 334)))
+	assert.Equal(t, "site_rule_invalid_header_value", CheckSiteHeader("X-Test", strings.Repeat("\\", 2000)))
+	assert.Equal(t, "invalid_redirect_source_path", CheckRuleRedirect("/"+strings.Repeat("!", 400)+"/*", "/new", false))
+	assert.Equal(t, "invalid_redirect_target_url", CheckRuleRedirect("/old", "/"+strings.Repeat("[", 667), false))
+	assert.Equal(t, "redirect_loops", CheckRuleRedirect("/old", "/new/../old", false))
+	assert.Equal(t, "redirect_loops", CheckRuleRedirect("/old/*", "/new/%2e%2e/old/:splat", false))
+}

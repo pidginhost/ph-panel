@@ -2,6 +2,7 @@ package models
 
 import (
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -41,6 +42,7 @@ const (
 	siteRulePathMax           = 512
 	siteRuleValueMax          = 2000
 	siteRuleHeaderNameMax     = 100
+	siteRuleTokenMax          = 4000
 )
 
 // DomainSiteRule is one of a domain's own rules. For a header Name and
@@ -63,7 +65,8 @@ const rulePathChars = "/-._~!&'()+,;=:@"
 // reservedSitePaths are served by the node itself.
 var reservedSitePaths = []string{"/.well-known/acme-challenge", "/__phpanel_errors"}
 
-func reservedSitePath(p string) bool {
+// ReservedSitePath reports paths served by the node itself.
+func ReservedSitePath(p string) bool {
 	p = strings.TrimRight(strings.TrimSuffix(p, "/*"), "/")
 	for _, r := range reservedSitePaths {
 		if p == r || strings.HasPrefix(p, r+"/") {
@@ -103,7 +106,7 @@ func CheckSiteRulePath(p string) string {
 			return bad
 		}
 	}
-	if reservedSitePath(p) {
+	if ReservedSitePath(p) {
 		return bad
 	}
 	return ""
@@ -118,14 +121,15 @@ func IsRuleRedirect(source, target string) bool {
 // CheckRuleRedirect returns an error code for a redirect in the rule form,
 // or "". It mirrors what the node accepts.
 func CheckRuleRedirect(source, target string, preservePath bool) string {
-	if code := CheckSiteRulePath(source); code != "" {
+	if code := CheckSiteRulePath(source); code != "" || !redirectPatternFits(source) {
 		return "invalid_redirect_source_path"
 	}
 	if preservePath {
 		return "redirect_wildcard_preserve_path"
 	}
 	const bad = "invalid_redirect_target_url"
-	if target == "" || len(target) > siteRuleValueMax {
+	// The agent percent-encodes square brackets in the target.
+	if target == "" || len(target)+2*(strings.Count(target, "[")+strings.Count(target, "]")) > siteRuleValueMax {
 		return bad
 	}
 	for i := 0; i < len(target); i++ {
@@ -162,6 +166,35 @@ func CheckRuleRedirect(source, target string, preservePath bool) string {
 	return ""
 }
 
+// The node matches both raw and percent-encoded punctuation in the
+// request URI. Count its quoted regular expression after expansion.
+func redirectPatternFits(source string) bool {
+	prefix, wild := strings.CutSuffix(source, "/*")
+	n := len(`"^(?!/\.well-known/acme-challenge/|\z)(?:\?|$)"`)
+	if wild {
+		n += len(`(?:[/\x5c]+(?<ph_s>[^?]*))?`)
+	}
+	for i := 0; i < len(prefix); i++ {
+		c := prefix[i]
+		switch {
+		case isASCIIAlnum(rune(c)) || strings.IndexByte("-_~/", c) >= 0:
+			n++
+		case c == '.':
+			n += 2
+		default:
+			n += len(`(?:\x00|%00)`)
+			// A hex letter becomes a character class such as [Aa].
+			if c>>4 >= 10 {
+				n += 3
+			}
+			if c&15 >= 10 {
+				n += 3
+			}
+		}
+	}
+	return n <= siteRuleTokenMax
+}
+
 // redirectLeadsBack reports whether a path target is an address the
 // redirect's own source matches again.
 func redirectLeadsBack(from, to string) bool {
@@ -172,8 +205,17 @@ func redirectLeadsBack(from, to string) bool {
 	if i := strings.IndexAny(target, "?#"); i >= 0 {
 		target = target[:i]
 	}
+	// Browsers resolve literal and encoded dot segments before following
+	// the redirect. Keep a trailing slash distinct from an exact path.
 	if decoded, err := url.PathUnescape(target); err == nil {
 		target = decoded
+	}
+	if strings.Contains(target, "/.") {
+		trailing := strings.HasSuffix(target, "/") || strings.HasSuffix(target, "/.") || strings.HasSuffix(target, "/..")
+		target = path.Clean(target)
+		if trailing && target != "/" {
+			target += "/"
+		}
 	}
 	prefix, wild := strings.CutSuffix(from, "/*")
 	if !wild {
@@ -228,7 +270,11 @@ func CheckSiteHeader(name, value string) string {
 			return "site_rule_header_not_allowed"
 		}
 	}
-	if len(value) > siteRuleValueMax {
+	// nginx quotes the value, escapes quotes and backslashes, and uses
+	// a variable for each literal dollar sign.
+	rendered := 2 + len(value) + strings.Count(value, `"`) + strings.Count(value, `\`) +
+		strings.Count(value, "$")*(len("${ph_dollar}")-1)
+	if len(value) > siteRuleValueMax || rendered > siteRuleTokenMax {
 		return "site_rule_invalid_header_value"
 	}
 	for i := 0; i < len(value); i++ {
@@ -261,7 +307,7 @@ func frontControllerPath(p string) bool {
 			return false
 		}
 	}
-	return !strings.Contains(p, "//") && !strings.Contains(p, "/.") && !reservedSitePath(p)
+	return !strings.Contains(p, "//") && !strings.Contains(p, "/.") && !ReservedSitePath(p)
 }
 
 // FrontControllerInsideProtected reports whether a front controller's folder

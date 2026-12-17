@@ -542,15 +542,8 @@ func (h *Handler) CreateDomainRedirect(w http.ResponseWriter, r *http.Request) {
 		// A folder with everything under it, or a target on this domain.
 		target = strings.TrimSpace(req.TargetURL)
 		errCode = models.CheckRuleRedirect(source, target, req.PreservePath)
-		if errCode == "" {
-			errCode = h.ruleRedirectLimit(r, domainID)
-		}
 	} else {
 		target, errCode = normalizeRedirectTargetURL(req.TargetURL, req.PreservePath)
-	}
-	if errCode == "redirects_list_failed" {
-		httputil.RespondError(w, http.StatusInternalServerError, errCode)
-		return
 	}
 	if errCode != "" {
 		httputil.RespondError(w, http.StatusUnprocessableEntity, errCode)
@@ -565,6 +558,34 @@ func (h *Handler) CreateDomainRedirect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	tx := h.beginSiteWrite(w, r, domain, false)
+	if tx == nil {
+		return
+	}
+	defer tx.Rollback() //nolint:errcheck
+	redirects := repo.NewDomainRedirectRepo(tx)
+	if models.IsRuleRedirect(source, target) {
+		if code := ruleRedirectLimit(r, redirects, domainID); code != "" {
+			status := http.StatusUnprocessableEntity
+			if code == "redirects_list_failed" {
+				status = http.StatusInternalServerError
+			}
+			httputil.RespondError(w, status, code)
+			return
+		}
+	} else if req.PreservePath && source != "/" {
+		rules, err := repo.NewDomainSiteRuleRepo(tx).ListByDomain(r.Context(), domainID)
+		if err != nil {
+			httputil.RespondError(w, http.StatusInternalServerError, "site_rules_list_failed")
+			return
+		}
+		for _, rule := range rules {
+			if rule.Kind == models.SiteRuleFrontController && rule.Path+"/" == source {
+				httputil.RespondError(w, http.StatusConflict, "site_rule_overlaps_redirect")
+				return
+			}
+		}
+	}
 	redirect := &models.DomainRedirect{
 		AccountID:    accountID,
 		DomainID:     domainID,
@@ -573,8 +594,16 @@ func (h *Handler) CreateDomainRedirect(w http.ResponseWriter, r *http.Request) {
 		StatusCode:   statusCode,
 		PreservePath: req.PreservePath,
 	}
-	if err := h.redirects.Create(r.Context(), redirect); err != nil {
-		httputil.RespondError(w, http.StatusConflict, "redirect_already_exists")
+	if err := redirects.Create(r.Context(), redirect); err != nil {
+		if isUniqueViolation(err) {
+			httputil.RespondError(w, http.StatusConflict, "redirect_already_exists")
+		} else {
+			httputil.RespondError(w, http.StatusInternalServerError, "redirect_save_failed")
+		}
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		httputil.RespondError(w, http.StatusInternalServerError, "redirect_save_failed")
 		return
 	}
 	h.events.Emit(r.Context(), service.Event{
@@ -629,8 +658,8 @@ func (h *Handler) DeleteDomainRedirect(w http.ResponseWriter, r *http.Request) {
 
 // ruleRedirectLimit refuses a redirect in the rule form past the node's
 // limit for the domain.
-func (h *Handler) ruleRedirectLimit(r *http.Request, domainID uuid.UUID) string {
-	existing, err := h.redirects.ListByDomain(r.Context(), domainID)
+func ruleRedirectLimit(r *http.Request, redirects *repo.DomainRedirectRepo, domainID uuid.UUID) string {
+	existing, err := redirects.ListByDomain(r.Context(), domainID)
 	if err != nil {
 		return "redirects_list_failed"
 	}
@@ -651,13 +680,13 @@ func normalizeRedirectSourcePath(input string) (string, string) {
 	if source == "" {
 		source = "/"
 	}
-	if !strings.HasPrefix(source, "/") {
+	if !strings.HasPrefix(source, "/") || len(source) > 512 || (strings.Contains(source, "*") && !strings.HasSuffix(source, "/*")) {
 		return "", "invalid_redirect_source_path"
 	}
 	if strings.ContainsAny(source, "?#;${}\\") {
 		return "", "invalid_redirect_source_path"
 	}
-	if strings.HasPrefix(source, "/.well-known/acme-challenge/") {
+	if models.ReservedSitePath(source) {
 		return "", "invalid_redirect_source_path"
 	}
 	for _, r := range source {
@@ -673,7 +702,8 @@ func normalizeRedirectTargetURL(input string, preservePath bool) (string, string
 	if target == "" {
 		return "", "invalid_redirect_target_url"
 	}
-	if strings.ContainsAny(target, " \t\r\n$;{}\\") {
+	// The node refuses the same characters for an exact or prefix redirect.
+	if strings.ContainsAny(target, " \t\r\n$;{}\\#'\"") {
 		return "", "invalid_redirect_target_url"
 	}
 	parsed, err := url.Parse(target)

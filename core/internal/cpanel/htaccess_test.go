@@ -416,3 +416,29 @@ func TestHtaccessNearEquivalentsNeedTheOperator(t *testing.T) {
 		})
 	}
 }
+
+func TestHtaccessInexactRulesHaveNoPayload(t *testing.T) {
+	for _, body := range []string{
+		"Header always set X-Test expr=dynamic",
+		"Header always set X-Test \"\"",
+		"Header always set X-Test \"token=example-value\"",
+		"Header always set X-Test first\nHeader always set x-test last",
+		"Header always set X-Test first\nHeader unset X-Test",
+		"RewriteRule ^old$ https://example.net/:splat [R,L,QSD]",
+		"RewriteRule ^" + strings.Repeat("a", 512) + "$ https://example.net/new [R,L,QSD]",
+		"RewriteCond %{HTTP_HOST} ^www\\.(.*)$\nRewriteRule ^(.+)$ https://%1/$1 [R=301,L]",
+		"RewriteCond %{HTTP_HOST} ^www\\.(.*)$\nRewriteRule . https://%1%{REQUEST_URI} [R=301,L]",
+		"RewriteRule ^old$ - [L]\nRewriteRule ^old$ https://example.net/new [R,L,QSD]",
+	} {
+		findings := classifyHtaccess(htaccessSite{Domain: "example.com"}, []byte(body))
+		require.NotEmpty(t, findings)
+		for _, f := range findings {
+			assert.NotEqual(t, HtaccessEquivalent, f.Status, body)
+			assert.Nil(t, f.Rule, body)
+		}
+	}
+	body := "RewriteCond %{REQUEST_FILENAME} !-f\nRewriteCond %{REQUEST_FILENAME} !-d\nRewriteRule . index.php"
+	f := classifyHtaccess(htaccessSite{Domain: "example.com", Dir: "blog"}, []byte(body))
+	require.Len(t, f, 1)
+	assert.Nil(t, f[0].Rule)
+}

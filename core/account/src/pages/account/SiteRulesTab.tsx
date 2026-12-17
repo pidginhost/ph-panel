@@ -20,7 +20,7 @@ const NO_CANONICAL = "none";
 
 export function SiteRulesTab({ domainId, domainName, canonicalAllowed }: Props) {
   const { t } = useTranslation();
-  const [rules, setRules] = useState<DomainSiteRule[]>([]);
+  const [rules, setRules] = useState<DomainSiteRule[] | null>(null);
   const [assetCache, setAssetCache] = useState(false);
   const [canonical, setCanonical] = useState<CanonicalName>("");
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -35,7 +35,11 @@ export function SiteRulesTab({ domainId, domainName, canonicalAllowed }: Props) 
     siteRules
       .list(domainId)
       .then(({ data }) => {
-        if (closed || !data) return;
+        if (closed) return;
+        if (!data) {
+          setLoadError(t("siteRules.loadFailed"));
+          return;
+        }
         setRules(data.rules ?? []);
         setAssetCache(data.asset_cache);
         setCanonical(data.canonical_name);
@@ -75,7 +79,7 @@ export function SiteRulesTab({ domainId, domainName, canonicalAllowed }: Props) 
         ...(kind === "front_controller" ? { value: value.trim() } : {}),
       });
       const created = res.data;
-      if (created) setRules((current) => [...current, created]);
+      if (created) setRules((current) => [...(current ?? []), created]);
       setPath("");
       setName("");
       setValue("");
@@ -90,7 +94,7 @@ export function SiteRulesTab({ domainId, domainName, canonicalAllowed }: Props) 
   async function removeRule(rule: DomainSiteRule) {
     try {
       await siteRules.delete(rule.id);
-      setRules((current) => current.filter((r) => r.id !== rule.id));
+      setRules((current) => current?.filter((r) => r.id !== rule.id) ?? null);
       toast.success(t("siteRules.ruleDeleted"));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("domainDetail.deleteFailed"));
@@ -98,6 +102,7 @@ export function SiteRulesTab({ domainId, domainName, canonicalAllowed }: Props) 
   }
 
   if (loadError) return <ErrorBanner message={loadError} />;
+  if (!rules) return <p role="status">{t("common.loading")}</p>;
 
   return (
     <div className="space-y-6">

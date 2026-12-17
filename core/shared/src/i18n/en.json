@@ -2968,6 +2968,8 @@
   "errors.site_rules_limit_reached": "This domain has reached the limit for this kind of site rule. Delete one before adding another.",
   "errors.site_rule_duplicate": "This rule already exists for this path. Delete it first or change the path.",
   "errors.site_rule_overlaps_protected_directory": "This folder is password protected. A PHP app folder there would skip the password, so choose another folder.",
+  "errors.redirect_save_failed": "Could not save the redirect. Try again.",
+  "errors.site_rule_overlaps_redirect": "This folder already has a PHP app or a redirect that preserves the path. Choose another folder.",
   "errors.site_rule_overlaps_directory_index_rule": "This folder has its own folder listing rule. Remove that rule first or choose another folder.",
   "errors.invalid_site_rule_id": "This site rule could not be identified. Reload the page and try again.",
   "errors.site_rule_lookup_failed": "Could not load the site rule. Try again in a moment.",

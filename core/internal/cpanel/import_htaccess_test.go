@@ -5,6 +5,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -100,4 +101,43 @@ func TestImporter_ApplyCreatesEquivalentHtaccessRules(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, redirects, 1)
 	assert.Equal(t, "https://example.net/new", redirects[0].TargetURL)
+}
+
+func TestImporter_HtaccessResumeAndAtomicIPList(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	db := openImportTestDB(t)
+	t.Cleanup(func() { db.Close() }) //nolint:errcheck
+	cleanupJdoe(t, db)
+	ownerID, nodeID, cleanup := seedImportOwnerAndNode(t, db)
+	t.Cleanup(cleanup)
+	events := service.NewEventDispatcher()
+	var updates int
+	events.On(service.EventDomainUpdated, func(_ context.Context, e service.Event) { updates++ })
+	im := NewImporter(db, events, service.NewDomainNamePolicy(db, nil))
+	plan := htaccessRulesPlan(t)
+	plan.Htaccess = append(plan.Htaccess,
+		HtaccessFinding{Domain: "example.com", Status: HtaccessEquivalent},
+		HtaccessFinding{Domain: "example.com", Status: HtaccessManual, Rule: &HtaccessRule{Kind: HtaccessRuleHeader, Path: "/*", Name: "X-No", Value: "no"}})
+	res, err := im.Import(t.Context(), plan, ImportOptions{ResellerID: ownerID, NodeID: &nodeID, Apply: true})
+	require.NoError(t, err)
+	d, err := repo.NewDomainRepo(db).FindActiveByName(t.Context(), "example.com")
+	require.NoError(t, err)
+	require.NotNil(t, d)
+	ids := map[string]uuid.UUID{"example.com": d.ID}
+	result := &ImportResult{Summary: map[string]int{}}
+	im.importHtaccessRules(t.Context(), plan, *res.AccountID, result, ids)
+	assert.Equal(t, 1, updates)
+	assert.Equal(t, 7, result.Summary["skip"])
+	plan.Htaccess = []HtaccessFinding{
+		{Domain: d.Name, Status: HtaccessEquivalent, Rule: &HtaccessRule{Kind: HtaccessRuleIPDeny, Hosts: []string{"192.0.2.2", "invalid"}}},
+		{Domain: d.Name, Status: HtaccessEquivalent, Rule: &HtaccessRule{Kind: HtaccessRuleRedirect, Path: "/bad", Value: "https://example.net/:splat", Status: 301}},
+	}
+	im.importHtaccessRules(t.Context(), plan, *res.AccountID, result, ids)
+	assert.Equal(t, 2, result.Summary["error"])
+	assert.Equal(t, 1, updates)
+	rows, err := repo.NewDomainIPRuleRepo(db).ListByDomain(t.Context(), d.ID)
+	require.NoError(t, err)
+	assert.Len(t, rows, 2)
 }

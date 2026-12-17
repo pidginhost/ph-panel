@@ -33,7 +33,6 @@ var (
 // would let one account take over traffic meant for someone else.
 type DomainNamePolicy struct {
 	domains    *repo.DomainRepo
-	siteRules  *repo.DomainSiteRuleRepo
 	nodes      *repo.NodeRepo
 	whitelabel *repo.WhitelabelRepo
 	panelHosts []string
@@ -46,7 +45,6 @@ type DomainNamePolicy struct {
 func NewDomainNamePolicy(db *sql.DB, panelHosts []string) *DomainNamePolicy {
 	return &DomainNamePolicy{
 		domains:    repo.NewDomainRepo(db),
-		siteRules:  repo.NewDomainSiteRuleRepo(db),
 		nodes:      repo.NewNodeRepo(db),
 		whitelabel: repo.NewWhitelabelRepo(db),
 		panelHosts: panelHosts,
@@ -101,17 +99,7 @@ func (p *DomainNamePolicy) Validate(ctx context.Context, raw string) (string, er
 // account hosts a parent or child of the name, and it is not the www name
 // a domain with a preferred name already serves.
 func (p *DomainNamePolicy) CheckAvailable(ctx context.Context, accountID uuid.UUID, name string) error {
-	if err := p.domains.CheckNameAvailable(ctx, accountID, name); err != nil {
-		return err
-	}
-	taken, err := p.siteRules.CanonicalNameTaken(ctx, name)
-	if err != nil {
-		return fmt.Errorf("look up preferred names: %w", err)
-	}
-	if taken {
-		return fmt.Errorf("%w: %s is served by its parent domain", ErrDomainNameTaken, name)
-	}
-	return nil
+	return p.domains.CheckNameAvailable(ctx, accountID, name)
 }
 
 // CheckNewSubdomain reports whether accountID may add prefix under

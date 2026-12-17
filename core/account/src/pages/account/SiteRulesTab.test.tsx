@@ -45,6 +45,12 @@ describe("SiteRulesTab", () => {
     });
   });
 
+  it("does not offer to save defaults while the settings are loading", () => {
+    api.list.mockReturnValueOnce(new Promise(() => {}));
+    renderTab();
+    expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
+  });
+
   it("lists the rules and the current settings", async () => {
     renderTab();
     expect(await screen.findByText("X-Frame-Options: DENY")).toBeInTheDocument();

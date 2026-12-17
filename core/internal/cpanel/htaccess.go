@@ -311,17 +311,19 @@ type htaccessClassifier struct {
 	base    string
 	// passThrough: an earlier rule serves existing files as they are, so a
 	// later rule without file conditions is a front controller.
-	passThrough  bool
-	auth         bool
-	mixedAccess  bool
-	allowAll     bool
-	allowFirst   bool
-	ipCount      int
-	overflow     bool
-	syntax       bool
-	rewriteOff   bool
-	requireAll   bool
-	otherRequire bool
+	passThrough    bool
+	auth           bool
+	mixedAccess    bool
+	allowAll       bool
+	allowFirst     bool
+	ipCount        int
+	overflow       bool
+	syntax         bool
+	rewriteOff     bool
+	requireAll     bool
+	otherRequire   bool
+	headerWrites   map[string]int
+	rewriteBlocked bool
 	// rule is the payload of the finding the next add records.
 	rule *HtaccessRule
 }
@@ -329,7 +331,7 @@ type htaccessClassifier struct {
 // classifyHtaccess reports the rules of one .htaccess file as they apply to
 // site. It only reads the text; nothing in it is executed.
 func classifyHtaccess(site htaccessSite, body []byte) []HtaccessFinding {
-	c := &htaccessClassifier{site: site}
+	c := &htaccessClassifier{site: site, headerWrites: map[string]int{}}
 	if bytes.IndexByte(body, 0) >= 0 || !utf8.Valid(body) {
 		c.add(0, "", "", HtaccessUnsupported, "not_checked")
 		return c.findings
@@ -371,6 +373,11 @@ func classifyHtaccess(site htaccessSite, body []byte) []HtaccessFinding {
 			f.Status, f.Feature = HtaccessUnsupported, "rewrite"
 		}
 		if f.Status == HtaccessEquivalent && (uncertain || (mixed && f.Feature == "ip_rules")) {
+			f.Status = HtaccessManual
+		}
+		// Multiple Header actions on one field depend on Apache's merge
+		// order. A single row cannot reproduce that sequence.
+		if f.Rule != nil && f.Rule.Kind == HtaccessRuleHeader && c.headerWrites[strings.ToLower(f.Rule.Name)] > 1 {
 			f.Status = HtaccessManual
 		}
 		if f.Status != HtaccessEquivalent {
@@ -692,6 +699,14 @@ func (c *htaccessClassifier) directive(l htaccessLine) {
 		conds := c.conds
 		c.conds = nil
 		status, feature := c.rewriteRule(args, conds)
+		// An earlier rewrite may stop processing or change the address
+		// before this one runs. nginx applies the imported rule directly.
+		if status == HtaccessEquivalent && c.rewriteBlocked {
+			status = HtaccessManual
+		}
+		if status == HtaccessUnsupported || status == HtaccessManual || feature == "front_controller" {
+			c.rewriteBlocked = true
+		}
 		if status != "" {
 			add(status, feature)
 		}
@@ -726,6 +741,13 @@ func (c *htaccessClassifier) directive(l htaccessLine) {
 			add(HtaccessUnsupported, "handler")
 		}
 	case "header":
+		action := args[1:]
+		if len(action) > 0 && (strings.EqualFold(action[0], "always") || strings.EqualFold(action[0], "onsuccess")) {
+			action = action[1:]
+		}
+		if len(action) > 1 {
+			c.headerWrites[strings.ToLower(strings.TrimSuffix(action[1], ":"))]++
+		}
 		add(c.header(args[1:]))
 	case "requestheader":
 		add(HtaccessUnsupported, "headers")
@@ -851,7 +873,8 @@ func (c *htaccessClassifier) header(args []string) (string, string) {
 	}
 	// A value with a format specifier, a private header or a path the
 	// panel refuses needs the operator.
-	if strings.Contains(value, "%") || privateHeader.MatchString(name) || models.CheckSiteHeader(name, value) != "" || models.CheckSiteRulePath(path) != "" {
+	if value == "" || strings.HasPrefix(strings.ToLower(value), "expr=") || strings.ContainsAny(value, "%\\") || strings.Contains(value, "${") ||
+		privateHeader.MatchString(value) || privateHeader.MatchString(name) || models.CheckSiteHeader(name, value) != "" || models.CheckSiteRulePath(path) != "" {
 		return HtaccessManual, "headers"
 	}
 	c.rule = &HtaccessRule{Kind: HtaccessRuleHeader, Path: path, Name: name, Value: value}
@@ -1048,6 +1071,9 @@ func (c *htaccessClassifier) rewriteRule(args []string, conds []rewriteCond) (st
 		return c.redirectRule(pattern, subst, conds, flags)
 	}
 	if script, ok := c.frontController(pattern, subst, conds); ok {
+		if !flags.last && c.site.Dir != "" {
+			return HtaccessManual, "front_controller"
+		}
 		return c.frontControllerStatus(script)
 	}
 	if strings.HasPrefix(strings.TrimPrefix(subst, "/"), "public/") && catchAll(pattern) {
@@ -1175,7 +1201,7 @@ func (c *htaccessClassifier) redirectRule(pattern, subst string, conds []rewrite
 	if catchAll(pattern) {
 		if status, feature, ok := c.wholeSiteRedirect(pattern, subst, conds); ok {
 			// The node sends the whole address on with 301.
-			if flags.redirect != 301 || !flags.last || flags.discardQuery || c.site.Inherited || c.site.Dir != "" {
+			if pattern == "." || strings.Contains(pattern, ".+") || flags.redirect != 301 || !flags.last || flags.discardQuery || c.site.Inherited || c.site.Dir != "" {
 				c.rule = nil
 				if status == HtaccessCovered {
 					return HtaccessUnsupported, "rewrite"
@@ -1211,7 +1237,7 @@ func (c *htaccessClassifier) redirectRule(pattern, subst string, conds []rewrite
 	from := c.resolveSource(literal)
 	status, feature := redirectStatus(flags.redirect, from, subst)
 	if status == HtaccessEquivalent {
-		if privateHeader.MatchString(subst) {
+		if privateHeader.MatchString(subst) || strings.Contains(subst, "@") {
 			return HtaccessManual, feature
 		}
 		c.rule = &HtaccessRule{Kind: HtaccessRuleRedirect, Path: from, Value: subst, Status: flags.redirect}
@@ -1249,7 +1275,7 @@ func redirectStatus(code int, from, to string) (string, string) {
 	default:
 		return HtaccessManual, "redirect"
 	}
-	if !fixedRedirectPath.MatchString(from) || path.Clean(from) != from || within(from, "/.well-known/acme-challenge") || within(from, "/__phpanel_errors") {
+	if models.CheckSiteRulePath(from) != "" || models.IsRuleRedirect(from, to) || !fixedRedirectPath.MatchString(from) || path.Clean(from) != from {
 		return HtaccessManual, "redirect"
 	}
 	u, err := url.Parse(to)

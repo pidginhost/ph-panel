@@ -10,10 +10,10 @@ import (
 )
 
 type DomainRedirectRepo struct {
-	db *sql.DB
+	db DBTX
 }
 
-func NewDomainRedirectRepo(db *sql.DB) *DomainRedirectRepo {
+func NewDomainRedirectRepo(db DBTX) *DomainRedirectRepo {
 	return &DomainRedirectRepo{db: db}
 }
 
