@@ -231,7 +231,7 @@ func TestRunnerRetriesWhatTheNodeDidNotAnswer(t *testing.T) {
 		}
 	})
 	dep := f.finish(t, site)
-	runner, _ := f.start(t)
+	runner, stop := f.start(t)
 	for i, want := range []int{15, 30, 60, 120, 300, 300} {
 		got := f.waitAttempts(t, dep.ID, i+1)
 		assert.Equal(t, models.StaticDeployApplying, got.State)
@@ -245,7 +245,12 @@ func TestRunnerRetriesWhatTheNodeDidNotAnswer(t *testing.T) {
 	f.waitAttempts(t, dep.ID, 7)
 	assert.Empty(t, f.takeEvents())
 
+	// Move the timestamp between claim transactions. A concurrent ClaimNext
+	// can start before this UPDATE and see the new row with an earlier NOW(),
+	// treating it as still inside the retry window.
+	stop()
 	f.exec(t, `UPDATE static_deploys SET finished_at=NOW() - INTERVAL '1 hour', next_attempt_at=NULL WHERE id=$1`, dep.ID)
+	f.start(t)
 	got := f.waitState(t, dep.ID, models.StaticDeployFailed)
 	assert.Equal(t, "node_unreachable", got.ErrorCode)
 	assert.Equal(t, 7, f.node.deployCount(), "the hour ends it without another attempt")

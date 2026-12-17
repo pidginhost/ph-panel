@@ -5,18 +5,22 @@ Day-to-day operations on a running panel. This page is the "how do I onboard a n
 ## Connect a billing system
 
 1. Set `PHPANEL_ACCOUNT_PUBLIC_URL` to the externally reachable HTTPS account origin. Check that the account listener accepts uploads. Check the trusted proxy and firewall rules in [Security](security.md).
-2. Assign an active reseller access to a healthy static node. Create a static plan as that reseller. A plan created by another user cannot be selected. Check the reseller's limits against every package the billing system offers.
-3. As owner, open **Billing integrations** in admin, choose the reseller and plan, and add the billing system. Allow only the backend's outgoing IPs or CIDRs. Give the credential an expiry and copy the secret once into the billing system's encrypted settings.
+2. Choose who supplies the hosting. For direct sales, create a static plan as the panel owner and select one healthy static node. Set the plan limits to cover the packages on sale. For reseller sales, grant the reseller access to the intended nodes and have them create a static plan within their allocation.
+3. As owner, open **Billing integrations** in admin, select the provider, choose the node or reseller and select the corresponding plan. Allow only the backend's outgoing IPs or CIDRs. Give the credential an expiry and copy the secret once into the billing system's encrypted settings.
 4. Call [GET /nodes](service-api.md) from the billing backend. Confirm current addresses and capacity. Place a staff order through billing. Check the assigned node, issue a deployment, read the served file and roll back before accepting public orders.
 5. Check pending operations after restarts. Deploy compatible static agents before reducing disk limits on held accounts. The panel waits for the node to confirm the new quota and serving state.
 
 The same setup is available on the panel host. Set the UUIDs and the source address first. Run the issue command in a private terminal.
 
 ```sh
-phpanelctl service-client create --name billing --reseller "$RESELLER" --plan "$PLAN"
+# Choose one of these two commands.
+phpanelctl service-client create --name billing --owner "$OWNER" --node "$NODE" --plan "$PLAN"
+# phpanelctl service-client create --name billing --reseller "$RESELLER" --plan "$PLAN"
 phpanelctl service-client list
 phpanelctl service-client issue --client "$CLIENT" --allow "$BILLING_IP" --expires "$EXPIRY_RFC3339"
 ```
+
+For direct sales, use **Additional static plans** on the integration card to grant more plans from the same owner. Save the list. The billing system can then read `GET /plans` and associate each product with its plan ID. Removing a grant leaves existing accounts on that plan. Subsequent limit changes require an available plan.
 
 For routine rotation issue a second credential, verify a read from the backend using that credential, then revoke the old one. For compromise follow the [threat model](threat-model.md#compromised-service-credential).
 
@@ -133,6 +137,20 @@ provider VM state. For mail-enabled nodes it also queries the configured DNSBL
 zones for the node's IPv4 address and marks confirmed listings as failures.
 Transient DNSBL lookup errors are warnings so a resolver outage does not block
 bootstrap.
+
+On mail-enabled nodes, preflight checks SPF on the node hostname used for
+forwarded mail. Verify that this name matches Postfix's `myhostname` and that
+the configured IPv4 and IPv6 addresses are the ones that send mail.
+The check looks for one SPF record that authorizes each address in order
+of first match. It checks bare `a` against the hostname's A or AAAA records,
+bare `mx` against the mail exchangers' addresses, and `ip4` or `ip6` against
+the listed addresses or ranges. It does not follow `include:` or `redirect=`.
+Unsupported policies and DNS errors can cause warnings. SPF never blocks
+bootstrap.
+
+If the hostname has no SPF record and only its A and AAAA addresses send
+mail, publish `v=spf1 a -all` as a TXT record. Otherwise, check the existing
+policy and preserve other authorized senders. Never add a second SPF record.
 
 ## Edit a hosting server
 

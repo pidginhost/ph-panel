@@ -46,6 +46,40 @@ func TestServiceClientOwnerManagement(t *testing.T) {
 		return rec.Body.Bytes()
 	}
 	call("GET", path, reseller, nil, 403)
+	node := &models.Node{Name: marker, Hostname: marker + ".test", IPAddress: "192.0.2.21", Mode: models.NodeModeAllInOne, Status: models.NodeStatusActive, AgentURL: "https://127.0.0.1:0", NodeType: "static"}
+	require.NoError(t, repo.NewNodeRepo(db).Create(ctx, node))
+	t.Cleanup(func() { _, e := db.Exec("DELETE FROM nodes WHERE id=$1", node.ID); require.NoError(t, e) })
+	own := &models.Plan{Name: marker + "-owner", Kind: "static", CreatedBy: &owner, MaxDomains: 1, DiskSpaceMB: 50, BandwidthMB: 100}
+	require.NoError(t, repo.NewPlanRepo(db).Create(ctx, own))
+	t.Cleanup(func() { _, e := db.Exec("DELETE FROM plans WHERE id=$1", own.ID); require.NoError(t, e) })
+	direct := map[string]any{"name": marker + "-direct", "node_id": node.ID, "plan_id": own.ID}
+	call("POST", path, reseller, direct, 403)
+	var directClient models.ServiceClient
+	require.NoError(t, json.Unmarshal(call("POST", path, ownerKey, direct, 201), &directClient))
+	t.Cleanup(func() {
+		_, e := db.Exec("DELETE FROM service_clients WHERE id=$1", directClient.ID)
+		require.NoError(t, e)
+	})
+	require.Equal(t, uuid.Nil, directClient.ResellerID)
+	require.Equal(t, owner, directClient.OwnerID)
+	require.Equal(t, node.ID, directClient.NodeID)
+	extra := &models.Plan{Name: marker + "-extra", Kind: "static", CreatedBy: &owner, MaxDomains: 2}
+	require.NoError(t, repo.NewPlanRepo(db).Create(ctx, extra))
+	t.Cleanup(func() { _, e := db.Exec("DELETE FROM plans WHERE id=$1", extra.ID); require.NoError(t, e) })
+	endpoint := path + "/" + directClient.ID.String()
+	call("PATCH", endpoint, ownerKey, map[string]any{"additional_plan_ids": []uuid.UUID{p.ID}}, 422)
+	call("PATCH", endpoint, ownerKey, map[string]any{"additional_plan_ids": []uuid.UUID{extra.ID}}, 204)
+	require.Contains(t, string(call("GET", path, ownerKey, nil, 200)), extra.ID.String())
+	call("PATCH", endpoint, ownerKey, map[string]any{"additional_plan_ids": []uuid.UUID{}}, 204)
+	require.NotContains(t, string(call("GET", path, ownerKey, nil, 200)), extra.ID.String())
+	direct["node_id"] = uuid.New()
+	call("POST", path, ownerKey, direct, 422)
+	direct["node_id"] = node.ID
+	require.Contains(t, string(call("GET", path, ownerKey, nil, 200)), node.ID.String())
+	direct["plan_id"] = p.ID
+	call("POST", path, ownerKey, direct, 422)
+	direct["reseller_id"] = u.ID
+	call("POST", path, ownerKey, direct, 422)
 	body := map[string]any{"name": marker, "reseller_id": u.ID, "plan_id": p.ID}
 	call("POST", path, reseller, body, 403)
 	var c models.ServiceClient
