@@ -33,6 +33,10 @@ billing -X GET "$base/nodes"
 
 Create a static account. Direct clients may send a top-level `plan_id` from `GET /plans` alongside `owner` and `limits`. Omit it to use the default. The chosen plan sets the ceiling. Repeating the same owner returns the existing account and keeps its limits. A different owner gives `owner_mismatch`. Keep the same reference on timeout.
 
+Starting in 1.7.0, an integration may include a private top-level `contact` object when creating an account or transferring it to a new owner. For example, use `{"email":"ana@example.org","first_name":"Ana","last_name":"Pop"}`. Supply a single email address (up to 254 bytes). Both names are optional and accept up to 100 characters each. Use opaque IDs for `owner`, `ref` and the audit actor even when sending contacts. A repeated request for the same owner leaves the original contact intact.
+
+Only the managing provider and panel owner can see these details in the account list. They are separate from sign-in, password recovery and the service API response. Multiple accounts may share an address. Older panels reject the new field. Upgrade the receiver before enabling it.
+
 ```bash
 billing -X PUT "$base/accounts/order-42" --data '{"owner":"user42","limits":{"sites":2,"disk_mb":512,"bandwidth_mb":10240}}'
 ```
@@ -183,7 +187,7 @@ billing -X DELETE "$base/accounts/order-42/sites/demo.example.org/names/www.demo
 
 ### `POST /accounts/{ref}/transfer`
 
-Move the account to a different customer. This revokes all CI tokens and cancels open tickets. An unchanged owner leaves both intact. Wait for active deployments and resolve conflicting parent or child names first.
+Move the account to a different customer. This revokes all CI tokens and cancels open tickets. An unchanged owner leaves both intact. On an ownership change, send the recipient's contact alongside the new owner or omit it to clear the old contact. Wait for active deployments and resolve conflicting parent or child names first.
 
 ```bash
 billing -X POST "$base/accounts/order-42/transfer" --data '{"owner":"user84"}'
@@ -215,7 +219,7 @@ Errors include `code` and `message`. Preserve the reference across retries. A 40
 | 401, 403 | Check the source IP, credential and expiry for `invalid_credential`. Resolve `client_paused` or `account_suspended` before writing. |
 | 404 | Check identifiers for `domain_not_found`, `site_name_not_found`, `deploy_not_found`, `release_missing` or `token_not_found`. |
 | 409 | Resolve `ref_used`, `owner_mismatch`, `domain_taken`, `domain_overlap`, `site_limit`, `node_unsupported`, `static_site_disabled`, `release_live` or `release_linked`. Wait and re-read on `deploy_running`, `activation_running` or `too_many_open_deploys`. |
-| 413, 422 | Correct `plan_not_assignable`, `archive_too_large`, `invalid_size`, `invalid_sha256`, `invalid_note`, `invalid_name`, `invalid_expiry`, `invalid_on_behalf_of`, `invalid_limits`, `invalid_identifier`, `invalid_domain_name`, `reserved_domain_name`, `public_suffix`, `domain_name_too_long`, `invalid_spa_mode`, `invalid_canonical_name`, `too_many_names` or `domain_not_eligible`. Inspect the file and line when a version is refused. |
+| 413, 422 | Correct `invalid_contact`, `plan_not_assignable`, `archive_too_large`, `invalid_size`, `invalid_sha256`, `invalid_note`, `invalid_name`, `invalid_expiry`, `invalid_on_behalf_of`, `invalid_limits`, `invalid_identifier`, `invalid_domain_name`, `reserved_domain_name`, `public_suffix`, `domain_name_too_long`, `invalid_spa_mode`, `invalid_canonical_name`, `too_many_names` or `domain_not_eligible`. Inspect the file and line when a version is refused. |
 | 429 | Honor Retry-After for `rate_limit` and `removal_limit`. Defaults are 1,200 requests per minute per client, 30 authentication failures per minute per address, and 20 account or 100 site removals per rolling hour. |
 | 500, 502, 503 | Read state before retrying `internal_error`, `vhost_not_confirmed`, `auth_unavailable`, `busy`, `no_capacity`, `node_unavailable`, `reseller_unavailable` or `account_url_unavailable`. Check the panel and agent logs and the public account URL. |
 

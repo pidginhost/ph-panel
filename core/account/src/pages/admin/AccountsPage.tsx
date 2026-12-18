@@ -1,3 +1,4 @@
+import { AccountIdentityCell, matchesIdentity } from "@phpanel/core-shared/components/account-identity";
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { useTranslation } from "react-i18next";
@@ -33,7 +34,7 @@ import { PageLoader } from "@phpanel/core-shared/components/ui/page-loader";
 // A reseller can lift only a suspension they set; the owner's, the
 // system's and the bandwidth cap's stay until the provider lifts them.
 function canToggleStatus(account: Account) {
-  return account.status === "active"
+  return (account.status === "active" && !account.billing_hold)
     || (account.status === "suspended" && account.suspension_reason === "reseller");
 }
 
@@ -88,7 +89,7 @@ export function AccountsPage() {
       setList((prev) => prev.map((a) => a.id === id
         ? { ...a, status: suspend ? "suspended" : "active", suspension_reason: suspend ? "reseller" : "" }
         : a));
-      toast.success(suspend ? t("accounts.suspended") : t("accounts.activated"));
+      toast.success(suspend ? t("accounts.suspended") : t(suspendTarget.billing_hold ? "accounts.holdRemains" : "accounts.activated"));
       setSuspendTarget(null);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("accounts.actionFailed"));
@@ -115,11 +116,10 @@ export function AccountsPage() {
     {
       accessorKey: "username",
       header: ({ column }) => <ColumnHeader column={column} title={t("common.username")} />,
-      cell: ({ row }) => <span className="font-medium">{row.original.username || NO_VALUE}</span>,
-      // The search box filters this column, so it also matches the domain and email.
+      cell: ({ row }) => <AccountIdentityCell account={row.original} />,
+      // The search box filters this column, so it also matches the customer and domain.
       filterFn: (row, _columnId, value: string) =>
-        [row.original.username, row.original.main_domain, row.original.email]
-          .some((field) => field?.toLowerCase().includes(value.trim().toLowerCase())),
+        matchesIdentity(row.original, value),
     },
     {
       accessorKey: "main_domain",
@@ -155,7 +155,8 @@ export function AccountsPage() {
         const reason = row.original.suspension_reason;
         return (
           <div className="flex items-center gap-1">
-            <StatusBadge status={status} />
+            <StatusBadge status={row.original.billing_hold ? "suspended" : status} />
+            {row.original.billing_hold && <Badge variant="outline">{t("accounts.billingHold")}</Badge>}
             {status === "suspended" && reason !== "reseller" && (
               <Badge variant="outline" className="text-xs">
                 {reason === "bandwidth" ? t("accounts.suspensionReason.bandwidth") : t("accounts.suspendedByProvider")}
@@ -237,7 +238,7 @@ export function AccountsPage() {
             <AlertDialogDescription>
               {suspendTarget?.status === "active"
                 ? t("accounts.suspendNamedDescription")
-                : t("accounts.activateNamedDescription")}
+                : t(suspendTarget?.billing_hold ? "accounts.holdActivation" : "accounts.activateNamedDescription")}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

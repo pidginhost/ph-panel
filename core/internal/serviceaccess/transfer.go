@@ -18,13 +18,24 @@ const DeployRunning Refusal = "deploy_running"
 
 // Transfer retries outside the transaction to let an applying deploy finish.
 func (s *Accounts) Transfer(ctx context.Context, c *models.ServiceClient, ref, owner string) error {
+	return s.TransferContact(ctx, c, ref, owner, nil)
+}
+
+func (s *Accounts) TransferContact(ctx context.Context, c *models.ServiceClient, ref, owner string, contact *models.AccountContact) error {
+	var next models.AccountContact
+	if contact != nil {
+		if !contact.Normalize(true) {
+			return Refusal("invalid_contact")
+		}
+		next = *contact
+	}
 	if !Identifier.MatchString(owner) {
 		return Refusal("invalid_identifier")
 	}
 	wait, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	for {
-		err := s.transferOnce(wait, c, ref, owner)
+		err := s.transferOnce(wait, c, ref, owner, next)
 		if err != nil && wait.Err() != nil && ctx.Err() == nil {
 			return DeployRunning
 		}
@@ -41,7 +52,7 @@ func (s *Accounts) Transfer(ctx context.Context, c *models.ServiceClient, ref, o
 		}
 	}
 }
-func (s *Accounts) transferOnce(ctx context.Context, c *models.ServiceClient, ref, owner string) error {
+func (s *Accounts) transferOnce(ctx context.Context, c *models.ServiceClient, ref, owner string, next models.AccountContact) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -94,6 +105,10 @@ func (s *Accounts) transferOnce(ctx context.Context, c *models.ServiceClient, re
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, "UPDATE service_accounts SET owner=$2,updated_at=now() WHERE account_id=$1", id, owner); err != nil {
+		return err
+	}
+	// Even a legacy transfer must clear the former customer's details.
+	if err = repo.NewAccountRepo(tx).SetContact(ctx, id, next); err != nil {
 		return err
 	}
 	// Changing owner changes which overlapping names are legal. Recheck

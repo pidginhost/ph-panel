@@ -20,7 +20,11 @@ phpanelctl service-client list
 phpanelctl service-client issue --client "$CLIENT" --allow "$BILLING_IP" --expires "$EXPIRY_RFC3339"
 ```
 
+Under **Accounts**, search by customer name, email, username or domain. On manual creation, enter the account email and optionally a first and last name. With an external billing integration, enable [contact sharing](service-api.md) only for the intended provider after upgrading the panel. The contact is a snapshot at creation or transfer. Existing accounts keep their current details. Use the username to distinguish two accounts with the same contact.
+
 For direct sales, use **Additional static plans** on the integration card to grant more plans from the same owner. Save the list. The billing system can then read `GET /plans` and associate each product with its plan ID. Removing a grant leaves existing accounts on that plan. Subsequent limit changes require an available plan.
+
+A billing hold appears in the signed-in account portal even during impersonation. The notice refreshes on focus and every minute while visible. Lift a billing hold in the originating billing system. **Activate** clears a separate manual suspension only. A site with both restrictions stays offline until both are lifted.
 
 For routine rotation issue a second credential, verify a read from the backend using that credential, then revoke the old one. For compromise follow the [threat model](threat-model.md#compromised-service-credential).
 

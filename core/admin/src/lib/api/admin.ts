@@ -72,7 +72,7 @@ export const accounts = {
   listAll: (page = 1) => apiGet<Account[]>(`/api/admin/accounts?page=${page}`),
   get: (id: string) => apiGet<Account>(`/api/admin/accounts/${id}`),
   create: (data: {
-    username: string; email: string; password: string; display_name?: string;
+    username: string; email: string; first_name?: string; last_name?: string; password: string; display_name?: string;
     plan_id?: string; node_id?: string; reseller_id?: string; main_domain: string;
   }) => apiPost<{ account: Account; user: User }>("/api/admin/accounts", data),
   update: (id: string, data: Record<string, unknown>) => apiPut<Account>(`/api/admin/accounts/${id}`, data),

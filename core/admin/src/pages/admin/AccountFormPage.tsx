@@ -50,6 +50,8 @@ function AccountForm() {
   const isEdit = !!id;
 
   const [username, setUsername] = useState("");
+  const [firstName, setFirstName] = useState("");
+  const [lastName, setLastName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [passwordConfirm, setPasswordConfirm] = useState("");
@@ -166,6 +168,8 @@ function AccountForm() {
         await accountsApi.create({
           username,
           email,
+          first_name: firstName.trim() || undefined,
+          last_name: lastName.trim() || undefined,
           password,
           display_name: displayName,
           main_domain: firstDomain,
@@ -217,7 +221,7 @@ function AccountForm() {
       <Card className="max-w-2xl">
         <CardHeader>
           <CardTitle>{t("accountForm.accountDetails")}</CardTitle>
-          {billingHold && <p className="text-sm font-medium">{t("accounts.billingHold")}</p>}
+          {billingHold && <p className="text-sm font-medium">{t("accounts.billingHold")}. {t("accounts.holdOperator")}</p>}
           {suspensionReason && (
             <p className="text-sm text-destructive">
               {t("accounts.suspendedReason", {
@@ -243,7 +247,7 @@ function AccountForm() {
                   </div>
                   <div className="space-y-1.5">
                     <Label htmlFor="email">{t("accountForm.email")}</Label>
-                    <Input id="email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+                    <Input id="email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
                   </div>
                 </div>
                 <div className="grid grid-cols-2 gap-4">
@@ -272,6 +276,16 @@ function AccountForm() {
                     {passwordConfirm !== "" && passwordConfirm !== password && (
                       <p className="text-xs text-destructive">{t("accountForm.passwordMismatch")}</p>
                     )}
+                  </div>
+                </div>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="firstName">{t("accountForm.firstName")}</Label>
+                    <Input id="firstName" autoComplete="off" maxLength={100} value={firstName} onChange={(e) => setFirstName(e.target.value)} />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="lastName">{t("accountForm.lastName")}</Label>
+                    <Input id="lastName" autoComplete="off" maxLength={100} value={lastName} onChange={(e) => setLastName(e.target.value)} />
                   </div>
                 </div>
                 <div className="space-y-1.5">

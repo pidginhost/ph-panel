@@ -75,6 +75,9 @@ describe("AccountFormPage create", () => {
     renderForm("/accounts/new");
 
     await user.type(await screen.findByLabelText("Username"), "acct");
+    await user.type(screen.getByLabelText("Email"), "ana@example.test");
+    await user.type(screen.getByLabelText("First name (optional)"), " Ana ");
+    await user.type(screen.getByLabelText("Last name (optional)"), "Șerban");
     await user.type(screen.getByLabelText("Password"), "s3cret-pass");
     await user.type(screen.getByLabelText("Confirm password"), "s3cret-pass");
     await user.type(screen.getByLabelText("First domain"), "acct.example.test");
@@ -91,7 +94,7 @@ describe("AccountFormPage create", () => {
 
     await waitFor(() => expect(api.createAccount).toHaveBeenCalledTimes(1));
     const payload = api.createAccount.mock.calls[0][0];
-    expect(payload).toMatchObject({ username: "acct", main_domain: "acct.example.test", plan_id: "p1" });
+    expect(payload).toMatchObject({ username: "acct", email: "ana@example.test", first_name: "Ana", last_name: "Șerban", main_domain: "acct.example.test", plan_id: "p1" });
     expect(payload.reseller_id).toBeUndefined();
     expect(payload.node_id).toBeUndefined();
   });

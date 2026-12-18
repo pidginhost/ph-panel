@@ -20,24 +20,56 @@ export function AccountShell() {
 function ProfileShell() {
   const { t } = useTranslation();
   const [kind, setKind] = useState<AccountKind>();
+  const [held, setHeld] = useState(false);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     if (failed) return;
     let stale = false;
-    accountProfile().then(({ data }) => {
-      if (stale) return;
-      if (data?.kind === "static" || data?.kind === "hosting") setKind(data.kind);
-      else if (data?.id && data.kind === undefined) setKind("hosting");
-      else setFailed(true);
-    }).catch(() => {
-      if (!stale) setFailed(true);
-    });
-    return () => { stale = true; };
+    let pending = false;
+    let loaded = false;
+    // Keep an open session current. Retain the last known state if a
+    // background refresh fails, and never apply a previous login's response.
+    const refresh = async () => {
+      if (pending) return;
+      pending = true;
+      try {
+        const { data } = await accountProfile();
+        if (stale) return;
+        if (data?.kind === "static" || data?.kind === "hosting") setKind(data.kind);
+        else if (data?.id && data.kind === undefined) setKind("hosting");
+        else {
+          if (!loaded) setFailed(true);
+          return;
+        }
+        loaded = true;
+        setHeld(data.billing_hold === true);
+      } catch {
+        if (!stale && !loaded) setFailed(true);
+      } finally {
+        pending = false;
+      }
+    };
+    void refresh();
+    window.addEventListener("focus", refresh);
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void refresh();
+    }, 60000);
+    return () => {
+      stale = true;
+      window.removeEventListener("focus", refresh);
+      window.clearInterval(timer);
+    };
   }, [failed]);
 
   if (failed) return <ErrorBanner message={t("profile.loadFailed")} onRetry={() => setFailed(false)} />;
   if (!kind) return <PageLoader />;
-  return <AccountKindContext value={kind}><AppShell app="account" /></AccountKindContext>;
+  const notice = held ? (
+    <div role="status" className="shrink-0 border-b border-amber-300 bg-amber-50 px-4 py-2 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100">
+      <strong>{t("accounts.holdNotice")}</strong>{" "}
+      {t("accounts.holdGuidance")}
+    </div>
+  ) : null;
+  return <AccountKindContext value={kind}><AppShell app="account" notice={notice} /></AccountKindContext>;
 }
 
 export function AccountKindGate() {

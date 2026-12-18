@@ -118,6 +118,10 @@ func TestAuditLoggerStoresTheClientAddress(t *testing.T) {
 // A full IPv6 address with its port is longer than audit_logs.ip_address,
 // and PostgreSQL then refuses the whole entry.
 func TestAuditLoggerKeepsEntriesOfFullIPv6Clients(t *testing.T) {
+	// Only the integration job runs migrations before starting the packages.
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
 	dbURL := os.Getenv("DATABASE_URL")
 	if dbURL == "" {
 		t.Skip("DATABASE_URL not set")

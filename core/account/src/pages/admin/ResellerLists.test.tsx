@@ -201,6 +201,13 @@ describe("reseller account list", () => {
     expect(within(bare).getByRole("cell", { name: "-" })).toBeInTheDocument();
   });
 
+  it("shows a billing hold even when the panel status is active", async () => {
+    api.accounts.mockResolvedValue({ data: [{ ...account, status: "active", billing_hold: true }] });
+    renderAccounts();
+    expect(await screen.findByText("Suspended by billing")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Suspend" })).not.toBeInTheDocument();
+  });
+
   it("shows each account's username and finds accounts by username, domain or email", async () => {
     const user = userEvent.setup();
     api.accounts.mockResolvedValue({ data: [
@@ -210,9 +217,9 @@ describe("reseller account list", () => {
     ] });
     renderAccounts();
 
-    const search = await screen.findByPlaceholderText("Search by username, domain or email");
+    const search = await screen.findByPlaceholderText("Search by customer, email, username or domain");
     expect(screen.getByRole("columnheader", { name: "Username" })).toBeInTheDocument();
-    expect(within(screen.getByText("site.example.test").closest("tr")!).getByRole("cell", { name: "pat" })).toBeInTheDocument();
+    expect(within(screen.getByText("site.example.test").closest("tr")!).getByRole("cell", { name: /^pat\s*pat@mail\.example\.test$/ })).toBeInTheDocument();
     expect(within(screen.getByText("bare.example.test").closest("tr")!).getAllByRole("cell", { name: "-" })).toHaveLength(2);
 
     await user.type(search, "SAM");
@@ -235,7 +242,7 @@ describe("reseller account list", () => {
     api.accounts.mockResolvedValue({ data: [account, { ...account, id: "a2", main_domain: "other.example.test" }] });
     renderAccounts();
 
-    const search = await screen.findByPlaceholderText("Search by username, domain or email");
+    const search = await screen.findByPlaceholderText("Search by customer, email, username or domain");
     await user.type(search, "site");
     await waitFor(() => expect(screen.queryByText("other.example.test")).not.toBeInTheDocument());
     await user.click(screen.getByRole("button", { name: "Suspend" }));

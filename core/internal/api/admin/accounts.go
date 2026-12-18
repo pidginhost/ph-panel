@@ -20,6 +20,8 @@ import (
 )
 
 type createAccountRequest struct {
+	FirstName   string     `json:"first_name"`
+	LastName    string     `json:"last_name"`
 	Username    string     `json:"username"`
 	Email       string     `json:"email"`
 	Password    string     `json:"password"`
@@ -47,6 +49,10 @@ func (h *Handler) CreateAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	httputil.ValidateRequired(fieldErrs, "password", req.Password)
 	httputil.ValidateMinLength(fieldErrs, "password", req.Password, 6)
+	contact := models.AccountContact{FirstName: req.FirstName, LastName: req.LastName}
+	if !contact.Normalize(false) {
+		fieldErrs["contact"] = "invalid_contact"
+	}
 	if fieldErrs.HasErrors() {
 		fieldErrs.Respond(w)
 		return
@@ -73,6 +79,7 @@ func (h *Handler) CreateAccount(w http.ResponseWriter, r *http.Request) {
 	}
 
 	account, user, err := h.accountSvc.CreateAccount(r.Context(), service.CreateAccountInput{
+		Contact:     contact,
 		Username:    req.Username,
 		Email:       req.Email,
 		Password:    req.Password,

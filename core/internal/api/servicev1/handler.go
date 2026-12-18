@@ -117,7 +117,7 @@ func problem(w http.ResponseWriter, err error) {
 	switch code {
 	case serviceaccess.Missing:
 		status = 404
-	case serviceaccess.InvalidLimits, serviceaccess.PlanNotAssignable, "invalid_identifier":
+	case serviceaccess.InvalidLimits, serviceaccess.PlanNotAssignable, "invalid_identifier", "invalid_contact":
 		status = 422
 	case serviceaccess.NoCapacity, serviceaccess.Busy, "reseller_unavailable":
 		status = 503
@@ -171,14 +171,15 @@ func (h *Handler) Plans(w http.ResponseWriter, r *http.Request) {
 // EnsureAccount provisions a static account or returns the original one.
 func (h *Handler) EnsureAccount(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		PlanID *uuid.UUID           `json:"plan_id"`
-		Owner  string               `json:"owner"`
-		Limits serviceaccess.Limits `json:"limits"`
+		PlanID  *uuid.UUID             `json:"plan_id"`
+		Contact *models.AccountContact `json:"contact"`
+		Owner   string                 `json:"owner"`
+		Limits  serviceaccess.Limits   `json:"limits"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
-	v, _, err := h.accounts.EnsurePlan(r.Context(), client(r), ref(r), body.Owner, body.Limits, body.PlanID)
+	v, _, err := h.accounts.EnsureContact(r.Context(), client(r), ref(r), body.Owner, body.Limits, body.PlanID, body.Contact)
 	h.result(w, r, "service.ensure", v, err)
 }
 

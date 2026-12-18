@@ -52,6 +52,7 @@ func NewAccountService(db *sql.DB, nodeProvision *NodeProvisionService, events *
 }
 
 type CreateAccountInput struct {
+	Contact models.AccountContact
 	// AccountID pins the new account's id. Left nil the database generates
 	// one; the cPanel import sets it because the destination node's staging
 	// slot is labelled with the tenant id before the account exists.
@@ -229,6 +230,11 @@ func (s *AccountService) CreateAccount(ctx context.Context, input CreateAccountI
 			return nil, nil, err
 		}
 		return nil, nil, fmt.Errorf("create account: %w", err)
+	}
+	if input.Contact != (models.AccountContact{}) {
+		if err := repo.NewAccountRepo(tx).SetContact(ctx, account.ID, input.Contact); err != nil {
+			return nil, nil, err
+		}
 	}
 	if _, err := SyncDedicatedIPs(ctx, tx, account, true); err != nil {
 		return nil, nil, err

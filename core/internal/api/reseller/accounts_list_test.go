@@ -42,12 +42,16 @@ func TestResellerAccountListCarriesTheLogin(t *testing.T) {
 	second := accountLogin(t, db, seedAccount(t, db, mine))
 	foreign := accountLogin(t, db, seedAccount(t, db, seedReseller(t, db)))
 
+	_, err := db.ExecContext(t.Context(), `UPDATE accounts SET contact_first_name='Ana', contact_email=CASE WHEN id=$1 THEN 'visible@example.test' ELSE 'foreign@example.test' END WHERE id IN ($1,$2)`, first.ID, foreign.ID)
+	require.NoError(t, err)
 	req := httptest.NewRequest(http.MethodGet, "/accounts", nil)
 	req.Header.Set("Authorization", "Bearer "+makeToken(t, mine, "reseller"))
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
+	assert.Contains(t, rec.Body.String(), "visible@example.test")
+	assert.NotContains(t, rec.Body.String(), "foreign@example.test")
 	var resp struct {
 		Data []listedAccountDTO `json:"data"`
 	}

@@ -37,7 +37,7 @@ beforeAll(() => {
   Element.prototype.scrollIntoView ??= () => {};
 });
 
-const alice = { id: "a1", username: "alice", email: "alice@mail.example.test", main_domain: "shop.example.test", status: "active", plan_id: "p", reseller_username: "ana" };
+const alice = { contact: { first_name: "Ana", last_name: "Șerban", email: "buyer@example.test" }, id: "a1", username: "alice", email: "alice@mail.example.test", main_domain: "shop.example.test", status: "active", plan_id: "p", reseller_username: "ana" };
 const bob = { id: "a2", username: "bob", email: "bob@other.example.test", main_domain: "blog.example.test", status: "suspended", suspension_reason: "reseller", plan_id: "p", reseller_username: "anamaria" };
 
 beforeEach(() => {
@@ -53,6 +53,15 @@ function renderPage() {
 }
 
 describe("AccountsPage list", () => {
+  it("explains how to lift a billing hold without offering a second suspension", async () => {
+    api.accounts.mockResolvedValue({ data: [{ ...alice, billing_hold: true }] });
+    renderPage();
+    expect(await screen.findByText("Suspended")).toBeInTheDocument();
+    expect(screen.getByText("Lift this hold in the billing system.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Suspend" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Activate" })).not.toBeInTheDocument();
+  });
+
   it("says who suspended an account that its reseller suspended", async () => {
     renderPage();
 
@@ -129,12 +138,14 @@ describe("AccountsPage list", () => {
     ["a domain", "shop.example"],
     ["an email address", "alice@mail.example.test"],
     ["a username", "ALI"],
+    ["a customer", "ANA Șerban"],
+    ["a billing email", "buyer@example.test"],
   ])("finds an account by %s", async (_what, query) => {
     const user = userEvent.setup();
     renderPage();
     await screen.findByText("alice");
 
-    await user.type(screen.getByPlaceholderText("Search by username, domain or email"), query);
+    await user.type(screen.getByPlaceholderText("Search by customer, email, username or domain"), query);
 
     await waitFor(() => expect(screen.queryByText("bob")).not.toBeInTheDocument());
     expect(screen.getByText("alice")).toBeInTheDocument();
@@ -234,7 +245,7 @@ describe("AccountsPage in Romanian", () => {
 
       expect(await screen.findByText("De către reseller")).toBeInTheDocument();
       expect(screen.getByRole("link", { name: "Cont nou" })).toBeInTheDocument();
-      expect(screen.getByPlaceholderText("Căutați după nume de utilizator, domeniu sau email")).toBeInTheDocument();
+      expect(screen.getByPlaceholderText("Căutați după client, email, utilizator sau domeniu")).toBeInTheDocument();
       expect(screen.getByText("Toți resellerii")).toBeInTheDocument();
       expect(screen.getAllByRole("button", { name: "Schimbați planul" })).toHaveLength(2);
 
