@@ -4,9 +4,9 @@ go 1.27.0
 
 require (
 	github.com/aws/aws-sdk-go-v2 v1.49.1
-	github.com/aws/aws-sdk-go-v2/config v1.33.28
-	github.com/aws/aws-sdk-go-v2/credentials v1.21.9
-	github.com/aws/aws-sdk-go-v2/service/route53 v1.73.4
+	github.com/aws/aws-sdk-go-v2/config v1.33.30
+	github.com/aws/aws-sdk-go-v2/credentials v1.21.11
+	github.com/aws/aws-sdk-go-v2/service/route53 v1.74.0
 	github.com/cloudflare/cloudflare-go/v7 v7.15.0
 	github.com/digitalocean/godo v1.244.0
 	github.com/go-chi/chi/v5 v5.5.0
