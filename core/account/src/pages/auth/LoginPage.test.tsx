@@ -212,3 +212,11 @@ describe("client sign-in page", () => {
     expect(rawKeys()).toEqual([]);
   });
 });
+
+it("keeps the default illustration off a provider-branded sign-in page", () => {
+  const own = renderLogin();
+  expect(own.container.querySelector(".panel-art")).toBeNull();
+  own.unmount();
+  const plain = renderLoginAt("/login");
+  expect(plain.container.querySelector(".panel-art")).toHaveAttribute("aria-hidden", "true");
+});

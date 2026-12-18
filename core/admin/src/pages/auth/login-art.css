@@ -1,0 +1,10 @@
+@media (min-width:1024px) and (min-height:640px) {
+  .panel-art {
+    flex: 1;
+    max-height: 24rem;
+    margin: 1.5rem -2rem;
+    background: url(/hosting.webp) center / contain no-repeat;
+    mix-blend-mode: screen;
+    mask-image: radial-gradient(ellipse closest-side, #000 75%, transparent 100%);
+  }
+}

@@ -1,3 +1,4 @@
+import "./login-art.css";
 import { useState, useEffect } from "react";
 import { Navigate, useLocation } from "react-router";
 import { useTranslation } from "react-i18next";
@@ -112,6 +113,7 @@ export function LoginPage() {
           </p>
         </div>
 
+        {!wl?.brand_name && !logoUrl && !accentColor && <div aria-hidden="true" className="panel-art" />}
         <p className="text-xs text-white/30">
           {t("auth.clientCopyright", { year: new Date().getFullYear(), brand: brandName })}
         </p>

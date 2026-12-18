@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The admin and account portals have distinct tab icons and desktop sign-in illustrations. Custom account branding keeps its own sign-in background.
+
 - Owners can sell static hosting directly on one node and let a billing system choose a different approved plan for each product.
 - Owners can give a billing system access to its own static accounts, sites and deployments, with separate billing holds and a record of each change.
 - Domains get CAA records that allow only Let's Encrypt and ZeroSSL, with a switch on the domain page to turn them off.
