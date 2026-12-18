@@ -46,6 +46,13 @@ func scanWhitelabel(row interface{ Scan(...interface{}) error }) (*models.Whitel
 	return s, nil
 }
 
+// GetByID finds the current branding for a saved logo preview.
+func (r *WhitelabelRepo) GetByID(ctx context.Context, id uuid.UUID) (*models.WhitelabelSettings, error) {
+	return scanWhitelabel(r.db.QueryRowContext(ctx,
+		`SELECT `+whitelabelColumns+` FROM whitelabel_settings WHERE id = $1`, id,
+	))
+}
+
 // GetByUserID returns the whitelabel settings for a specific owner/reseller.
 func (r *WhitelabelRepo) GetByUserID(ctx context.Context, userID uuid.UUID) (*models.WhitelabelSettings, error) {
 	return scanWhitelabel(r.db.QueryRowContext(ctx,

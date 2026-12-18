@@ -2468,6 +2468,13 @@ The codes live in Redis for 60 seconds and are consumed on first use.
 
 ## Reseller client hostnames
 
+Save a public HTTPS logo URL to see its preview. Use a DNS hostname without
+credentials or a custom port. Editing the URL hides the old preview until
+the next save. For external logos, the browser loads the image from the
+provider in a sandboxed frame with no referrer. The panel server never
+downloads the image. Changing the saved URL invalidates the previous
+preview. The browser may still have the old image cached.
+
 A reseller's whitelabel settings can name a client hostname, such as
 `panel.reseller.example`, that the reseller points at the panel. Anyone who
 opens the panel on that name sees the reseller's branding on the login

@@ -203,3 +203,20 @@ describe("WhitelabelPage", () => {
     }
   });
 });
+
+it("isolates the saved logo and hides a stale preview while editing", async () => {
+  const user = userEvent.setup();
+  const preview = "/api/branding/logo/7e284c82-d1ef-4dbc-8031-20affa84de5f/" + "a".repeat(64);
+  api.getOwn.mockResolvedValue({ logo_url: "https://cdn.example/brand.svg", logo_preview: preview });
+  const { container } = render(<WhitelabelPage />);
+  const field = await screen.findByDisplayValue("https://cdn.example/brand.svg");
+  const frame = container.querySelector("iframe");
+  expect(frame).toHaveAttribute("src", preview);
+  expect(frame).toHaveAttribute("sandbox", "");
+  expect(frame).toHaveAttribute("loading", "lazy");
+  expect(frame).toHaveAttribute("referrerpolicy", "no-referrer");
+  await user.clear(field);
+  await user.type(field, "https://other.example/new.svg");
+  expect(container.querySelector("iframe")).toBeNull();
+  expect(container.querySelector("img")).toBeNull();
+});

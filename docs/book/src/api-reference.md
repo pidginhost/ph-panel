@@ -37,6 +37,7 @@ Caller: Anyone. Authentication: None. The sign-in routes take credentials or a o
 | POST | `/api/auth/refresh` | Rotates a refresh token, returning new access + refresh tokens. |
 | POST | `/api/auth/verify-2fa` | Completes login by validating a TOTP code against a challenge token. |
 | GET | `/api/branding` | Returns branding for the current hostname. |
+| GET | `/api/branding/logo/{brand}/{version}` | - |
 | GET | `/api/downloads/agent-tool/linux-amd64` | - |
 | GET | `/api/downloads/agent/linux-amd64` | - |
 | GET | `/api/downloads/cgexec/linux-amd64` | - |

@@ -5,6 +5,7 @@ export interface WhitelabelSettings {
   user_id?: string;
   brand_name: string;
   logo_url: string;
+  logo_preview?: string;
   primary_color: string;
   contact_email: string;
   contact_phone: string;
@@ -23,6 +24,7 @@ async function unwrap<T>(promise: Promise<{ data?: T; error?: string }>): Promis
 export interface BrandingSettings {
   name: string;
   logo_url: string;
+  logo_preview?: string;
   primary_color: string;
   contact_email: string;
   contact_phone: string;

@@ -1,3 +1,4 @@
+import { BrandLogo } from "@phpanel/core-shared/components/BrandLogo";
 import { useState, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -15,6 +16,7 @@ export function WhitelabelPage() {
   const { t } = useTranslation();
   const fetchEffective = useWhitelabelStore((s) => s.fetchEffective);
   const [form, setForm] = useState<Partial<WhitelabelSettings>>({});
+  const [savedLogo, setSavedLogo] = useState("");
   const [loading, setLoading] = useState(true);
   // Saving sends the whole form, so a failed load must not leave an empty
   // form that would overwrite the stored branding.
@@ -30,6 +32,7 @@ export function WhitelabelPage() {
     whitelabel.getOwn().then((s) => {
       if (!active) return;
       setForm(s);
+      setSavedLogo(s.logo_url);
       setLoading(false);
     }).catch((err: unknown) => {
       if (!active) return;
@@ -58,6 +61,7 @@ export function WhitelabelPage() {
     try {
       const saved = await whitelabel.update(form);
       setForm(saved);
+      setSavedLogo(saved.logo_url);
       await fetchEffective();
       toast.success(t("whitelabel.saved"));
     } catch (err) {
@@ -115,9 +119,9 @@ export function WhitelabelPage() {
                 onChange={(e) => update("logo_url", e.target.value)}
                 placeholder="https://example.com/logo.png"
               />
-              {form.logo_url && (
+              {form.logo_url && form.logo_url === savedLogo && (
                 <div className="mt-2 p-3 bg-muted rounded-lg">
-                  <img src={form.logo_url} alt={t("whitelabel.logoPreviewAlt")} className="h-8 w-auto object-contain" />
+                  <BrandLogo url={form.logo_url} preview={form.logo_preview} label={t("whitelabel.logoPreviewAlt")} className="h-10" />
                 </div>
               )}
             </div>
