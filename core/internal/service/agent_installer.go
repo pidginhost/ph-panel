@@ -559,7 +559,23 @@ download_binary() {
   # Every binary the agent package ships. All three are verified before
   # any is installed, so a bad download never leaves a mixed set behind.
   echo "[install] downloading agent binaries from ${BINARY_URL}, ${TOOL_BINARY_URL}, ${CGEXEC_BINARY_URL}"
-  install -d -m 0755 -o root -g root /var/lib/phpanel/bin
+{{ if eq .NodeType "static" }}  # Match the package. Workers drop privileges before exec and nginx
+  # serves HTTP-01 challenges under the same parent. Keep state private.
+  local runtime=/var/lib/phpanel unsafe private
+  if [ -L "$runtime" ]; then
+    echo "[install] FATAL: refusing a symlink at $runtime" >&2
+    exit 1
+  fi
+  if [ -d "$runtime" ]; then
+    unsafe="$(find "$runtime" -maxdepth 1 \( ! -user "$(id -u)" -o -type l -o -perm -0020 -o -perm -0002 \) -print)"
+    private="$(find "$runtime" -mindepth 1 -maxdepth 1 ! \( -type d \( -name bin -o -name static-acme \) \) ! -perm 0600 ! -perm 0700 -print)"
+    if [ -n "$unsafe$private" ]; then
+      echo "[install] FATAL: check private files and ownership in $runtime before enabling traversal" >&2
+      exit 1
+    fi
+  fi
+  install -d -m 0711 -o root -g root "$runtime"
+{{ end }}  install -d -m 0755 -o root -g root /var/lib/phpanel/bin
   STAGE="$(mktemp -d)"
   trap 'rm -rf "$STAGE"' EXIT
   curl -fsSL -o "${STAGE}/agent" "${BINARY_URL}"
