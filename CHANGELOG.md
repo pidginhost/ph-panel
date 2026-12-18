@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Webmail images now require a BusyBox version that fixes CVE-2026-124747.
 - The panel reads forwarded client addresses from the trusted end of the proxy chain. The HTTPS installer trusts its local nginx unless the operator has already configured trusted proxies.
 
 ### Fixed
