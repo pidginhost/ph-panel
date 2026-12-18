@@ -41,7 +41,7 @@ FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c60
 # Pull the latest base-image security patches (e.g. openssl/libcrypto3/libssl3)
 # so a freshly-disclosed CVE in the pinned base layer does not fail the image
 # scan, then add the runtime deps.
-RUN apk upgrade --no-cache && apk add --no-cache 'busybox>=1.37.0-r33' ca-certificates tzdata
+RUN apk upgrade --no-cache && apk add --no-cache 'busybox>=1.38.0-r12' ca-certificates tzdata
 
 RUN adduser -D -u 1001 phpanel
 
