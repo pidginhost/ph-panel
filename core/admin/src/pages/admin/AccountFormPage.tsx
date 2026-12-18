@@ -221,7 +221,7 @@ function AccountForm() {
       <Card className="max-w-2xl">
         <CardHeader>
           <CardTitle>{t("accountForm.accountDetails")}</CardTitle>
-          {billingHold && <p className="text-sm font-medium">{t("accounts.billingHold")}</p>}
+          {billingHold && <p className="text-sm font-medium">{t("accounts.billingHold")}. {t("accounts.holdOperator")}</p>}
           {suspensionReason && (
             <p className="text-sm text-destructive">
               {t("accounts.suspendedReason", {

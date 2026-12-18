@@ -53,6 +53,15 @@ function renderPage() {
 }
 
 describe("AccountsPage list", () => {
+  it("explains how to lift a billing hold without offering a second suspension", async () => {
+    api.accounts.mockResolvedValue({ data: [{ ...alice, billing_hold: true }] });
+    renderPage();
+    expect(await screen.findByText("Suspended")).toBeInTheDocument();
+    expect(screen.getByText("Lift this hold in the billing system.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Suspend" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Activate" })).not.toBeInTheDocument();
+  });
+
   it("says who suspended an account that its reseller suspended", async () => {
     renderPage();
 

@@ -20,9 +20,10 @@ interface AppShellProps {
   // Defaults to "admin" for backward compatibility with existing
   // callers.
   app?: "admin" | "account";
+  notice?: React.ReactNode;
 }
 
-export function AppShell({ app = "admin" }: AppShellProps) {
+export function AppShell({ app = "admin", notice }: AppShellProps) {
   const { t } = useTranslation();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const isDesktop = useMediaQuery("(min-width: 768px)");
@@ -109,6 +110,7 @@ export function AppShell({ app = "admin" }: AppShellProps) {
           onMenuClick={() => setMobileNavOpen(true)}
           showMenuButton={!isDesktop}
         />
+        {notice}
         <main className="relative flex-1 overflow-auto p-4 md:p-6">
           <CloseLabelContext value={t("common.close")}>
             <Outlet />

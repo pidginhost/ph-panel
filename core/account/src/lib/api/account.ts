@@ -44,7 +44,7 @@ export const profile = {
     apiPut("/api/auth/me", data),
 };
 
-export const accountProfile = () => apiGet<{ id: string; kind?: AccountKind }>("/api/account/profile");
+export const accountProfile = () => apiGet<{ id: string; kind?: AccountKind; billing_hold?: boolean }>("/api/account/profile");
 
 export interface QuotaUsage {
   used: number;

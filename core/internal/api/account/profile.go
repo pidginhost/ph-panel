@@ -65,8 +65,9 @@ func (h *Handler) GetProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	httputil.RespondJSON(w, http.StatusOK, struct {
 		*models.User
-		Kind models.AccountKind `json:"kind,omitzero"`
-	}{user, models.AccountKind(mw.AccountKindFromCtx(r.Context()))})
+		Kind        models.AccountKind `json:"kind,omitzero"`
+		BillingHold bool               `json:"billing_hold"`
+	}{user, models.AccountKind(mw.AccountKindFromCtx(r.Context())), mw.BillingHoldFromCtx(r.Context())})
 }
 
 // UpdateProfile updates the authenticated user's profile. Changing the

@@ -201,6 +201,13 @@ describe("reseller account list", () => {
     expect(within(bare).getByRole("cell", { name: "-" })).toBeInTheDocument();
   });
 
+  it("shows a billing hold even when the panel status is active", async () => {
+    api.accounts.mockResolvedValue({ data: [{ ...account, status: "active", billing_hold: true }] });
+    renderAccounts();
+    expect(await screen.findByText("Suspended by billing")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Suspend" })).not.toBeInTheDocument();
+  });
+
   it("shows each account's username and finds accounts by username, domain or email", async () => {
     const user = userEvent.setup();
     api.accounts.mockResolvedValue({ data: [

@@ -14,6 +14,14 @@ import (
 const CtxAccountID contextKey = "account_id"
 const CtxAccountKind contextKey = "account_kind"
 
+const ctxBillingHold contextKey = "account_billing_hold"
+
+// BillingHoldFromCtx reads the current tenant row, including during impersonation.
+func BillingHoldFromCtx(ctx context.Context) bool {
+	held, _ := ctx.Value(ctxBillingHold).(bool)
+	return held
+}
+
 func AccountKindFromCtx(ctx context.Context) string {
 	kind, _ := ctx.Value(CtxAccountKind).(string)
 	return kind
@@ -59,6 +67,7 @@ func AccountScope(db *sql.DB) func(http.Handler) http.Handler {
 			}
 			ctx := context.WithValue(r.Context(), CtxAccountID, account.ID)
 			ctx = context.WithValue(ctx, CtxAccountKind, string(account.Kind))
+			ctx = context.WithValue(ctx, ctxBillingHold, account.BillingHold)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}

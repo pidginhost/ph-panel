@@ -1431,6 +1431,12 @@ func TestDedicatedSiteNames(t *testing.T) {
 		require.Contains(t, rec.Body.String(), want)
 	}
 	check("GET", "/profile", "", 200, `"kind":"static"`)
+	_, err = db.ExecContext(ctx, "UPDATE accounts SET billing_hold=true WHERE id=$1", acct.ID)
+	require.NoError(t, err)
+	check("GET", "/profile", "", 200, `"billing_hold":true`)
+	_, err = db.ExecContext(ctx, "UPDATE accounts SET billing_hold=false WHERE id=$1", acct.ID)
+	require.NoError(t, err)
+	check("GET", "/profile", "", 200, `"billing_hold":false`)
 	check("GET", "/databases", "", 409, "not_available_on_static")
 	check("GET", base+"/names", "", 200, "192.0.2.10")
 	check("PUT", base+"/names/"+alias, "{}", 200, "")

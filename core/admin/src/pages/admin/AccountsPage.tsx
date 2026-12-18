@@ -157,7 +157,7 @@ export function AccountsPage() {
         toast.success(t("accounts.suspended"));
       } else {
         await api.activate(suspendTarget.id);
-        toast.success(t("accounts.activated"));
+        toast.success(t(suspendTarget.billing_hold ? "accounts.holdRemains" : "accounts.activated"));
       }
       fetchAccounts();
       setSuspendTarget(null);
@@ -380,15 +380,21 @@ export function AccountsPage() {
           } as ColumnDef<DataTableFeatures, EnrichedAccount>,
         ]),
     {
-      accessorKey: "status",
+      id: "status",
+      accessorFn: (account) => account.billing_hold ? "suspended" : account.status,
       header: t("accounts.status"),
       cell: ({ row }) => {
-        const status = row.getValue("status") as string;
+        const status = row.original.status;
         const reason = row.original.suspension_reason;
         return (
           <div className="flex items-center gap-1">
             <StatusBadge status={row.original.billing_hold ? "suspended" : status} />
-            {row.original.billing_hold && <Badge variant="outline">{t("accounts.billingHold")}</Badge>}
+            {row.original.billing_hold && (
+              <div className="whitespace-normal text-xs">
+                <Badge variant="outline">{t("accounts.billingHold")}</Badge>
+                <p>{t("accounts.holdOperator")}</p>
+              </div>
+            )}
             {status === "suspended" && reason && (
               <Badge variant="outline" className="text-xs">
                 {i18n.exists(`accounts.suspensionReason.${reason}`) ? t(`accounts.suspensionReason.${reason}`) : reason}
@@ -429,12 +435,14 @@ export function AccountsPage() {
                   <ArrowRightLeft className="h-3.5 w-3.5" />
                 </IconButton>
               )}
-              <IconButton
-                tooltip={row.original.status === "active" ? t("accounts.suspend") : t("accounts.activate")}
-                onClick={() => setSuspendTarget(row.original)}
-              >
-                {row.original.status === "active" ? <Ban className="h-3.5 w-3.5" /> : <CheckCircle className="h-3.5 w-3.5" />}
-              </IconButton>
+              {(!row.original.billing_hold || row.original.status === "suspended") && (
+                <IconButton
+                  tooltip={row.original.status === "active" ? t("accounts.suspend") : t("accounts.activate")}
+                  onClick={() => setSuspendTarget(row.original)}
+                >
+                  {row.original.status === "active" ? <Ban className="h-3.5 w-3.5" /> : <CheckCircle className="h-3.5 w-3.5" />}
+                </IconButton>
+              )}
               <IconButton
                 tooltip={t("accounts.terminate")}
                 onClick={() => setTerminateTarget(row.original)}
@@ -454,9 +462,11 @@ export function AccountsPage() {
               <IconButton tooltip={t("accounts.changePlan")} onClick={() => openPlanDialog(row.original)}>
                 <CreditCard className="h-3.5 w-3.5" />
               </IconButton>
-              <IconButton tooltip={row.original.status === "active" ? t("accounts.suspend") : t("accounts.activate")} onClick={() => setSuspendTarget(row.original)}>
-                {row.original.status === "active" ? <Ban className="h-3.5 w-3.5" /> : <CheckCircle className="h-3.5 w-3.5" />}
-              </IconButton>
+              {(!row.original.billing_hold || row.original.status === "suspended") && (
+                <IconButton tooltip={row.original.status === "active" ? t("accounts.suspend") : t("accounts.activate")} onClick={() => setSuspendTarget(row.original)}>
+                  {row.original.status === "active" ? <Ban className="h-3.5 w-3.5" /> : <CheckCircle className="h-3.5 w-3.5" />}
+                </IconButton>
+              )}
             </>
           )}
         </div>
@@ -625,7 +635,7 @@ export function AccountsPage() {
             <AlertDialogDescription>
               {suspendTarget?.status === "active"
                 ? t("accounts.suspendDescription")
-                : t("accounts.activateDescription")}
+                : t(suspendTarget?.billing_hold ? "accounts.holdActivation" : "accounts.activateDescription")}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

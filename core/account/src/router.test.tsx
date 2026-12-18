@@ -2,11 +2,11 @@ import { AccountKindContext } from "@phpanel/core-shared/lib/account-kind";
 import { Sidebar } from "@phpanel/core-shared/components/layout/Sidebar";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { useAuthStore } from "@phpanel/core-shared/stores/auth.store";
 import type { User } from "@phpanel/core-shared/lib/types";
 
-const accountProfile = vi.hoisted(() => vi.fn(async (): Promise<{ data: { id?: string; kind?: string } }> => ({ data: { kind: "hosting" } })));
+const accountProfile = vi.hoisted(() => vi.fn(async (): Promise<{ data: { id?: string; kind?: string; billing_hold?: boolean } }> => ({ data: { kind: "hosting" } })));
 vi.mock("./lib/api/account", async importOriginal => ({
   ...await importOriginal<typeof import("./lib/api/account")>(),
   accountProfile,
@@ -14,7 +14,7 @@ vi.mock("./lib/api/account", async importOriginal => ({
 
 vi.mock("@phpanel/core-shared/components/layout/AppShell", async () => {
   const { Outlet } = await import("react-router");
-  return { AppShell: () => <main><Outlet /></main> };
+  return { AppShell: ({ notice }: { notice?: React.ReactNode }) => <main>{notice}<Outlet /></main> };
 });
 vi.mock("./pages/DashboardPage", () => ({ DashboardPage: () => <div>dashboard</div> }));
 vi.mock("./pages/account/DomainsPage", () => ({ DomainsPage: () => <div>account domains</div> }));
@@ -43,6 +43,7 @@ function open(path: string, role: User["role"]) {
 
 afterEach(() => {
   cleanup();
+  useAuthStore.setState({ isImpersonating: false });
   useAuthStore.setState({ user: null, isAuthenticated: false });
 });
 
@@ -139,4 +140,15 @@ it("lists all static sections and omits the hosting tools", () => {
   expect(screen.getAllByRole("link").map(link => link.getAttribute("href"))).toEqual([
     "/", "/domains", "/backups", "/webhooks", "/api-tokens", "/files", "/settings",
   ]);
+});
+
+it.each([true, false])("shows a private billing notice and refreshes it on focus (impersonating %s)", async (impersonating) => {
+  useAuthStore.setState({ isImpersonating: impersonating });
+  accountProfile.mockResolvedValueOnce({ data: { kind: "static", billing_hold: true } });
+  open("/domains", "account");
+  expect(await screen.findByText("account domains")).toBeInTheDocument();
+  expect(screen.getByRole("status")).toHaveTextContent("Hosting is suspended by the billing system.");
+  accountProfile.mockResolvedValueOnce({ data: { kind: "static", billing_hold: false } });
+  window.dispatchEvent(new Event("focus"));
+  await waitFor(() => expect(screen.queryByRole("status")).not.toBeInTheDocument());
 });

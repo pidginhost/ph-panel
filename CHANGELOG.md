@@ -40,6 +40,7 @@ Paired with server agent 1.7.0. Connect a billing system to sell static hosting 
 
 ### Fixed
 
+- A billing suspension now appears in the account portal, including during impersonation. The account list explains where to lift it and distinguishes any separate manual suspension.
 - Saved HTTPS logos now display in the branding preview and header, including in dark mode.
 
 - Static node installation lets tenant workers run and nginx serve certificate challenges while keeping agent state private.
