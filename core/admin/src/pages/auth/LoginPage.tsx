@@ -1,3 +1,4 @@
+import "./login-art.css";
 import { useState } from "react";
 import { Navigate, useLocation } from "react-router";
 import { useTranslation } from "react-i18next";
@@ -109,6 +110,7 @@ export function LoginPage() {
               {t("auth.adminWelcomeDescription")}
             </p>
           </div>
+          <div aria-hidden="true" className="panel-art" />
           <p className="text-xs text-white/20">
             {t("auth.copyright")}
           </p>

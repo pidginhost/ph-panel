@@ -192,3 +192,8 @@ describe("LoginPage", () => {
     }
   });
 });
+
+it("keeps the admin illustration decorative", () => {
+  const { container } = renderLoginAt("/login");
+  expect(container.querySelector(".panel-art")).toHaveAttribute("aria-hidden", "true");
+});
