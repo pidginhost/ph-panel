@@ -1,3 +1,4 @@
+import { AccountIdentityCell, matchesIdentity } from "@phpanel/core-shared/components/account-identity";
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { useTranslation } from "react-i18next";
@@ -115,11 +116,10 @@ export function AccountsPage() {
     {
       accessorKey: "username",
       header: ({ column }) => <ColumnHeader column={column} title={t("common.username")} />,
-      cell: ({ row }) => <span className="font-medium">{row.original.username || NO_VALUE}</span>,
-      // The search box filters this column, so it also matches the domain and email.
+      cell: ({ row }) => <AccountIdentityCell account={row.original} />,
+      // The search box filters this column, so it also matches the customer and domain.
       filterFn: (row, _columnId, value: string) =>
-        [row.original.username, row.original.main_domain, row.original.email]
-          .some((field) => field?.toLowerCase().includes(value.trim().toLowerCase())),
+        matchesIdentity(row.original, value),
     },
     {
       accessorKey: "main_domain",

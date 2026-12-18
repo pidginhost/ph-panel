@@ -210,6 +210,13 @@ func (s *Accounts) Ensure(ctx context.Context, c *models.ServiceClient, ref, own
 }
 
 func (s *Accounts) EnsurePlan(ctx context.Context, c *models.ServiceClient, ref, owner string, l Limits, selected *uuid.UUID) (*View, bool, error) {
+	return s.EnsureContact(ctx, c, ref, owner, l, selected, nil)
+}
+
+func (s *Accounts) EnsureContact(ctx context.Context, c *models.ServiceClient, ref, owner string, l Limits, selected *uuid.UUID, contact *models.AccountContact) (*View, bool, error) {
+	if contact != nil && !contact.Normalize(true) {
+		return nil, false, Refusal("invalid_contact")
+	}
 	if !Identifier.MatchString(ref) || !Identifier.MatchString(owner) {
 		return nil, false, Refusal("invalid_identifier")
 	}
@@ -233,6 +240,9 @@ func (s *Accounts) EnsurePlan(ctx context.Context, c *models.ServiceClient, ref,
 		// 55 random bits from a lowercase, username-safe alphabet.
 		name := "s" + strings.ToLower(rand.Text()[:11])
 		input := service.CreateAccountInput{Username: name, Email: name + "@service.invalid", Password: rand.Text(), PlanID: &planID, ResellerID: c.ProviderID(), AllowedNodeIDs: ids}
+		if contact != nil {
+			input.Contact = *contact
+		}
 		input.BeforeCommit = func(ctx context.Context, tx *sql.Tx, a *models.Account) error {
 			if a.Kind != models.KindStatic || a.NodeID == nil {
 				return NoCapacity

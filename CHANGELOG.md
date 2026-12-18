@@ -7,8 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-18
+
+Paired with server agent 1.7.0. Connect a billing system to sell static hosting with separate plans for each package. Apply the panel migrations before sending customer contacts.
+
 ### Added
 
+- Owners and resellers can find accounts by customer email or optional first and last names, including accounts created by a connected billing system.
 - The admin and account portals have distinct tab icons and desktop sign-in illustrations. Custom account branding keeps its own sign-in background.
 
 - Owners can sell static hosting directly on one node and let a billing system choose a different approved plan for each product.

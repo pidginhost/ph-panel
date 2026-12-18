@@ -45,6 +45,8 @@ function AccountForm() {
   const isEdit = !!id;
 
   const [username, setUsername] = useState("");
+  const [firstName, setFirstName] = useState("");
+  const [lastName, setLastName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [passwordConfirm, setPasswordConfirm] = useState("");
@@ -121,6 +123,8 @@ function AccountForm() {
         await resellerAccountsApi.create({
           username,
           email,
+          first_name: firstName.trim() || undefined,
+          last_name: lastName.trim() || undefined,
           password,
           main_domain: firstDomain,
           display_name: displayName || undefined,
@@ -198,6 +202,16 @@ function AccountForm() {
                 <div className="space-y-1.5">
                   <Label htmlFor="passwordConfirm">{t("accountForm.passwordConfirm")}</Label>
                   <Input id="passwordConfirm" type="password" autoComplete="new-password" value={passwordConfirm} onChange={(e) => setPasswordConfirm(e.target.value)} required />
+                </div>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="firstName">{t("accountForm.firstName")}</Label>
+                    <Input id="firstName" autoComplete="off" maxLength={100} value={firstName} onChange={(e) => setFirstName(e.target.value)} />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="lastName">{t("accountForm.lastName")}</Label>
+                    <Input id="lastName" autoComplete="off" maxLength={100} value={lastName} onChange={(e) => setLastName(e.target.value)} />
+                  </div>
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="displayName">{t("accountForm.displayName")}</Label>

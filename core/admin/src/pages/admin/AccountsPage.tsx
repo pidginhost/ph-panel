@@ -1,3 +1,4 @@
+import { AccountIdentityCell, matchesIdentity } from "@phpanel/core-shared/components/account-identity";
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { useTranslation } from "react-i18next";
@@ -252,12 +253,11 @@ export function AccountsPage() {
             header: ({ column }: { column: import("@tanstack/react-table").Column<DataTableFeatures, EnrichedAccount> }) =>
               <ColumnHeader column={column} title={t("common.username")} />,
             cell: ({ row }: { row: import("@tanstack/react-table").Row<DataTableFeatures, EnrichedAccount> }) => (
-              <span className="font-medium">{row.getValue("username") || NO_VALUE}</span>
+              <AccountIdentityCell account={row.original} />
             ),
-            // The search box filters this column, so it also matches the domain and email.
+            // The search box filters this column, so it also matches the customer and domain.
             filterFn: (row: import("@tanstack/react-table").Row<DataTableFeatures, EnrichedAccount>, _columnId: string, value: string) =>
-              [row.original.username, row.original.main_domain, row.original.email]
-                .some((field) => field?.toLowerCase().includes(value.trim().toLowerCase())),
+              matchesIdentity(row.original, value),
           } as ColumnDef<DataTableFeatures, EnrichedAccount>,
         ]
       : []),

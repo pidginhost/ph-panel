@@ -47,6 +47,11 @@ func (h *Handler) ListAccounts(w http.ResponseWriter, r *http.Request) {
 	for _, a := range accounts {
 		ids = append(ids, a.ID)
 	}
+	contacts, err := h.accounts.Contacts(r.Context(), ids)
+	if err != nil {
+		httputil.RespondError(w, http.StatusInternalServerError, "accounts_list_failed")
+		return
+	}
 	ips, err := repo.NewNodeIPRepo(h.db).ByAccounts(r.Context(), ids)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "list reseller accounts: load dedicated addresses", "reseller_id", resellerID, "error", err)
@@ -56,7 +61,7 @@ func (h *Handler) ListAccounts(w http.ResponseWriter, r *http.Request) {
 	out := make([]listedAccount, 0, len(accounts))
 	for _, a := range accounts {
 		login := logins[a.UserID]
-		out = append(out, listedAccount{Account: a, Username: login.Username, Email: login.Email, DedicatedIPs: ips[a.ID]})
+		out = append(out, listedAccount{Account: a, Username: login.Username, Email: login.Email, Contact: contacts[a.ID], DedicatedIPs: ips[a.ID]})
 	}
 	httputil.RespondList(w, out, pg.Page, pg.PerPage, total)
 }
@@ -64,12 +69,15 @@ func (h *Handler) ListAccounts(w http.ResponseWriter, r *http.Request) {
 // listedAccount is an account plus the login of the user it belongs to.
 type listedAccount struct {
 	models.Account
-	Username     string   `json:"username"`
-	Email        string   `json:"email"`
-	DedicatedIPs []string `json:"dedicated_ips"`
+	Username     string                 `json:"username"`
+	Email        string                 `json:"email"`
+	Contact      *models.AccountContact `json:"contact,omitempty"`
+	DedicatedIPs []string               `json:"dedicated_ips"`
 }
 
 type createAccountRequest struct {
+	FirstName   string     `json:"first_name"`
+	LastName    string     `json:"last_name"`
 	Username    string     `json:"username"`
 	Email       string     `json:"email"`
 	Password    string     `json:"password"`
@@ -96,6 +104,10 @@ func (h *Handler) CreateAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	httputil.ValidateRequired(fieldErrs, "password", req.Password)
 	httputil.ValidateMinLength(fieldErrs, "password", req.Password, 6)
+	contact := models.AccountContact{FirstName: req.FirstName, LastName: req.LastName}
+	if !contact.Normalize(false) {
+		fieldErrs["contact"] = "invalid_contact"
+	}
 	if fieldErrs.HasErrors() {
 		fieldErrs.Respond(w)
 		return
@@ -148,6 +160,7 @@ func (h *Handler) CreateAccount(w http.ResponseWriter, r *http.Request) {
 	}
 
 	account, user, err := h.accountSvc.CreateAccount(r.Context(), service.CreateAccountInput{
+		Contact:        contact,
 		Username:       req.Username,
 		Email:          req.Email,
 		Password:       req.Password,

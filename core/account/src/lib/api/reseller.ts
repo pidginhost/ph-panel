@@ -12,7 +12,7 @@ export type ResellerAccount = Account & { username?: string; email?: string };
 export const accounts = {
   list: (page = 1) => apiGet<ResellerAccount[]>(`/api/reseller/accounts?page=${page}&per_page=100`),
   get: (id: string) => apiGet<Account>(`/api/reseller/accounts/${id}`),
-  create: (data: { username: string; email: string; password: string; plan_id?: string; main_domain: string; display_name?: string }) =>
+  create: (data: { username: string; email: string; first_name?: string; last_name?: string; password: string; plan_id?: string; main_domain: string; display_name?: string }) =>
     apiPost<Account>("/api/reseller/accounts", data),
   update: (id: string, data: Partial<Account>) => apiPut<Account>(`/api/reseller/accounts/${id}`, data),
   suspend: (id: string) => apiPost<void>(`/api/reseller/accounts/${id}/suspend`, {}),
