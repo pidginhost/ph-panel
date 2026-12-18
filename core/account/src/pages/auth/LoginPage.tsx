@@ -9,6 +9,7 @@ import { loginReturnPath, sessionExpired } from "@phpanel/core-shared/guards/log
 import { Button } from "@phpanel/ui/components/button";
 import { Input } from "@phpanel/ui/components/input";
 import { Label } from "@phpanel/ui/components/label";
+import { BrandLogo } from "@phpanel/core-shared/components/BrandLogo";
 import { OTPInput } from "@phpanel/core-shared/components/OTPInput";
 import { Loader2, Server, ShieldCheck, ArrowLeft, Mail, Phone, Globe } from "lucide-react";
 import { Toaster } from "sonner";
@@ -89,12 +90,7 @@ export function LoginPage() {
           {/* Brand logo + name */}
           <div className="flex items-center gap-2.5 mb-16">
             {logoUrl ? (
-              <img
-                src={logoUrl}
-                alt={brandName}
-                className="h-8 w-auto object-contain"
-                draggable={false}
-              />
+              <BrandLogo url={logoUrl} preview={wl?.logo_preview} label={brandName} className="h-8" />
             ) : (
               <div className="h-8 w-8 rounded-lg bg-white/10 flex items-center justify-center">
                 <Server className="h-4 w-4 text-white/80" />
@@ -125,12 +121,7 @@ export function LoginPage() {
           {/* Mobile logo */}
           <div className="flex items-center gap-2 mb-8 lg:hidden">
             {logoUrl ? (
-              <img
-                src={logoUrl}
-                alt={brandName}
-                className="h-8 w-auto object-contain"
-                draggable={false}
-              />
+              <BrandLogo url={logoUrl} preview={wl?.logo_preview} label={brandName} className="h-8" />
             ) : (
               <div className="h-8 w-8 rounded-lg bg-foreground/5 flex items-center justify-center">
                 <Server className="h-4 w-4 text-foreground/60" />

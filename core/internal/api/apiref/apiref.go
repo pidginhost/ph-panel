@@ -41,7 +41,7 @@ var Surfaces = []*Surface{
 		Name: "Public", Caller: "Anyone", Auth: "None. The sign-in routes take credentials or a one-time code in the body.",
 		match: []string{
 			"/mail/config-v1.1.xml", "/.well-known/autoconfig/mail/config-v1.1.xml", "/autodiscover/autodiscover.xml",
-			"/api/health", "/api/info", "/api/branding", "/api/downloads/", "/api/auth/",
+			"/api/health", "/api/info", "/api/branding", "/api/branding/logo/", "/api/downloads/", "/api/auth/",
 		},
 	},
 	{

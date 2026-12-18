@@ -35,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Saved HTTPS logos now display in the branding preview and header, including in dark mode.
+
 - Static node installation lets tenant workers run and nginx serve certificate challenges while keeping agent state private.
 
 - A mistyped CAA record is now refused with the reason in the DNS tab and skipped in cPanel migrations, instead of stopping the domain's DNS updates.

@@ -1,3 +1,4 @@
+import { BrandLogo } from "../BrandLogo";
 import { useState, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { useAuthStore } from "../../stores/auth.store";
@@ -46,17 +47,14 @@ export function TopBar({ onMenuClick, showMenuButton }: TopBarProps) {
 
       {/* Whitelabel branding */}
       {settings && (settings.brand_name || settings.logo_url) && (
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 items-center gap-2">
           {settings.logo_url && (
-            <img
-              src={settings.logo_url}
-              alt={settings.brand_name || t("topbar.logo")}
-              className="h-7 w-auto object-contain"
-            />
+            <BrandLogo url={settings.logo_url} preview={settings.logo_preview}
+              label={settings.brand_name || t("topbar.logo")} className="h-7 min-w-0" />
           )}
           {settings.brand_name && (
             <span
-              className="text-sm font-semibold"
+              className={`truncate text-sm font-semibold ${settings.logo_url ? "hidden sm:inline" : ""}`}
               style={settings.primary_color ? { color: settings.primary_color } : undefined}
             >
               {settings.brand_name}

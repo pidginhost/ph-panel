@@ -58,7 +58,7 @@ func (h *WhitelabelHandler) HandleGetEffective(w http.ResponseWriter, r *http.Re
 			PrimaryColor: "",
 		}
 	}
-	httputil.RespondJSON(w, http.StatusOK, s)
+	httputil.RespondJSON(w, http.StatusOK, whitelabelResponse{s, logoFrameURL(s)})
 }
 
 // HandleGetOwn returns the current user's own whitelabel settings (for editing).
@@ -76,7 +76,7 @@ func (h *WhitelabelHandler) HandleGetOwn(w http.ResponseWriter, r *http.Request)
 			PrimaryColor: "",
 		}
 	}
-	httputil.RespondJSON(w, http.StatusOK, s)
+	httputil.RespondJSON(w, http.StatusOK, whitelabelResponse{s, logoFrameURL(s)})
 }
 
 // HandleUpsertOwn creates or updates the current user's whitelabel
@@ -109,5 +109,5 @@ func (h *WhitelabelHandler) HandleUpsertOwn(w http.ResponseWriter, r *http.Reque
 		httputil.RespondError(w, http.StatusInternalServerError, "failed to save settings")
 		return
 	}
-	httputil.RespondJSON(w, http.StatusOK, s)
+	httputil.RespondJSON(w, http.StatusOK, whitelabelResponse{s, logoFrameURL(s)})
 }

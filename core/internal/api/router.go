@@ -383,6 +383,7 @@ func NewRouter(deps Deps) *chi.Mux {
 			systemSettingsHandler = systemSettingsHandler.WithFleetPusher(deps.FleetPusher)
 		}
 		r.Get("/branding", systemSettingsHandler.HandleGetBranding)
+		r.Get("/branding/logo/{brand}/{version}", logoFrame(whitelabelHandler.repo.GetByID))
 
 		// Static site deploy tickets. The ticket is the credential, so
 		// the group sits outside every session group; it has its own

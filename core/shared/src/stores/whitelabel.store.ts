@@ -35,6 +35,7 @@ export const useWhitelabelStore = create<WhitelabelState>((set, get) => ({
       const settings: WhitelabelSettings = {
         brand_name: branding.name,
         logo_url: branding.logo_url,
+        logo_preview: branding.logo_preview,
         primary_color: branding.primary_color,
         contact_email: branding.contact_email,
         contact_phone: branding.contact_phone,

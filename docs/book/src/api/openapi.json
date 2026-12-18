@@ -10699,6 +10699,37 @@
         ]
       }
     },
+    "/api/branding/logo/{brand}/{version}": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "brand",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response format depends on the operation."
+          }
+        },
+        "security": [],
+        "tags": [
+          "Public"
+        ]
+      }
+    },
     "/api/csm/agents/{nodeID}/findings": {
       "post": {
         "parameters": [

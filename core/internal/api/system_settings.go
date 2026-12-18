@@ -44,6 +44,7 @@ func (h *SystemSettingsHandler) WithFleetPusher(fp fleetPusher) *SystemSettingsH
 }
 
 type brandingResponse struct {
+	LogoPreview  string `json:"logo_preview,omitempty"`
 	Name         string `json:"name"`
 	LogoURL      string `json:"logo_url"`
 	PrimaryColor string `json:"primary_color"`
@@ -68,6 +69,7 @@ func (h *SystemSettingsHandler) HandleGetBranding(w http.ResponseWriter, r *http
 			httputil.RespondJSON(w, http.StatusOK, brandingResponse{
 				Name:         wl.BrandName,
 				LogoURL:      wl.LogoURL,
+				LogoPreview:  logoFrameURL(wl),
 				PrimaryColor: wl.PrimaryColor,
 				ContactEmail: wl.ContactEmail,
 				ContactPhone: wl.ContactPhone,
