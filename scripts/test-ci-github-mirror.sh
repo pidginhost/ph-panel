@@ -93,4 +93,14 @@ fi
 if [[ "$fail" != 0 ]]; then
   exit 1
 fi
+
+# Recovery is opt-in within the existing manual publisher.
+recovery_guard='      if [ "$CI_COMMIT_REF_PROTECTED" = true ] && [ "${CI_COMMIT_BRANCH:-}" = main ] && [ "${CI_COMMIT_BEFORE_SHA:-}" = f373eb06f97815cb54f39416e4033a8619d11c5e ] && [ "${RECOVER_PANEL_170:-}" = 1 ]; then'
+if [[ "$(grep -cxF "$recovery_guard" <<<"$job")" != 2 ]] ||
+   ! grep -qF 'sha256sum -c phpanel-deploy.tar.gz.sha256' <<<"$job" ||
+   ! grep -qF 'sh ci/github-mirror/release.sh pidginhost/ph-panel v1.7.0 ' <<<"$job"; then
+  echo '1.7.0 recovery must use protected main, pinned assets and the standard publisher' >&2
+  exit 1
+fi
+
 printf 'ci github-mirror tests passed\n'

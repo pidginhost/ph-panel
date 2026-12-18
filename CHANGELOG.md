@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The GitHub mirror recognizes a reviewed test fixture and can publish the original 1.7.0 release assets.
+
 ## [1.7.0] - 2026-12-18
 
 Paired with server agent 1.7.0. Connect a billing system to sell static hosting with separate plans for each package. Apply the panel migrations before sending customer contacts.
