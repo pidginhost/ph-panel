@@ -98,6 +98,7 @@ func TestRenderAgentInstaller_ChecksumGuardRunsBeforeInstall(t *testing.T) {
 
 	body, err := service.RenderAgentInstaller(service.AgentInstallerInputs{
 		PanelURL:           "https://panel.example.com",
+		NodeType:           "static",
 		BinarySHA256:       binaries[0].sha,
 		ToolBinarySHA256:   binaries[1].sha,
 		CgexecBinarySHA256: binaries[2].sha,
@@ -123,7 +124,7 @@ func TestRenderAgentInstaller_ChecksumGuardRunsBeforeInstall(t *testing.T) {
 	// checksum the script expects for the named binaries.
 	run := func(t *testing.T, binDir string, shas map[string]string) ([]byte, error) {
 		t.Helper()
-		function := strings.ReplaceAll(downloadFunction, "/var/lib/phpanel/bin", binDir)
+		function := strings.ReplaceAll(downloadFunction, "/var/lib/phpanel", filepath.Dir(binDir))
 		// macOS has no root group. Ownership is unrelated to this test;
 		// keep the generated download and checksum commands unchanged.
 		function = strings.ReplaceAll(function, "-o root -g root ", "")
@@ -178,6 +179,41 @@ USR_BIN_DIR="${TEST_USR_BIN_DIR}"
 			}
 		}
 	}
+
+	t.Run("static workers can traverse a private runtime directory after reinstall", func(t *testing.T) {
+		root := t.TempDir()
+		require.NoError(t, os.Chmod(root, 0o700))
+		state := filepath.Join(root, "agent.state")
+		if err := os.WriteFile(state, []byte("private"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if output, err := run(t, filepath.Join(root, "bin"), nil); err != nil {
+				t.Fatalf("download function failed: %v\n%s", err, output)
+			}
+			for path, want := range map[string]os.FileMode{root: 0o711, state: 0o600} {
+				info, err := os.Stat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := info.Mode().Perm(); got != want {
+					t.Errorf("%s mode = %o, want %o", path, got, want)
+				}
+			}
+		}
+	})
+
+	t.Run("static reinstall refuses to expose private files", func(t *testing.T) {
+		root := t.TempDir()
+		require.NoError(t, os.Chmod(root, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(root, "agent.state"), []byte("private"), 0o644))
+		output, err := run(t, filepath.Join(root, "bin"), nil)
+		require.Error(t, err)
+		assert.Contains(t, string(output), "check private files")
+		info, err := os.Stat(root)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
+	})
 
 	t.Run("matching checksum installs the binary", func(t *testing.T) {
 		binDir := filepath.Join(t.TempDir(), "bin")

@@ -2068,6 +2068,12 @@ database-owner rotations.
    on that host. Provider provisioning also takes the selected node type.
    The generated agent configuration sets `profile: "static"`. Run
    `phpanel-agent --validate-bootstrap` on the node and check the result.
+   The installer sets the root-owned `/var/lib/phpanel` directory to
+   `0711`. Tenant workers must reach the agent in `bin/` and nginx must
+   reach `static-acme/`. On an older static node with a worker permission
+   error, check ownership and permissions first. Keep agent state and
+   snapshots root-only (`0600`) and review any other private files before
+   restoring `0711` on the parent directory alone.
 3. Before placing an account, verify a recent heartbeat with both
    `node_profile_static_v1` and `static_sites_v1`. The node must be
    active, reachable by the panel, unrevoked and below its account limit.
