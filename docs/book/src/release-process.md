@@ -31,6 +31,18 @@ Each tag pipeline runs every check, then fails before building anything when
 (`## [1.0.0-rc.1]` for `v1.0.0-rc.1`). That section supplies the notes for the
 GitLab and GitHub releases.
 
+## Recovering the 1.7.0 mirror
+
+The original tag pipeline published the GitLab bundle before the mirror
+stopped on a repeated test password. Keep both signed tags in place.
+On the protected main pipeline immediately following the panel release
+commit, run `deploy:github` manually with `RECOVER_PANEL_170=1` after the pipeline passes.
+The job checks the original tag object, release notes, bundle and checksum,
+runs the filtered mirror and verifies the public tag mapping before calling
+the usual release publisher. Check the GitHub release assets against the
+original GitLab checksums. The original tag pipeline retains its failure
+record. Later main pushes ignore this one-time option.
+
 ## Pre-Tag Gate
 
 Before tagging:
