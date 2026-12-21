@@ -267,10 +267,12 @@ integration-backend:
     - test -n "$packages"
     # Go import paths contain no whitespace or shell glob characters.
     - set -- $packages
-    - go test -race -c -o /dev/null "$@"
-    # The account package alone runs about 9-10 minutes under -race, at the
-    # 10m default limit; 20m keeps a hang guard with headroom.
-    - go test -race -count=1 -p 1 -timeout 20m "$@"
+    # Every fixture account hashes a password, and bcrypt under -race used over
+    # half of the CPU time, which took the account shard to the 20m limit. Its cipher has no
+    # goroutines, so only that package builds without the race detector.
+    - gcflags='golang.org/x/crypto/blowfish=-race=false'
+    - go test -race -gcflags="$gcflags" -c -o /dev/null "$@"
+    - go test -race -gcflags="$gcflags" -count=1 -p 1 -timeout 20m "$@"
   rules:
     - if: $CI_PIPELINE_SOURCE == "parent_pipeline"
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
