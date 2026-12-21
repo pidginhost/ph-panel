@@ -174,3 +174,16 @@ func (h *Handler) changeRelease(w http.ResponseWriter, r *http.Request, s siteRe
 	}
 	respond(w, status, result)
 }
+
+func (h *Handler) inventory(w http.ResponseWriter, r *http.Request, s siteRequest) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !emptyBody(w, r) {
+		return
+	}
+	inv, err := h.sites.Inventory(r.Context(), s.domain)
+	if err != nil {
+		siteError(w, err)
+		return
+	}
+	respond(w, http.StatusOK, inv)
+}

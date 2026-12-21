@@ -14,15 +14,14 @@ import (
 	"github.com/pidginhost/ph-panel/core/internal/staticsite"
 )
 
-// The three limits can only go down from their defaults, and only to a
-// positive whole number.
+// The three limits must be positive integers within the supported bounds.
 func TestValidateSetting(t *testing.T) {
-	defaults := map[string]int64{
+	maxima := map[string]int64{
 		staticsite.SettingMaxArchiveBytes:   staticsite.MaxArchiveBytes,
 		staticsite.SettingMaxExtractedBytes: staticsite.MaxExtractedBytes,
 		staticsite.SettingMaxEntries:        staticsite.MaxEntries,
 	}
-	for key, max := range defaults {
+	for key, max := range maxima {
 		t.Run(key, func(t *testing.T) {
 			for _, ok := range []string{"1", strconv.FormatInt(max, 10), strconv.FormatInt(max/2, 10)} {
 				assert.NoError(t, staticsite.ValidateSetting(key, ok), ok)
@@ -84,4 +83,10 @@ func TestLoadLimits(t *testing.T) {
 	require.NoError(t, settings.Set(t.Context(), staticsite.SettingMaxEntries, "60000"))
 	_, err = staticsite.LoadLimits(t.Context(), settings)
 	require.ErrorIs(t, err, staticsite.ErrInvalidSettingValue)
+}
+
+func TestLargeArchiveRequiresOperatorSetting(t *testing.T) {
+	require.EqualValues(t, 512<<20, staticsite.DefaultLimits().ArchiveBytes)
+	require.NoError(t, staticsite.ValidateSetting(staticsite.SettingMaxArchiveBytes, "1153433600"))
+	require.Error(t, staticsite.ValidateSetting(staticsite.SettingMaxArchiveBytes, "1153433601"))
 }

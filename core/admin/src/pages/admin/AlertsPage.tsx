@@ -34,6 +34,7 @@ const RULES = [
   "service_down",
   "runtime_down",
   "static_profile_missing",
+  "static_storage_capacity",
   "node_offline",
   "orphan_unresolved",
   "csm_finding",

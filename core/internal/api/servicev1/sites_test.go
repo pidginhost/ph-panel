@@ -259,6 +259,7 @@ func TestServiceDeployAndToken(t *testing.T) {
 	require.NoError(t, err)
 	a, err := repo.NewAccountRepo(f.db).FindByID(t.Context(), id)
 	require.NoError(t, err)
+	f.call(t, "POST", path+"/inventory", "", 503)
 	ticket := siteJSON(t, f.call(t, "POST", path+"/deploys", `{"size":12,"sha256":"`+strings.Repeat("a", 64)+`","note":"abc"}`, 201))
 	dep := ticket["id"].(string)
 	require.Equal(t, "https://panel.example.org/api/static-deploys/"+dep, ticket["upload_url"])
@@ -380,7 +381,10 @@ type testSiteNode struct {
 	live     *agentv1.SiteRelease
 }
 
-func (n *testSiteNode) ListReleases(context.Context, *agentv1.ListSiteReleasesRequest, ...grpc.CallOption) (*agentv1.ListSiteReleasesResponse, error) {
+func (n *testSiteNode) ListReleases(_ context.Context, req *agentv1.ListSiteReleasesRequest, _ ...grpc.CallOption) (*agentv1.ListSiteReleasesResponse, error) {
+	if req.GetInventoryOnly() {
+		return &agentv1.ListSiteReleasesResponse{InventoryFormat: "phd1"}, nil
+	}
 	return &agentv1.ListSiteReleasesResponse{Releases: n.releases}, nil
 }
 func (n *testSiteNode) GetSite(context.Context, *agentv1.GetSiteRequest, ...grpc.CallOption) (*agentv1.GetSiteResponse, error) {
@@ -423,6 +427,11 @@ func TestServiceReleases(t *testing.T) {
 		return node, func() error { return nil }, nil
 	}
 	f.handler.sites = staticsite.NewService(f.db, f.handler.events, service.NewLimitChecker(f.db), dial, nil, time.Minute)
+	inv := f.call(t, "POST", site+"/inventory", "", 200)
+	require.JSONEq(t, `{"format":"phd1","base":"","hashes":"","complete":false}`, inv.Body.String())
+	require.Equal(t, "no-store", inv.Header().Get("Cache-Control"))
+	f.call(t, "POST", "/accounts/missing/sites/"+f.domain+"/inventory", "", 404)
+	f.call(t, "POST", site+"/inventory", `{"domain":"other.example"}`, 400)
 	path := site + "/releases"
 	f.call(t, "POST", path+"/"+first+"/activate", "", 200)
 	current := siteJSON(t, f.call(t, "GET", site, "", 200))

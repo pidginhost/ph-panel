@@ -278,6 +278,10 @@ func (s *Service) Heartbeat(ctx context.Context, req *panelv1.HeartbeatRequest) 
 		snapshot.AgentSentAt = sql.NullTime{Time: req.SentAt.AsTime(), Valid: true}
 	}
 	if req.Load != nil {
+		snapshot.Storage = storageSnapshot(req.Load.Storage)
+		if len(req.Load.Storage) > 0 && snapshot.Storage == nil {
+			s.logger.Warn("ignored invalid storage snapshot", "node_id", nodeID)
+		}
 		// Proto doc defines percentages as [0.0, 100.0]; values outside
 		// that range indicate a sampler bug in the agent. Store as-is
 		// for auditability (dashboards can flag the outlier) but log a
@@ -535,7 +539,18 @@ func (s *Service) applyTenantUsage(ctx context.Context, nodeID uuid.UUID, md map
 			writeErr = errors.Join(writeErr, fmt.Errorf("write disk_used_mb: %w", err))
 		}
 	}
-	if v, ok := md["bandwidth_used_mb"]; ok && v != "" {
+	if _, exact := md["bandwidth_used_bytes"]; exact {
+		snapshot, valid := parseTraffic(md)
+		if !valid {
+			s.logger.Warn("tenant_usage event: invalid traffic snapshot", "tenant_id", tid)
+		} else if writer, ok := s.usage.(exactUsageWriter); ok {
+			if err := writer.UpdateTraffic(ctx, nodeID, tid, snapshot); err != nil {
+				writeErr = errors.Join(writeErr, fmt.Errorf("write traffic: %w", err))
+			}
+		} else {
+			writeErr = errors.Join(writeErr, errors.New("exact traffic writer unavailable"))
+		}
+	} else if v, ok := md["bandwidth_used_mb"]; ok && v != "" {
 		mb, err := parseInt64(v)
 		if err != nil {
 			s.logger.Warn("tenant_usage event: bad bandwidth_used_mb", "value", v)
@@ -762,24 +777,13 @@ func parseUsageInt(value string) (int64, bool) {
 	return n, err == nil
 }
 
-// parseInt64 wraps strconv with an error type that callers can
-// match without importing strconv. Trimmed to int64 because the
-// account column is BIGINT.
+// parseInt64 accepts unsigned decimal usage that fits a signed BIGINT.
 func parseInt64(v string) (int64, error) {
-	var n int64
-	if v == "" {
-		return 0, errors.New("empty")
+	n, err := strconv.ParseUint(v, 10, 63)
+	if err != nil {
+		return 0, err
 	}
-	for _, ch := range v {
-		if ch < '0' || ch > '9' {
-			return 0, fmt.Errorf("non-digit byte %q", ch)
-		}
-		n = n*10 + int64(ch-'0')
-		if n < 0 {
-			return 0, errors.New("overflow")
-		}
-	}
-	return n, nil
+	return int64(n), nil
 }
 
 // parseFloat64 parses cpu_pct_5min ("12.34" / "100.00" /

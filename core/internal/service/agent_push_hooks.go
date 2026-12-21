@@ -617,6 +617,12 @@ func (h *AgentPushHooks) onAccountCreated(ctx context.Context, e Event) {
 	h.dispatch(ctx, nodeID, req)
 }
 
+// Do not expose the reason for an operator or billing hold. Older agents
+// ignore the hint and continue serving their generic unavailable page.
+func trafficPause(a *models.Account) bool {
+	return a.Status == models.StatusSuspended && !a.BillingHold && a.SuspensionReason == models.SuspensionReasonBandwidth
+}
+
 // TenantCreateRequest builds the Tenant CREATE for an account, with
 // domain as its initial domain when set. Every Tenant CREATE the panel
 // sends goes through here so none can drift. A failed read returns an
@@ -628,12 +634,13 @@ func (h *AgentPushHooks) TenantCreateRequest(ctx context.Context, accountID uuid
 		return nil, fmt.Errorf("account %s has no tenant username", accountID)
 	}
 	tenant := &agentv1.Tenant{
-		Id:         accountID.String(),
-		Username:   username,
-		Status:     account.EffectiveStatus(),
-		Runtime:    buildRuntimeConfig(account),
-		SpamPolicy: BuildMailSpamPolicy(account),
-		Branding:   h.brandingFor(ctx, accountID),
+		Id:            accountID.String(),
+		Username:      username,
+		Status:        account.EffectiveStatus(),
+		TrafficPaused: trafficPause(account),
+		Runtime:       buildRuntimeConfig(account),
+		SpamPolicy:    BuildMailSpamPolicy(account),
+		Branding:      h.brandingFor(ctx, accountID),
 	}
 	addrs, err := tenantAddresses(ctx, h.ips, account)
 	if err != nil {
@@ -1600,12 +1607,13 @@ func (h *AgentPushHooks) onAccountUpdated(ctx context.Context, e Event) {
 		TenantId: e.AccountID.String(),
 		Type:     agentv1.ChangeType_UPDATE,
 		Change: &agentv1.ChangeRequest_Tenant{Tenant: &agentv1.Tenant{
-			Id:         e.AccountID.String(),
-			Username:   username,
-			Status:     e.Account.EffectiveStatus(),
-			Limits:     BuildResourceLimits(plan, e.Account),
-			SpamPolicy: BuildMailSpamPolicy(e.Account),
-			Branding:   h.brandingFor(ctx, e.AccountID),
+			Id:            e.AccountID.String(),
+			Username:      username,
+			Status:        e.Account.EffectiveStatus(),
+			TrafficPaused: trafficPause(e.Account),
+			Limits:        BuildResourceLimits(plan, e.Account),
+			SpamPolicy:    BuildMailSpamPolicy(e.Account),
+			Branding:      h.brandingFor(ctx, e.AccountID),
 			// Carrying Runtime on every UPDATE is safe: the agent's
 			// applyTenantChange compares and only restarts the runtime
 			// when the value actually differs from stored state, so
@@ -1646,9 +1654,10 @@ func (h *AgentPushHooks) onTenantStatusChanged(ctx context.Context, e Event) {
 		TenantId: e.AccountID.String(),
 		Type:     agentv1.ChangeType_UPDATE,
 		Change: &agentv1.ChangeRequest_Tenant{Tenant: &agentv1.Tenant{
-			Id:       e.AccountID.String(),
-			Username: username,
-			Status:   e.Account.EffectiveStatus(),
+			Id:            e.AccountID.String(),
+			Username:      username,
+			Status:        e.Account.EffectiveStatus(),
+			TrafficPaused: trafficPause(e.Account),
 			// Carry branding on the suspend/activate push so the agent
 			// can render the branded "account suspended" placeholder
 			// page for this tenant. nil → generic page.

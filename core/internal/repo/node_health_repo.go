@@ -3,6 +3,7 @@ package repo
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -143,11 +144,21 @@ func receivedAt(h *models.NodeHealth) time.Time {
 }
 
 func upsertNodeHealth(ctx context.Context, q DBTX, h *models.NodeHealth, received time.Time) error {
+	var raw []byte
+	var observed *time.Time
+	if len(h.Storage) > 0 {
+		data, err := json.Marshal(h.Storage)
+		if err != nil {
+			return fmt.Errorf("encode storage: %w", err)
+		}
+		raw = data
+		observed = &received
+	}
 	_, err := q.ExecContext(ctx,
 		`INSERT INTO node_health
 			(node_id, received_at, agent_sent_at, agent_version, build_hash, uptime_seconds, tenant_count,
-			 cpu_pct, mem_pct, disk_pct, cpu_count, mem_total_bytes, disk_total_bytes, capabilities, updated_at)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, NOW())
+			 cpu_pct, mem_pct, disk_pct, cpu_count, mem_total_bytes, disk_total_bytes, capabilities, static_storage, storage_observed_at, updated_at)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, NOW())
 		 ON CONFLICT (node_id) DO UPDATE SET
 			received_at      = EXCLUDED.received_at,
 			agent_sent_at    = EXCLUDED.agent_sent_at,
@@ -162,10 +173,12 @@ func upsertNodeHealth(ctx context.Context, q DBTX, h *models.NodeHealth, receive
 			mem_total_bytes  = EXCLUDED.mem_total_bytes,
 			disk_total_bytes = EXCLUDED.disk_total_bytes,
 			capabilities     = EXCLUDED.capabilities,
+			static_storage = COALESCE(EXCLUDED.static_storage, node_health.static_storage),
+			storage_observed_at = COALESCE(EXCLUDED.storage_observed_at, node_health.storage_observed_at),
 			updated_at       = NOW()`,
 		h.NodeID, received, h.AgentSentAt, h.AgentVersion, h.BuildHash, h.UptimeSeconds, h.TenantCount,
 		h.CPUPct, h.MemPct, h.DiskPct, h.CPUCount, h.MemTotalBytes, h.DiskTotalBytes,
-		pq.Array(nonNilStrings(h.Capabilities)),
+		pq.Array(nonNilStrings(h.Capabilities)), raw, observed,
 	)
 	if err != nil {
 		return fmt.Errorf("upsert node_health: %w", err)
@@ -173,16 +186,19 @@ func upsertNodeHealth(ctx context.Context, q DBTX, h *models.NodeHealth, receive
 	return nil
 }
 
-// HeartbeatSummary keeps the capability and time from the same heartbeat.
+// HeartbeatSummary includes the time of the last valid storage reading.
+// Liveness-only beats update ReceivedAt without resetting pressure alerts.
 type HeartbeatSummary struct {
-	ReceivedAt    time.Time
-	StaticProfile bool
+	Storage           []models.StorageVolume
+	StorageObservedAt *time.Time
+	ReceivedAt        time.Time
+	StaticProfile     bool
 }
 
 // LastHeartbeats reads all nodes in one query for the alert evaluator.
 // A node that has never checked in has no entry.
 func (r *NodeHealthRepo) LastHeartbeats(ctx context.Context) (map[uuid.UUID]HeartbeatSummary, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT node_id, received_at, COALESCE($1=ANY(capabilities),false) FROM node_health`, models.StaticProfileCapability)
+	rows, err := r.db.QueryContext(ctx, `SELECT node_id, received_at, COALESCE($1=ANY(capabilities),false), static_storage, storage_observed_at FROM node_health`, models.StaticProfileCapability)
 	if err != nil {
 		return nil, fmt.Errorf("list node heartbeats: %w", err)
 	}
@@ -192,8 +208,14 @@ func (r *NodeHealthRepo) LastHeartbeats(ctx context.Context) (map[uuid.UUID]Hear
 	for rows.Next() {
 		var nodeID uuid.UUID
 		var received HeartbeatSummary
-		if err := rows.Scan(&nodeID, &received.ReceivedAt, &received.StaticProfile); err != nil {
+		var raw []byte
+		if err := rows.Scan(&nodeID, &received.ReceivedAt, &received.StaticProfile, &raw, &received.StorageObservedAt); err != nil {
 			return nil, fmt.Errorf("scan node heartbeat: %w", err)
+		}
+		if len(raw) > 0 {
+			if err := json.Unmarshal(raw, &received.Storage); err != nil {
+				return nil, fmt.Errorf("read heartbeat storage: %w", err)
+			}
 		}
 		out[nodeID] = received
 	}
@@ -225,22 +247,28 @@ func (r *NodeHealthRepo) GetTx(ctx context.Context, q DBTX, nodeID uuid.UUID) (*
 		`SELECT node_id, received_at, agent_sent_at, agent_version, build_hash,
 			uptime_seconds, tenant_count,
 			cpu_pct, mem_pct, disk_pct, cpu_count, mem_total_bytes, disk_total_bytes,
-			capabilities, updated_at
+			capabilities, static_storage, storage_observed_at, updated_at
 		 FROM node_health WHERE node_id = $1`,
 		nodeID,
 	)
 	h := &models.NodeHealth{}
+	var raw []byte
 	err := row.Scan(
 		&h.NodeID, &h.ReceivedAt, &h.AgentSentAt, &h.AgentVersion, &h.BuildHash,
 		&h.UptimeSeconds, &h.TenantCount,
 		&h.CPUPct, &h.MemPct, &h.DiskPct, &h.CPUCount, &h.MemTotalBytes, &h.DiskTotalBytes,
-		pq.Array(&h.Capabilities), &h.UpdatedAt,
+		pq.Array(&h.Capabilities), &raw, &h.StorageObservedAt, &h.UpdatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("get node_health: %w", err)
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &h.Storage); err != nil {
+			return nil, fmt.Errorf("read node storage: %w", err)
+		}
 	}
 	return h, nil
 }

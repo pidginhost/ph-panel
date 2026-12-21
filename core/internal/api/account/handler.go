@@ -283,6 +283,7 @@ func (h *Handler) Routes(r chi.Router) *mw.ScopedRouter {
 	s.Put("/domains/{domainID}/static-site/canonical", bothKinds(tokenFullAccess), h.SetStaticCanonical)
 	s.Put("/domains/{domainID}/static-site", bothKinds(tokenFullAccess), h.PutStaticSite)
 	s.Delete("/domains/{domainID}/static-site", bothKinds(tokenFullAccess), h.DeleteStaticSite)
+	s.Post("/domains/{domainID}/static-site/inventory", bothKinds(tokenSiteDeploy), h.StaticInventory)
 	s.Post("/domains/{domainID}/static-site/deploys", bothKinds(tokenSiteDeploy), h.OpenStaticDeploy)
 	s.Get("/domains/{domainID}/static-site/deploys/{id}", bothKinds(tokenSiteRead), h.GetStaticDeploy)
 	s.Get("/domains/{domainID}/static-site/releases", bothKinds(tokenSiteRead), h.ListStaticReleases)

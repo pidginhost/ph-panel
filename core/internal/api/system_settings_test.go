@@ -25,12 +25,12 @@ func TestUpdateSettingsRejectsFleetNameservers(t *testing.T) {
 	}
 }
 
-// The static site limits can only go down from their defaults, to a
+// The static site limits must each be a bounded,
 // positive whole number; other keys under the prefix are unknown.
 func TestUpdateSettingsChecksStaticSiteLimits(t *testing.T) {
 	h := NewSystemSettingsHandler(nil, nil)
 	for body, want := range map[string]string{
-		`{"static_sites.max_archive_bytes":"536870913"}`:      "invalid_setting_value",
+		`{"static_sites.max_archive_bytes":"1153433601"}`:     "invalid_setting_value",
 		`{"static_sites.max_archive_bytes":"0"}`:              "invalid_setting_value",
 		`{"static_sites.max_extracted_bytes":"lots"}`:         "invalid_setting_value",
 		`{"static_sites.max_entries":"50001"}`:                "invalid_setting_value",

@@ -198,3 +198,28 @@ func TestReportEvents_SideEffectsApplyToResourcesHomedOnReportingNode(t *testing
 	assert.Equal(t, "sha256:Home CA", got.sslFingerprint)
 	assert.Equal(t, 12, got.mailboxUsedMB)
 }
+
+func TestReportEventsExactTraffic(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration")
+	}
+	db := openTestDB(t)
+	defer db.Close() //nolint:errcheck
+	node, cleanup := createTestNode(t, db)
+	defer cleanup()
+	tenant := seedHomedTenant(t, db, node, 1)
+	svc := newProductionShapedControlService(db)
+	month := time.Now().UTC().Format("2006-01")
+	event := sideEffectEvents("exact", tenant, "1", "0", "0", "")[0]
+	event.Metadata["bandwidth_month"] = month
+	event.Metadata["bandwidth_used_bytes"] = "1048577"
+	event.Metadata["bandwidth_previous_bytes"] = "0"
+	event.Metadata["bandwidth_sites"] = `{"one.example":1048577}`
+	resp, err := svc.ReportEvents(t.Context(), &panelv1.ReportEventsRequest{NodeId: node.String(), Events: []*panelv1.Event{event}})
+	require.NoError(t, err)
+	require.Contains(t, resp.AcceptedEventIds, event.EventId)
+	require.Equal(t, "suspended", snapshotTenant(t, db, tenant).status)
+	var n int64
+	require.NoError(t, db.QueryRow("SELECT used_bytes FROM account_traffic WHERE account_id=$1 AND month=$2", tenant.accountID, month).Scan(&n))
+	require.Equal(t, int64(1048577), n)
+}

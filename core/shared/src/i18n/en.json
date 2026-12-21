@@ -2867,7 +2867,7 @@
   "static.enable": "Turn on static hosting",
   "static.disable": "Turn off static hosting",
   "static.unlinked": "These parked domains share the folder. Choose a target on each domain to keep it in sync.",
-  "static.explain": "Publish a ZIP or tar.gz archive and keep earlier versions for rollback. Visitors see the current site until the first successful deploy.",
+  "static.explain": "Publish a ZIP or tar.gz archive. After a successful update, you can roll back to the version it replaced. Only one previous version is kept.",
   "static.wait": "The site stays as it is until the first successful deploy.",
   "static.live": "Live",
   "static.routing": "Client-side routing",
@@ -4112,5 +4112,6 @@
   "accounts.unresolvedDNS": "DNS could not be verified for these names. Check them manually.",
   "accountForm.staticHint": "Leave blank to inherit the plan. 0 means unlimited.",
   "alerts.rule.static_profile_missing": "Static profile missing",
+  "alerts.rule.static_storage_capacity": "Static storage capacity",
   "errors.site_name_not_found": "This name no longer belongs to the site."
 }

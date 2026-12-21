@@ -54,11 +54,32 @@ publishing only after confirming the destination.
 
 Under **Versions**, choose **Make live** and confirm to roll back both files
 and rules. Check the result before deleting another version. The server keeps
-the live version and up to five others. They count against disk quota. When
-space runs low during extraction, older versions may be pruned, protecting
-the live version and its immediate predecessor. **Turn off static hosting**
+the live version and one previous version per site. On nodes with managed
+release storage, rollback and staging use separate storage. On standard
+nodes both versions count against your disk quota. Rolling back swaps the two. The next successful publish keeps
+the version it replaced and retires older history. **Turn off static hosting**
 restores the original folder. Versions stay in your account unless you select
-**Delete all versions**. A full account backup includes them.
+**Delete all versions**. A home backup includes the live site. Ask your provider about backups of separately stored versions.
+
+## Publish changes with phctl
+
+Run `phctl static deploy dist --site docs.example.com` with a complete
+build directory. Directory uploads are incremental by default. Use a
+scoped CI token and `--deploy-url` for
+automated deployments. The first upload to an empty site is a full ZIP.
+Later deployments reuse files that match the same path and content on
+the live site. A missing file is absent from the next release. A change
+to one large file uploads that whole file. Use `--full` to skip the
+inventory and upload the entire directory. Archives always upload in full.
+
+When phctl can verify the entire directory matches the live release,
+it skips the upload and keeps the existing rollback. Changing only the
+note does not create a release. Use `--full` to publish a new copy.
+
+The site stays live during reconstruction. Check the current version before
+retrying if the site changed while you uploaded. The complete result must
+fit the extraction limits and available disk quota. A small upload can still
+require a full copy on the server. Keep your own backup.
 
 ## Deploy with curl or CI
 
@@ -166,7 +187,7 @@ Replaced versions become `kept` and deleted ones become `removed`.
 ## Archive and routing
 
 The defaults are 512 MiB compressed, 2 GiB extracted, 50,000 entries and
-16 MiB per slice. The first three may be lower on your installation.
+16 MiB per slice. Installations can lower these first three limits or allow archives up to 1,100 MiB.
 An account can have ten open uploads. See [upload limits](security.md#static-site-deploy-tickets)
 for concurrency, timeouts and allowed browser origins.
 

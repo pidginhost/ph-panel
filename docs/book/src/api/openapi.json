@@ -4041,6 +4041,45 @@
         ]
       }
     },
+    "/api/account/domains/{domainID}/static-site/inventory": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "domainID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response format depends on the operation."
+          }
+        },
+        "security": [
+          {
+            "BearerJWT": []
+          },
+          {
+            "APIToken": []
+          }
+        ],
+        "summary": "Lets a deploy-capable token compare a local build with the current site.",
+        "tags": [
+          "Account"
+        ],
+        "x-roles": [
+          "account"
+        ],
+        "x-token-scopes": [
+          "*",
+          "sites:deploy",
+          "sites:domain:{domainID}"
+        ]
+      }
+    },
     "/api/account/domains/{domainID}/static-site/names": {
       "get": {
         "parameters": [
@@ -12217,6 +12256,41 @@
           {
             "in": "path",
             "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response format depends on the operation."
+          }
+        },
+        "security": [
+          {
+            "ServiceCredential": []
+          }
+        ],
+        "tags": [
+          "Billing"
+        ]
+      }
+    },
+    "/api/service/v1/accounts/{ref}/sites/{domain}/inventory": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "ref",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "domain",
             "required": true,
             "schema": {
               "type": "string"

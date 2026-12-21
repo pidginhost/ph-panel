@@ -404,6 +404,7 @@ Caller: Account user. Authentication: Session JWT, or an API token with one of t
 | PUT | `/api/account/domains/{domainID}/static-site/canonical` | `*` | - |
 | POST | `/api/account/domains/{domainID}/static-site/deploys` | `*`, `sites:deploy`, `sites:domain:{domainID}` | Opens a deploy of a domain that has static hosting on and answers its one-time ticket. |
 | GET | `/api/account/domains/{domainID}/static-site/deploys/{id}` | `*`, `sites:read`, `sites:deploy`, `account:read`, `sites:domain:{domainID}` | Reports a deploy of the domain: the same state its ticket reads. |
+| POST | `/api/account/domains/{domainID}/static-site/inventory` | `*`, `sites:deploy`, `sites:domain:{domainID}` | Lets a deploy-capable token compare a local build with the current site. |
 | GET | `/api/account/domains/{domainID}/static-site/names` | `*`, `sites:read`, `sites:deploy`, `account:read`, `sites:domain:{domainID}` | Includes the node addresses for external DNS. |
 | PUT | `/api/account/domains/{domainID}/static-site/names/{name}` | `*` | - |
 | DELETE | `/api/account/domains/{domainID}/static-site/names/{name}` | `*` | - |
@@ -484,6 +485,7 @@ Caller: Service client. Authentication: Service credential (phsv_) from an allow
 | GET | `/api/service/v1/accounts/{ref}/sites/{domain}/deploys` | - |
 | POST | `/api/service/v1/accounts/{ref}/sites/{domain}/deploys` | - |
 | GET | `/api/service/v1/accounts/{ref}/sites/{domain}/deploys/{id}` | - |
+| POST | `/api/service/v1/accounts/{ref}/sites/{domain}/inventory` | - |
 | PUT | `/api/service/v1/accounts/{ref}/sites/{domain}/names/{name}` | - |
 | DELETE | `/api/service/v1/accounts/{ref}/sites/{domain}/names/{name}` | - |
 | GET | `/api/service/v1/accounts/{ref}/sites/{domain}/releases` | - |
