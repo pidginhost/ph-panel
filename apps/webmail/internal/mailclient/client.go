@@ -198,6 +198,9 @@ type MailClient struct {
 	currentFolder      string
 	currentReadOnly    bool
 	currentUIDValidity uint32
+	// currentMessages is the count the last SELECT returned. Read it only
+	// right after a fresh select; later deliveries do not update it.
+	currentMessages uint32
 
 	// Close must interrupt an RPC holding mu. Connection replacement holds
 	// both mu and connMu; Close only needs connMu to stop the current socket
@@ -525,11 +528,12 @@ func (m *MailClient) ListMessages(ctx context.Context, folder string, opts ListM
 	if err := m.checkAlive(ctx); err != nil {
 		return nil, err
 	}
-	if err := m.selectLocked(folder, true); err != nil {
+	// m.imap.Mailbox() is not usable here: the client completes SELECT before
+	// it publishes the mailbox, so it can still be nil or the previous folder.
+	if err := m.selectFreshWithContextLocked(ctx, folder, true); err != nil {
 		return nil, err
 	}
-	mb := m.imap.Mailbox()
-	if mb == nil || mb.NumMessages == 0 {
+	if m.currentMessages == 0 {
 		return []MessageSummary{}, nil
 	}
 
@@ -565,7 +569,7 @@ func (m *MailClient) ListMessages(ctx context.Context, folder string, opts ListM
 	} else {
 		// Sequence-number window. seq 1 is the oldest; we want
 		// newest, so the window ends at NumMessages - offset.
-		end := mb.NumMessages
+		end := m.currentMessages
 		if uint32(offset) >= end { //nolint:gosec
 			return []MessageSummary{}, nil
 		}
@@ -1382,14 +1386,17 @@ func (m *MailClient) selectWithContextModeLocked(ctx context.Context, folder str
 		m.currentFolder = ""
 		m.currentReadOnly = false
 		m.currentUIDValidity = 0
+		m.currentMessages = 0
 		return fmt.Errorf("imap select %q: %w", folder, err)
 	}
 	m.currentFolder = folder
 	m.currentReadOnly = readOnly
 	if data != nil {
 		m.currentUIDValidity = data.UIDValidity
+		m.currentMessages = data.NumMessages
 	} else {
 		m.currentUIDValidity = 0
+		m.currentMessages = 0
 	}
 	return nil
 }

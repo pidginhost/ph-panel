@@ -104,6 +104,22 @@ func newSyncedListFixtureWithSession(
 	}
 }
 
+// selectMailbox returns once the client reports the mailbox as selected, which
+// go-imap does shortly after SELECT completes.
+func (f *syncedListFixture) selectMailbox(t *testing.T) {
+	t.Helper()
+	if _, err := f.client.imap.Select(f.mailbox, nil).Wait(); err != nil {
+		t.Fatalf("Select: %v", err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for f.client.imap.Mailbox() == nil {
+		if time.Now().After(deadline) {
+			t.Fatal("client did not publish the selected mailbox")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 type stalledSelectedPollSession struct {
 	imapserver.Session
 	selected bool
@@ -144,9 +160,7 @@ func TestListFoldersCancelsStalledSelectedMailboxSync(t *testing.T) {
 		}
 	})
 	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
-	if _, err := f.client.imap.Select(f.mailbox, nil).Wait(); err != nil {
-		t.Fatalf("Select: %v", err)
-	}
+	f.selectMailbox(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -194,9 +208,7 @@ func TestListFoldersCancelsStalledSelectedMailboxSync(t *testing.T) {
 // standard way to flush pending untagged responses before counts are read.
 func TestListFoldersSyncsSelectedMailboxFirst(t *testing.T) {
 	f := newSyncedListFixture(t)
-	if _, err := f.client.imap.Select(f.mailbox, nil).Wait(); err != nil {
-		t.Fatalf("Select: %v", err)
-	}
+	f.selectMailbox(t)
 
 	if _, err := f.client.ListFolders(context.Background()); err != nil {
 		t.Fatalf("ListFolders: %v", err)
@@ -229,5 +241,39 @@ func TestListFoldersSkipsSyncWithoutSelectedMailbox(t *testing.T) {
 
 	if strings.Contains(f.trace.String(), "NOOP") {
 		t.Error("NOOP issued with no mailbox selected")
+	}
+}
+
+// TestListMessagesCountsTheFolderItJustSelected switches folders before every
+// listing. The IMAP client completes SELECT before it publishes the selected
+// mailbox, so reading the count from there gave an empty page, or the page of
+// the previous folder.
+func TestListMessagesCountsTheFolderItJustSelected(t *testing.T) {
+	f := newSyncedListFixture(t)
+	if err := f.client.imap.Create("Empty", nil).Wait(); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	raw := []byte("Subject: hello\r\n\r\nbody\r\n")
+	appendCmd := f.client.imap.Append(f.mailbox, int64(len(raw)), nil)
+	if _, err := appendCmd.Write(raw); err != nil {
+		t.Fatalf("Append write: %v", err)
+	}
+	if err := appendCmd.Close(); err != nil {
+		t.Fatalf("Append close: %v", err)
+	}
+	if _, err := appendCmd.Wait(); err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+
+	for i := range 500 {
+		for folder, want := range map[string]int{"Empty": 0, f.mailbox: 1} {
+			got, err := f.client.ListMessages(context.Background(), folder, ListMessagesOptions{})
+			if err != nil {
+				t.Fatalf("round %d: ListMessages(%q): %v", i, folder, err)
+			}
+			if len(got) != want {
+				t.Fatalf("round %d: ListMessages(%q) = %d messages, want %d", i, folder, len(got), want)
+			}
+		}
 	}
 }

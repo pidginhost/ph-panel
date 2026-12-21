@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Webmail no longer shows an empty message list now and then when you switch to a folder that has mail.
+
 ## [1.8.0] - 2026-12-21
 
 Paired with server agent 1.8.0. Apply migrations 211 and 212 during the upgrade to enable traffic accounting and storage alerts.
