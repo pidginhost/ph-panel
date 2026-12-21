@@ -64,6 +64,8 @@ type NodeReader interface {
 
 // NodeRow is the projection of `nodes` the rules need.
 type NodeRow struct {
+	Storage           []models.StorageVolume
+	StorageObservedAt *time.Time
 	Static            bool
 	StaticProfile     bool
 	ID                uuid.UUID

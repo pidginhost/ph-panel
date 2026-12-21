@@ -17,6 +17,7 @@ existing tables on a 5-minute cadence.
 | `cert_renewal_failed` | warn → error | The latest renewal-related event for a (node, bundle) is `cert_renewal_failed` ≥1h old; escalates to `error` after 3 consecutive failures. A subsequent `cert_renewed` for the same bundle resolves automatically. |
 | `runtime_down`      | error    | The latest `runtime_degraded` / `runtime_recovered` event for a (node, tenant) is `runtime_degraded`: the agent stopped restarting a tenant runtime after 5 consecutive failures. Resolves when the agent reports `runtime_recovered` (running again, suspended, removed, or static). |
 | `dns_zone_expiring` | error    | The latest `dns_zone_expiring` / `dns_zone_ok` event for a (node, zone) is `dns_zone_expiring`: a secondary zone is within an hour of its SOA expire because transfers from the primary fail. Resolves on `dns_zone_ok`. |
+| `static_storage_capacity` | warn / error | [Static storage](#static-node-storage) reaches 70%, 85% or 95% of usable bytes or inodes, a check fails or readings are missing. |
 | `static_profile_missing` | warn | An active static node sent a fresh heartbeat without the static profile capability. Check its installed agent and profile before placing accounts. |
 | `node_offline`      | error    | A node that has sent heartbeats has sent none for 5 minutes. A node that never sent one is not evaluated: it runs without the control channel. |
 | `csm_finding`       | warn / error | CSM reported a high (warn) or critical (error) finding in the last 26 hours. One alert per node and finding identity, scope `node:<uuid>:csm:<finding id>`; metadata carries the check, CSM severity, node hostname, attacker and resolved account. CSM warnings never alert. A finding CSM stops reporting resolves on the first tick past the window. |
@@ -237,3 +238,35 @@ These deliberately stayed out:
 - To temporarily mute a noisy alert without disabling the rule, click
   Silence with a reason. The row stays in the audit log; if the
   condition resolves and re-fires, you'll get a fresh alert.
+
+## Static node storage
+
+A static agent sends an optional `HostLoad.storage` snapshot with each
+heartbeat. The agent groups system, homes, releases (when configured)
+and uploads by filesystem, in that order. Each role appears once. A
+sample contains used and available bytes and used and free inodes.
+Available space excludes reserved blocks. Zero inode totals mean that the
+filesystem does not expose an inode limit. An unavailable sample reports
+a failed check. The panel receives no device names or directory paths.
+
+The panel evaluates the higher of space and inode use per filesystem.
+At 70% it warns the Owner to plan capacity. At 85% it reports an error
+and at 95% it asks for immediate action. Higher levels can notify again
+before the usual repeat interval. A silence still applies. Usage below
+70% on both counters clears the alert. Check available space, mounts and
+inode counts on the node before manually adding capacity. The alert
+does not resize storage, remove releases or change customer quotas.
+
+Use **Fleet → Alerts → Static storage capacity**. Enable a channel with
+minimum severity **warn** to receive all three levels. A channel set to
+**error** skips the 70% notice. The default evaluation interval is five
+minutes. A jump across several levels sends only the highest observed
+level. A brief spike between evaluations can pass unnoticed.
+
+Older agents keep reporting root usage to the fleet dashboard. Static
+nodes with no storage snapshot show a coverage warning. If heartbeats
+continue for over five minutes without a valid replacement, the panel
+keeps the previous readings and warns about the gap. A lost heartbeat
+is covered by the separate offline rule. Unreadable storage and managed
+paths sharing the system or home device raise an error. Check the
+expected mount sources on the host as part of commissioning.

@@ -71,6 +71,7 @@ describe("AlertsPage", () => {
     ["service_down", "Service down"],
     ["runtime_down", "Runtime down"],
     ["static_profile_missing", "Static profile missing"],
+    ["static_storage_capacity", "Static storage capacity"],
     ["node_offline", "Node offline"],
     ["orphan_unresolved", "Unresolved orphan"],
     ["csm_finding", "Security finding"],

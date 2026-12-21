@@ -88,6 +88,10 @@ func (r *AlertRepo) UpsertFiring(ctx context.Context, a *models.Alert, now time.
 			last_fired_at  = EXCLUDED.last_fired_at,
 			last_notified_at = CASE
 				WHEN alerts.resolved_at IS NOT NULL AND alerts.silenced_reason IS NULL THEN NULL
+				WHEN alerts.rule = 'static_storage_capacity' AND alerts.silenced_reason IS NULL
+				     AND (EXCLUDED.metadata->'threshold' > alerts.metadata->'threshold'
+				          OR (EXCLUDED.metadata ? 'unavailable' AND NOT (alerts.metadata ? 'unavailable')))
+				THEN NULL
 				ELSE alerts.last_notified_at
 			END,
 			resolved_at    = CASE WHEN alerts.silenced_reason IS NULL THEN NULL ELSE alerts.resolved_at END

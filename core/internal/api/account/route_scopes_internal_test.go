@@ -420,8 +420,8 @@ const (
 	staticSiteFullAccess
 )
 
-// staticSiteCallKind sorts a static site route: reads, the two calls that
-// put a version live (open a deploy, activate a kept version), and
+// staticSiteCallKind sorts a static site route: reads, calls that
+// prepare or publish a version (inventory, deploy or activate), and
 // changes that need full access (turning the feature on or off, deleting
 // a version).
 func staticSiteCallKind(rt accountRoute) staticSiteCall {
@@ -429,7 +429,7 @@ func staticSiteCallKind(rt accountRoute) staticSiteCall {
 	case rt.method == http.MethodGet:
 		return staticSiteRead
 	case rt.method == http.MethodPost &&
-		(strings.HasSuffix(rt.pattern, "/static-site/deploys") || strings.HasSuffix(rt.pattern, "/activate")):
+		(strings.HasSuffix(rt.pattern, "/static-site/inventory") || strings.HasSuffix(rt.pattern, "/static-site/deploys") || strings.HasSuffix(rt.pattern, "/activate")):
 		return staticSiteDeploy
 	default:
 		return staticSiteFullAccess
@@ -476,6 +476,7 @@ func TestStaticSiteRouteScopes(t *testing.T) {
 	s.Get("/domains/{domainID}/static-site", tokenSiteRead, noContent)
 	s.Put("/domains/{domainID}/static-site", tokenFullAccess, noContent)
 	s.Delete("/domains/{domainID}/static-site", tokenFullAccess, noContent)
+	s.Post("/domains/{domainID}/static-site/inventory", tokenSiteDeploy, noContent)
 	s.Post("/domains/{domainID}/static-site/deploys", tokenSiteDeploy, noContent)
 	s.Get("/domains/{domainID}/static-site/deploys/{deployID}", tokenSiteRead, noContent)
 	s.Get("/domains/{domainID}/static-site/releases", tokenSiteRead, noContent)
@@ -493,7 +494,7 @@ func TestStaticSiteRouteScopes(t *testing.T) {
 		return nil
 	})
 	require.NoError(t, err)
-	assert.Equal(t, map[staticSiteCall]int{staticSiteRead: 3, staticSiteDeploy: 2, staticSiteFullAccess: 3}, kinds)
+	assert.Equal(t, map[staticSiteCall]int{staticSiteRead: 3, staticSiteDeploy: 3, staticSiteFullAccess: 3}, kinds)
 
 	// The gate itself, not only Allowed: a one-site token deploys to its
 	// site and nowhere else.

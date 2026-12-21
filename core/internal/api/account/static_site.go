@@ -461,3 +461,18 @@ func (h *Handler) SetStaticCanonical(w http.ResponseWriter, r *http.Request) {
 	h.audit.Log(r, models.AuditUpdate, "static_site", d.ID.String(), map[string]string{"canonical": *body.Name})
 	httputil.RespondJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
+
+// StaticInventory lets a deploy-capable token compare a local build with the current site.
+func (h *Handler) StaticInventory(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	domain, ok := h.staticSiteDomain(w, r)
+	if !ok {
+		return
+	}
+	inv, err := h.staticSites.Inventory(r.Context(), domain)
+	if err != nil {
+		respondStaticDeployError(w, r, domain, err)
+		return
+	}
+	httputil.RespondJSON(w, http.StatusOK, inv)
+}

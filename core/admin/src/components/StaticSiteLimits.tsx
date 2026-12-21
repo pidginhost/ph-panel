@@ -8,7 +8,7 @@ import { Input } from "@phpanel/ui/components/input";
 import { Label } from "@phpanel/ui/components/label";
 
 const fields = [
-  ["static_sites.max_archive_bytes", "static.archiveLimit", 512 * 2 ** 20],
+  ["static_sites.max_archive_bytes", "static.archiveLimit", 1100 * 2 ** 20, 512 * 2 ** 20],
   ["static_sites.max_extracted_bytes", "static.expandedLimit", 2 ** 31],
   ["static_sites.max_entries", "static.entriesLimit", 50000],
 ] as const;
@@ -24,7 +24,7 @@ export function StaticSiteLimits() {
     let closed = false;
     apiGet<Record<string, string>>("/api/admin/settings?prefix=static_sites.")
       .then(({ data }) => {
-        if (!closed) setValues(Object.fromEntries(fields.map(([key, , max]) => [key, data?.[key] ?? String(max)])));
+        if (!closed) setValues(Object.fromEntries(fields.map(([key, , max, initial]) => [key, data?.[key] ?? String(initial ?? max)])));
       })
       .catch((err) => {
         if (!closed) setError(err.message || t("errors.settings_load_failed"));

@@ -45,13 +45,14 @@ var (
 // errSiteOnAgain stops deleting the versions of a site turned on again.
 var errSiteOnAgain = errors.New("static hosting was turned on again")
 
-// Upload limits: the defaults, which are also the upper bounds. A slice is
+// Upload limits. Large archives require explicit operator opt-in. A slice is
 // always at most SliceBytes.
 const (
-	MaxArchiveBytes   int64 = 512 << 20
-	MaxExtractedBytes int64 = 2 << 30
-	MaxEntries              = 50000
-	SliceBytes        int64 = 16 << 20
+	DefaultArchiveBytes int64 = 512 << 20
+	MaxArchiveBytes     int64 = 1100 << 20
+	MaxExtractedBytes   int64 = 2 << 30
+	MaxEntries                = 50000
+	SliceBytes          int64 = 16 << 20
 )
 
 // Limits are the upload limits of the next deploy.
@@ -64,7 +65,7 @@ type Limits struct {
 
 // DefaultLimits are the limits without operator settings.
 func DefaultLimits() Limits {
-	return Limits{ArchiveBytes: MaxArchiveBytes, ExtractedBytes: MaxExtractedBytes, Entries: MaxEntries, SliceBytes: SliceBytes}
+	return Limits{ArchiveBytes: DefaultArchiveBytes, ExtractedBytes: MaxExtractedBytes, Entries: MaxEntries, SliceBytes: SliceBytes}
 }
 
 // WarningNodeUnavailable is the status warning when the node did not say

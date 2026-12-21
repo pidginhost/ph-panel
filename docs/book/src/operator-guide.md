@@ -867,11 +867,26 @@ Agents report tenant disk, bandwidth, CPU, process, and error counters through
 the `tenant_usage` event stream. The panel rolls those values into the account
 row for dashboards and alerting.
 
-Bandwidth is enforced as a monthly MB counter. When an active account's reported
+Apply migration 211 before enabling exact reports on nodes. The panel stores
+cumulative origin bytes in `account_traffic` by UTC calendar month. Lower replays
+cannot decrease a month's total. Late previous-month corrections update history
+only. A report without a month is ignored after the current month's exact
+snapshot arrives. The service API exposes up to 12 months. Back up the agent
+meter database and transfer it with the account if relocating mid-month.
+
+Each exact reading rounds up to MiB in the legacy account column. This keeps
+the account active at the cap and detects the first byte over it on the next
+report. When an active account's reported
 `bandwidth_used_mb` exceeds its effective cap, the panel suspends the account,
 sets its `suspension_reason` to `bandwidth`, and emits the normal tenant status
 change: the owning agent applies it and `tenant.status_changed` webhooks fire.
-The first report back under the cap lifts that suspension the same way. That
+An agent with traffic-page support renders a branded, localized HTTP 503
+page for a traffic-only suspension. The public page keeps the reason private.
+A concurrent billing hold selects the generic page. Applying a package whose
+traffic allowance covers usage can lift the traffic suspension while preserving
+other holds. No volume is created or expanded by a package change.
+
+The first report at or below the cap lifts that suspension the same way. That
 happens when the agent's monthly counter resets, or on the next report after
 the cap is raised. Only the enforcer's own suspension is lifted. An operator
 suspension stays until an operator activates the account. An owner suspension
@@ -2175,13 +2190,23 @@ Revoke the test token and retire the disposable account after inspection.
 The owner can lower these limits in **Settings → Fleet → Static site upload
 limits**. Sizes in this form are in bytes.
 
-A static site deploy takes an archive of at most 512 MiB that unpacks to
-at most 2 GiB and 50,000 entries. An owner can lower these through the
+Static sites default to 512 MiB per archive, 2 GiB extracted and 50,000
+entries. Owners can configure these limits through the
 system settings API (`PUT /api/admin/settings`) with
 `static_sites.max_archive_bytes`, `static_sites.max_extracted_bytes` and
-`static_sites.max_entries`. Each must be a positive whole number no larger
-than its default; anything else is refused with `422 invalid_setting_value`.
-A lower value applies to every upload from then on, and the opening answer
+`static_sites.max_entries`. Use positive whole numbers. The archive maximum
+is 1,153,433,600 bytes (1,100 MiB). The other maxima equal their defaults.
+Invalid settings return `422 invalid_setting_value`. Upgrade every receiving
+node before raising the archive limit. Budget for concurrent staging slots,
+full extracted releases and rollback copies, including per-account quotas.
+On dedicated nodes the agent can use `tenants.static_release_root` on a
+separate filesystem. Pre-provision per-tenant directories and quotas there.
+The live tree stays in the home. Back up the second volume to keep rollback
+history across moves. See the agent guide on managed release storage.
+Before upgrading, back up any additional history you want to keep. The
+agent keeps one rollback for each live site and prunes surplus versions
+on successful switches and hourly cleanup. Allow space for both versions
+plus the incoming release until the switch succeeds. The opening answer
 and the state of each deploy show the limits in force. To let a billing
 portal upload from the customer's browser, list its origin in
 `PHPANEL_UPLOAD_ORIGINS` (see [Security](security.md)).

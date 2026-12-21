@@ -581,3 +581,58 @@ func TestAlertRepo_ListPendingNotify(t *testing.T) {
 	assert.True(t, got[idC], "resolved-since-last-notify must be pending")
 	assert.False(t, got[idD], "silenced row must NOT be pending")
 }
+
+func TestStaticStorageEscalation(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration")
+	}
+	db := openTestDB(t)
+	defer db.Close() //nolint:errcheck
+	id, cleanup := createTestNode(t, db)
+	defer cleanup()
+	r := repo.NewAlertRepo(db)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	ctx := t.Context()
+	fire := func(level int) *models.Alert {
+		t.Helper()
+		now = now.Add(time.Minute)
+		metadata, err := json.Marshal(map[string]int{"threshold": level})
+		require.NoError(t, err)
+		severity := models.AlertSeverityWarn
+		if level >= 85 {
+			severity = models.AlertSeverityError
+		}
+		row, _, err := r.UpsertFiring(ctx, &models.Alert{Rule: "static_storage_capacity", NodeID: &id, ScopeKey: id.String() + ":homes", Message: "capacity", Severity: severity, Metadata: metadata}, now)
+		require.NoError(t, err)
+		got, err := r.FindByID(ctx, row)
+		require.NoError(t, err)
+		return got
+	}
+	a := fire(70)
+	require.NoError(t, r.MarkNotified(ctx, a.ID, now))
+	require.NotNil(t, fire(70).LastNotifiedAt)
+	require.Nil(t, fire(85).LastNotifiedAt)
+	require.NoError(t, r.MarkNotified(ctx, a.ID, now))
+	require.Nil(t, fire(95).LastNotifiedAt)
+	require.NoError(t, r.MarkNotified(ctx, a.ID, now))
+	require.NotNil(t, fire(85).LastNotifiedAt)
+	unavailable := &models.Alert{
+		Rule: "static_storage_capacity", NodeID: &id, ScopeKey: a.ScopeKey, Message: "unavailable",
+		Severity: models.AlertSeverityError, Metadata: json.RawMessage(`{"unavailable":true}`),
+	}
+	_, _, err := r.UpsertFiring(ctx, unavailable, now)
+	require.NoError(t, err)
+	missing, err := r.FindByID(ctx, a.ID)
+	require.NoError(t, err)
+	require.Nil(t, missing.LastNotifiedAt)
+	require.NoError(t, r.MarkNotified(ctx, a.ID, now))
+	_, _, err = r.UpsertFiring(ctx, unavailable, now)
+	require.NoError(t, err)
+	missing, err = r.FindByID(ctx, a.ID)
+	require.NoError(t, err)
+	require.NotNil(t, missing.LastNotifiedAt)
+	require.NotNil(t, fire(70).LastNotifiedAt)
+	require.NoError(t, r.Silence(ctx, a.ID, "maintenance", now))
+	require.NotNil(t, fire(95).ResolvedAt)
+	require.NotNil(t, fire(95).LastNotifiedAt)
+}

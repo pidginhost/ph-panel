@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -61,17 +62,18 @@ type Operation struct {
 	LastError string    `json:"last_error"`
 }
 type View struct {
-	PlanID        uuid.UUID  `json:"plan_id,omitzero"`
-	DefaultPlanID uuid.UUID  `json:"default_plan_id,omitzero"`
-	Ref           string     `json:"ref"`
-	State         string     `json:"state"`
-	Operation     *Operation `json:"operation"`
-	Suspension    *string    `json:"suspension"`
-	Limits        Limits     `json:"limits"`
-	Usage         Limits     `json:"usage"`
-	Node          *Node      `json:"node"`
-	ID            uuid.UUID  `json:"-"`
-	Owner         string     `json:"-"`
+	Traffic       []models.Traffic `json:"traffic,omitempty"`
+	PlanID        uuid.UUID        `json:"plan_id,omitzero"`
+	DefaultPlanID uuid.UUID        `json:"default_plan_id,omitzero"`
+	Ref           string           `json:"ref"`
+	State         string           `json:"state"`
+	Operation     *Operation       `json:"operation"`
+	Suspension    *string          `json:"suspension"`
+	Limits        Limits           `json:"limits"`
+	Usage         Limits           `json:"usage"`
+	Node          *Node            `json:"node"`
+	ID            uuid.UUID        `json:"-"`
+	Owner         string           `json:"-"`
 }
 type Accounts struct {
 	DB   *sql.DB
@@ -138,6 +140,7 @@ func Allocation(ctx context.Context, db repo.DBTX, c *models.ServiceClient) ([]u
 }
 func (s *Accounts) Get(ctx context.Context, c *models.ServiceClient, ref string) (*View, error) {
 	var v View
+	var traffic []byte
 	var op Operation
 	var node Node
 	var reason string
@@ -153,14 +156,29 @@ func (s *Accounts) Get(ctx context.Context, c *models.ServiceClient, ref string)
  COALESCE(a.override_max_domains,s.sites),COALESCE(a.override_disk_space_mb,s.disk_mb),COALESCE(a.override_bandwidth_mb,s.bandwidth_mb),
  (SELECT count(*) FROM static_sites x JOIN domains d ON d.id=x.domain_id WHERE d.account_id=a.id AND d.status!='deleted'),
  COALESCE(a.disk_used_mb,0),COALESCE(a.bandwidth_used_mb,0),
+ COALESCE((SELECT jsonb_agg(jsonb_build_object('month',m.month,'bytes',m.used_bytes,'sites',
+ CASE WHEN m.month=to_char(now() AT TIME ZONE 'UTC','YYYY-MM') THEN
+ COALESCE((SELECT jsonb_object_agg(site.name,site.total) FROM (
+ SELECT d.name,sum(t.value::bigint) AS total
+ FROM jsonb_each_text(m.sites) t
+ JOIN domains n ON n.name=t.key AND n.account_id=a.id AND n.status!='deleted'
+ JOIN domains d ON d.id=COALESCE(n.alias_target_domain_id,n.id) AND d.account_id=a.id AND d.status!='deleted'
+ JOIN static_sites x ON x.domain_id=d.id
+ GROUP BY d.name) site),'{}'::jsonb)
+ ELSE '{}'::jsonb END) ORDER BY m.month DESC)
+ FROM account_traffic m WHERE m.account_id=a.id
+ AND m.month>=to_char((now() AT TIME ZONE 'UTC')-interval '11 months','YYYY-MM')), '[]'::jsonb),
  COALESCE(n.hostname,''),NULLIF(n.ip_address,''),NULLIF(n.ipv6_address,'')
  FROM service_accounts s LEFT JOIN accounts a ON a.id=s.account_id LEFT JOIN nodes n ON n.id=a.node_id
  WHERE s.client_id=$1 AND s.ref=$2 AND (s.removed_at IS NULL OR s.removed_at>=now()-interval '30 days')`, c.ID, ref).Scan(
-		&v.Ref, &v.Owner, &v.ID, &v.PlanID, &v.State, &op.Name, &op.Started, &op.LastError, &reason, &v.Limits.Sites, &v.Limits.DiskMB, &v.Limits.BandwidthMB, &v.Usage.Sites, &v.Usage.DiskMB, &v.Usage.BandwidthMB, &node.Hostname, &node.IPv4, &node.IPv6)
+		&v.Ref, &v.Owner, &v.ID, &v.PlanID, &v.State, &op.Name, &op.Started, &op.LastError, &reason, &v.Limits.Sites, &v.Limits.DiskMB, &v.Limits.BandwidthMB, &v.Usage.Sites, &v.Usage.DiskMB, &v.Usage.BandwidthMB, &traffic, &node.Hostname, &node.IPv4, &node.IPv6)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, Missing
 	}
 	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(traffic, &v.Traffic); err != nil {
 		return nil, err
 	}
 	if c.OwnerID != uuid.Nil {

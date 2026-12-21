@@ -2666,7 +2666,7 @@
   "static.enable": "Activați găzduirea statică",
   "static.disable": "Opriți găzduirea statică",
   "static.unlinked": "Aceste domenii parcate folosesc același dosar. Alegeți pentru fiecare domeniu site-ul pe care doriți să îl urmeze.",
-  "static.explain": "Publicați o arhivă ZIP sau tar.gz și păstrați versiunile anterioare. Vizitatorii vor vedea site-ul actual până la prima publicare reușită.",
+  "static.explain": "Publicați o arhivă ZIP sau tar.gz. După o actualizare reușită, puteți reveni la versiunea pe care a înlocuit-o. Se păstrează o singură versiune anterioară.",
   "static.wait": "Site-ul rămâne neschimbat până la prima publicare reușită.",
   "static.live": "Activă",
   "static.routing": "Rutare în browser",
@@ -4148,5 +4148,6 @@
   "accounts.unresolvedDNS": "DNS nu a putut fi verificat pentru aceste nume. Verificați-le manual.",
   "accountForm.staticHint": "Lăsați câmpul gol pentru a folosi limita planului. 0 înseamnă nelimitat.",
   "alerts.rule.static_profile_missing": "Lipsește profilul static",
+  "alerts.rule.static_storage_capacity": "Capacitate de stocare pentru site-uri statice",
   "errors.site_name_not_found": "Acest nume nu mai aparține site-ului."
 }

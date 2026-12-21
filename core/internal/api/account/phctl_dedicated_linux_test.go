@@ -21,6 +21,12 @@ func dedicatedPlan(t *testing.T, db *sql.DB, node *models.Node) (*uuid.UUID, []s
 	t.Helper()
 	node.NodeType = models.NodeTypeStatic
 	p := &models.Plan{Name: "Static", Kind: models.KindStatic, MaxDomains: 1, DiskSpaceMB: 512}
+	if os.Getenv("PHCTL_TEST_LARGE") == "1" {
+		p.DiskSpaceMB = 4096
+	}
+	if os.Getenv("PHCTL_TEST_MANAGED") == "1" {
+		p.DiskSpaceMB = 1024
+	}
 	require.NoError(t, repo.NewPlanRepo(db).Create(t.Context(), p))
 	return &p.ID, []string{models.StaticSitesCapability, models.StaticProfileCapability}
 }
@@ -49,6 +55,6 @@ func dedicatedSite(t *testing.T, db *sql.DB, acct *models.Account, user *models.
 		return os.Rename(path+".new", path)
 	}
 
-	require.NoError(t, push("/tmp/initial"))
-	return func() error { return push("/tmp/push") }
+	require.NoError(t, push("/tmp/initial-"+user.Username))
+	return func() error { return push("/tmp/push-" + user.Username) }
 }

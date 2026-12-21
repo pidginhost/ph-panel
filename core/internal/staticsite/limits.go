@@ -9,8 +9,8 @@ import (
 	"github.com/pidginhost/ph-panel/core/internal/repo"
 )
 
-// Installation settings that lower the upload limits. Each is a positive
-// whole number no larger than its default.
+// Installation settings for upload limits. Each is a positive
+// whole number within its supported range.
 const (
 	SettingMaxArchiveBytes   = "static_sites.max_archive_bytes"
 	SettingMaxExtractedBytes = "static_sites.max_extracted_bytes"
@@ -21,11 +21,11 @@ var (
 	// ErrUnknownSetting: a key under static_sites. that is not a limit.
 	ErrUnknownSetting = errors.New("unknown static site setting")
 	// ErrInvalidSettingValue: a limit that is not a positive whole number
-	// no larger than its default.
-	ErrInvalidSettingValue = errors.New("a static site limit must be a positive whole number no larger than its default")
+	// within its supported range.
+	ErrInvalidSettingValue = errors.New("a static site limit must be a positive whole number within its supported range")
 )
 
-// settingMaxima are the defaults, which are also the upper bounds.
+// settingMaxima are the upper bounds enforced by both panel and node.
 var settingMaxima = map[string]int64{
 	SettingMaxArchiveBytes:   MaxArchiveBytes,
 	SettingMaxExtractedBytes: MaxExtractedBytes,
@@ -51,8 +51,7 @@ func parseSetting(key, value string) (int64, error) {
 }
 
 // LoadLimits returns the limits a deploy gets now: the settings in force,
-// and the default for each one not set. The node holds the same defaults
-// as upper bounds.
+// and the default for each one not set.
 func LoadLimits(ctx context.Context, settings *repo.SystemSettingsRepo) (Limits, error) {
 	stored, err := settings.GetByPrefix(ctx, "static_sites.")
 	if err != nil {

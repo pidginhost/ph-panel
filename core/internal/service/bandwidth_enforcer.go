@@ -57,6 +57,20 @@ func (w *BandwidthEnforcingUsageWriter) UpdateRedisUsed(ctx context.Context, nod
 // bound to nodeID: a node can only move the counter, and so change the
 // account's status, for an account homed on it.
 func (w *BandwidthEnforcingUsageWriter) UpdateBandwidthUsed(ctx context.Context, nodeID, accountID uuid.UUID, mb int64) error {
+	return w.updateBandwidth(ctx, nodeID, accountID, mb, nil)
+}
+
+// The integer MiB column remains the comparison key for older quota and
+// downgrade checks. Rounding up makes > cap equivalent to testing bytes.
+func (w *BandwidthEnforcingUsageWriter) UpdateTraffic(ctx context.Context, nodeID, accountID uuid.UUID, t models.Traffic) error {
+	mb := t.Bytes >> 20
+	if t.Bytes%(1<<20) != 0 {
+		mb++
+	}
+	return w.updateBandwidth(ctx, nodeID, accountID, mb, &t)
+}
+
+func (w *BandwidthEnforcingUsageWriter) updateBandwidth(ctx context.Context, nodeID, accountID uuid.UUID, mb int64, sample *models.Traffic) error {
 	tx, err := w.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin bandwidth update: %w", err)
@@ -70,6 +84,18 @@ func (w *BandwidthEnforcingUsageWriter) UpdateBandwidthUsed(ctx context.Context,
 	// A separate read/check followed by SuspendAccount can suspend an account
 	// that moved to another node between those operations.
 	accounts := repo.NewAccountRepo(tx)
+	// Serialize all meter formats against the same placement and account.
+	var locked uuid.UUID
+	if err := tx.QueryRowContext(ctx, "SELECT id FROM accounts WHERE id=$1 AND node_id=$2 AND status!='deleted' FOR UPDATE", accountID, nodeID).Scan(&locked); err != nil {
+		return err
+	}
+	apply, err := recordTraffic(ctx, tx, accountID, sample)
+	if err != nil {
+		return err
+	}
+	if !apply {
+		return commitBandwidthUpdate(tx)
+	}
 	if err := accounts.UpdateBandwidthUsed(ctx, nodeID, accountID, mb); err != nil {
 		return err
 	}

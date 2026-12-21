@@ -45,6 +45,14 @@ billing -X PUT "$base/accounts/order-42" --data '{"owner":"user42","limits":{"si
 
 Direct clients also receive `plan_id` on live accounts and `default_plan_id` for their integration. Read `ref`, `state`, `operation`, `suspension`, `limits`, `usage` and `node`. An absent IP is null. A request can still be pending while the account reports active.
 
+The optional `traffic` array contains up to 12 UTC calendar months, newest first.
+For example, one entry might be `{"month":"2026-12","bytes":123,"sites":{"app.example":90}}`.
+Only the current month can have a `sites` object. Its keys are active site
+domains, with attached aliases grouped under their primary site. The total
+also covers removed domains, older two-column logs and other unattributed
+traffic. Missing history means no exact snapshot is available. Use the
+integer MiB usage field for legacy accounts.
+
 ```bash
 billing -X GET "$base/accounts/order-42"
 ```
@@ -103,6 +111,23 @@ Add an alias. Repeating the same alias on this site is safe.
 
 ```bash
 billing -X PUT "$base/accounts/order-42/sites/demo.example.org/names/www.demo.example.org"
+```
+
+### `POST /accounts/{ref}/sites/{domain}/inventory`
+
+Request the current build inventory with an empty body before an incremental
+publish. Requires an active account and a compatible node. The response is
+private to this site. Never cache or log it. The `phd1` format uses a
+`base` release UUID and `hashes`, a base64 string containing concatenated
+32-byte SHA-256 digests of each relative path, a NUL byte and the file bytes.
+Both strings are empty before the first publish. When `complete` is true,
+the digest list covers all files, including `pidgin.toml` if present.
+Clients must treat an incomplete inventory as a hint for individual files
+and proceed with the normal deployment. This call leaves the live site
+unchanged and issues no upload ticket.
+
+```sh
+billing -X POST "$base/accounts/order-42/sites/demo.example.org/inventory"
 ```
 
 ### `POST /accounts/{ref}/sites/{domain}/deploys`

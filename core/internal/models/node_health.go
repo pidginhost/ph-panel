@@ -19,19 +19,21 @@ import (
 // than a misleading zero. A fleet dashboard treats NULL as "unknown"
 // and a live zero as a genuinely idle host.
 type NodeHealth struct {
-	NodeID         uuid.UUID       `json:"node_id"`
-	ReceivedAt     time.Time       `json:"received_at"`
-	AgentSentAt    sql.NullTime    `json:"agent_sent_at"`
-	AgentVersion   string          `json:"agent_version"`
-	BuildHash      string          `json:"build_hash"`
-	UptimeSeconds  int64           `json:"uptime_seconds"`
-	TenantCount    int32           `json:"tenant_count"`
-	CPUPct         sql.NullFloat64 `json:"cpu_pct"`
-	MemPct         sql.NullFloat64 `json:"mem_pct"`
-	DiskPct        sql.NullFloat64 `json:"disk_pct"`
-	CPUCount       sql.NullInt32   `json:"cpu_count"`
-	MemTotalBytes  sql.NullInt64   `json:"mem_total_bytes"`
-	DiskTotalBytes sql.NullInt64   `json:"disk_total_bytes"`
+	Storage           []StorageVolume `json:"-"`
+	StorageObservedAt *time.Time      `json:"-"`
+	NodeID            uuid.UUID       `json:"node_id"`
+	ReceivedAt        time.Time       `json:"received_at"`
+	AgentSentAt       sql.NullTime    `json:"agent_sent_at"`
+	AgentVersion      string          `json:"agent_version"`
+	BuildHash         string          `json:"build_hash"`
+	UptimeSeconds     int64           `json:"uptime_seconds"`
+	TenantCount       int32           `json:"tenant_count"`
+	CPUPct            sql.NullFloat64 `json:"cpu_pct"`
+	MemPct            sql.NullFloat64 `json:"mem_pct"`
+	DiskPct           sql.NullFloat64 `json:"disk_pct"`
+	CPUCount          sql.NullInt32   `json:"cpu_count"`
+	MemTotalBytes     sql.NullInt64   `json:"mem_total_bytes"`
+	DiskTotalBytes    sql.NullInt64   `json:"disk_total_bytes"`
 
 	// Capabilities are the optional host features the agent reported it
 	// can currently serve, as stable lowercase tokens ("waf"). They are
@@ -68,3 +70,13 @@ func (h *NodeHealth) IsStale(now time.Time, window time.Duration) bool {
 }
 
 const StaticProfileCapability = "node_profile_static_v1"
+
+// StorageVolume is one filesystem shared by one or more static node roles.
+type StorageVolume struct {
+	Roles          []string `json:"roles"`
+	UsedBytes      uint64   `json:"used_bytes"`
+	AvailableBytes uint64   `json:"available_bytes"`
+	UsedInodes     uint64   `json:"used_inodes"`
+	FreeInodes     uint64   `json:"free_inodes"`
+	Unavailable    bool     `json:"unavailable"`
+}

@@ -18,7 +18,8 @@ import (
 // DefaultRules returns the rule set: cert_expiring (7d threshold),
 // service_down (1h threshold), orphan_unresolved (24h threshold),
 // cert_renewal_failed (1h threshold), runtime_down, dns_zone_expiring,
-// node_offline (5m threshold), csm_finding, and the DNS cluster rules
+// node_offline (5m threshold), static profile and storage checks,
+// csm_finding, and the DNS cluster rules
 // (missing copies, lagging or unknown copies after 15m, apply failed or
 // blocked after one 5m health poll, health poller stalled for 15m).
 func DefaultRules(nodes NodeReader, pki PKIReader, events EventReader, csm CSMFindingReader, dnsCluster DNSClusterReader, docsBaseURL string) []Rule {
@@ -31,6 +32,7 @@ func DefaultRules(nodes NodeReader, pki PKIReader, events EventReader, csm CSMFi
 		&DNSZoneExpiringRule{Events: events},
 		&NodeOfflineRule{Nodes: nodes, Threshold: 5 * time.Minute},
 		&StaticProfileRule{Nodes: nodes},
+		&StaticStorageRule{Nodes: nodes},
 		&CSMFindingRule{Findings: csm},
 		&DNSClusterZoneMissingRule{Health: dnsCluster},
 		&DNSClusterZoneLagRule{Health: dnsCluster, Threshold: 15 * time.Minute},
@@ -112,6 +114,8 @@ func (a *NodeAdapter) ListActiveNodesForAlerts(ctx context.Context) ([]NodeRow, 
 			row.LastHeartbeatAt = &seen.ReceivedAt
 			row.Static = n.NodeType == models.NodeTypeStatic
 			row.StaticProfile = seen.StaticProfile
+			row.Storage = seen.Storage
+			row.StorageObservedAt = seen.StorageObservedAt
 		}
 		out = append(out, row)
 	}

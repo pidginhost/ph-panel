@@ -29,6 +29,7 @@ func (h *Handler) siteRoutes(r chi.Router) {
 	r.Post(site+"/deploys", h.withSite(h.openDeploy))
 	r.Get(site+"/deploys", h.withSite(h.listDeploys))
 	r.Get(site+"/deploys/{id}", h.withSite(h.getDeploy))
+	r.Post(site+"/inventory", h.withSite(h.inventory))
 	r.Get(site+"/releases", h.withSite(h.listReleases))
 	r.Post(site+"/releases/{id}/activate", h.withSite(h.changeRelease))
 	r.Delete(site+"/releases/{id}", h.withSite(h.changeRelease))

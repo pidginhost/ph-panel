@@ -911,3 +911,42 @@ func TestHeartbeat_CapabilitiesAreReplacedNotAccumulated(t *testing.T) {
 		t.Fatal("capability survived a beat that no longer reported it")
 	}
 }
+
+func TestHeartbeatStaticStorage(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration")
+	}
+	db := openTestDB(t)
+	defer db.Close() //nolint:errcheck
+	id, cleanup := createTestNode(t, db)
+	defer cleanup()
+	client := startTestServer(t, db)
+	r := repo.NewNodeHealthRepo(db)
+	send := func(load *panelv1.HostLoad) {
+		t.Helper()
+		_, err := client.Heartbeat(t.Context(), &panelv1.HeartbeatRequest{NodeId: id.String(), Load: load})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	load := &panelv1.HostLoad{Storage: []*panelv1.StorageVolume{
+		{Roles: []string{"system", "homes", "uploads"}, UsedBytes: 10, AvailableBytes: 90},
+		{Roles: []string{"releases"}, UsedBytes: 90, AvailableBytes: 10, UsedInodes: 15, FreeInodes: 5},
+	}}
+	send(load)
+	send(nil)
+	h, err := r.Get(t.Context(), id)
+	if err != nil || h == nil || len(h.Storage) != 2 || h.Storage[1].UsedInodes != 15 {
+		t.Fatalf("storage lost on liveness-only heartbeat: %+v %v", h, err)
+	}
+	rows, err := r.LastHeartbeats(t.Context())
+	if err != nil || len(rows[id].Storage) != 2 || rows[id].Storage[1].AvailableBytes != 10 {
+		t.Fatalf("missing alert data: %+v %v", rows[id], err)
+	}
+	load.Storage[1].Roles = []string{"/private/path"}
+	send(load)
+	h, err = r.Get(t.Context(), id)
+	if err != nil || len(h.Storage) != 2 || h.Storage[1].Roles[0] != "releases" {
+		t.Fatalf("invalid sample replaced snapshot: %+v %v", h, err)
+	}
+}

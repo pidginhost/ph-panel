@@ -420,6 +420,7 @@ it("saves static hosting upload limits separately from the ACME address", async 
   const user = userEvent.setup();
   renderSettings("/settings?tab=fleet");
   const entries = await screen.findByDisplayValue("1000");
+  expect(screen.getByDisplayValue("536870912")).toHaveAttribute("max", "1153433600");
   await user.clear(entries);
   await user.type(entries, "2000");
   await user.click(screen.getByRole("button", {name:"Save limits"}));

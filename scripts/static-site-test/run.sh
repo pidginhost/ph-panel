@@ -34,7 +34,12 @@ export CGO_ENABLED=0 GOOS=linux GOARCH="$arch" GOWORK=off
 (cd "$panel/core" && GOWORK="$work/go.work" go test -c -tags phctl_integration -o "$work/panel.test" ./internal/api/account)
 cp "$here/check.sh" "$work"
 docker build -t phctl-static-test:local - < "$here/Dockerfile"
-docker run --rm --network none -e PHCTL_TEST_STATIC_NODE="$mode" -v "$work:/fixture:ro" -v "$panel/core/migrations:/sql:ro" \
+volumes=(--network none)
+if [[ "${PHCTL_TEST_MANAGED:-0}" == 1 ]]; then
+    [[ "$mode" == 1 ]] || exit 2
+    volumes+=(--tmpfs /test-homes:mode=0755,size=1g --tmpfs /test-store:mode=0755,size=4g)
+fi
+docker run --rm "${volumes[@]}" -e PHCTL_TEST_CONCURRENT="${PHCTL_TEST_CONCURRENT:-0}" -e PHCTL_TEST_MANAGED="${PHCTL_TEST_MANAGED:-0}" -e PHCTL_TEST_LARGE="${PHCTL_TEST_LARGE:-0}" -e PHCTL_TEST_STATIC_NODE="$mode" -v "$work:/fixture:ro" -v "$panel/core/migrations:/sql:ro" \
   phctl-static-test:local bash -eo pipefail -c '
     install -m 755 /fixture/worker.test /usr/local/bin/worker.test
     pg_ctlcluster 15 main start
@@ -44,6 +49,6 @@ docker run --rm --network none -e PHCTL_TEST_STATIC_NODE="$mode" -v "$work:/fixt
     cd /tmp
     /fixture/panel.test -test.list "^TestCLIPublish$" | grep -Fxq TestCLIPublish
     /usr/local/bin/worker.test -test.list "^TestCLIWorker$" | grep -Fxq TestCLIWorker
-    /fixture/panel.test -test.run "^TestCLIPublish$" -test.v -test.timeout 3m
+    /fixture/panel.test -test.run "^TestCLIPublish$" -test.v -test.timeout 10m
     test -f /tmp/done
   '

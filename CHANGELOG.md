@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Warn the Owner when a static node runs low on disk space or inodes. Escalate at 85% and 95% and report unavailable storage.
+
+- Select the agent's localized traffic pause page on a traffic-only hold and preserve billing holds when a customer upgrades.
+
+- Record up to 12 UTC months of traffic per account and enforce the cap down to the byte. Include current site totals in the service API.
+- Add a site-scoped inventory for incremental static deployments. Owners can opt into archives up to 1,100 MiB. The default stays at 512 MiB.
+- Show the one-version rollback policy in English and Romanian. Signal complete inventories so unchanged builds can skip publication.
+
 ### Fixed
 
 - The GitHub mirror recognizes a reviewed test fixture and can publish the original 1.7.0 release assets.
