@@ -9,10 +9,13 @@ SERVER_APP_MODULES   := apps/webmail
 APP_MODULES          := $(EMBEDDED_APP_MODULES) $(SERVER_APP_MODULES)
 GO_MODULES           := $(NON_APP_MODULES) $(APP_MODULES)
 
-# Pinned tool versions — keep in sync with core/Makefile and .gitlab-ci.yml.
-GOLANGCI_LINT_VERSION := v2.15.0
+# Pinned tool versions — Renovate raises them with core/Makefile and the ci-go image.
+# renovate: datasource=go depName=github.com/golangci/golangci-lint/v2
+GOLANGCI_LINT_VERSION := v2.16.0
+# renovate: datasource=go depName=github.com/securego/gosec/v2
 GOSEC_VERSION         := v2.30.0
-GOVULNCHECK_VERSION   := v1.10.0
+# renovate: datasource=go depName=golang.org/x/vuln
+GOVULNCHECK_VERSION   := v1.11.0
 # GOBIN from the environment wins, the same order `go env GOBIN` uses, and
 # without shelling out: the scripts-test image has make and bash but no Go
 # toolchain, so `$(shell go env ...)` is empty there.

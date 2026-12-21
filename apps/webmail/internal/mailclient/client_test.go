@@ -476,6 +476,61 @@ func TestSearchUIDsAppliesCriteria(t *testing.T) {
 	}
 }
 
+func TestListMessagesFailedReconnectClearsSelection(t *testing.T) {
+	f := newFetchMessageFixture(t)
+	f.appendMessageWithSubject("first")
+	if got, err := f.client.ListMessages(t.Context(), f.mailbox, ListMessagesOptions{}); err != nil || len(got) != 1 {
+		t.Fatalf("initial listing = %d messages, %v", len(got), err)
+	}
+	if err := f.client.imap.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := f.client.ListMessages(ctx, f.mailbox, ListMessagesOptions{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("reconnect error = %v, want cancellation", err)
+	}
+	if _, _, selected := f.client.CurrentFolder(); selected || f.client.currentMessages != 0 {
+		t.Fatal("disconnected client retained the old selection")
+	}
+}
+
+func TestListMessagesRefreshesRecreatedFolder(t *testing.T) {
+	f := newFetchMessageFixture(t)
+	const folder = "Work"
+	opts := ListMessagesOptions{Limit: 1}
+	if err := f.user.Create(folder, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.client.ListMessages(t.Context(), folder, opts); err != nil {
+		t.Fatal(err)
+	}
+	name, oldValidity, ok := f.client.CurrentFolder()
+	if !ok || name != folder || oldValidity == 0 {
+		t.Fatal("empty folder did not publish its UIDVALIDITY")
+	}
+
+	// Another connection replaces the mailbox between two state checks.
+	if err := f.user.Delete(folder); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.user.Create(folder, nil); err != nil {
+		t.Fatal(err)
+	}
+	appendListFixtureMessageTo(t, f.user, folder)
+	got, err := f.client.ListMessages(t.Context(), folder, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, validity, ok := f.client.CurrentFolder()
+	if !ok || name != folder || validity == 0 || validity == oldValidity {
+		t.Fatalf("selection = (%q, %d, %t), want %q with a new UIDVALIDITY", name, validity, ok, folder)
+	}
+	if len(got) != 1 || got[0].Subject != "count" {
+		t.Fatalf("expected the new folder's message, got %+v", got)
+	}
+}
+
 func TestSearchUIDsIgnoresStaleZeroMailboxCount(t *testing.T) {
 	fixture := newFetchMessageFixture(t)
 
@@ -487,6 +542,11 @@ func TestSearchUIDsIgnoresStaleZeroMailboxCount(t *testing.T) {
 		t.Fatalf("ListMessages(empty) returned %d messages, want 0", len(summaries))
 	}
 
+	// The decoder publishes Mailbox after waking the EXAMINE waiter.
+	// Wait for its next response before inspecting the cached count.
+	if err := fixture.client.imap.Noop().Wait(); err != nil {
+		t.Fatalf("NOOP: %v", err)
+	}
 	fixture.client.mu.Lock()
 	mb := fixture.client.imap.Mailbox()
 	if mb == nil {

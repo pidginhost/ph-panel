@@ -10,11 +10,16 @@
 # image, then bump the consuming pipelines to the new tag.
 FROM golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb
 
-ENV GOLANGCI_LINT_VERSION=v2.15.0 \
-    GOSEC_VERSION=v2.30.0 \
-    GOVULNCHECK_VERSION=v1.10.0 \
-    STATICCHECK_VERSION=2026.2.2 \
-    MIGRATE_VERSION=v4.20.1
+# renovate: datasource=go depName=github.com/golangci/golangci-lint/v2
+ENV GOLANGCI_LINT_VERSION=v2.16.0
+# renovate: datasource=go depName=github.com/securego/gosec/v2
+ENV GOSEC_VERSION=v2.30.0
+# renovate: datasource=go depName=golang.org/x/vuln
+ENV GOVULNCHECK_VERSION=v1.11.0
+# renovate: datasource=github-releases depName=dominikh/go-tools versioning=loose
+ENV STATICCHECK_VERSION=2026.2.2
+# renovate: datasource=go depName=github.com/golang-migrate/migrate/v4
+ENV MIGRATE_VERSION=v4.20.1
 
 # Tools install into /go/bin by default; move them to /usr/local/bin so
 # jobs can call them without adding $(go env GOPATH)/bin to PATH.

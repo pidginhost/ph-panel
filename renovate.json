@@ -1,3 +1,13 @@
 {
-  "extends": ["local>infrastructure/renovate"]
+  "extends": ["local>infrastructure/renovate"],
+  "customManagers": [
+    {
+      "description": "Tool versions pinned in the Makefiles and the ci-go image. A ci-go change also needs a CI_IMAGES_TAG bump.",
+      "customType": "regex",
+      "managerFilePatterns": ["/(^|/)Makefile$/", "/^ci/images/ci-go/Dockerfile$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)(?: versioning=(?<versioning>\\S+))?\\s+(?:ENV )?\\w+_VERSION\\s*:?=\\s*(?<currentValue>\\S+)"
+      ]
+    }
+  ]
 }

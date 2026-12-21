@@ -35,7 +35,10 @@ if printf '%s\n' "$list" | "$SCRIPT" bogus >/dev/null 2>&1; then
 fi
 
 job="$(awk '/^integration-backend:$/{f=1; next} f && /^[^ #]/{exit} f' "$ROOT_DIR/core/.gitlab-ci.yml")"
-for want in 'SHARD: [account, api, rest]' 'core-test-shard.sh "$SHARD"' 'go test -race -c -o /dev/null "$@"' 'go test -race -count=1 -p 1 -timeout 20m "$@"'; do
+for want in 'SHARD: [account, api, rest]' 'core-test-shard.sh "$SHARD"' \
+  "gcflags='golang.org/x/crypto/blowfish=-race=false'" \
+  'go test -race -gcflags="$gcflags" -c -o /dev/null "$@"' \
+  'go test -race -gcflags="$gcflags" -count=1 -p 1 -timeout 20m "$@"'; do
   grep -qF -- "$want" <<<"$job" || { echo "core-test-shard: integration-backend does not use: $want" >&2; exit 1; }
 done
 

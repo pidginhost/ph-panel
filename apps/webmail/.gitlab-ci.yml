@@ -25,7 +25,7 @@ variables:
   GOWORK: "off"
   # Pre-baked CI images; see ci/images/README.md.
   CI_IMAGES_REGISTRY: "registry.pidginhost.cloud/phpanel"
-  CI_IMAGES_TAG: "v16"
+  CI_IMAGES_TAG: "v17"
   GOMODCACHE: "${CI_PROJECT_DIR}/.cache/go-mod"
   GOFLAGS: "-modcacherw"
   npm_config_store_dir: "${CI_PROJECT_DIR}/.cache/pnpm-store"
@@ -217,7 +217,7 @@ integration-mail:
   cache:
     - *cache_go
   services:
-    - name: greenmail/standalone:2.1.17@sha256:5ea864820ea8f3ab478c816690ca5c7aded46f57d063100daf28a74ec785f103
+    - name: greenmail/standalone:2.1.18@sha256:11ba29c211422f2fcceeec22b963fa7cec888a6737a754bfefaf45ea5098a73a
       alias: greenmail
   variables:
     GREENMAIL_OPTS: "-Dgreenmail.setup.test.all -Dgreenmail.auth.disabled -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.startup.timeout=30000 -Dgreenmail.verbose"
@@ -311,12 +311,12 @@ build-web:
 
 e2e:
   stage: e2e
-  image: mcr.microsoft.com/playwright:v1.65.0-noble@sha256:9beb546099e11f52d62e505537914870e01a67e0e6b00ae41da4775324e73dbe
+  image: mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe
   interruptible: true
   cache:
     - *cache_pnpm
   before_script:
-    - npm install -g pnpm@12.28.0
+    - npm install -g pnpm@12.29.0
     - pnpm install --frozen-lockfile --filter @phpanel/${APP_NAME}-frontend...
   script:
     - cd apps/${APP_NAME}/frontend

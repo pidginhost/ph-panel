@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-ROUTER_VERSION="8.5.2"
+ROUTER_VERSION="8.5.4"
 REACT_MINIMUM="19.2.7"
 
 version_at_least() {

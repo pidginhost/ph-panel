@@ -16,7 +16,7 @@ variables:
   # Dockerfile under ci/images/ changes. See ci/images/README.md for the
   # bootstrap + version-bump workflow.
   CI_IMAGES_REGISTRY: "registry.pidginhost.cloud/phpanel"
-  CI_IMAGES_TAG: "v16"
+  CI_IMAGES_TAG: "v17"
   # Redirect Go's module cache + pnpm's store into project-relative
   # paths so GitLab cache (which only captures CI_PROJECT_DIR) can hold
   # them across runs. -modcacherw makes the mod cache writable so
@@ -242,7 +242,7 @@ integration-backend:
     - *cache_go
   services:
     - postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
-    - redis:8-alpine@sha256:7958cfbb9d152f87dadfbc89f1b0b15938f0b81ff8982feb327476f4911935c3
+    - redis:8-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
   variables:
     POSTGRES_USER: phpanel
     POSTGRES_PASSWORD: phpanel
@@ -267,10 +267,12 @@ integration-backend:
     - test -n "$packages"
     # Go import paths contain no whitespace or shell glob characters.
     - set -- $packages
-    - go test -race -c -o /dev/null "$@"
-    # The account package alone runs about 9-10 minutes under -race, at the
-    # 10m default limit; 20m keeps a hang guard with headroom.
-    - go test -race -count=1 -p 1 -timeout 20m "$@"
+    # Every fixture account hashes a password, and bcrypt under -race used over
+    # half of the CPU time, which took the account shard to the 20m limit. Its cipher has no
+    # goroutines, so only that package builds without the race detector.
+    - gcflags='golang.org/x/crypto/blowfish=-race=false'
+    - go test -race -gcflags="$gcflags" -c -o /dev/null "$@"
+    - go test -race -gcflags="$gcflags" -count=1 -p 1 -timeout 20m "$@"
   rules:
     - if: $CI_PIPELINE_SOURCE == "parent_pipeline"
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
