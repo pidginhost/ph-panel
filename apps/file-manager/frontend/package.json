@@ -57,7 +57,7 @@
     "@types/react-file-icon": "^1.0.5",
     "@vitejs/plugin-react": "^6.3.0",
     "eslint": "10.17.0",
-    "globals": "^17.15.0",
+    "globals": "17.15.0",
     "jsdom": "31.3.0",
     "tailwindcss": "^4.3.5",
     "typescript": "~6.0.3",

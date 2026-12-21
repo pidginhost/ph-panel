@@ -104,19 +104,60 @@ func newSyncedListFixtureWithSession(
 	}
 }
 
-// selectMailbox returns once the client reports the mailbox as selected, which
-// go-imap does shortly after SELECT completes.
 func (f *syncedListFixture) selectMailbox(t *testing.T) {
 	t.Helper()
-	if _, err := f.client.imap.Select(f.mailbox, nil).Wait(); err != nil {
-		t.Fatalf("Select: %v", err)
+	if _, err := f.client.ListMessages(t.Context(), f.mailbox, ListMessagesOptions{}); err != nil {
+		t.Fatalf("ListMessages: %v", err)
 	}
-	deadline := time.Now().Add(10 * time.Second)
-	for f.client.imap.Mailbox() == nil {
-		if time.Now().After(deadline) {
-			t.Fatal("client did not publish the selected mailbox")
-		}
-		time.Sleep(time.Millisecond)
+}
+
+func TestListMessagesCanceledBeforeExaminePreservesSelection(t *testing.T) {
+	f := newSyncedListFixture(t)
+	f.selectMailbox(t)
+	name, validity, ok := f.client.CurrentFolder()
+	if !ok || name != f.mailbox || validity == 0 {
+		t.Fatal("empty folder did not publish its UIDVALIDITY")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := f.client.ListMessages(ctx, f.mailbox, ListMessagesOptions{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("ListMessages error = %v, want cancellation", err)
+	}
+	if got, uv, selected := f.client.CurrentFolder(); !selected || got != name || uv != validity {
+		t.Fatalf("selection after cancellation = (%q, %d, %t), want (%q, %d, true)", got, uv, selected, name, validity)
+	}
+}
+
+func TestListFoldersSyncsBeforeMailboxPublication(t *testing.T) {
+	f := newSyncedListFixture(t)
+	// Model the interval after EXAMINE has returned to MailClient but
+	// before go-imap has published the selected mailbox.
+	f.client.currentFolder = f.mailbox
+	f.client.currentReadOnly = true
+	f.client.currentUIDValidity = 1
+	if _, err := f.client.ListFolders(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.trace.String(), "NOOP") {
+		t.Fatal("folder counts read without flushing pending updates")
+	}
+}
+
+func TestListFoldersSkipsSyncAfterFailedExamine(t *testing.T) {
+	f := newSyncedListFixture(t)
+	f.selectMailbox(t)
+	// EXAMINE deselects the previous mailbox even if the new one is missing.
+	if _, err := f.client.ListMessages(t.Context(), "Missing", ListMessagesOptions{}); err == nil {
+		t.Fatal("EXAMINE of missing folder succeeded")
+	}
+	if _, _, selected := f.client.CurrentFolder(); selected {
+		t.Fatal("failed EXAMINE left a folder selected")
+	}
+	if _, err := f.client.ListFolders(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(f.trace.String(), "NOOP") {
+		t.Fatal("NOOP issued after failed EXAMINE deselected the mailbox")
 	}
 }
 
@@ -194,6 +235,9 @@ func TestListFoldersCancelsStalledSelectedMailboxSync(t *testing.T) {
 	if f.client.imap != nil {
 		t.Fatal("canceled NOOP left the unusable IMAP connection attached")
 	}
+	if f.client.currentFolder != "" || f.client.currentUIDValidity != 0 || f.client.currentReadOnly {
+		t.Fatal("canceled NOOP left the disconnected folder selected")
+	}
 }
 
 // TestListFoldersSyncsSelectedMailboxFirst pins the fix for the stale sidebar
@@ -265,14 +309,23 @@ func TestListMessagesCountsTheFolderItJustSelected(t *testing.T) {
 		t.Fatalf("Append: %v", err)
 	}
 
+	listings := []struct {
+		folder string
+		count  int
+	}{{"Empty", 0}, {f.mailbox, 1}}
 	for i := range 500 {
-		for folder, want := range map[string]int{"Empty": 0, f.mailbox: 1} {
-			got, err := f.client.ListMessages(context.Background(), folder, ListMessagesOptions{})
+		for _, listing := range listings {
+			folder := listing.folder
+			got, err := f.client.ListMessages(t.Context(), folder, ListMessagesOptions{})
 			if err != nil {
 				t.Fatalf("round %d: ListMessages(%q): %v", i, folder, err)
 			}
-			if len(got) != want {
-				t.Fatalf("round %d: ListMessages(%q) = %d messages, want %d", i, folder, len(got), want)
+			name, validity, selected := f.client.CurrentFolder()
+			if !selected || name != folder || validity == 0 {
+				t.Fatalf("round %d: selection after listing %q = (%q, %d, %t)", i, folder, name, validity, selected)
+			}
+			if len(got) != listing.count {
+				t.Fatalf("round %d: ListMessages(%q) = %d messages, want %d", i, folder, len(got), listing.count)
 			}
 		}
 	}

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Webmail refreshes sidebar counts even when you open a folder just as new mail arrives.
 - Webmail no longer shows an empty message list now and then when you switch to a folder that has mail.
 
 ## [1.8.0] - 2026-12-21

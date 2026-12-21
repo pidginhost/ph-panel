@@ -358,7 +358,8 @@ func (m *MailClient) ListFolders(ctx context.Context) ([]Folder, error) {
 	// simply not counted -- which is why the sidebar sat one message behind
 	// the message list. IMAP IDLE runs on its own connection now, so nothing
 	// else prompts the RPC connection to catch up.
-	if selected := m.imap.Mailbox(); selected != nil {
+	// go-imap can still report a nil Mailbox after EXAMINE completes.
+	if m.currentFolder != "" {
 		if err := m.withIMAPCancelLocked(ctx, func() error {
 			return m.imap.Noop().Wait()
 		}); err != nil {
@@ -1375,30 +1376,30 @@ func (m *MailClient) selectWithContextModeLocked(ctx context.Context, folder str
 	if !force && m.currentFolder == folder && m.currentReadOnly == readOnly {
 		return nil
 	}
-	var data *imap.SelectData
 	if err := m.withIMAPCancelLocked(ctx, func() error {
-		var waitErr error
-		data, waitErr = m.imap.Select(folder, &imap.SelectOptions{ReadOnly: readOnly}).Wait()
-		return waitErr
-	}); err != nil {
-		// SELECT deselects the previous mailbox even when the new
-		// selection fails. A subsequent read must select it again.
-		m.currentFolder = ""
-		m.currentReadOnly = false
-		m.currentUIDValidity = 0
-		m.currentMessages = 0
-		return fmt.Errorf("imap select %q: %w", folder, err)
-	}
-	m.currentFolder = folder
-	m.currentReadOnly = readOnly
-	if data != nil {
+		// A failed SELECT deselects the previous mailbox. Keep the
+		// selection if cancellation prevents sending the command.
+		m.clearSelectionLocked()
+		data, err := m.imap.Select(folder, &imap.SelectOptions{ReadOnly: readOnly}).Wait()
+		if err != nil {
+			return err
+		}
+		m.currentFolder = folder
+		m.currentReadOnly = readOnly
 		m.currentUIDValidity = data.UIDValidity
 		m.currentMessages = data.NumMessages
-	} else {
-		m.currentUIDValidity = 0
-		m.currentMessages = 0
+		return nil
+	}); err != nil {
+		return fmt.Errorf("imap select %q: %w", folder, err)
 	}
 	return nil
+}
+
+func (m *MailClient) clearSelectionLocked() {
+	m.currentFolder = ""
+	m.currentReadOnly = false
+	m.currentUIDValidity = 0
+	m.currentMessages = 0
 }
 
 // withIMAPCancelLocked runs a blocking IMAP wait while the caller holds
@@ -1503,6 +1504,7 @@ func (m *MailClient) reconnectLocked(ctx context.Context) error {
 	m.reconnectCancel = cancel
 	old := m.imap
 	m.imap = nil
+	m.clearSelectionLocked()
 	m.connMu.Unlock()
 	defer func() {
 		m.connMu.Lock()
@@ -1534,9 +1536,6 @@ func (m *MailClient) reconnectLocked(ctx context.Context) error {
 		return errors.New("mail client closed")
 	}
 	m.imap = c
-	m.currentFolder = ""
-	m.currentReadOnly = false
-	m.currentUIDValidity = 0
 	return nil
 }
 
@@ -1553,9 +1552,7 @@ func (m *MailClient) clearIMAPConnectionLocked(client *imapclient.Client) {
 		m.imap = nil
 	}
 	m.connMu.Unlock()
-	m.currentFolder = ""
-	m.currentReadOnly = false
-	m.currentUIDValidity = 0
+	m.clearSelectionLocked()
 }
 
 // formatAddrs joins one or more parsed envelope addresses into a
