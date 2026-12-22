@@ -1,5 +1,6 @@
 {
   "extends": ["local>infrastructure/renovate"],
+  "env": { "GOWORK": "off" },
   "customManagers": [
     {
       "description": "Tool versions pinned in the Makefiles and the ci-go image. A ci-go change also needs a CI_IMAGES_TAG bump.",
