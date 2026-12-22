@@ -8,7 +8,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/credentials v1.21.11
 	github.com/aws/aws-sdk-go-v2/service/route53 v1.74.0
 	github.com/cloudflare/cloudflare-go/v7 v7.16.0
-	github.com/digitalocean/godo v1.254.0
+	github.com/digitalocean/godo v1.256.0
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/google/uuid v1.6.0
 	github.com/pidginhost/ph-panel/pkg/appsdk v0.0.0
