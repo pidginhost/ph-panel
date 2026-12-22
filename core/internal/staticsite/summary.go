@@ -57,19 +57,7 @@ func (s *Service) Summaries(ctx context.Context, account uuid.UUID, domain *uuid
 	// Use a single connection and deadline for the whole account. An
 	// unavailable node must not hide the confirmed state in the database.
 	err = s.onNode(ctx, node, s.nodeTimeout, func(ctx context.Context, client agentv1.SiteServiceClient) error {
-		for i, site := range out {
-			if site.Live == nil {
-				continue
-			}
-			resp, err := client.GetSite(ctx, &agentv1.GetSiteRequest{TenantId: account.String(), Domain: site.Domain})
-			if err != nil {
-				return err
-			}
-			if resp.GetLive().GetId() == site.Live.String() {
-				out[i].SPASource = resp.GetSettings().GetSpaSource()
-			}
-		}
-		return nil
+		return readRouting(ctx, client, account.String(), out)
 	})
 	if err != nil {
 		slog.WarnContext(ctx, "read site routing settings", "account", account, "error", err)

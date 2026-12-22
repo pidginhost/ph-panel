@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { alerts as alertsApi, nodes as nodesApi } from "../../lib/api/admin";
 import type { AlertEntry, AlertFilter } from "../../lib/api/admin";
 import type { Node } from "@phpanel/core-shared/lib/types";
@@ -68,7 +68,11 @@ function alertRunbookURL(alert: AlertEntry): string | null {
 
 export function AlertsPage() {
   const { t, i18n } = useTranslation();
-  const [filter, setFilter] = useState<AlertFilter>({ state: "firing", limit: PAGE_SIZE, offset: 0 });
+  const [params] = useSearchParams();
+  const [filter, setFilter] = useState<AlertFilter>(() => ({
+    state: "firing", limit: PAGE_SIZE, offset: 0,
+    rule: RULES.find((rule) => rule === params.get("rule")),
+  }));
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const latest = useRef(0);
   const [nodeList, setNodeList] = useState<Node[]>([]);

@@ -265,6 +265,15 @@ func (s *Accounts) EnsureContact(ctx context.Context, c *models.ServiceClient, r
 			if a.Kind != models.KindStatic || a.NodeID == nil {
 				return NoCapacity
 			}
+			// The node may have crossed the threshold after checkout.
+			// Replays of an existing reference return before account creation.
+			health, err := repo.NewNodeHealthRepo(nil).GetTx(ctx, tx, *a.NodeID)
+			if err != nil {
+				return err
+			}
+			if health.StaticOrdersPaused() {
+				return NoCapacity
+			}
 			if c.OwnerID != uuid.Nil {
 				if err := checkPlan(ctx, tx, c, planID, l); err != nil {
 					return err

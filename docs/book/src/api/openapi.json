@@ -12684,6 +12684,24 @@
         ]
       }
     },
+    "/api/service/v1/capacity": {
+      "post": {
+        "responses": {
+          "default": {
+            "description": "Response format depends on the operation."
+          }
+        },
+        "security": [
+          {
+            "ServiceCredential": []
+          }
+        ],
+        "summary": "Checks a prospective purchase without exposing node telemetry.",
+        "tags": [
+          "Billing"
+        ]
+      }
+    },
     "/api/service/v1/nodes": {
       "get": {
         "responses": {

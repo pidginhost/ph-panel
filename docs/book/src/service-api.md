@@ -21,6 +21,31 @@ Successful reads return JSON. A 201 response contains a newly issued credential 
 
 Direct integrations receive the default plan followed by the additional static plans their owner granted. Each entry contains `id`, `name`, `default` and `limits` (sites, disk_mb and bandwidth_mb). Reseller integrations receive an empty array.
 
+### `POST /capacity`
+
+Check availability before issuing an invoice and again before payment.
+Send the same `limits` and optional `plan_id` as account creation.
+For an upgrade also send the existing account's `ref`. The client must
+have a single allocated Static node. A new subscription needs a spare
+account slot. An upgrade reuses its own slot on that node.
+
+```bash
+billing -X POST "$base/capacity" -d '{"limits":{"sites":5,"disk_mb":512,"bandwidth_mb":10240}}'
+```
+
+At 95% or more of usable bytes or inodes on any node volume, new orders
+and new account creation return 503 with `no_capacity`. Existing account
+references remain usable. Manual expansion takes effect on the next
+healthy storage reading without waiting for alert evaluation.
+
+Only HTTP 200 with `{"available":true}` confirms availability. The node
+must report current storage for homes, uploads, system and a dedicated
+release volume. Leave 1 GiB free per volume, space for one live tree on
+homes and three on releases. Missing or stale telemetry and insufficient
+space return 503. An unknown reference returns 404. Invalid limits or
+ungranted plans return 422. This check creates no account and reserves
+no capacity. Keep the final placement and agent checks in place.
+
 ### `GET /nodes`
 
 List the integration's static nodes. A direct provider has one configured node. A reseller uses its current allocation. Use only `addresses` for new DNS records. `former_addresses` lists addresses retired in the last 365 days, including those of removed nodes.

@@ -45,9 +45,9 @@ const ALERT = {
 
 const lastFilter = () => mockList.mock.calls[mockList.mock.calls.length - 1][0];
 
-function renderPage() {
+function renderPage(path = "/fleet/alerts") {
   render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[path]}>
       <TooltipProvider>
         <AlertsPage />
       </TooltipProvider>
@@ -62,6 +62,11 @@ describe("AlertsPage", () => {
     mockNodesList.mockReset();
     mockList.mockResolvedValue({ data: { alerts: [], total: 0 } });
     mockNodesList.mockResolvedValue({ data: [] });
+  });
+
+  it("opens the dashboard link with only firing storage alerts selected", async () => {
+    renderPage("/fleet/alerts?rule=static_storage_capacity");
+    await waitFor(() => expect(lastFilter()).toMatchObject({ rule: "static_storage_capacity", state: "firing" }));
   });
 
   // One entry per rule in core/internal/alerts.

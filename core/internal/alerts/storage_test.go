@@ -23,7 +23,7 @@ func TestStaticStorageCapacity(t *testing.T) {
 		used     uint64
 		level    int
 		severity string
-	}{{6999, 0, ""}, {7000, 70, "warn"}, {8499, 70, "warn"}, {8500, 85, "error"}, {9499, 85, "error"}, {9500, 95, "error"}, {10000, 95, "error"}, {0, 0, ""}} {
+	}{{6999, 0, ""}, {7000, 70, "warn"}, {7999, 70, "warn"}, {8000, 80, "error"}, {8999, 80, "error"}, {9000, 90, "error"}, {9499, 90, "error"}, {9500, 95, "error"}, {10000, 95, "error"}, {0, 0, ""}} {
 		nodes.rows[0].Storage = []models.StorageVolume{{Roles: []string{"homes", "uploads"}, UsedBytes: tc.used, AvailableBytes: 10000 - tc.used}}
 		facts, err := rule.Evaluate(t.Context(), now)
 		require.NoError(t, err)
@@ -41,6 +41,14 @@ func TestStaticStorageCapacity(t *testing.T) {
 		require.Equal(t, tc.severity, f.Severity)
 		require.Contains(t, f.Message, "static-01")
 		require.Contains(t, f.Message, "uploads")
+		switch tc.level {
+		case 80:
+			require.Contains(t, f.Message, "manually")
+		case 90:
+			require.Contains(t, f.Message, "Critical")
+		case 95:
+			require.Contains(t, f.Message, "paused")
+		}
 	}
 	nodes.rows[0].Storage = []models.StorageVolume{
 		{Roles: []string{"homes"}, UsedBytes: 1, AvailableBytes: 99, UsedInodes: 95, FreeInodes: 5},

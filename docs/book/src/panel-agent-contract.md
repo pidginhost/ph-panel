@@ -68,6 +68,7 @@ tenant ID to the agent. The agent never needs the ticket.
 |---|---|
 | `UploadArchive`, `GetUploadStatus` | Stream from the accepted offset in a tenant-bound staging slot. A missing slot ends the upload with `upload_lost`. |
 | `Deploy` | Verify digest, apply limits, extract and switch. Reuse the deploy UUID for retries. |
+| `ListSiteRouting` | Read the SPA source for up to 1,000 published domains of one account per call. The panel uses a source only if the domain and release match its snapshot. Older agents return `Unimplemented`, so the panel uses `GetSite` under the same deadline. Missing results leave the source unknown. |
 | `GetSite`, `ListReleases` | Report the loaded vhost, effective rules and versions present on disk. A restore can change these independently of the panel. |
 | `Activate`, `DeleteRelease`, `RemoveSite` | Recheck and activate kept rules, delete an inactive version, or remove all versions. |
 

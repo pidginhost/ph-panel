@@ -17,7 +17,7 @@ existing tables on a 5-minute cadence.
 | `cert_renewal_failed` | warn → error | The latest renewal-related event for a (node, bundle) is `cert_renewal_failed` ≥1h old; escalates to `error` after 3 consecutive failures. A subsequent `cert_renewed` for the same bundle resolves automatically. |
 | `runtime_down`      | error    | The latest `runtime_degraded` / `runtime_recovered` event for a (node, tenant) is `runtime_degraded`: the agent stopped restarting a tenant runtime after 5 consecutive failures. Resolves when the agent reports `runtime_recovered` (running again, suspended, removed, or static). |
 | `dns_zone_expiring` | error    | The latest `dns_zone_expiring` / `dns_zone_ok` event for a (node, zone) is `dns_zone_expiring`: a secondary zone is within an hour of its SOA expire because transfers from the primary fail. Resolves on `dns_zone_ok`. |
-| `static_storage_capacity` | warn / error | [Static storage](#static-node-storage) reaches 70%, 85% or 95% of usable bytes or inodes, a check fails or readings are missing. |
+| `static_storage_capacity` | warn / error | [Static storage](#static-node-storage) reaches 70%, 80%, 90% or 95% of usable bytes or inodes, a check fails or readings are missing. |
 | `static_profile_missing` | warn | An active static node sent a fresh heartbeat without the static profile capability. Check its installed agent and profile before placing accounts. |
 | `node_offline`      | error    | A node that has sent heartbeats has sent none for 5 minutes. A node that never sent one is not evaluated: it runs without the control channel. |
 | `csm_finding`       | warn / error | CSM reported a high (warn) or critical (error) finding in the last 26 hours. One alert per node and finding identity, scope `node:<uuid>:csm:<finding id>`; metadata carries the check, CSM severity, node hostname, attacker and resolved account. CSM warnings never alert. A finding CSM stops reporting resolves on the first tick past the window. |
@@ -250,18 +250,31 @@ filesystem does not expose an inode limit. An unavailable sample reports
 a failed check. The panel receives no device names or directory paths.
 
 The panel evaluates the higher of space and inode use per filesystem.
-At 70% it warns the Owner to plan capacity. At 85% it reports an error
-and at 95% it asks for immediate action. Higher levels can notify again
-before the usual repeat interval. A silence still applies. Usage below
-70% on both counters clears the alert. Check available space, mounts and
-inode counts on the node before manually adding capacity. The alert
-does not resize storage, remove releases or change customer quotas.
+The Owner dashboard shows the most urgent active storage alert and links
+to **Fleet → Alerts** with the Static storage filter applied. No external
+channel is needed. The dashboard refreshes once per minute. The default
+alert evaluation interval is five minutes.
 
-Use **Fleet → Alerts → Static storage capacity**. Enable a channel with
-minimum severity **warn** to receive all three levels. A channel set to
-**error** skips the 70% notice. The default evaluation interval is five
-minutes. A jump across several levels sends only the highest observed
-level. A brief spike between evaluations can pass unnoticed.
+| Usage | Owner action | New Static subscriptions |
+| --- | --- | --- |
+| 70% | Plan additional capacity | Check available space |
+| 80% | Expand storage manually | Check available space |
+| 90% | Critical pressure, intervene immediately | Check available space |
+| 95% | Expand storage to resume orders | Paused on this node |
+
+The billing API checks the latest heartbeat at checkout and again before
+creating a new service account. It does not wait for alert evaluation.
+New orders resume when all volumes are below 95% on both counters and
+the usual plan, space and account checks pass. Existing sites and renewals
+continue. Upgrades keep their own capacity checks. A silence suppresses
+notifications without changing admission. No volumes are purchased or
+resized and no customer files are removed by this policy.
+
+A higher threshold can notify again before the usual repeat interval.
+A channel set to **warn** receives all four levels. **Error** skips the
+70% notice. A jump across several levels sends only the highest observed
+level. A brief spike between evaluations can pass unnoticed. Below 70%
+on both counters the alert clears at the next evaluation.
 
 Older agents keep reporting root usage to the fleet dashboard. Static
 nodes with no storage snapshot show a coverage warning. If heartbeats
