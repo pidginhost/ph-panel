@@ -17,7 +17,7 @@
     "@fullcalendar/react": "7.1.5",
     "@phpanel/ui": "workspace:*",
     "@tanstack/react-query": "5.108.7",
-    "@tanstack/react-virtual": "3.14.34",
+    "@tanstack/react-virtual": "3.15.0",
     "@tiptap/extension-image": "3.35.2",
     "@tiptap/extension-link": "3.35.2",
     "@tiptap/extension-mention": "3.35.2",
