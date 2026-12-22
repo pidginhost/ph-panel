@@ -58,6 +58,7 @@ func (h *Handler) Routes(r chi.Router) {
 	r.MethodNotAllowed(func(w http.ResponseWriter, _ *http.Request) { fail(w, 405, "method_not_allowed") })
 	r.Get("/nodes", h.Nodes)
 	r.Get("/plans", h.Plans)
+	r.Post("/capacity", h.Capacity)
 	r.Get("/accounts/{ref}", h.GetAccount)
 	r.Put("/accounts/{ref}", h.EnsureAccount)
 	r.Put("/accounts/{ref}/limits", h.SetLimits)
@@ -166,6 +167,24 @@ func (h *Handler) Plans(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respond(w, 200, out)
+}
+
+// Capacity checks a prospective purchase without exposing node telemetry.
+func (h *Handler) Capacity(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		PlanID *uuid.UUID           `json:"plan_id"`
+		Ref    string               `json:"ref"`
+		Limits serviceaccess.Limits `json:"limits"`
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	if !decode(w, r, &body) {
+		return
+	}
+	if err := h.accounts.CheckCapacity(r.Context(), client(r), body.Ref, body.Limits, body.PlanID); err != nil {
+		problem(w, err)
+		return
+	}
+	respond(w, 200, map[string]bool{"available": true})
 }
 
 // EnsureAccount provisions a static account or returns the original one.

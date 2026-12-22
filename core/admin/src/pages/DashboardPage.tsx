@@ -8,7 +8,7 @@ import { cn } from "@phpanel/ui/lib/utils";
 import { ErrorBanner } from "@phpanel/core-shared/components/ui/error-banner";
 import { PageLoader } from "@phpanel/core-shared/components/ui/page-loader";
 import { formatMB } from "@phpanel/core-shared/lib/format";
-import { dns, stats } from "../lib/api/admin";
+import { alerts, dns, stats, type AlertsListResponse } from "../lib/api/admin";
 import {
   Server,
   Users,
@@ -140,7 +140,76 @@ function NameserversUnsetBanner() {
   );
 }
 
+function StorageBanner() {
+  const { t } = useTranslation();
+  const [data, setData] = useState<AlertsListResponse>();
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    async function refresh() {
+      try {
+        const response = await alerts.list({ rule: "static_storage_capacity", state: "firing", limit: 1 });
+        if (active && response.data) {
+          setData(response.data);
+          setFailed(false);
+        }
+      } catch {
+        if (active) setFailed(true);
+      } finally {
+        if (active) timer = setTimeout(refresh, 60_000);
+      }
+    }
+    void refresh();
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, []);
+
+  const alert = data?.alerts[0];
+  if (!alert && !failed) return null;
+  const meta = alert?.metadata;
+  const node = typeof meta?.node_name === "string" ? meta.node_name : "";
+  const volume = meta?.volume as { roles?: string[] } | undefined;
+  const roles = Array.isArray(volume?.roles) ? volume.roles.join(", ") : "";
+  const level = meta?.threshold;
+  const action = meta?.unavailable ? t("dashboard.storage.unavailable")
+    : meta?.telemetry_missing ? t("dashboard.storage.telemetry")
+    : level === 95 ? t("dashboard.storage.paused")
+    : level === 90 ? t("dashboard.storage.critical")
+    : level === 80 ? t("dashboard.storage.expand")
+    : level === 70 ? t("dashboard.storage.plan") : "";
+  const usage = typeof meta?.space_percent === "number" && typeof meta.inode_percent === "number"
+    ? t("dashboard.storage.usage", { space: meta.space_percent, inodes: meta.inode_percent }) : "";
+
+  return (
+    <div role="alert" className={cn(
+      "flex flex-wrap items-center justify-between gap-3 rounded-md border p-3 text-sm",
+      alert?.severity === "error"
+        ? "border-destructive/50 bg-destructive/10 text-foreground"
+        : "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200",
+    )}>
+      <div className="min-w-0 break-words">
+        <p className="font-semibold">{t("alerts.rule.static_storage_capacity")}</p>
+        {alert && (node && action ? (
+          <>
+            <p>{node}{roles && ` (${roles})`} {usage}</p>
+            <p>{action}</p>
+          </>
+        ) : <p>{alert.message}</p>)}
+        {failed && <p>{t("dashboard.storage.failed")}</p>}
+      </div>
+      <Link to="/fleet/alerts?rule=static_storage_capacity" className="font-medium underline">
+        {t("dashboard.storage.details")}{data && data.total > 1 ? ` (${data.total})` : ""}
+      </Link>
+    </div>
+  );
+}
+
 function OwnerDashboard() {
+  const isOwner = useAuthStore((s) => s.user?.role === "owner");
   const { t } = useTranslation();
   const [data, setData] = useState<Record<string, number> | null>(null);
   const [failed, setFailed] = useState(false);
@@ -176,6 +245,7 @@ function OwnerDashboard() {
     <div className="flex gap-6">
       <div className="flex-1 min-w-0 space-y-4">
         <h2 className="text-2xl font-bold">{t("dashboard.serverOverview")}</h2>
+        {isOwner && <StorageBanner />}
         <NameserversUnsetBanner />
 
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">

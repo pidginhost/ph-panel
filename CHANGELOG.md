@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Size temporary space for one incoming Static site when checking managed release capacity for large accounts. Keep the existing rollback and node reserve.
+
+- Listing published static sites now fetches their routing settings in batches on agents that support it.
+
+- Show the most urgent Static storage alert on the Owner dashboard at 70%, 80%, 90% and 95%. Pause new Static orders at 95% of usable space or inodes on any volume.
+
+### Added
+
+- Billing integrations can check Static plan limits, node availability and free storage before taking payment with `POST /api/service/v1/capacity`.
+
+
 ### Fixed
 
 - Webmail refreshes sidebar counts even when you open a folder just as new mail arrives.

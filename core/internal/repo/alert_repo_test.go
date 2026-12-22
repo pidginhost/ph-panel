@@ -599,7 +599,7 @@ func TestStaticStorageEscalation(t *testing.T) {
 		metadata, err := json.Marshal(map[string]int{"threshold": level})
 		require.NoError(t, err)
 		severity := models.AlertSeverityWarn
-		if level >= 85 {
+		if level >= 80 {
 			severity = models.AlertSeverityError
 		}
 		row, _, err := r.UpsertFiring(ctx, &models.Alert{Rule: "static_storage_capacity", NodeID: &id, ScopeKey: id.String() + ":homes", Message: "capacity", Severity: severity, Metadata: metadata}, now)
@@ -611,11 +611,14 @@ func TestStaticStorageEscalation(t *testing.T) {
 	a := fire(70)
 	require.NoError(t, r.MarkNotified(ctx, a.ID, now))
 	require.NotNil(t, fire(70).LastNotifiedAt)
-	require.Nil(t, fire(85).LastNotifiedAt)
+	require.Nil(t, fire(80).LastNotifiedAt)
+	require.NoError(t, r.MarkNotified(ctx, a.ID, now))
+	require.NotNil(t, fire(80).LastNotifiedAt)
+	require.Nil(t, fire(90).LastNotifiedAt)
 	require.NoError(t, r.MarkNotified(ctx, a.ID, now))
 	require.Nil(t, fire(95).LastNotifiedAt)
 	require.NoError(t, r.MarkNotified(ctx, a.ID, now))
-	require.NotNil(t, fire(85).LastNotifiedAt)
+	require.NotNil(t, fire(90).LastNotifiedAt)
 	unavailable := &models.Alert{
 		Rule: "static_storage_capacity", NodeID: &id, ScopeKey: a.ScopeKey, Message: "unavailable",
 		Severity: models.AlertSeverityError, Metadata: json.RawMessage(`{"unavailable":true}`),
@@ -635,4 +638,27 @@ func TestStaticStorageEscalation(t *testing.T) {
 	require.NoError(t, r.Silence(ctx, a.ID, "maintenance", now))
 	require.NotNil(t, fire(95).ResolvedAt)
 	require.NotNil(t, fire(95).LastNotifiedAt)
+}
+
+func TestStaticStorageDashboardPriority(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration")
+	}
+	db := openTestDB(t)
+	defer db.Close() //nolint:errcheck
+	id, cleanup := createTestNode(t, db)
+	defer cleanup()
+	r := repo.NewAlertRepo(db)
+	now := time.Now()
+	for i, level := range []int{95, 90, 80, 70} {
+		metadata, err := json.Marshal(map[string]int{"threshold": level})
+		require.NoError(t, err)
+		_, _, err = r.UpsertFiring(t.Context(), &models.Alert{Rule: "static_storage_capacity", NodeID: &id, ScopeKey: id.String() + ":" + []string{"system", "homes", "releases", "uploads"}[i], Message: "capacity", Severity: models.AlertSeverityWarn, Metadata: metadata}, now.Add(time.Duration(i)*time.Minute))
+		require.NoError(t, err)
+	}
+	rows, count, err := r.List(t.Context(), repo.AlertFilter{NodeID: id, Rule: "static_storage_capacity", State: models.AlertStateFiring, Limit: 1})
+	require.NoError(t, err)
+	require.Equal(t, 4, count)
+	require.Len(t, rows, 1)
+	require.JSONEq(t, `{"threshold":95}`, string(rows[0].Metadata))
 }

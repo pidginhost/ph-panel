@@ -3,7 +3,6 @@ package alerts
 import (
 	"context"
 	"fmt"
-	"math/bits"
 	"strings"
 	"time"
 
@@ -32,6 +31,7 @@ func (r *StaticStorageRule) Evaluate(ctx context.Context, _ time.Time) ([]Fact, 
 			facts = append(facts, Fact{
 				NodeID:   &node.ID,
 				ScopeKey: node.ID.String() + ":telemetry",
+				Metadata: map[string]any{"node_name": node.Name, "telemetry_missing": true},
 				Severity: models.AlertSeverityWarn,
 				Message:  fmt.Sprintf("Static node %s has no current storage readings. Check the agent version and heartbeat sampler.", node.Name)})
 		}
@@ -48,41 +48,33 @@ func (r *StaticStorageRule) Evaluate(ctx context.Context, _ time.Time) ([]Fact, 
 	return facts, nil
 }
 
-// Use a double-width product to avoid overflow and rounding up at thresholds.
-// The receiver has already checked that used + free fits in a uint64.
-func storagePercent(used, free uint64) int {
-	total := used + free
-	if total == 0 {
-		return 0
-	}
-	hi, lo := bits.Mul64(used, 100)
-	pct, _ := bits.Div64(hi, lo, total)
-	return int(pct) // #nosec G115 -- percentage bounded by 100
-}
-
 func storageFact(node NodeRow, v models.StorageVolume) Fact {
 	roles := strings.Join(v.Roles, ", ")
 	f := Fact{
 		NodeID:   &node.ID,
 		ScopeKey: node.ID.String() + ":" + v.Roles[0],
 		Severity: models.AlertSeverityError,
-		Metadata: map[string]any{"volume": v, "observed_at": node.StorageObservedAt}}
+		Metadata: map[string]any{"node_name": node.Name, "volume": v, "observed_at": node.StorageObservedAt}}
 	if v.Unavailable {
 		f.Metadata["unavailable"] = true
 		f.Message = fmt.Sprintf("Static node %s has unavailable storage (%s). Check the mount and permissions immediately.", node.Name, roles)
 		return f
 	}
-	space := storagePercent(v.UsedBytes, v.AvailableBytes)
-	inodes := storagePercent(v.UsedInodes, v.FreeInodes)
+	space, inodes := v.UsagePercent()
+	f.Metadata["space_percent"] = space
+	f.Metadata["inode_percent"] = inodes
 	var action string
 	peak := max(space, inodes)
 	switch {
-	case peak >= 95:
-		f.Metadata["threshold"] = 95
-		action = "Check capacity immediately."
-	case peak >= 85:
-		f.Metadata["threshold"] = 85
-		action = "Arrange additional capacity soon."
+	case peak >= models.StaticOrderPausePercent:
+		f.Metadata["threshold"] = models.StaticOrderPausePercent
+		action = "New Static orders are paused on this node. Expand capacity manually."
+	case peak >= 90:
+		f.Metadata["threshold"] = 90
+		action = "Critical storage pressure. Expand capacity before new orders pause at 95%."
+	case peak >= 80:
+		f.Metadata["threshold"] = 80
+		action = "Expand storage manually now."
 	case peak >= 70:
 		f.Metadata["threshold"] = 70
 		f.Severity = models.AlertSeverityWarn

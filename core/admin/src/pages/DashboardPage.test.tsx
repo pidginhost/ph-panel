@@ -7,16 +7,18 @@
  */
 
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 
-const { mockStatsGet, mockNameservers } = vi.hoisted(() => ({
+const { mockStatsGet, mockNameservers, mockAlerts } = vi.hoisted(() => ({
+  mockAlerts: vi.fn(),
   mockStatsGet: vi.fn(),
   mockNameservers: vi.fn(),
 }));
 
 vi.mock("../lib/api/admin", () => ({
+  alerts: { list: mockAlerts },
   stats: { get: mockStatsGet },
   dns: { nameservers: mockNameservers },
 }));
@@ -36,6 +38,7 @@ function renderDashboard() {
 
 describe("DashboardPage", () => {
   beforeEach(() => {
+    mockAlerts.mockReset().mockResolvedValue({ data: { alerts: [], total: 0 } });
     mockStatsGet.mockReset();
     mockStatsGet.mockResolvedValue({
       data: {
@@ -47,6 +50,70 @@ describe("DashboardPage", () => {
     });
     mockNameservers.mockReset();
     mockNameservers.mockResolvedValue({ data: { revision: 2, entries: [] } });
+  });
+
+  it.each([
+    [70, "Plan additional capacity"],
+    [80, "Expand storage manually"],
+    [90, "Critical storage pressure"],
+    [95, "New orders are paused"],
+  ])("shows the Owner the %i%% storage warning and the filtered alert link", async (threshold, action) => {
+    const before = useAuthStore.getState();
+    useAuthStore.setState({ user: { id: "owner", role: "owner" } as typeof before.user });
+    try {
+      mockAlerts.mockResolvedValue({ data: { total: 2, alerts: [{
+        state: "firing", rule: "static_storage_capacity", severity: threshold >= 80 ? "error" : "warn",
+        metadata: { node_name: "static-01", threshold, space_percent: threshold, inode_percent: 5, volume: { roles: ["releases"] } },
+      }] } });
+      renderDashboard();
+      const alert = await screen.findByRole("alert");
+      expect(mockAlerts).toHaveBeenCalledWith({ rule: "static_storage_capacity", state: "firing", limit: 1 });
+      expect(alert).toHaveTextContent("static-01");
+      expect(alert).toHaveTextContent(action);
+      expect(alert).toHaveTextContent(threshold + "%");
+      expect(within(alert).getByRole("link")).toHaveAttribute("href", "/fleet/alerts?rule=static_storage_capacity");
+    } finally {
+      useAuthStore.setState(before, true);
+    }
+  });
+
+  it("keeps the Romanian warning on refresh failure and clears it after recovery", async () => {
+    const before = useAuthStore.getState();
+    const language = i18n.language;
+    useAuthStore.setState({ user: { id: "owner", role: "owner" } as typeof before.user });
+    await i18n.changeLanguage("ro");
+    vi.useFakeTimers();
+    try {
+      mockAlerts.mockResolvedValueOnce({ data: { total: 1, alerts: [{
+        severity: "error", metadata: { node_name: "static-01", threshold: 80, space_percent: 36, inode_percent: 81 },
+      }] } }).mockRejectedValueOnce(new Error("network"));
+      const page = renderDashboard();
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(screen.getByRole("alert")).toHaveTextContent("Extindeți manual");
+      expect(screen.getByRole("alert")).toHaveTextContent("81%");
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(screen.getByRole("alert")).toHaveTextContent("static-01");
+      expect(screen.getByRole("alert")).toHaveTextContent("Nu s-au putut actualiza");
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      page.unmount();
+    } finally {
+      vi.useRealTimers();
+      useAuthStore.setState(before, true);
+      await i18n.changeLanguage(language);
+    }
+  });
+
+  it("does not fetch Owner storage alerts for resellers", async () => {
+    const before = useAuthStore.getState();
+    useAuthStore.setState({ user: { id: "r", role: "reseller" } as typeof before.user });
+    try {
+      renderDashboard();
+      await waitFor(() => expect(mockNameservers).toHaveBeenCalled());
+      expect(mockAlerts).not.toHaveBeenCalled();
+    } finally {
+      useAuthStore.setState(before, true);
+    }
   });
 
   it("warns that zones are not created while the nameservers are unset", async () => {

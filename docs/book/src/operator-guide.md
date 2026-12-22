@@ -2200,7 +2200,11 @@ Invalid settings return `422 invalid_setting_value`. Upgrade every receiving
 node before raising the archive limit. Budget for concurrent staging slots,
 full extracted releases and rollback copies, including per-account quotas.
 On dedicated nodes the agent can use `tenants.static_release_root` on a
-separate filesystem. Pre-provision per-tenant directories and quotas there.
+separate filesystem. Prepare per-tenant directories and quotas there or
+enable `tenants.static_release_quotas` on an agent with automatic quota
+support and a dedicated ext4 mount with user quotas already enforced.
+The agent sets a release cap of four times the plan disk allowance.
+It never purchases additional capacity.
 The live tree stays in the home. Back up the second volume to keep rollback
 history across moves. See the agent guide on managed release storage.
 Before upgrading, back up any additional history you want to keep. The

@@ -239,6 +239,8 @@ type AlertFilter struct {
 }
 
 // List returns alerts matching the filter, newest first by last_fired_at.
+// Firing Static storage alerts put the most urgent volume first so the
+// Owner dashboard can show the top alert without fetching the entire fleet.
 // Returns the slice and the total matching count (unbounded by limit).
 func (r *AlertRepo) List(ctx context.Context, f AlertFilter) ([]models.Alert, int, error) {
 	limit := f.Limit
@@ -294,8 +296,13 @@ func (r *AlertRepo) List(ctx context.Context, f AlertFilter) ([]models.Alert, in
 	}
 
 	args = append(args, limit, f.Offset)
-	q := "SELECT " + alertColumns + " FROM alerts" + clause + // #nosec G202 -- positional placeholders
-		fmt.Sprintf(" ORDER BY last_fired_at DESC LIMIT $%d OFFSET $%d", len(args)-1, len(args))
+	ordering := " ORDER BY last_fired_at DESC, id"
+	if f.Rule == "static_storage_capacity" && f.State == models.AlertStateFiring {
+		ordering = ` ORDER BY CASE WHEN metadata ? 'unavailable' THEN '94'::jsonb
+                          ELSE metadata->'threshold' END DESC NULLS LAST, last_fired_at DESC, id`
+	}
+	q := "SELECT " + alertColumns + " FROM alerts" + clause + ordering + // #nosec G202 -- positional placeholders
+		fmt.Sprintf(" LIMIT $%d OFFSET $%d", len(args)-1, len(args))
 	rows, err := r.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list alerts: %w", err)

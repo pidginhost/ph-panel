@@ -186,6 +186,16 @@ Replaced versions become `kept` and deleted ones become `removed`.
 
 ## Archive and routing
 
+On dedicated Static nodes with managed releases, allow 1 GiB plus the
+account disk limit on the home volume. The release volume needs 1 GiB
+plus twice the account disk limit and one incoming site, capped at the
+smaller of the account limit and 2.25 GiB. This includes 256 MiB for
+allocation overhead above the 2 GiB extraction limit. A 15 GiB plan
+requires 16 GiB and 33.25 GiB available respectively. Free space is
+checked again during deployment. A successful check reserves no space
+for concurrent customers. Upgrade the agent before enabling this check
+in the panel. Older agents may still require three full account copies.
+
 The defaults are 512 MiB compressed, 2 GiB extracted, 50,000 entries and
 16 MiB per slice. Installations can lower these first three limits or allow archives up to 1,100 MiB.
 An account can have ten open uploads. See [upload limits](security.md#static-site-deploy-tickets)
