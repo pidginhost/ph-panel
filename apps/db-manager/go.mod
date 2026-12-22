@@ -10,7 +10,7 @@ require (
 	github.com/pidginhost/ph-panel/pkg/appsdk v0.0.0
 	github.com/stretchr/testify v1.12.1
 	github.com/wailsapp/wails/v3 v3.1.0
-	github.com/zalando/go-keyring v0.2.8
+	github.com/zalando/go-keyring v0.2.9
 	modernc.org/sqlite v1.64.0
 )
 
