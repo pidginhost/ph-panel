@@ -124,7 +124,12 @@ func TestRenderAgentInstaller_ChecksumGuardRunsBeforeInstall(t *testing.T) {
 	// checksum the script expects for the named binaries.
 	run := func(t *testing.T, binDir string, shas map[string]string) ([]byte, error) {
 		t.Helper()
-		function := strings.ReplaceAll(downloadFunction, "/var/lib/phpanel", filepath.Dir(binDir))
+		runtimeDir := filepath.Dir(binDir)
+		// A 0002 umask makes temp dirs group-writable, which the installer refuses.
+		info, err := os.Stat(runtimeDir)
+		require.NoError(t, err)
+		require.NoError(t, os.Chmod(runtimeDir, info.Mode().Perm()&^0o022))
+		function := strings.ReplaceAll(downloadFunction, "/var/lib/phpanel", runtimeDir)
 		// macOS has no root group. Ownership is unrelated to this test;
 		// keep the generated download and checksum commands unchanged.
 		function = strings.ReplaceAll(function, "-o root -g root ", "")
@@ -206,7 +211,9 @@ USR_BIN_DIR="${TEST_USR_BIN_DIR}"
 	t.Run("static reinstall refuses to expose private files", func(t *testing.T) {
 		root := t.TempDir()
 		require.NoError(t, os.Chmod(root, 0o700))
-		require.NoError(t, os.WriteFile(filepath.Join(root, "agent.state"), []byte("private"), 0o644))
+		state := filepath.Join(root, "agent.state")
+		require.NoError(t, os.WriteFile(state, []byte("private"), 0o644))
+		require.NoError(t, os.Chmod(state, 0o644))
 		output, err := run(t, filepath.Join(root, "bin"), nil)
 		require.Error(t, err)
 		assert.Contains(t, string(output), "check private files")
