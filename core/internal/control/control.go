@@ -371,6 +371,8 @@ func (s *Service) ReportEvents(ctx context.Context, req *panelv1.ReportEventsReq
 			continue
 		}
 
+		stripNUL(ev)
+
 		occurredAt := s.now()
 		if ev.OccurredAt != nil {
 			occurredAt = ev.OccurredAt.AsTime()
@@ -392,6 +394,12 @@ func (s *Service) ReportEvents(ctx context.Context, req *panelv1.ReportEventsReq
 				if isFKViolation(err) {
 					sawFKViolation = true
 					break
+				}
+				if isDataError(err) {
+					s.logger.Warn("metric cannot be stored, dropped",
+						"node_id", nodeID, "event_id", ev.GetEventId(), "error", err)
+					accepted = append(accepted, ev.GetEventId())
+					continue
 				}
 				s.logger.Warn("metric insert failed, will be retried",
 					"node_id", nodeID, "event_id", ev.GetEventId(), "error", err)
@@ -421,6 +429,12 @@ func (s *Service) ReportEvents(ctx context.Context, req *panelv1.ReportEventsReq
 				if isFKViolation(err) {
 					sawFKViolation = true
 					break
+				}
+				if isDataError(err) {
+					s.logger.Warn("event cannot be stored, dropped",
+						"node_id", nodeID, "event_id", ev.GetEventId(), "error", err)
+					accepted = append(accepted, ev.GetEventId())
+					continue
 				}
 				s.logger.Warn("event insert failed, will be retried",
 					"node_id", nodeID, "event_id", ev.GetEventId(), "error", err)
@@ -537,7 +551,7 @@ func (s *Service) applyTenantUsage(ctx context.Context, nodeID uuid.UUID, md map
 		} else if err := s.usage.UpdateDiskUsed(ctx, nodeID, tid, mb); err != nil {
 			s.logger.Warn("tenant_usage event: write disk_used_mb failed",
 				"tenant_id", tid, "mb", mb, "error", err)
-			writeErr = errors.Join(writeErr, fmt.Errorf("write disk_used_mb: %w", err))
+			writeErr = errors.Join(writeErr, retryable(fmt.Errorf("write disk_used_mb: %w", err)))
 		}
 	}
 	if _, exact := md["bandwidth_used_bytes"]; exact {
@@ -546,7 +560,7 @@ func (s *Service) applyTenantUsage(ctx context.Context, nodeID uuid.UUID, md map
 			s.logger.Warn("tenant_usage event: invalid traffic snapshot", "tenant_id", tid)
 		} else if writer, ok := s.usage.(exactUsageWriter); ok {
 			if err := writer.UpdateTraffic(ctx, nodeID, tid, snapshot); err != nil {
-				writeErr = errors.Join(writeErr, fmt.Errorf("write traffic: %w", err))
+				writeErr = errors.Join(writeErr, retryable(fmt.Errorf("write traffic: %w", err)))
 			}
 		} else {
 			writeErr = errors.Join(writeErr, errors.New("exact traffic writer unavailable"))
@@ -558,7 +572,7 @@ func (s *Service) applyTenantUsage(ctx context.Context, nodeID uuid.UUID, md map
 		} else if err := s.usage.UpdateBandwidthUsed(ctx, nodeID, tid, mb); err != nil {
 			s.logger.Warn("tenant_usage event: write bandwidth_used_mb failed",
 				"tenant_id", tid, "mb", mb, "error", err)
-			writeErr = errors.Join(writeErr, fmt.Errorf("write bandwidth_used_mb: %w", err))
+			writeErr = errors.Join(writeErr, retryable(fmt.Errorf("write bandwidth_used_mb: %w", err)))
 		}
 	}
 	if v, ok := md["redis_used_mb"]; ok && v != "" {
@@ -568,7 +582,7 @@ func (s *Service) applyTenantUsage(ctx context.Context, nodeID uuid.UUID, md map
 		} else if err := s.usage.UpdateRedisUsed(ctx, nodeID, tid, mb); err != nil {
 			s.logger.Warn("tenant_usage event: write redis_used_mb failed",
 				"tenant_id", tid, "mb", mb, "error", err)
-			writeErr = errors.Join(writeErr, fmt.Errorf("write redis_used_mb: %w", err))
+			writeErr = errors.Join(writeErr, retryable(fmt.Errorf("write redis_used_mb: %w", err)))
 		}
 	}
 
@@ -612,7 +626,7 @@ func (s *Service) applyTenantUsage(ctx context.Context, nodeID uuid.UUID, md map
 			if err := s.usage.UpdateRuntimeUsage(ctx, nodeID, tid, cpuPct, procs, errs); err != nil {
 				s.logger.Warn("tenant_usage event: write runtime usage failed",
 					"tenant_id", tid, "cpu", cpuPct, "procs", procs, "errors", errs, "error", err)
-				writeErr = errors.Join(writeErr, fmt.Errorf("write runtime usage: %w", err))
+				writeErr = errors.Join(writeErr, retryable(fmt.Errorf("write runtime usage: %w", err)))
 			}
 		}
 	}
@@ -642,7 +656,7 @@ func (s *Service) applyTenantUsage(ctx context.Context, nodeID uuid.UUID, md map
 			if err := s.usage.UpdateMemoryUsage(ctx, nodeID, tid, usedMB, limitMB); err != nil {
 				s.logger.Warn("tenant_usage event: write memory usage failed",
 					"tenant_id", tid, "used_mb", usedMB, "limit_mb", limitMB, "error", err)
-				writeErr = errors.Join(writeErr, fmt.Errorf("write memory usage: %w", err))
+				writeErr = errors.Join(writeErr, retryable(fmt.Errorf("write memory usage: %w", err)))
 			}
 		}
 	}
@@ -748,7 +762,7 @@ func (s *Service) applyMailboxUsage(ctx context.Context, nodeID uuid.UUID, md ma
 	if err := s.mailbox.UpdateUsageOnNode(ctx, nodeID, addr, int(used)); err != nil {
 		s.logger.Warn("mailbox_usage event: write used_mb failed",
 			"node_id", nodeID, "address", addr, "used_mb", used, "error", err)
-		return fmt.Errorf("write mailbox used_mb: %w", err)
+		return retryable(fmt.Errorf("write mailbox used_mb: %w", err))
 	}
 	return nil
 }
@@ -836,6 +850,46 @@ func isFKViolation(err error) bool {
 		return pqErr.Code == "23503"
 	}
 	return false
+}
+
+// isDataError reports whether Postgres refused the values themselves: a data
+// exception, a constraint or a size limit. The same event fails again on
+// every retry, and the agent holds everything queued behind it. A missing
+// node (isFKViolation) is not one of these.
+func isDataError(err error) bool {
+	var pqErr *pq.Error
+	if !errors.As(err, &pqErr) || isFKViolation(err) {
+		return false
+	}
+	switch pqErr.Code.Class() {
+	case "22", "23", "54":
+		return true
+	}
+	return false
+}
+
+// retryable keeps only the errors a later delivery of the event can clear.
+func retryable(err error) error {
+	if isDataError(err) {
+		return nil
+	}
+	return err
+}
+
+// stripNUL removes the one valid UTF-8 character Postgres text and jsonb
+// cannot hold. Agents forward raw log lines, which may contain it. The event
+// id stays as sent because the agent matches the acknowledgement on it.
+func stripNUL(ev *panelv1.Event) {
+	clean := func(v string) string { return strings.ReplaceAll(v, "\x00", "") }
+	ev.Severity = clean(ev.Severity)
+	ev.ResourceType = clean(ev.ResourceType)
+	ev.ResourceId = clean(ev.ResourceId)
+	ev.Message = clean(ev.Message)
+	metadata := make(map[string]string, len(ev.Metadata))
+	for k, v := range ev.Metadata {
+		metadata[clean(k)] = clean(v)
+	}
+	ev.Metadata = metadata
 }
 
 // encodeMetadata marshals the wire-format map into the JSONB form

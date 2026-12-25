@@ -329,6 +329,11 @@ agent outbox identity used by `node_events`. Retention is based on the panel's
 If a side-effect-only usage write fails, its ID stays unacknowledged so the
 agent retries it; these writes are absolute values and are safe to repeat.
 
+An event the database can never store, such as an over-long severity, is logged,
+dropped and acknowledged. Agents deliver in order, so leaving it unacknowledged
+would hold back everything queued behind it. NUL characters are removed from the
+text fields and metadata first. Every other database error is retried.
+
 Side effects are bound to the reporting node. The node id in the request is
 already tied to the caller's mTLS leaf, but the tenant, domain, and mailbox an
 event names are the agent's claims. The panel applies `tenant_usage`,
