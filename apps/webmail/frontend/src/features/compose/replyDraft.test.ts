@@ -104,3 +104,20 @@ describe("forwardDraft", () => {
     expect(forwardDraft(message({ subject: "FWD: x" })).subject).toBe("FWD: x");
   });
 });
+
+it("does not turn a private reply into a reply to all when the sender is missing", () => {
+  const d = replyDraft(message({ from: "" }), { all: false, own });
+  expect(d.to).toEqual([]);
+  expect(d.cc).toEqual([]);
+});
+
+it("uses the mailbox outside a quoted display name", () => {
+  const d = replyDraft(message({ from: '"Help <display@example.org>" <real@example.net>' }), { all: false, own });
+  expect(d.to).toEqual(["real@example.net"]);
+});
+
+it("keeps a private reply private when Reply-To names my own address", () => {
+  const d = replyDraft(message({ reply_to: "me@example.net" }), { all: false, own });
+  expect(d.to).toEqual(["me@example.net"]);
+  expect(d.cc).toEqual([]);
+});

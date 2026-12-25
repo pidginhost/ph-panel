@@ -21,6 +21,7 @@ import { useCompose } from "@/features/compose/composeStore";
 import { useInbox } from "@/features/inbox/inboxStore";
 import { useSearch } from "@/features/search/useSearch";
 import { RpcError } from "@/lib/rpc";
+import { useSettings } from "@/features/settings/settingsStore";
 import { useAuth } from "./authStore";
 import Login from "./Login";
 import Logout from "./Logout";
@@ -65,6 +66,7 @@ async function fillStoresAsA() {
     expect(screen.getByTestId("rows")).toHaveTextContent("mail of A"),
   );
   act(() => {
+    useSettings.getState().setLastVisitedSection("display");
     useCompose.setState({ draftId: "draft-of-a" });
     useCompose.getState().setTo(["lawyer@example.net"]);
     useInbox.getState().toggleSelection("m:mbox-inbox:1:1");
@@ -80,6 +82,7 @@ function expectCleanStores() {
   });
   expect(useInbox.getState().selectedEmailIds).toEqual([]);
   expect(useSearch.getState().text).toBe("");
+  expect(useSettings.getState().lastVisitedSection).toBe("identities");
 }
 
 async function logInAsB() {
@@ -160,4 +163,21 @@ describe("switching mailbox in one tab", () => {
     await userEvent.click(screen.getByRole("button", { name: /try again/i }));
     expect(await screen.findByLabelText(/email/i)).toBeInTheDocument();
   });
+});
+
+it("issues only one logout request on a strict mode mount", async () => {
+  callMock.mockReset().mockResolvedValue({});
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter initialEntries={["/logout"]}>
+        <Routes>
+          <Route path="/logout" element={<Logout />} />
+          <Route path="/login" element={<div>signed out</div>} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+    { reactStrictMode: true },
+  );
+  await screen.findByText("signed out");
+  expect(callMock.mock.calls.filter(([name]) => name === "Session/logout")).toHaveLength(1);
 });

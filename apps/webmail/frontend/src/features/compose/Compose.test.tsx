@@ -16,8 +16,9 @@
 // React Router ships `MemoryRouter`, `Routes`, and `Route` from the
 // `react-router` package; there is no `react-router-dom` peer.
 
+import { deferred } from "@/test/deferred";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Routes, Route } from "react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -28,7 +29,10 @@ const defaultCall = async (
   method: string,
   args?: Record<string, unknown>,
 ): Promise<Record<string, unknown>> => {
-  void args;
+  if (method === "Draft/set" && args?.update) {
+    const id = Object.keys(args.update)[0]!;
+    return { updated: { [id]: { content_version: 2 } } };
+  }
   if (method === "Draft/set") {
     return { created: { tmp: { id: "draft-1", content_version: 1 } } };
   }
@@ -41,7 +45,8 @@ const defaultCall = async (
 const callMock = vi.fn(defaultCall);
 const rpcMock = vi.fn();
 
-vi.mock("@/lib/rpc", () => ({
+vi.mock("@/lib/rpc", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/rpc")>()),
   call: (method: string, args?: Record<string, unknown>) =>
     callMock(method, args),
   rpc: (...args: unknown[]) => rpcMock(...args),
@@ -95,10 +100,12 @@ function renderCompose(
   initialEntry: string | { pathname: string; search: string; state: unknown } =
     "/compose",
   routePath = "/compose",
+  started?: unknown,
 ) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
+  if (started) client.setQueryData(["startedReply", "key"], started);
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[initialEntry]}>
@@ -129,6 +136,27 @@ describe("Compose", () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: /cancel/i }));
     expect(await screen.findByText("Inbox here")).toBeInTheDocument();
+  });
+
+  it("binds uploads to the tab and ignores completion after reset", async () => {
+    document.cookie = "phpanel_webmail_csrf=tab; Path=/";
+    const upload = deferred<Response>();
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockReturnValue(upload.promise);
+    try {
+      renderCompose();
+      await waitFor(() => expect(useCompose.getState().draftId).toBe("draft-1"));
+      await userEvent.upload(screen.getByLabelText("Attach files"), new File(["a"], "note"));
+      await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
+      const headers = new Headers(fetchSpy.mock.calls[0]?.[1]?.headers);
+      expect(headers.get("X-CSRF-Token")).toBe("tab");
+      await act(async () => {
+        useCompose.getState().reset();
+        upload.resolve(Response.json({ blob_id: "a", filename: "note", mime: "text/plain", size: 1 }));
+      });
+      expect(useCompose.getState().attachments).toEqual([]);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 
   it("sends request_receipt when the read-receipt toggle is on", async () => {
@@ -552,12 +580,12 @@ describe("Compose reply and forward", () => {
     renderCompose({
       pathname: "/compose",
       search: "?reply=t1",
-      state: {
+      state: { replyKey: "key" },
+    }, "/compose", {
         bodyHtml: "<p>my answer</p>",
         bodyText: "my answer",
         cc: ["carol@example.org"],
         bcc: ["dan@example.org"],
-      },
     });
     await screen.findByDisplayValue("Re: Plan");
     await waitFor(() => expect(surface()).toHaveTextContent(/original/));
@@ -602,6 +630,28 @@ describe("Compose reply and forward", () => {
       subject: "Unfinished",
     });
     confirm.mockRestore();
+  });
+
+  it("ignores reply contents left in browser history by an older login", async () => {
+    renderCompose({
+      pathname: "/compose", search: "?reply=t1",
+      state: { bodyHtml: "<p>old</p>", bodyText: "old", bcc: ["old@example.net"], cc: [] },
+    });
+    await screen.findByDisplayValue("Re: Plan");
+    expect(useCompose.getState().bcc).toEqual([]);
+    expect(useCompose.getState().bodyText).not.toContain("old");
+  });
+
+  it("keeps an unsaved recipient when replacing a draft is declined", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    try {
+      useCompose.getState().setTo(["pending@example.net"]);
+      renderCompose("/compose?reply=t1");
+      await waitFor(() => expect(confirm).toHaveBeenCalled());
+      expect(useCompose.getState().to).toEqual(["pending@example.net"]);
+    } finally {
+      confirm.mockRestore();
+    }
   });
 
   it("reports an original that cannot be loaded", async () => {

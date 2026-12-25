@@ -65,18 +65,40 @@ function redirectToLogin(): void {
 // are shared by all tabs, so a login in another tab replaces them here too.
 let tabCsrfToken = "";
 
-export async function rpc(calls: MethodCall[]): Promise<MethodResponse[]> {
-  const csrfToken = readCsrfToken();
-  const isLogin = calls.some(([name]) => name === "Session/login");
-  if (!isLogin) {
-    if (tabCsrfToken && csrfToken && tabCsrfToken !== csrfToken) {
-      // Do not mix the data of two mailboxes: load the new one.
-      window.location.assign("/inbox");
-      throw new RpcError("auth", "the session was replaced in another tab");
-    }
-    tabCsrfToken = csrfToken;
+let sessionGeneration = 0;
+let loadingMailbox = false;
+
+function replacedSession(): never {
+  // A beforeunload draft flush can come back here during navigation.
+  if (!loadingMailbox && window.location.pathname !== "/login") {
+    loadingMailbox = true;
+    window.location.assign("/inbox");
   }
-  const res = await fetch("/api/rpc", {
+  throw new RpcError("auth", "the session was replaced in another tab");
+}
+
+// Shared by RPC and both attachment transports. A missing cookie does
+// not release the tab's binding. Session/me can restore it.
+function sessionCsrfToken(): string {
+  const token = readCsrfToken();
+  if (token && tabCsrfToken && token !== tabCsrfToken) replacedSession();
+  if (token) tabCsrfToken = token;
+  return token;
+}
+
+export async function uploadCsrfToken(): Promise<string> {
+  const token = sessionCsrfToken();
+  if (token) return token;
+  const generation = sessionGeneration;
+  await call("Session/me");
+  if (generation !== sessionGeneration) throw new RpcError("auth", "session changed");
+  const restored = sessionCsrfToken();
+  if (!restored) throw new RpcError("auth", "missing session cookie");
+  return restored;
+}
+
+function postRpc(calls: MethodCall[], csrfToken: string): Promise<Response> {
+  return fetch("/api/rpc", {
     method: "POST",
     credentials: "same-origin",
     headers: {
@@ -85,7 +107,29 @@ export async function rpc(calls: MethodCall[]): Promise<MethodResponse[]> {
     },
     body: JSON.stringify({ using: USING, method_calls: calls }),
   });
-  if (isLogin) tabCsrfToken = readCsrfToken();
+}
+
+export async function rpc(calls: MethodCall[]): Promise<MethodResponse[]> {
+  const generation = sessionGeneration;
+  const isLogin = calls.length === 1 && calls[0]?.[0] === "Session/login";
+  const isProbe = calls.every(([name]) => name === "Session/me");
+  let csrfToken = isLogin ? readCsrfToken() : sessionCsrfToken();
+  if (!csrfToken && tabCsrfToken && !isProbe && !isLogin) {
+    await call("Session/me");
+    if (generation !== sessionGeneration) throw new RpcError("auth", "session changed");
+    csrfToken = sessionCsrfToken();
+  }
+  let res = await postRpc(calls, csrfToken);
+  const isLogout = calls.length === 1 && calls[0]?.[0] === "Session/logout";
+  if (res.status === 403 && (isLogin || (isLogout && !csrfToken))) {
+    // A cold login can have a stale or missing readable cookie. Refresh
+    // it without adopting the current mailbox before login succeeds.
+    const probe = await postRpc([["Session/me", {}, "0"]], csrfToken);
+    if (generation !== sessionGeneration) throw new RpcError("auth", "session changed");
+    const restored = isLogin ? readCsrfToken() : sessionCsrfToken();
+    if (probe.ok && restored && restored !== csrfToken) res = await postRpc(calls, restored);
+  }
+  if (generation !== sessionGeneration) throw new RpcError("auth", "session changed");
   if (res.status === 401) {
     redirectToLogin();
     throw new RpcError("auth", "unauthorized", { status: 401 });
@@ -112,7 +156,32 @@ export async function rpc(calls: MethodCall[]): Promise<MethodResponse[]> {
   if (!Array.isArray(responses)) {
     throw new RpcError("http", "missing method_responses");
   }
+  if (generation !== sessionGeneration) throw new RpcError("auth", "session changed");
   throwOnMethodProblem(responses);
+  if ((isLogin || isLogout) &&
+      (responses[0]?.[0] !== calls[0]?.[0] || responses[0]?.[2] !== calls[0]?.[2])) {
+    throw new RpcError(calls[0]![0], "no response");
+  }
+  if (isLogin || isProbe) {
+    const body = responses[0]?.[1] as { csrf_token?: string } | undefined;
+    const token = body?.csrf_token || readCsrfToken();
+    if (isLogin) {
+      const current = readCsrfToken();
+      if (current && current !== token) replacedSession();
+      sessionGeneration++;
+      tabCsrfToken = token;
+      redirectingToLogin = false;
+    } else if (token) {
+      if (tabCsrfToken && tabCsrfToken !== token) replacedSession();
+      tabCsrfToken = token;
+    }
+  }
+  if (isLogout) {
+    sessionGeneration++;
+    tabCsrfToken = "";
+  } else {
+    sessionCsrfToken();
+  }
   return responses;
 }
 
@@ -136,6 +205,10 @@ function throwOnMethodProblem(responses: MethodResponse[]): void {
     if (body === null || typeof body !== "object") continue;
     const problem = rpcProblem(body as Record<string, unknown>);
     if (problem !== null) {
+      if (problem.type === "urn:phpanel:webmail:problem:unauthenticated" &&
+          name !== "Session/login" && name !== "Session/logout") {
+        redirectToLogin();
+      }
       throw new RpcError(name, problem.detail, {
         status: problem.status,
         problemType: problem.type,

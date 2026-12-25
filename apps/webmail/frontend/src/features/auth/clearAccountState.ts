@@ -9,6 +9,7 @@ import { useCompose } from "@/features/compose/composeStore";
 import { clearCollapsedFoldersQuery } from "@/features/inbox/collapsedFolders";
 import { useInbox } from "@/features/inbox/inboxStore";
 import { useSearch } from "@/features/search/useSearch";
+import { useSettings } from "@/features/settings/settingsStore";
 import { useAuth } from "./authStore";
 
 // Call it from a screen outside the mailbox shell: queries that are still
@@ -18,6 +19,8 @@ export function clearAccountState(queryClient: QueryClient): void {
   useCompose.getState().reset();
   useInbox.setState(useInbox.getInitialState(), true);
   useSearch.getState().clear();
+  useSettings.setState(useSettings.getInitialState(), true);
+  queryClient.getMutationCache().clear();
   queryClient.removeQueries({ type: "inactive" });
   clearCollapsedFoldersQuery(queryClient);
   clearThemeManifestQueries(queryClient);

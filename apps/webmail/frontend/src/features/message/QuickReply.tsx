@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { call, RpcError } from "@/lib/rpc";
 import { ReplyIcon, SendIcon, ExpandIcon, CloseIcon } from "@/components/icons";
 import { Editor } from "@/features/compose/Editor";
@@ -36,6 +36,7 @@ interface Props {
 
 export function QuickReply({ message, threadId, onSent }: Props) {
   const nav = useNavigate();
+  const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [bodyHtml, setBodyHtml] = useState("");
   const [bodyText, setBodyText] = useState("");
@@ -145,8 +146,12 @@ export function QuickReply({ message, threadId, onSent }: Props) {
 
   function openFullComposer() {
     const started: StartedReply = { bodyHtml, bodyText, cc, bcc };
+    // History survives logout and reload. Keep the text and addresses
+    // in the account's query cache and pass only a one-use lookup key.
+    const replyKey = crypto.getRandomValues(new Uint32Array(4)).join("-");
+    queryClient.setQueryData(["startedReply", replyKey], started);
     nav(`/compose?${new URLSearchParams({ reply: threadId })}`, {
-      state: started,
+      state: { replyKey },
     });
   }
 

@@ -42,6 +42,9 @@ export interface Attachment {
 }
 
 export interface ComposeState {
+  // A draft id can be absent while creating a draft, or reused after
+  // resetting the store. Async work belongs to one open instance.
+  instance: symbol;
   draftId: string | null;
   identityId: string | null;
   to: string[];
@@ -120,6 +123,7 @@ const initial = {
 
 export const useCompose = create<ComposeState>((set) => ({
   ...initial,
+  instance: Symbol(),
   setDraftId: (value: string | null) => set({ draftId: value }),
   setIdentityId: (value: string | null) =>
     set({ identityId: value, dirty: true }),
@@ -137,5 +141,10 @@ export const useCompose = create<ComposeState>((set) => ({
     set({ encryptOpenpgp: value, dirty: true }),
   setRequestReceipt: (value: boolean) =>
     set({ requestReceipt: value, dirty: true }),
-  reset: () => set({ ...initial }),
+  reset: () => set({ ...initial, instance: Symbol() }),
 }));
+
+export function isCurrentDraft(saved: ComposeState): boolean {
+  const now = useCompose.getState();
+  return now.instance === saved.instance && now.draftId === saved.draftId;
+}

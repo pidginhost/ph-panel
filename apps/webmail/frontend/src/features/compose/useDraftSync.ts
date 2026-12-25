@@ -23,10 +23,9 @@
 // once the page starts unloading.
 
 import { useEffect, useRef, useState } from "react";
-import { call, RpcError } from "@/lib/rpc";
-import { readCsrfToken } from "@/lib/csrf";
+import { call, RpcError, uploadCsrfToken } from "@/lib/rpc";
 import { attachmentBlobBase, loadDAVLocality } from "@/lib/dav";
-import { useCompose, type Attachment, type ComposeState } from "./composeStore";
+import { isCurrentDraft, useCompose, type Attachment, type ComposeState } from "./composeStore";
 import { hashBlob } from "./hashAttachment";
 import {
   buildDraftMime,
@@ -51,6 +50,10 @@ interface DraftAgentSetResponse {
   missing_attachment_hashes?: string[];
 }
 
+// The store survives a route change. A new mount must wait for the
+// previous mount's save before reading the draft revision.
+let saving: { instance: symbol; promise: Promise<void> } | undefined;
+
 /**
  * useDraftSync wires the autosave loop and returns a `flushNow`
  * callback. Compose calls flushNow() from Send / Discard / the
@@ -61,7 +64,6 @@ export function useDraftSync(): {
   saveFailed: boolean;
 } {
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const inFlightRef = useRef<Promise<void> | null>(null);
   const [saveFailed, setSaveFailed] = useState(false);
 
   const clearTimer = (): void => {
@@ -71,55 +73,32 @@ export function useDraftSync(): {
     }
   };
 
-  const runBackgroundSave = (): void => {
-    void (async () => {
-      if (inFlightRef.current) {
-        await inFlightRef.current.catch(() => undefined);
-      }
-      inFlightRef.current = saveDraft();
-      try {
-        await inFlightRef.current;
-        setSaveFailed(false);
-      } catch (err) {
-        console.warn("draft autosave failed", err);
-        setSaveFailed(true);
-      } finally {
-        inFlightRef.current = null;
-      }
-    })();
+  const flushNow = async (): Promise<void> => {
+    clearTimer();
+    const draft = useCompose.getState();
+    while (saving?.instance === draft.instance) {
+      await saving.promise.catch(() => undefined);
+    }
+    if (!isCurrentDraft(draft) || !draft.draftId || !useCompose.getState().dirty) return;
+    const pending = { instance: draft.instance, promise: saveDraft() };
+    saving = pending;
+    try {
+      await pending.promise;
+      if (isCurrentDraft(draft)) setSaveFailed(false);
+    } catch (err) {
+      if (isCurrentDraft(draft)) setSaveFailed(true);
+      throw err;
+    } finally {
+      if (saving === pending) saving = undefined;
+    }
   };
 
   const scheduleSave = (): void => {
     clearTimer();
     timerRef.current = setTimeout(() => {
       timerRef.current = null;
-      runBackgroundSave();
+      void flushNow().catch((err) => console.warn("draft autosave failed", err));
     }, AUTOSAVE_DEBOUNCE_MS);
-  };
-
-  const flushNow = async (): Promise<void> => {
-    clearTimer();
-    if (inFlightRef.current) {
-      // Wait for the current save to finish before kicking another
-      // one; concurrent Draft/set on the same draft would race the
-      // agent's per-draft mutex and likely trip a revision conflict.
-      await inFlightRef.current.catch(() => undefined);
-    }
-    const state = useCompose.getState();
-    if (!state.dirty || !state.draftId) {
-      setSaveFailed(false);
-      return;
-    }
-    inFlightRef.current = saveDraft();
-    try {
-      await inFlightRef.current;
-      setSaveFailed(false);
-    } catch (err) {
-      setSaveFailed(true);
-      throw err;
-    } finally {
-      inFlightRef.current = null;
-    }
   };
 
   useEffect(() => {
@@ -170,6 +149,7 @@ async function saveDraft(): Promise<void> {
   const state = useCompose.getState();
   if (!state.draftId) return;
   const locality = await loadDAVLocality();
+  if (!isCurrentDraft(state)) return;
   if (locality === "agent") {
     await saveDraftAgent(state.draftId);
   } else {
@@ -181,7 +161,7 @@ async function saveDraft(): Promise<void> {
 // dirty, and a draft opened meanwhile is left alone.
 function markSaved(saved: ComposeState, patch: Partial<ComposeState>): void {
   const now = useCompose.getState();
-  if (now.draftId !== saved.draftId) return;
+  if (!isCurrentDraft(saved)) return;
   const unchanged = (
     [
       "identityId",
@@ -226,7 +206,7 @@ async function saveDraftPanel(draftId: string): Promise<void> {
         failed.detail ?? failed.type ?? "draft update failed",
       );
     }
-    markSaved(state, {});
+    throw new RpcError("Draft/set", "draft save response omitted version");
   }
 }
 
@@ -235,7 +215,9 @@ async function saveDraftAgent(draftId: string): Promise<void> {
   // attachments arrive with `pendingBytes` populated and an empty
   // sha; we compute the digest once and pin it on the store so a
   // second save in the same session skips the re-hash.
-  await ensureHashes();
+  const draft = useCompose.getState();
+  await ensureHashes(draft);
+  if (!isCurrentDraft(draft)) return;
   // Refresh the snapshot after potentially-async hashing so we
   // serialise the freshest values.
   const state = useCompose.getState();
@@ -288,7 +270,9 @@ async function saveDraftAgent(draftId: string): Promise<void> {
     applyAgentSaveResult(state, first);
     return;
   }
-  await uploadMissingBlobs(state.attachments, missing);
+  if (!isCurrentDraft(state)) return;
+  await uploadMissingBlobs(state, missing);
+  if (!isCurrentDraft(state)) return;
   const second = await call<DraftAgentSetResponse>("Draft/set", {
     draft_id: draftId,
     if_match: ifMatch,
@@ -329,13 +313,14 @@ function applyAgentSaveResult(
 
 // An attachment without bytes and without a sha is a legacy panel-locality
 // one from /api/upload. The agent flow cannot address it, so it is skipped.
-async function ensureHashes(): Promise<void> {
-  for (;;) {
+async function ensureHashes(draft: ComposeState): Promise<void> {
+  while (isCurrentDraft(draft)) {
     const bytes = useCompose
       .getState()
       .attachments.find((a) => !a.sha256 && a.pendingBytes)?.pendingBytes;
     if (!bytes) return;
     const sha256 = await hashBlob(bytes);
+    if (!isCurrentDraft(draft)) return;
     // Read the list again: it may have changed while hashing.
     useCompose.setState((s) => ({
       attachments: s.attachments.map((a) =>
@@ -346,7 +331,7 @@ async function ensureHashes(): Promise<void> {
 }
 
 async function uploadMissingBlobs(
-  attachments: Attachment[],
+  draft: ComposeState,
   missing: string[],
 ): Promise<void> {
   const base = await attachmentBlobBase();
@@ -357,10 +342,11 @@ async function uploadMissingBlobs(
     );
   }
   const byHash = new Map<string, Attachment>();
-  for (const a of attachments) {
+  for (const a of draft.attachments) {
     if (a.sha256) byHash.set(a.sha256, a);
   }
   for (const sha of missing) {
+    if (!isCurrentDraft(draft)) return;
     const a = byHash.get(sha);
     if (!a || !a.pendingBytes) {
       throw new RpcError(
@@ -368,12 +354,14 @@ async function uploadMissingBlobs(
         `panel reported missing blob ${sha} but the SPA has no bytes for it`,
       );
     }
+    const token = await uploadCsrfToken();
+    if (!isCurrentDraft(draft)) return;
     const res = await fetch(`${base}/${sha}`, {
       method: "PUT",
       credentials: "same-origin",
       headers: {
         "Content-Type": a.mime || "application/octet-stream",
-        "X-CSRF-Token": readCsrfToken(),
+        "X-CSRF-Token": token,
       },
       body: a.pendingBytes,
     });

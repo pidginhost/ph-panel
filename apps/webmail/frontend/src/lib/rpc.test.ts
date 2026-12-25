@@ -1,3 +1,4 @@
+import { deferred } from "@/test/deferred";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The module remembers the session of its tab, so every test loads its own.
@@ -47,6 +48,7 @@ function captureJsdomNavigationErrors(): unknown[][] {
 }
 
 beforeEach(async () => {
+  window.history.replaceState({}, "", "/inbox");
   ({ call, ref, rpc, RpcError } = await freshRpcModule());
   document.cookie = "phpanel_webmail_csrf=tok; Path=/";
 });
@@ -138,9 +140,12 @@ describe("rpc batch", () => {
   });
 
   it("accepts the new session after a login in this tab", async () => {
-    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
-      document.cookie = "phpanel_webmail_csrf=mine; Path=/";
-      return new Response(JSON.stringify({ method_responses: [] }));
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (_, init) => {
+      const [[method]] = JSON.parse(String(init?.body)).method_calls;
+      if (method === "Session/login") {
+        document.cookie = "phpanel_webmail_csrf=mine; Path=/";
+      }
+      return Response.json({ method_responses: [[method, {}, "0"]] });
     });
     await rpc([["Session/me", {}, "0"]]);
     document.cookie = "phpanel_webmail_csrf=other; Path=/";
@@ -270,6 +275,7 @@ describe("call", () => {
   });
 
   it("surfaces RFC 7807 method-level problems", async () => {
+    const redirects = captureJsdomNavigationErrors();
     mockFetchOnce({
       method_responses: [
         [
@@ -291,6 +297,7 @@ describe("call", () => {
       status: 401,
       problemType: "urn:phpanel:webmail:problem:unauthenticated",
     });
+    expect(redirects).toHaveLength(1);
   });
 
   it("throws RpcError when id is not echoed back", async () => {
@@ -314,4 +321,121 @@ describe("ref", () => {
   it("joins multiple path segments", () => {
     expect(ref("0", "list", "2", "thread_id")).toBe("#0/list/2/thread_id");
   });
+});
+
+describe("mailbox session boundaries", () => {
+  function respond(name: string, body: unknown) {
+    mockFetchOnce({ method_responses: [[name, body, "0"]] });
+  }
+
+  it("remembers a session across a gap in the readable cookie", async () => {
+    const redirects = captureJsdomNavigationErrors();
+    window.history.pushState({}, "", "/compose");
+    respond("Session/me", { csrf_token: "tok" });
+    await call("Session/me");
+    document.cookie = "phpanel_webmail_csrf=; Max-Age=0; Path=/";
+    respond("Session/me", {});
+    await call("Session/me");
+    document.cookie = "phpanel_webmail_csrf=other; Path=/";
+    respond("Draft/set", {});
+    await expect(call("Draft/set")).rejects.toThrow(/session/i);
+    await expect(call("Draft/set")).rejects.toThrow(/session/i);
+    expect(redirects).toHaveLength(1);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("binds the tab to the cold load response before the next request", async () => {
+    captureJsdomNavigationErrors();
+    document.cookie = "phpanel_webmail_csrf=; Max-Age=0; Path=/";
+    respond("Session/me", { csrf_token: "first" });
+    await call("Session/me");
+    document.cookie = "phpanel_webmail_csrf=other; Path=/";
+    respond("Mailbox/get", {});
+    await expect(call("Mailbox/get")).rejects.toThrow(/session/i);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not adopt another tab's session after failed login", async () => {
+    window.history.pushState({}, "", "/login");
+    const redirects = captureJsdomNavigationErrors();
+    respond("Session/me", {});
+    await call("Session/me");
+    document.cookie = "phpanel_webmail_csrf=other; Path=/";
+    respond("Session/login", { type: "error", detail: "failed" });
+    await expect(call("Session/login")).rejects.toThrow("failed");
+    respond("Draft/set", {});
+    await expect(call("Draft/set")).rejects.toThrow(/session/i);
+    expect(redirects).toHaveLength(0);
+  });
+
+  it("rejects a response from before a successful login", async () => {
+    const old = deferred<Response>();
+    vi.spyOn(globalThis, "fetch").mockReturnValueOnce(old.promise);
+    const pending = call("Email/get");
+    document.cookie = "phpanel_webmail_csrf=other; Path=/";
+    respond("Session/login", { csrf_token: "other" });
+    await call("Session/login");
+    old.resolve(Response.json({ method_responses: [["Email/get", {}, "0"]] }));
+    await expect(pending).rejects.toThrow(/session/i);
+  });
+});
+
+it("recovers a lost cookie on the login screen without repeated login attempts", async () => {
+  window.history.pushState({}, "", "/login");
+  document.cookie = "phpanel_webmail_csrf=; Max-Age=0; Path=/";
+  const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (_, init) => {
+    const [[method]] = JSON.parse(String(init?.body)).method_calls;
+    const token = (init?.headers as Record<string, string>)["X-CSRF-Token"];
+    if (method === "Session/login" && !token) {
+      return new Response(null, { status: 403 });
+    }
+    const current = method === "Session/me" ? "restored" : "new";
+    document.cookie = `phpanel_webmail_csrf=${current}; Path=/`;
+    return Response.json({ method_responses: [[method, { csrf_token: current }, "0"]] });
+  });
+  await expect(call("Session/login")).resolves.toMatchObject({ csrf_token: "new" });
+  expect(spy.mock.calls.length).toBeLessThanOrEqual(3);
+});
+
+it("does not accept an unrelated successful response as a login", async () => {
+  captureJsdomNavigationErrors();
+  mockFetchOnce({ method_responses: [["Session/me", {}, "0"]] });
+  await call("Session/me");
+  document.cookie = "phpanel_webmail_csrf=other; Path=/";
+  mockFetchOnce({ method_responses: [] });
+  await expect(call("Session/login")).rejects.toThrow("no response");
+  mockFetchOnce({ method_responses: [["Draft/set", {}, "0"]] });
+  await expect(call("Draft/set")).rejects.toThrow(/session/i);
+});
+
+it("restores the same session before sending an attachment", async () => {
+  const { uploadCsrfToken } = await import("./rpc");
+  mockFetchOnce({ method_responses: [["Session/me", { csrf_token: "tok" }, "0"]] });
+  await call("Session/me");
+  document.cookie = "phpanel_webmail_csrf=; Max-Age=0; Path=/";
+  vi.spyOn(globalThis, "fetch").mockImplementationOnce(async () => {
+    document.cookie = "phpanel_webmail_csrf=tok; Path=/";
+    return Response.json({ method_responses: [["Session/me", { csrf_token: "tok" }, "0"]] });
+  });
+  await expect(uploadCsrfToken()).resolves.toBe("tok");
+  expect(fetch).toHaveBeenCalledTimes(2);
+  document.cookie = "phpanel_webmail_csrf=other; Path=/";
+  captureJsdomNavigationErrors();
+  await expect(uploadCsrfToken()).rejects.toThrow(/session/i);
+});
+
+it("recovers a stale readable cookie before login", async () => {
+  window.history.pushState({}, "", "/login");
+  const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (_, init) => {
+    const [[method]] = JSON.parse(String(init?.body)).method_calls;
+    const token = (init?.headers as Record<string, string>)["X-CSRF-Token"];
+    if (method === "Session/login" && token !== "restored") {
+      return new Response(null, { status: 403 });
+    }
+    const current = method === "Session/me" ? "restored" : "new";
+    document.cookie = `phpanel_webmail_csrf=${current}; Path=/`;
+    return Response.json({ method_responses: [[method, { csrf_token: current }, "0"]] });
+  });
+  await expect(call("Session/login")).resolves.toMatchObject({ csrf_token: "new" });
+  expect(spy).toHaveBeenCalledTimes(3);
 });

@@ -1,7 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { afterEach, describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { MemoryRouter, useLocation } from "react-router";
 
 const callMock = vi.fn();
@@ -58,7 +58,12 @@ function message(overrides: Partial<MessageData> = {}): MessageData {
 }
 
 function Where() {
-  return <div data-testid="location">{JSON.stringify(useLocation())}</div>;
+  const location = useLocation();
+  const started = useQueryClient().getQueryData(["startedReply", location.state?.replyKey]);
+  return <>
+    <div data-testid="location">{JSON.stringify(location)}</div>
+    <div data-testid="started">{JSON.stringify(started)}</div>
+  </>;
 }
 
 function renderQuickReply(
@@ -86,6 +91,8 @@ function emailSendPayload(): Record<string, unknown> | undefined {
 }
 
 describe("QuickReply", () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
   beforeEach(() => {
     callMock.mockReset();
     editorPropsMock.mockClear();
@@ -121,7 +128,10 @@ describe("QuickReply", () => {
     );
   });
 
-  it("hands the started reply over to the full composer", async () => {
+  it.each([true, false])("hands the started reply over with randomUUID available: %s", async (hasUUID) => {
+    if (!hasUUID) {
+      vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
+    }
     const user = userEvent.setup();
     renderQuickReply(message());
     await user.click(screen.getByRole("button", { name: /reply to/i }));
@@ -131,9 +141,13 @@ describe("QuickReply", () => {
       {
         pathname: "/compose",
         search: "?reply=t-1",
-        state: { bodyHtml: "<p>thanks</p>", bodyText: "thanks", cc: [], bcc: [] },
+        state: { replyKey: expect.any(String) },
       },
     );
+    expect(screen.getByTestId("location")).not.toHaveTextContent("thanks");
+    expect(JSON.parse(screen.getByTestId("started").textContent!)).toEqual({
+      bodyHtml: "<p>thanks</p>", bodyText: "thanks", cc: [], bcc: [],
+    });
   });
 
   it("sends a reply with threading headers and a Re: subject", async () => {

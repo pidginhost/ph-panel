@@ -184,7 +184,7 @@ func EventQuery(
 					continue
 				}
 				collection := backend.panelCalendarPath(s.EmailAccountID, calID)
-				// expandObject applies the window, so no filter is needed here.
+				// expandEvent applies the window, so no filter is needed here.
 				objs, qErr := backend.QueryCalendarObjects(authCtx, collection, nil)
 				if qErr != nil {
 					return qErr
@@ -194,6 +194,9 @@ func EventQuery(
 						return err
 					}
 					list, complete := expandEvent(ctx, &objs[i], calID, winStart, winEnd)
+					if err := ctx.Err(); err != nil {
+						return err
+					}
 					out.Incomplete = out.Incomplete || !complete
 					share := maxEventBytes
 					for _, inst := range list {
@@ -201,13 +204,13 @@ func EventQuery(
 						if err != nil {
 							return err
 						}
-						if len(row) >= budget {
-							out.Incomplete = true
-							return nil
-						}
 						if len(row) >= share {
 							out.Incomplete = true
 							break
+						}
+						if len(row) >= budget {
+							out.Incomplete = true
+							return nil
 						}
 						// The comma between two rows counts too.
 						share -= len(row) + 1
@@ -585,7 +588,7 @@ func expandEvent(ctx context.Context, obj *wcaldav.CalendarObject, calendarID st
 	}
 
 	var out []EventInstanceWire
-	if rruleStr == "" {
+	if rruleStr == "" && master.Props.Get(goical.PropRecurrenceDates) == nil && master.Props.Get(goical.PropExceptionDates) == nil {
 		if !overlaps(mStart, mEnd, winStart, winEnd) {
 			return nil, true
 		}
@@ -640,6 +643,9 @@ func expandEvent(ctx context.Context, obj *wcaldav.CalendarObject, calendarID st
 		if err != nil || !overlaps(ovStart, ovEnd, winStart, winEnd) {
 			continue
 		}
+		if len(out) >= maxOccurrencesPerEvent {
+			return out, false
+		}
 		out = append(out, overrideInstance(
 			base,
 			ov.component,
@@ -689,23 +695,30 @@ func overrideInstance(base EventInstanceWire, comp *goical.Component, key, origi
 }
 
 func expandRecurrence(ctx context.Context, master *goical.Component, dtstart time.Time, rruleStr string, duration time.Duration, allDay bool, winStart, winEnd time.Time) ([]time.Time, bool) {
-	rule := normaliseRRule(rruleStr)
-	opt, err := rrule.StrToROption(rule)
-	if err != nil {
-		return nil, true
-	}
-	if !expandableRule(rule, opt) {
-		return []time.Time{dtstart}, !dtstart.Before(winEnd)
-	}
-	opt.Dtstart = dtstart
-	rr, err := rrule.NewRRule(*opt)
-	if err != nil {
-		return nil, true
-	}
 	set := &rrule.Set{}
-	set.DTStart(dtstart)
-	set.RRule(rr)
-	for _, ex := range exceptionDates(ctx, master, dtstart, allDay) {
+	complete := true
+	if rule := normaliseRRule(rruleStr); rule != "" {
+		opt := expansionOptions(rule, dtstart.Location())
+		if opt != nil {
+			opt.Dtstart = dtstart
+			if opt.Until.IsZero() || opt.Until.After(winEnd) {
+				opt.Until = winEnd
+			}
+			if rr, err := rrule.NewRRule(*opt); err == nil {
+				set.RRule(rr)
+			}
+		}
+		complete = set.GetRRule() != nil || !dtstart.Before(winEnd)
+	}
+	// A series can consist of explicit dates alone. Its first date and
+	// fallback dates for unsupported rules still respect exclusions.
+	if set.GetRRule() == nil {
+		set.RDate(dtstart)
+	}
+	for _, date := range recurrenceDates(ctx, master, goical.PropRecurrenceDates, dtstart, allDay) {
+		set.RDate(date)
+	}
+	for _, ex := range recurrenceDates(ctx, master, goical.PropExceptionDates, dtstart, allDay) {
 		set.ExDate(ex)
 	}
 	if ctx.Err() != nil {
@@ -717,11 +730,14 @@ func expandRecurrence(ctx context.Context, master *goical.Component, dtstart tim
 	next := set.Iterator()
 	var out []time.Time
 	for {
-		occ, ok := next()
-		if !ok || occ.After(winEnd) {
-			return out, true
+		if ctx.Err() != nil {
+			return nil, false
 		}
-		if occ.Before(from) {
+		occ, ok := next()
+		if !ok || !occ.Before(winEnd) {
+			return out, complete
+		}
+		if !occ.After(from) {
 			continue
 		}
 		if len(out) == maxOccurrencesPerEvent {
@@ -731,12 +747,28 @@ func expandRecurrence(ctx context.Context, master *goical.Component, dtstart tim
 	}
 }
 
+func expansionOptions(rule string, loc *time.Location) *rrule.ROption {
+	if len(rule) > 1024 {
+		return nil
+	}
+	opt, err := rrule.StrToROptionInLocation(strings.ToUpper(rule), loc)
+	if err != nil || !expandableRule(rule, opt) {
+		return nil
+	}
+	return opt
+}
+
 // expandableRule reports whether a rule is cheap enough to expand. It turns
 // down rules that repeat within the day more than 24 times, and values that
 // make rrule-go loop without end or index out of range.
 func expandableRule(rule string, opt *rrule.ROption) bool {
-	if len(rule) > 1024 || opt.Freq > rrule.DAILY || opt.Interval > 10_000 || len(opt.Byeaster) > 0 {
+	if opt.Interval > 10_000 || len(opt.Byeaster) > 0 {
 		return false
+	}
+	// A small explicit count bounds simple intervals. BY filters can
+	// prevent the iterator from ever reaching that count.
+	if opt.Freq > rrule.DAILY {
+		return opt.Count > 0 && opt.Count <= maxOccurrencesPerEvent && !strings.Contains(strings.ToUpper(rule), "BY")
 	}
 	if max(1, len(opt.Byhour))*max(1, len(opt.Byminute))*max(1, len(opt.Bysecond)) > 24 {
 		return false
@@ -756,11 +788,48 @@ func expandableRule(rule string, opt *rrule.ROption) bool {
 func matchCalendarObject(filter wcaldav.CompFilter, obj *wcaldav.CalendarObject) (bool, error) {
 	recurring, values := 0, 0
 	if canMatchTimeRange(filter, obj.Data.Component, &recurring, &values) {
-		if ok, err := wcaldav.Match(filter, obj); err == nil {
+		if ok, err := wcaldav.Match(overlapFilter(filter, obj.Data.Component), obj); err == nil {
 			return ok, nil
 		}
 	}
 	return wcaldav.Match(withoutTimeRange(filter), obj)
+}
+
+// The DAV library tests recurring start times only and excludes a
+// single event exactly at the lower bound. Widen that bound for VEVENT
+// so overlapping events reach the client. Never mutate the shared query.
+func overlapFilter(filter wcaldav.CompFilter, comp *goical.Component) wcaldav.CompFilter {
+	filter.Comps = slices.Clone(filter.Comps)
+	for i, child := range filter.Comps {
+		if child.Name != goical.CompEvent || child.Start.IsZero() {
+			continue
+		}
+		var padding time.Duration
+		for _, event := range comp.Children {
+			if event.Name != goical.CompEvent {
+				continue
+			}
+			ev := goical.Event{Component: event}
+			start, startErr := ev.DateTimeStart(child.Start.Location())
+			end, endErr := ev.DateTimeEnd(child.Start.Location())
+			if startErr != nil || endErr != nil {
+				continue
+			}
+			if currentRRule(event) != "" {
+				padding = max(padding, end.Sub(start)-time.Nanosecond)
+			} else if start.Equal(child.Start) {
+				padding = max(padding, time.Nanosecond)
+			} else if start.Before(child.Start) && end.Equal(child.End) {
+				// The library's covers-range test is strict at both ends.
+				filter.Comps[i].End = child.End.Add(-time.Nanosecond)
+			}
+		}
+		if padding > maxEventWindow {
+			return withoutTimeRange(filter)
+		}
+		filter.Comps[i].Start = child.Start.Add(-padding)
+	}
+	return filter
 }
 
 // canMatchTimeRange walks the components wcaldav.Match evaluates a time range
@@ -772,10 +841,14 @@ func canMatchTimeRange(filter wcaldav.CompFilter, comp *goical.Component, recurr
 	}
 	if !filter.Start.IsZero() {
 		*values += 1 + len(comp.Props[goical.PropExceptionDates]) + len(comp.Props[goical.PropRecurrenceDates])
+		// go-ical ignores RDATE without RRULE. Leave this range to
+		// the client instead of dropping explicit occurrences.
+		if comp.Props.Get(goical.PropRecurrenceDates) != nil && currentRRule(comp) == "" {
+			return false
+		}
 		if rule := currentRRule(comp); rule != "" {
 			*recurring++
-			opt, err := rrule.StrToROption(rule)
-			if err != nil || !expandableRule(rule, opt) {
+			if expansionOptions(rule, time.UTC) == nil {
 				return false
 			}
 			// wcaldav.Match finds no occurrence in a range without an end.
@@ -810,10 +883,10 @@ func withoutTimeRange(filter wcaldav.CompFilter) wcaldav.CompFilter {
 	return filter
 }
 
-func exceptionDates(ctx context.Context, comp *goical.Component, dtstart time.Time, allDay bool) []time.Time {
+func recurrenceDates(ctx context.Context, comp *goical.Component, name string, dtstart time.Time, allDay bool) []time.Time {
 	var out []time.Time
-	for _, p := range comp.Props[goical.PropExceptionDates] {
-		for _, raw := range strings.Split(p.Value, ",") {
+	for _, p := range comp.Props[name] {
+		for raw := range strings.SplitSeq(p.Value, ",") {
 			if ctx.Err() != nil {
 				return nil
 			}

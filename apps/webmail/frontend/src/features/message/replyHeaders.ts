@@ -27,7 +27,7 @@ function splitAddressList(raw: string): string[] {
 }
 
 function extractEmail(raw: string): string {
-  const lt = raw.indexOf("<");
+  const lt = raw.lastIndexOf("<");
   const gt = raw.indexOf(">", lt + 1);
   const candidate = lt >= 0 && gt > lt ? raw.slice(lt + 1, gt) : raw;
   return candidate.trim().replace(/^mailto:/i, "");

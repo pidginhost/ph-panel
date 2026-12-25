@@ -49,9 +49,13 @@ export function replyDraft(
   const sender = [message.reply_to, message.from].find(
     (value) => addressCandidates(value).length > 0,
   );
+  const authors = addressCandidates(message.from);
+  const ownMessage = authors.length === 1 && seen.has(authors[0]!.toLowerCase());
   let to = others(sender);
   // A reply to an own message continues with its recipients.
-  if (all || to.length === 0) to = [...to, ...others(message.to)];
+  if (all || (ownMessage && to.length === 0)) {
+    to = [...to, ...others(message.to)];
+  }
   if (to.length === 0) to = addressCandidates(sender).slice(0, 1);
   const cc = all ? others(message.cc) : [];
 

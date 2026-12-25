@@ -6,7 +6,7 @@
 // React Router hooks (`useNavigate`) ship from the `react-router`
 // package.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router";
 import { call, RpcError } from "@/lib/rpc";
@@ -17,6 +17,7 @@ const UNAUTHENTICATED_PROBLEM = "urn:phpanel:webmail:problem:unauthenticated";
 export default function Logout() {
   const nav = useNavigate();
   const queryClient = useQueryClient();
+  const started = useRef(false);
   const [failed, setFailed] = useState(false);
 
   const signOut = useCallback(async () => {
@@ -37,6 +38,8 @@ export default function Logout() {
   }, [nav, queryClient]);
 
   useEffect(() => {
+    if (started.current) return;
+    started.current = true;
     void signOut();
   }, [signOut]);
 

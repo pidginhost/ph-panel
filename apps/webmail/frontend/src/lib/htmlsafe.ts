@@ -59,7 +59,6 @@ export const STRICT_PROFILE: Config = {
     "src",
     "alt",
     "title",
-    "class",
     "cite",
     "colspan",
     "rowspan",
@@ -123,8 +122,15 @@ export function rewrite(safeHtml: string, opts: RewriteOptions): string {
   }
   const parsed = new DOMParser().parseFromString(safeHtml, "text/html");
 
+  // Only images have a source. Quoted mail also passes through here
+  // before the editor imports it into the application document.
+  for (const el of parsed.querySelectorAll("[src]:not(img)")) {
+    el.removeAttribute("src");
+  }
   const anchors = parsed.querySelectorAll("a");
   for (const a of Array.from(anchors)) {
+    const href = a.getAttribute("href");
+    if (!href || !externalLink(href)) a.removeAttribute("href");
     a.setAttribute("target", "_blank");
     a.setAttribute("rel", "noopener noreferrer");
   }
@@ -148,6 +154,21 @@ export function rewrite(safeHtml: string, opts: RewriteOptions): string {
   }
 
   return parsed.body.innerHTML;
+}
+
+// A popup leaves the sandbox. Never resolve a partial URL against the
+// webmail page or let a message invoke a route on this host.
+function externalLink(href: string): boolean {
+  try {
+    const url = new URL(href);
+    if (url.protocol === "mailto:") return true;
+    return (
+      /^https?:\/\//i.test(href) &&
+      url.hostname.replace(/\.$/, "") !== window.location.hostname.replace(/\.$/, "")
+    );
+  } catch {
+    return false;
+  }
 }
 
 function isTracker(src: string): boolean {

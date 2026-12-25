@@ -89,6 +89,11 @@ func (w *InviteWriter) withStoredEvent(ctx context.Context, ics []byte, fn func(
 		return rpcInternalProblem("invite has no event to store")
 	}
 	invited := events[0].Component
+	// A reply to an individual occurrence must never replace or
+	// delete the series. Only a single, unambiguous master can do so.
+	if !wholeInvitation(cal, invited) {
+		return nil
+	}
 	uid := eventUID(invited)
 	if uid == "" {
 		return rpcInternalProblem("invite event has no UID")
@@ -130,6 +135,32 @@ func (w *InviteWriter) withStoredEvent(ctx context.Context, ics []byte, fn func(
 	return err
 }
 
+func wholeInvitation(cal *goical.Calendar, master *goical.Component) bool {
+	if master.Props.Get(goical.PropRecurrenceID) != nil {
+		return false
+	}
+	for _, event := range cal.Events() {
+		if len(event.Props[goical.PropUID]) != 1 || len(event.Props[goical.PropOrganizer]) > 1 || len(event.Props[goical.PropSequence]) > 1 {
+			return false
+		}
+		if seq := event.Props.Get(goical.PropSequence); seq != nil {
+			if n, err := seq.Int(); err != nil || n < 0 {
+				return false
+			}
+		}
+		if event.Component == master {
+			continue
+		}
+		if event.Props.Get(goical.PropRecurrenceID) == nil || eventUID(event.Component) != eventUID(master) {
+			return false
+		}
+		if org := eventOrganizer(event.Component); org != "" && !strings.EqualFold(org, eventOrganizer(master)) {
+			return false
+		}
+	}
+	return true
+}
+
 // mayReplaceEvent reports whether an invitation may change the stored event.
 // Anyone can mail an invitation with a known UID, so it must name the same
 // organizer and must not be older. The owner's own events are never touched.
@@ -138,7 +169,7 @@ func mayReplaceEvent(stored *goical.Calendar, invited *goical.Component, owner s
 		return false
 	}
 	event := masterEventComponent(stored)
-	if event == nil {
+	if event == nil || !wholeInvitation(stored, event) {
 		return false
 	}
 	organizer := eventOrganizer(event)

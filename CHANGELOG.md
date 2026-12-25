@@ -26,7 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Webmail refreshes sidebar counts even when you open a folder just as new mail arrives.
 - Webmail no longer shows an empty message list now and then when you switch to a folder that has mail.
 - Webmail always opens, moves and deletes the message shown in the row, also when new mail arrives just after another message is removed.
-- Webmail calendars stay fast when an event repeats too often. An hourly or more frequent series shows only its first date.
+- Webmail calendars show short hourly series and extra dates, and warn when they cannot show every occurrence.
+- CalDAV clients receive events that start at the beginning of a sync window or continue into it.
+- Answering an invitation for one occurrence in webmail leaves the rest of the series intact.
 - Webmail shows invitations and calendar events sent from Outlook and Exchange at the right time.
 - Declining an invitation you accepted before in webmail now removes the event from your calendar.
 - An invitation can change or remove an event in your webmail calendar only when it comes with the same organizer. Events you created always stay.
@@ -35,10 +37,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Webmail shows subjects and names written in older character sets, and sends attachments whose names contain quotes or accents correctly.
 - Messages sent from webmail carry the display name and reply-to address of the chosen identity.
 - Signing in to webmail with another mailbox no longer shows or saves mail from the previous one, and a failed sign-out is reported.
+- Webmail lets you sign in again after a session expires and keeps unfinished replies and uploads with their original mailbox.
 - The webmail composer keeps text and attachments that you add while a draft is being saved.
 - The webmail composer shows the text of saved drafts and chosen templates.
+- Webmail keeps private replies from going to other recipients when the sender is missing or asks you to reply to yourself.
 - Replies sent from webmail stay in the same conversation for the people who receive them.
-- Links in webmail messages open in a new tab, and long messages get a taller frame that you can resize.
+- External web links in webmail messages open in a new tab, and long messages get a taller frame that you can resize.
+- Quoted messages no longer change the appearance of the webmail composer.
 - Reply, Reply all and Forward in webmail open with the recipients, subject and quoted message filled in, and keep text started in the quick reply.
 
 ## [1.8.0] - 2026-12-21
