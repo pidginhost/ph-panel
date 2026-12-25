@@ -127,6 +127,10 @@ func HandleImportZone(w http.ResponseWriter, r *http.Request) {
 	}
 
 	records, err := a.ImportZone(r.Context(), zoneID, body.BindData)
+	if errors.Is(err, adapter.ErrNoImportableRecords) {
+		appsdk.WriteError(w, http.StatusUnprocessableEntity, adapter.ErrNoImportableRecords.Error())
+		return
+	}
 	if err != nil {
 		writeRecordError(w, err)
 		return

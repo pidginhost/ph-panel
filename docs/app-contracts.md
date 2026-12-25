@@ -302,6 +302,15 @@ type DatabaseAdapter interface {
 
 The manager servers open the backend named in the launch credentials. File and DB Manager can call the panel's account agent proxy or open a direct connection. DNS Manager's panel provider calls the account DNS API.
 
+The panel refuses a zone import with no usable records before creating or
+changing a zone. It returns HTTP 422 with `error: "no_importable_records"`
+and the reasons in `data.skipped`. The DNS Manager web proxy returns the same
+status and error code. The desktop service rejects with that code. A partial
+import replaces the zone's customer records and the panel lists the rejected
+records in `data.skipped`. Older panels can return success with zero imports
+after deleting records. DNS Manager refreshes the list and asks the user to
+check it in that case.
+
 In standalone desktop builds, bound Wails services open the configured backend. The desktop-via-core contract above specifies how an HTTP adapter would instead call the app server through core.
 
 ## Core Responsibilities

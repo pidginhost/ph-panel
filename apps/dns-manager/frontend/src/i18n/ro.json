@@ -65,6 +65,7 @@
   "importing": "Se importă...",
   "importSuccess": "{{count}} înregistrări importate",
   "importNothingUsable": "Nicio înregistrare din acest text nu poate fi importată. Înregistrările DNS nu au fost modificate.",
+  "importZeroRecords": "Nu s-a importat nicio înregistrare. Verificați înregistrările DNS înainte de a încerca din nou.",
 
   "exportZone": "Export zonă",
   "export": "Export",

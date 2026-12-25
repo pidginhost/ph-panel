@@ -2,7 +2,9 @@ package account_test
 
 import (
 	"encoding/json"
+	"math"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -254,10 +256,12 @@ func TestImportDNSZoneWithNothingUsableKeepsRecords(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test")
 	}
-	f := newApexDNSFixture(t)
+	f := newCAAFixture(t)
 	f.createRecord(t, "A", "www", "192.0.2.50")
 	f.createRecord(t, "MX", "@", "mail.example.net.")
-	before := f.zoneRecords(t)
+	before, err := f.records.ListByZone(t.Context(), f.zone.ID)
+	require.NoError(t, err)
+	pushes := f.pushCount()
 	zoneBefore, err := repo.NewDnsZoneRepo(f.db).FindByDomainID(t.Context(), uuid.MustParse(f.domainID))
 	require.NoError(t, err)
 
@@ -269,6 +273,9 @@ func TestImportDNSZoneWithNothingUsableKeepsRecords(t *testing.T) {
 		"only comments":      {"; exported zone\n$TTL 3600\n", 0},
 		"only refused":       {"www 3600 IN A not-an-ip\n@ 3600 IN HINFO \"PC\" \"Linux\"\n", 2},
 		"only panel records": {"@ 3600 IN NS ns1.example.net.\n", 1},
+		"missing value":      {"www IN A", 1},
+		"open quote":         {"www IN TXT \"unfinished", 1},
+		"open group":         {"www IN TXT (\n \"unfinished\"", 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			body, err := json.Marshal(map[string]string{"bind_data": tc.bind})
@@ -279,11 +286,92 @@ func TestImportDNSZoneWithNothingUsableKeepsRecords(t *testing.T) {
 			var result dnsImportResult
 			decodeData(t, rec.Body.Bytes(), &result)
 			require.Len(t, result.Skipped, tc.skipped)
+			for _, skipped := range result.Skipped {
+				require.NotEmpty(t, skipped.Reason)
+			}
 
-			require.Equal(t, before, f.zoneRecords(t))
+			after, err := f.records.ListByZone(t.Context(), f.zone.ID)
+			require.NoError(t, err)
+			require.ElementsMatch(t, before, after)
+			require.Equal(t, pushes, f.pushCount())
 			zone, err := repo.NewDnsZoneRepo(f.db).FindByDomainID(t.Context(), uuid.MustParse(f.domainID))
 			require.NoError(t, err)
 			require.Equal(t, zoneBefore.Serial, zone.Serial)
 		})
 	}
+}
+
+func TestRefusedDNSImportDoesNotCreateZone(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	router, db, userID, accountID := setupAccountRouter(t)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	useFleetNameservers(t, "ns1.fleet.test")
+	id := mainDomainID(t, db, accountID)
+	rec := doJSON(t, router, accountToken(t, userID), http.MethodPost, "/domains/"+id+"/dns/import",
+		`{"bind_data":"; no records"}`)
+	requireStatus(t, rec, http.StatusUnprocessableEntity)
+	requireErrorCode(t, rec.Body.Bytes(), "no_importable_records")
+	zone, err := repo.NewDnsZoneRepo(db).FindByDomainID(t.Context(), uuid.MustParse(id))
+	require.NoError(t, err)
+	require.Nil(t, zone)
+}
+
+func TestDNSImportRollsBackOnSerialFailure(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newCAAFixture(t)
+	f.createRecord(t, "A", "old", "192.0.2.50")
+	before, err := f.records.ListByZone(t.Context(), f.zone.ID)
+	require.NoError(t, err)
+	pushes := f.pushCount()
+	// Force the last write, after replacement and CAA reconciliation, to fail.
+	_, err = f.db.ExecContext(t.Context(), "UPDATE dns_zones SET serial=$1 WHERE id=$2", math.MaxInt64, f.zone.ID)
+	require.NoError(t, err)
+	rec := f.do(t, http.MethodPost, "/dns/import", `{"bind_data":"@ IN CAA 0 issue \"example.org\""}`)
+	requireStatus(t, rec, http.StatusInternalServerError)
+	requireErrorCode(t, rec.Body.Bytes(), "zone_import_failed")
+	after, err := f.records.ListByZone(t.Context(), f.zone.ID)
+	require.NoError(t, err)
+	require.ElementsMatch(t, before, after)
+	require.Equal(t, pushes, f.pushCount())
+}
+
+func TestConcurrentDNSImportsReplaceWholeZone(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newCAAFixture(t)
+	before := f.zoneRecords(t)
+	start := make(chan struct{})
+	results := make(chan *httptest.ResponseRecorder, 2)
+	for _, body := range []string{
+		`{"bind_data":"one IN A 192.0.2.1\ntwo IN A 192.0.2.2\nbad IN TXT ("}`,
+		`{"bind_data":"three IN A 192.0.2.3\nfour IN A 192.0.2.4\nbad IN A"}`,
+	} {
+		go func() {
+			<-start
+			results <- f.do(t, http.MethodPost, "/dns/import", body)
+		}()
+	}
+	close(start)
+	for _, rec := range []*httptest.ResponseRecorder{<-results, <-results} {
+		requireStatus(t, rec, http.StatusOK)
+		var result dnsImportResult
+		decodeData(t, rec.Body.Bytes(), &result)
+		require.Equal(t, 2, result.Imported)
+		require.Len(t, result.Skipped, 1)
+		require.Equal(t, "bad", result.Skipped[0].Name)
+		require.NotEmpty(t, result.Skipped[0].Reason)
+	}
+	require.Contains(t, [][]string{
+		append([]string{"A one 192.0.2.1", "A two 192.0.2.2"}, before...),
+		append([]string{"A four 192.0.2.4", "A three 192.0.2.3"}, before...),
+	}, f.zoneRecords(t))
+	zone, err := repo.NewDnsZoneRepo(f.db).FindByDomainID(t.Context(), f.zone.DomainID)
+	require.NoError(t, err)
+	require.Equal(t, f.zone.Serial+2, zone.Serial)
+	require.Equal(t, 2, f.pushCount())
 }

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/stretchr/testify/require"
 
 	"github.com/pidginhost/ph-panel/apps/dns-manager/internal/adapter"
 	"github.com/pidginhost/ph-panel/pkg/appsdk"
@@ -21,10 +22,15 @@ const upstreamDetail = "upstream-detail-7f3a"
 // with status.
 func newPanelSessionRouter(t *testing.T, status int) (http.Handler, string) {
 	t.Helper()
+	return panelSessionWithResponse(t, status, `{"error":"token expired `+upstreamDetail+`"}`)
+}
+
+func panelSessionWithResponse(t *testing.T, status int, body string) (http.Handler, string) {
+	t.Helper()
 	panel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
-		_, _ = io.WriteString(w, `{"error":"token expired `+upstreamDetail+`"}`)
+		_, _ = io.WriteString(w, body)
 	}))
 	t.Cleanup(panel.Close)
 
@@ -42,6 +48,17 @@ func newPanelSessionRouter(t *testing.T, status int) (http.Handler, string) {
 		mountRoutes(r)
 	})
 	return router, sid
+}
+
+func TestDNSImportPreservesPanelRefusal(t *testing.T) {
+	router, sid := panelSessionWithResponse(t, http.StatusUnprocessableEntity,
+		`{"error":"no_importable_records","data":{"skipped":[]}}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/zones/zone-1/import", strings.NewReader(`{"bind_data":"; comment"}`))
+	req.AddCookie(&http.Cookie{Name: appsdk.SessionCookieName("dns-manager"), Value: sid})
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+	require.JSONEq(t, `{"error":"no_importable_records"}`, rec.Body.String())
 }
 
 // The panel access token in a DNS launch token expires long before the app

@@ -549,11 +549,6 @@ func (h *Handler) ImportDNSZone(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	zone, ok := h.getOrCreateZone(w, r, domain)
-	if !ok {
-		return
-	}
-
 	type skippedRecord struct {
 		Type    string `json:"type"`
 		Name    string `json:"name"`
@@ -568,13 +563,17 @@ func (h *Handler) ImportDNSZone(w http.ResponseWriter, r *http.Request) {
 			skipped = append(skipped, skippedRecord{Type: p.Type, Name: p.Name, Content: p.Content, Reason: reason})
 			continue
 		}
-		rec.ZoneID = zone.ID
 		toImport = append(toImport, rec)
 	}
 	// Replacing everything with nothing would only delete the zone's records.
 	if len(toImport) == 0 {
 		httputil.RespondErrorData(w, http.StatusUnprocessableEntity, "no_importable_records",
 			map[string]any{"skipped": skipped})
+		return
+	}
+
+	zone, ok := h.getOrCreateZone(w, r, domain)
+	if !ok {
 		return
 	}
 
@@ -595,6 +594,7 @@ func (h *Handler) ImportDNSZone(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		for _, rec := range toImport {
+			rec.ZoneID = zone.ID
 			if err := records.Create(r.Context(), &rec); err != nil {
 				return fmt.Errorf("creating %s record %s: %w", rec.Type, rec.Name, err)
 			}
