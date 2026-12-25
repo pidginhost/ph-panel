@@ -100,6 +100,45 @@ encode_panel_value() {
     esac
 }
 
+# ufw_has_rule reads `ufw status` on stdin and succeeds when any rule names
+# the TCP port in its "To" column: alone, in a list or range, with an address,
+# or through the OpenSSH profile.
+ufw_has_rule() {
+    awk -v port="$1" '
+        match($0, /[ \t]+(ALLOW|DENY|REJECT|LIMIT)([ \t]|$)/) {
+            n = split(substr($0, 1, RSTART - 1), words, /[ \t]+/)
+            for (i = 1; i <= n; i++) {
+                if (words[i] == "OpenSSH" && port == 22) found = 1
+                if (words[i] ~ /\/udp$/) continue
+                sub(/\/tcp$/, "", words[i])
+                m = split(words[i], ports, ",")
+                for (j = 1; j <= m; j++) {
+                    if (ports[j] == port) found = 1
+                    if (ports[j] ~ /^[0-9]+:[0-9]+$/) {
+                        split(ports[j], range, ":")
+                        if (range[1] + 0 <= port + 0 && port + 0 <= range[2] + 0) found = 1
+                    }
+                }
+            }
+        }
+        END { exit !found }
+    '
+}
+
+# open_ufw_ports opens each TCP port that has no rule yet. Installers run again
+# on every upgrade, and a port the operator scoped or closed must stay that way.
+open_ufw_ports() {
+    local ufw="$1" status port
+    shift
+    status="$(LC_ALL=C "$ufw" status 2>/dev/null || true)"
+    for port in "$@"; do
+        if ufw_has_rule "$port" <<<"$status"; then
+            continue
+        fi
+        "$ufw" allow "${port}/tcp" >/dev/null 2>&1 || true
+    done
+}
+
 if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
     return 0
 fi
@@ -525,9 +564,7 @@ done
 # and APP_URLS stay as the overlay left them: plain-HTTP app URLs would
 # point the https SPAs at ports it closed.
 if [[ ! -e "$OVERLAY_VHOST" ]]; then
-    for port in 8081 8082 8083 5177; do
-        "$UFW_BIN" allow ${port}/tcp >/dev/null 2>&1 || true
-    done
+    open_ufw_ports "$UFW_BIN" 8081 8082 8083 5177
     URLS="file-manager=http://${HOST}:8081,db-manager=http://${HOST}:8082,dns-manager=http://${HOST}:8083,webmail=http://${HOST}:5177"
     set_env_value "$PHPANEL_ENV" APP_URLS "$URLS"
 fi

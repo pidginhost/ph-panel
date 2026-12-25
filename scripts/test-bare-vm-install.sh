@@ -53,7 +53,7 @@ cat >"$bin/ufw" <<'SH'
 printf 'ufw %s\n' "$*" >>"$PHPANEL_TEST_INSTALL_LOG"
 if [ "$*" = status ]; then
   [ "${LC_ALL:-}" = C ] || exit 2
-  printf 'Status: %s\n' "$PHPANEL_TEST_UFW_STATUS"
+  printf 'Status: %s\n\n%s\n' "$PHPANEL_TEST_UFW_STATUS" "${PHPANEL_TEST_UFW_RULES:-}"
   exit "$PHPANEL_TEST_UFW_STATUS_EXIT"
 fi
 SH
@@ -548,6 +548,34 @@ for override in 9090 9092 0 65536 7980 07980 90a; do
 done
 root="$saved_root"
 run_install http://192.0.2.10:7980
+
+# Any rule the operator has for a port is their decision: a rerun must not
+# open that port to everyone again. A port without a rule is still opened.
+for rules in \
+  '9090/tcp                   ALLOW       192.0.2.20' \
+  '9090                       DENY        Anywhere' \
+  '192.0.2.10 9090/tcp        ALLOW       192.0.2.20' \
+  '80,9090/tcp                ALLOW IN    192.0.2.20                 # node a' \
+  '9000:9100/tcp (v6)         LIMIT       2001:db8::/32'; do
+  PHPANEL_TEST_UFW_RULES="To                         Action      From
+--                         ------      ----
+OpenSSH                    LIMIT       198.51.100.0/24
+$rules" run_install http://192.0.2.10:7980
+  for port in 22 9090; do
+    if grep -qx "ufw allow $port/tcp" "$log"; then
+      fail "rerun reopened port $port although ufw has: $rules"
+    fi
+  done
+  grep -qx 'ufw allow 7979/tcp' "$log" || fail "a rule for another port keeps 7979 closed"
+done
+for rules in \
+  '9090/udp                   ALLOW       Anywhere' \
+  '19090/tcp                  ALLOW       Anywhere' \
+  'Anywhere                   DENY        192.0.2.90 9090' \
+  '8000/tcp                   ALLOW       Anywhere                   # 9090 ALLOW x'; do
+  PHPANEL_TEST_UFW_RULES="$rules" run_install http://192.0.2.10:7980
+  grep -qx 'ufw allow 9090/tcp' "$log" || fail "9090 stays closed although no rule covers it: $rules"
+done
 
 # CSM must be managing its firewall before the installer can leave ufw
 # inactive. No package step may install or upgrade the competing manager.

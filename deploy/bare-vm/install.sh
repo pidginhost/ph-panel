@@ -604,9 +604,7 @@ if [[ "$CSM_FIREWALL" -eq 1 ]]; then
     fi
 else
     ufw --force enable >/dev/null 2>&1 || true
-    for port in "${ufw_ports[@]}"; do
-        ufw allow "${port}/tcp" >/dev/null 2>&1 || true
-    done
+    open_ufw_ports ufw "${ufw_ports[@]}"
 fi
 
 echo

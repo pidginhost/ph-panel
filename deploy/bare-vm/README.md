@@ -230,7 +230,9 @@ vhost is enabled. The gRPC control port (9090 unless `PHPANEL_GRPC_PORT`
 moved it) stays open because agent nodes dial it. No node exists at
 install time, so it is open to any address; replace it with per-node
 `ufw allow from <node-ip> to any port <grpc-port> proto tcp` rules using
-the saved port if you want it scoped.
+the saved port if you want it scoped. Reruns and upgrades leave a port alone
+once ufw has any rule for it. They open a port that has none, so close one with
+`ufw deny` instead of only deleting its rule.
 
 With CSM, allow TCP 80 and 443 before running the HTTPS installer. Once
 HTTPS works, close public access to TCP 7979, 7980, 5177 and 8081-8083 in

@@ -81,6 +81,9 @@ for arg in "$@"; do
   printf ' %s' "$arg" >>"$PHPANEL_TEST_INSTALL_APPS_LOG"
 done
 printf '\n' >>"$PHPANEL_TEST_INSTALL_APPS_LOG"
+if [[ "$*" == status ]]; then
+  printf 'Status: active\n\n8081/tcp                   ALLOW       192.0.2.20\n'
+fi
 SH
 chmod +x "$tmp/bin/ufw"
 
@@ -236,6 +239,10 @@ grep -qx "APP_URLS=file-manager=http://panel.example.test:8081,db-manager=http:/
 grep -qx "systemctl enable --now phpanel-webmail.service" "$log_file"
 grep -qx "systemctl restart phpanel.service" "$log_file"
 grep -qx "ufw allow 5177/tcp" "$log_file"
+if grep -qx "ufw allow 8081/tcp" "$log_file"; then
+  echo "install-apps reopened a port the operator scoped" >&2
+  exit 1
+fi
 
 # IP-dialed bare-VM with PHPANEL_MAIL_FQDN: webmail dials the IP but the
 # TLS ServerName is set to the FQDN so verification matches the managed
