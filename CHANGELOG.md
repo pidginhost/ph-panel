@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Table exports download again in the web database manager, and one that fails partway shows an error and never saves an incomplete file as finished.
 - The database manager applies edits and deletions to the rows you chose, even after you sort, filter, change page or switch tables.
 - The file manager no longer opens text files in older encodings for editing, so saving can no longer replace their accented letters.
+- Compressing files over FTP reports an error when a file cannot be read, and no longer leaves it out of the archive without a message.
 
 ## [1.8.0] - 2026-12-21
 

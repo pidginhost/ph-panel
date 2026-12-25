@@ -427,8 +427,9 @@ omitted. Invalid encoding is rejected before writing the file.
 
 A direct database query result is limited to 10,000 rows and 32 MiB of encoded
 columns and rows, including column names and JSON escapes. A larger result
-fails with a message to narrow the query. FTP reads and copies stage the file
-in the service's temporary directory instead of memory.
+fails with a message to narrow the query. FTP reads, copies and new archives
+stage the file in the service's temporary directory instead of memory. A new
+archive over FTP has the same entry count and size limits as extraction.
 
 ## Outbound webhooks
 

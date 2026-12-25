@@ -428,7 +428,9 @@ func (a *FTPAdapter) Chmod(_ context.Context, filePath string, mode os.FileMode)
 	return a.client.Chmod(abs, mode)
 }
 
-func (a *FTPAdapter) Compress(_ context.Context, paths []string, destPath, format string) error {
+// Compress builds the archive in a temporary file, for the reason spoolLocked
+// gives, and stores it only when every entry is in it.
+func (a *FTPAdapter) Compress(ctx context.Context, paths []string, destPath, format string) (err error) {
 	absDest, err := a.resolve(destPath)
 	if err != nil {
 		return err
@@ -445,49 +447,57 @@ func (a *FTPAdapter) Compress(_ context.Context, paths []string, destPath, forma
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	var buf bytes.Buffer
+	tmp, err := os.CreateTemp("", "phpanel-ftp-*")
+	if err != nil {
+		return fmt.Errorf("create spool file: %w", err)
+	}
+	archive := spooledFile{tmp}
+	defer func() { err = errors.Join(err, archive.Close()) }()
+
 	switch format {
 	case "zip":
-		if err := a.compressZip(absPaths, &buf); err != nil {
-			return err
-		}
+		err = a.compressZip(ctx, absPaths, archive)
 	case "tar.gz":
-		if err := a.compressTarGz(absPaths, &buf); err != nil {
-			return err
-		}
+		err = a.compressTarGz(ctx, absPaths, archive)
 	default:
-		return fmt.Errorf("unsupported format: %s", format)
+		err = fmt.Errorf("unsupported format: %s", format)
 	}
-	return a.client.Store(absDest, &buf)
+	if err != nil {
+		return err
+	}
+	if _, err := archive.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	return a.client.Store(absDest, archive)
 }
 
-func (a *FTPAdapter) compressZip(absPaths []string, buf *bytes.Buffer) error {
-	w := zip.NewWriter(buf)
-	defer w.Close() //nolint:errcheck
+// walkForArchive calls add for every file and directory under absPaths. A
+// directory has a name that ends in a slash and no content. Any entry that
+// cannot be read stops the walk, so an archive never lacks files silently.
+func (a *FTPAdapter) walkForArchive(ctx context.Context, absPaths []string, add func(name string, size int64, content io.Reader) error) error {
+	var budget archiveBudget
 	for _, abs := range absPaths {
 		baseDir := path.Dir(abs)
 		if err := a.client.Walk(abs, func(entryPath string, entry *ftp.Entry, err error) error {
-			if err != nil {
-				return nil //nolint:nilerr
+			if err = errors.Join(err, ctx.Err()); err != nil {
+				return fmt.Errorf("read %s: %w", entryPath, err)
 			}
-			relPath := strings.TrimPrefix(entryPath, baseDir+"/")
-			if relPath == "" {
-				relPath = path.Base(entryPath)
+			name := strings.TrimPrefix(strings.TrimPrefix(entryPath, baseDir), "/")
+			if name == "" { // the server root has no name of its own
+				return nil
 			}
-			if entry.Type == "dir" {
-				_, err := w.Create(relPath + "/")
-				return err
+			isDir := entry.Type == "dir"
+			size := entry.Size
+			if isDir {
+				size = 0
 			}
-			fw, err := w.Create(relPath)
-			if err != nil {
-				return err
+			if err := budget.reserve(size); err != nil {
+				return fmt.Errorf("archive entry %s: %w", name, err)
 			}
-			var data bytes.Buffer
-			if err := a.client.Retrieve(entryPath, &data); err != nil {
-				return err
+			if isDir {
+				return add(name+"/", 0, nil)
 			}
-			_, err = io.Copy(fw, &data)
-			return err
+			return a.addSpooled(entryPath, name, add)
 		}); err != nil {
 			return err
 		}
@@ -495,42 +505,47 @@ func (a *FTPAdapter) compressZip(absPaths []string, buf *bytes.Buffer) error {
 	return nil
 }
 
-func (a *FTPAdapter) compressTarGz(absPaths []string, buf *bytes.Buffer) error {
-	gw := gzip.NewWriter(buf)
-	defer gw.Close() //nolint:errcheck
+func (a *FTPAdapter) addSpooled(abs, name string, add func(name string, size int64, content io.Reader) error) (err error) {
+	f, err := a.spoolLocked(abs)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", abs, err)
+	}
+	defer func() { err = errors.Join(err, f.Close()) }()
+	// The listed size can be out of date by now.
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	return add(name, info.Size(), f)
+}
+
+func (a *FTPAdapter) compressZip(ctx context.Context, absPaths []string, dst io.Writer) error {
+	w := zip.NewWriter(dst)
+	err := a.walkForArchive(ctx, absPaths, func(name string, _ int64, content io.Reader) error {
+		fw, err := w.Create(name)
+		if err != nil || content == nil {
+			return err
+		}
+		_, err = io.Copy(fw, content)
+		return err
+	})
+	return errors.Join(err, w.Close())
+}
+
+func (a *FTPAdapter) compressTarGz(ctx context.Context, absPaths []string, dst io.Writer) error {
+	gw := gzip.NewWriter(dst)
 	tw := tar.NewWriter(gw)
-	defer tw.Close() //nolint:errcheck
-	for _, abs := range absPaths {
-		baseDir := path.Dir(abs)
-		if err := a.client.Walk(abs, func(entryPath string, entry *ftp.Entry, err error) error {
-			if err != nil {
-				return nil //nolint:nilerr
-			}
-			relPath := strings.TrimPrefix(entryPath, baseDir+"/")
-			if relPath == "" {
-				relPath = path.Base(entryPath)
-			}
-			if entry.Type == "dir" {
-				return tw.WriteHeader(&tar.Header{
-					Name: relPath + "/", Typeflag: tar.TypeDir, Mode: 0o755,
-				})
-			}
-			var data bytes.Buffer
-			if err := a.client.Retrieve(entryPath, &data); err != nil {
-				return err
-			}
-			if err := tw.WriteHeader(&tar.Header{
-				Name: relPath, Size: int64(data.Len()), Mode: 0o644,
-			}); err != nil {
-				return err
-			}
-			_, err = io.Copy(tw, &data)
-			return err
-		}); err != nil {
+	err := a.walkForArchive(ctx, absPaths, func(name string, size int64, content io.Reader) error {
+		if content == nil {
+			return tw.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeDir, Mode: 0o755})
+		}
+		if err := tw.WriteHeader(&tar.Header{Name: name, Size: size, Mode: 0o644}); err != nil {
 			return err
 		}
-	}
-	return nil
+		_, err := io.Copy(tw, content)
+		return err
+	})
+	return errors.Join(err, tw.Close(), gw.Close())
 }
 
 func (a *FTPAdapter) Extract(_ context.Context, archivePath, destDir string) error {
