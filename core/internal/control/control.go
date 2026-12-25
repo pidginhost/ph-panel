@@ -17,9 +17,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"math"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
@@ -274,30 +279,18 @@ func (s *Service) Heartbeat(ctx context.Context, req *panelv1.HeartbeatRequest) 
 		// optional features" — never as "unknown".
 		Capabilities: sanitizeCapabilities(req.GetCapabilities()),
 	}
-	if req.SentAt != nil {
-		snapshot.AgentSentAt = sql.NullTime{Time: req.SentAt.AsTime(), Valid: true}
+	snapshot.AgentSentAt = agentTimestamp(req.SentAt)
+	if req.SentAt != nil && !snapshot.AgentSentAt.Valid {
+		s.logger.Warn("ignored invalid heartbeat timestamp", "node_id", nodeID)
 	}
 	if req.Load != nil {
 		snapshot.Storage = storageSnapshot(req.Load.Storage)
 		if len(req.Load.Storage) > 0 && snapshot.Storage == nil {
 			s.logger.Warn("ignored invalid storage snapshot", "node_id", nodeID)
 		}
-		// Proto doc defines percentages as [0.0, 100.0]; values outside
-		// that range indicate a sampler bug in the agent. Store as-is
-		// for auditability (dashboards can flag the outlier) but log a
-		// warn so the condition does not stay invisible.
-		if pct := req.Load.GetCpuPct(); pct < 0 || pct > 100 {
-			s.logger.Warn("out-of-range cpu_pct in heartbeat", "node_id", nodeID, "cpu_pct", pct)
-		}
-		if pct := req.Load.GetMemPct(); pct < 0 || pct > 100 {
-			s.logger.Warn("out-of-range mem_pct in heartbeat", "node_id", nodeID, "mem_pct", pct)
-		}
-		if pct := req.Load.GetDiskPct(); pct < 0 || pct > 100 {
-			s.logger.Warn("out-of-range disk_pct in heartbeat", "node_id", nodeID, "disk_pct", pct)
-		}
-		snapshot.CPUPct = sql.NullFloat64{Float64: req.Load.GetCpuPct(), Valid: true}
-		snapshot.MemPct = sql.NullFloat64{Float64: req.Load.GetMemPct(), Valid: true}
-		snapshot.DiskPct = sql.NullFloat64{Float64: req.Load.GetDiskPct(), Valid: true}
+		snapshot.CPUPct = s.loadPercent(nodeID, "cpu_pct", req.Load.GetCpuPct())
+		snapshot.MemPct = s.loadPercent(nodeID, "mem_pct", req.Load.GetMemPct())
+		snapshot.DiskPct = s.loadPercent(nodeID, "disk_pct", req.Load.GetDiskPct())
 		snapshot.CPUCount = sql.NullInt32{Int32: req.Load.GetCpuCount(), Valid: true}
 		snapshot.MemTotalBytes = sql.NullInt64{Int64: int64(req.Load.GetMemTotalBytes()), Valid: true}   // #nosec G115 -- bounded by host RAM (uint64 → int64)
 		snapshot.DiskTotalBytes = sql.NullInt64{Int64: int64(req.Load.GetDiskTotalBytes()), Valid: true} // #nosec G115 -- bounded by disk size (uint64 → int64)
@@ -331,6 +324,27 @@ func (s *Service) Heartbeat(ctx context.Context, req *panelv1.HeartbeatRequest) 
 	}
 
 	return &panelv1.HeartbeatResponse{ServerTime: timestamppb.New(s.now())}, nil
+}
+
+// PostgreSQL rounds to microseconds. Truncate first so the last valid
+// protobuf instant cannot round up to year 10000 and break JSON output.
+func agentTimestamp(ts *timestamppb.Timestamp) sql.NullTime {
+	if !ts.IsValid() {
+		return sql.NullTime{}
+	}
+	return sql.NullTime{Time: ts.AsTime().Truncate(time.Microsecond), Valid: true}
+}
+
+// loadPercent prepares one heartbeat percentage for storage. The proto
+// defines them as [0.0, 100.0]; anything else is a sampler bug in the agent
+// and is logged. A finite outlier is stored as-is so dashboards can flag it.
+// NaN and infinities become unknown: JSON cannot encode them, so one stored
+// value would empty every response that includes the node.
+func (s *Service) loadPercent(nodeID uuid.UUID, name string, pct float64) sql.NullFloat64 {
+	if !(pct >= 0 && pct <= 100) {
+		s.logger.Warn("out-of-range percentage in heartbeat", "node_id", nodeID, "field", name, "value", pct)
+	}
+	return sql.NullFloat64{Float64: pct, Valid: !math.IsNaN(pct) && !math.IsInf(pct, 0)}
 }
 
 // ReportEvents ingests a batch of runtime events. Durable events and
@@ -370,9 +384,16 @@ func (s *Service) ReportEvents(ctx context.Context, req *panelv1.ReportEventsReq
 			continue
 		}
 
+		// Clean text for storage only. Removing bytes from identifiers or
+		// numbers can turn malformed usage into a valid update.
+		rawMetadata := ev.GetMetadata()
+		ev = storageEvent(ev)
+
 		occurredAt := s.now()
-		if ev.OccurredAt != nil {
-			occurredAt = ev.OccurredAt.AsTime()
+		if ts := agentTimestamp(ev.OccurredAt); ts.Valid {
+			occurredAt = ts.Time
+		} else if ev.OccurredAt != nil {
+			s.logger.Warn("ignored invalid event timestamp", "node_id", nodeID, "event_id", ev.EventId)
 		}
 
 		// Periodic host samples go to node_metrics instead: they are
@@ -391,6 +412,12 @@ func (s *Service) ReportEvents(ctx context.Context, req *panelv1.ReportEventsReq
 				if isFKViolation(err) {
 					sawFKViolation = true
 					break
+				}
+				if unstorableEvent(err, sample.EventID, sample.MetricType, "") {
+					s.logger.Warn("metric cannot be stored, dropped",
+						"node_id", nodeID, "event_id", ev.GetEventId(), "error", err)
+					accepted = append(accepted, ev.GetEventId())
+					continue
 				}
 				s.logger.Warn("metric insert failed, will be retried",
 					"node_id", nodeID, "event_id", ev.GetEventId(), "error", err)
@@ -421,6 +448,12 @@ func (s *Service) ReportEvents(ctx context.Context, req *panelv1.ReportEventsReq
 					sawFKViolation = true
 					break
 				}
+				if unstorableEvent(err, row.EventID, row.EventType, row.Severity) {
+					s.logger.Warn("event cannot be stored, dropped",
+						"node_id", nodeID, "event_id", ev.GetEventId(), "error", err)
+					accepted = append(accepted, ev.GetEventId())
+					continue
+				}
 				s.logger.Warn("event insert failed, will be retried",
 					"node_id", nodeID, "event_id", ev.GetEventId(), "error", err)
 				// Do not ack — agent will retry.
@@ -431,7 +464,7 @@ func (s *Service) ReportEvents(ctx context.Context, req *panelv1.ReportEventsReq
 		// account's usage fields. These samples have no durable event
 		// row, so a failed write must remain unacked for retry.
 		if ev.GetEventType() == "tenant_usage" {
-			if err := s.applyTenantUsage(ctx, nodeID, ev.GetMetadata()); err != nil {
+			if err := s.applyTenantUsage(ctx, nodeID, rawMetadata); err != nil {
 				continue
 			}
 		}
@@ -439,13 +472,13 @@ func (s *Service) ReportEvents(ctx context.Context, req *panelv1.ReportEventsReq
 		// domain's ssl_expires_at / issuer / fingerprint. Best effort:
 		// the event row above is the durable record.
 		if ev.GetEventType() == "cert_renewed" {
-			s.applyCertRenewed(ctx, nodeID, ev.GetMetadata())
+			s.applyCertRenewed(ctx, nodeID, rawMetadata)
 		}
 		// Side-effect for mailbox_usage events: roll forward the
 		// per-mailbox used_mb column. It follows the same retry rule as
 		// tenant usage because it has no durable event row.
 		if ev.GetEventType() == "mailbox_usage" {
-			if err := s.applyMailboxUsage(ctx, nodeID, ev.GetMetadata()); err != nil {
+			if err := s.applyMailboxUsage(ctx, nodeID, rawMetadata); err != nil {
 				continue
 			}
 		}
@@ -530,7 +563,7 @@ func (s *Service) applyTenantUsage(ctx context.Context, nodeID uuid.UUID, md map
 	}
 	var writeErr error
 	if v, ok := md["disk_used_mb"]; ok && v != "" {
-		mb, err := parseInt64(v)
+		mb, err := parseUsageMB(v)
 		if err != nil {
 			s.logger.Warn("tenant_usage event: bad disk_used_mb", "value", v)
 		} else if err := s.usage.UpdateDiskUsed(ctx, nodeID, tid, mb); err != nil {
@@ -551,7 +584,7 @@ func (s *Service) applyTenantUsage(ctx context.Context, nodeID uuid.UUID, md map
 			writeErr = errors.Join(writeErr, errors.New("exact traffic writer unavailable"))
 		}
 	} else if v, ok := md["bandwidth_used_mb"]; ok && v != "" {
-		mb, err := parseInt64(v)
+		mb, err := parseUsageMB(v)
 		if err != nil {
 			s.logger.Warn("tenant_usage event: bad bandwidth_used_mb", "value", v)
 		} else if err := s.usage.UpdateBandwidthUsed(ctx, nodeID, tid, mb); err != nil {
@@ -561,7 +594,7 @@ func (s *Service) applyTenantUsage(ctx context.Context, nodeID uuid.UUID, md map
 		}
 	}
 	if v, ok := md["redis_used_mb"]; ok && v != "" {
-		mb, err := parseInt64(v)
+		mb, err := parseUsageMB(v)
 		if err != nil {
 			s.logger.Warn("tenant_usage event: bad redis_used_mb", "value", v)
 		} else if err := s.usage.UpdateRedisUsed(ctx, nodeID, tid, mb); err != nil {
@@ -590,17 +623,17 @@ func (s *Service) applyTenantUsage(ctx context.Context, nodeID uuid.UUID, md map
 			}
 		}
 		if v := md["concurrent_procs"]; v != "" {
-			if parsed, err := parseInt64(v); err != nil {
+			if parsed, valid := parseUsageInt(v); !valid {
 				s.logger.Warn("tenant_usage event: bad concurrent_procs", "value", v)
 			} else {
-				procs = int(parsed)
+				procs = parsed
 			}
 		}
 		if v := md["error_count_5min"]; v != "" {
-			if parsed, err := parseInt64(v); err != nil {
+			if parsed, valid := parseUsageInt(v); !valid {
 				s.logger.Warn("tenant_usage event: bad error_count_5min", "value", v)
 			} else {
-				errs = int(parsed)
+				errs = parsed
 			}
 		}
 		// Only call if at least one field parsed successfully —
@@ -624,14 +657,14 @@ func (s *Service) applyTenantUsage(ctx context.Context, nodeID uuid.UUID, md map
 		usedMB := int64(-1)
 		limitMB := int64(-1)
 		if v := md["memory_used_mb"]; v != "" {
-			if parsed, err := parseInt64(v); err != nil {
+			if parsed, err := parseUsageMB(v); err != nil {
 				s.logger.Warn("tenant_usage event: bad memory_used_mb", "value", v)
 			} else {
 				usedMB = parsed
 			}
 		}
 		if v := md["memory_limit_mb"]; v != "" {
-			if parsed, err := parseInt64(v); err != nil {
+			if parsed, err := parseUsageMB(v); err != nil {
 				s.logger.Warn("tenant_usage event: bad memory_limit_mb", "value", v)
 			} else {
 				limitMB = parsed
@@ -722,7 +755,7 @@ func (s *Service) applyMailboxUsage(ctx context.Context, nodeID uuid.UUID, md ma
 		return nil
 	}
 	addr := md["address"]
-	if addr == "" {
+	if addr == "" || strings.ContainsRune(addr, '\x00') {
 		return nil
 	}
 	usedStr := md["used_mb"]
@@ -744,7 +777,7 @@ func (s *Service) applyMailboxUsage(ctx context.Context, nodeID uuid.UUID, md ma
 		s.dropUnplaced("mailbox_usage", nodeID, home, "address", addr)
 		return nil
 	}
-	if err := s.mailbox.UpdateUsageOnNode(ctx, nodeID, addr, int(used)); err != nil {
+	if err := s.mailbox.UpdateUsageOnNode(ctx, nodeID, addr, used); err != nil {
 		s.logger.Warn("mailbox_usage event: write used_mb failed",
 			"node_id", nodeID, "address", addr, "used_mb", used, "error", err)
 		return fmt.Errorf("write mailbox used_mb: %w", err)
@@ -772,9 +805,10 @@ func parseUsageTenantID(value string) (uuid.UUID, bool) {
 	return id, err == nil
 }
 
-func parseUsageInt(value string) (int64, bool) {
-	n, err := parseInt64(value)
-	return n, err == nil
+// parseUsageInt fits the mailbox and runtime counters stored as SQL INTEGER.
+func parseUsageInt(value string) (int, bool) {
+	n, err := strconv.ParseUint(value, 10, 31)
+	return int(n), err == nil
 }
 
 // parseInt64 accepts unsigned decimal usage that fits a signed BIGINT.
@@ -786,13 +820,27 @@ func parseInt64(v string) (int64, error) {
 	return int64(n), nil
 }
 
+// maxUsageMB is one EiB, far above any real host. Fleet totals sum these
+// columns into a BIGINT, so one value near its limit would fail them all.
+const maxUsageMB = 1 << 40
+
+func parseUsageMB(v string) (int64, error) {
+	mb, err := parseInt64(v)
+	if err == nil && mb > maxUsageMB {
+		return 0, errors.New("size out of range")
+	}
+	return mb, err
+}
+
+var plainDecimal = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?$`)
+
 // parseFloat64 parses cpu_pct_5min ("12.34" / "100.00" /
 // "0.0"). Strict — leading/trailing whitespace, sign characters,
 // hex floats, scientific notation are all rejected so a malformed
 // agent can't smuggle a non-numeric value through.
 func parseFloat64(v string) (float64, error) {
-	if v == "" {
-		return 0, errors.New("empty")
+	if !plainDecimal.MatchString(v) {
+		return 0, errors.New("not a plain decimal")
 	}
 	return strconv.ParseFloat(v, 64)
 }
@@ -821,6 +869,45 @@ func isFKViolation(err error) bool {
 		return pqErr.Code == "23503"
 	}
 	return false
+}
+
+// A SQLSTATE alone cannot tell whether the event caused the failure.
+// Only severity has a length limit, and only the ID and type retain NULs.
+// Metrics have no severity column.
+func unstorableEvent(err error, id, kind, severity string) bool {
+	var pg *pq.Error
+	if !errors.As(err, &pg) {
+		return false
+	}
+	switch pg.Code {
+	case "22001":
+		return utf8.RuneCountInString(severity) > 10
+	case "22021":
+		return strings.ContainsRune(id, '\x00') || strings.ContainsRune(kind, '\x00')
+	case "54000": // an indexed event field exceeds the btree tuple size
+		return pg.Routine == "_bt_check_third_page" || pg.Routine == "index_form_tuple" || pg.Routine == "index_form_tuple_context"
+	}
+	return false
+}
+
+// PostgreSQL text and jsonb cannot store NULs in forwarded log lines.
+// Keep the original ID for acknowledgements and never merge distinct IDs.
+func storageEvent(ev *panelv1.Event) *panelv1.Event {
+	clean := func(v string) string { return strings.ReplaceAll(v, "\x00", "") }
+	metadata := make(map[string]string, len(ev.Metadata))
+	// Prefer the original spelling on collision, then a stable ordering
+	// among malformed keys so redelivery always stores the same sample.
+	for _, k := range slices.Sorted(maps.Keys(ev.Metadata)) {
+		key := clean(k)
+		if _, exists := metadata[key]; !exists || key == k {
+			metadata[key] = clean(ev.Metadata[k])
+		}
+	}
+	return &panelv1.Event{
+		EventId: ev.EventId, EventType: ev.EventType, OccurredAt: ev.OccurredAt,
+		Severity: clean(ev.Severity), ResourceType: clean(ev.ResourceType),
+		ResourceId: clean(ev.ResourceId), Message: clean(ev.Message), Metadata: metadata,
+	}
 }
 
 // encodeMetadata marshals the wire-format map into the JSONB form

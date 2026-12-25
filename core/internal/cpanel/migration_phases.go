@@ -90,7 +90,9 @@ func (s *MigrationService) phaseStaging(ctx context.Context, job *models.CpanelM
 	// Sized before the fetch: an archive the node cannot hold should be
 	// refused here rather than after hours of transfer. The empty staging_id
 	// form reports the staging area itself, which is all that exists yet.
-	status, err := client.GetStagingStatus(ctx, &agentv1.GetStagingStatusRequest{})
+	statusCtx, cancel := context.WithTimeout(ctx, nodeCallTimeout)
+	defer cancel()
+	status, err := client.GetStagingStatus(statusCtx, &agentv1.GetStagingStatusRequest{})
 	if err != nil {
 		return fmt.Errorf("cpanel migration: read the node's staging status: %w", err)
 	}
@@ -181,13 +183,15 @@ func (s *MigrationService) phaseParsing(ctx context.Context, job *models.CpanelM
 	}
 	defer closeConn() //nolint:errcheck
 
-	stream, err := client.ExtractMetadata(ctx, &agentv1.ExtractMetadataRequest{StagingId: job.StagingID})
+	callCtx, cancel := context.WithTimeout(ctx, nodeWorkTimeout)
+	defer cancel()
+	stream, err := client.ExtractMetadata(callCtx, &agentv1.ExtractMetadataRequest{StagingId: job.StagingID})
 	if err != nil {
-		return fmt.Errorf("cpanel migration: read the archive metadata: %w", err)
+		return fmt.Errorf("cpanel migration: read the archive metadata: %w", nodeWorkError(ctx, callCtx, err))
 	}
 	_, encoded, err := runParsing(stream)
 	if err != nil {
-		return err
+		return nodeWorkError(ctx, callCtx, err)
 	}
 	if err := s.store.AttachPlan(ctx, job.ID, encoded); err != nil {
 		return retryPhase(err)
@@ -221,7 +225,9 @@ func (s *MigrationService) phaseApplying(ctx context.Context, job *models.Cpanel
 	if s.tenants == nil {
 		return errors.New("cpanel migration: no tenant probe is configured")
 	}
-	ready, err := s.tenants(ctx, *job.NodeID, *job.AccountID)
+	probeCtx, cancel := context.WithTimeout(ctx, nodeCallTimeout)
+	defer cancel()
+	ready, err := s.tenants(probeCtx, *job.NodeID, *job.AccountID)
 	if err != nil {
 		return fmt.Errorf("cpanel migration: ask the node whether the tenant exists: %w", err)
 	}
@@ -370,11 +376,14 @@ func (s *MigrationService) phaseTransferring(ctx context.Context, job *models.Cp
 	if err != nil {
 		return retryPhase(err)
 	}
-	stream, err := client.ApplyData(ctx, request)
+	callCtx, cancel := context.WithTimeout(ctx, nodeWorkTimeout)
+	defer cancel()
+	stream, err := client.ApplyData(callCtx, request)
 	if err != nil {
-		return fmt.Errorf("cpanel migration: start the node-side apply: %w", err)
+		return fmt.Errorf("cpanel migration: start the node-side apply: %w", nodeWorkError(ctx, callCtx, err))
 	}
 	outcome, streamErr := collectApplyProgress(stream)
+	streamErr = nodeWorkError(ctx, callCtx, streamErr)
 	outcome.prepend(refused)
 	sanitizeTransferOutcome(outcome, secrets)
 	if err := s.attachTransferOutcome(ctx, job, result, outcome); err != nil {

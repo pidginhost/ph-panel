@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# The installed modes must not depend on the operator's umask.
+umask 002
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 tmp="$(mktemp -d)"
@@ -81,6 +83,16 @@ for arg in "$@"; do
   printf ' %s' "$arg" >>"$PHPANEL_TEST_INSTALL_APPS_LOG"
 done
 printf '\n' >>"$PHPANEL_TEST_INSTALL_APPS_LOG"
+if [[ "$*" == status || "$*" == 'status verbose' ]]; then
+  if [[ -n "${PHPANEL_TEST_UFW_BROKEN:-}" ]]; then echo "ERROR: problem running iptables" >&2; exit 1; fi
+  if [[ -n "${PHPANEL_TEST_UFW_INACTIVE:-}" ]]; then echo "Status: inactive"; exit 0; fi
+  printf 'Status: active\n\n8081/tcp                   ALLOW       192.0.2.20\n'
+  if [[ "$*" == 'status verbose' ]]; then
+    echo '8082,8083/tcp (Managers)   DENY IN     Anywhere'
+  else
+    echo 'Managers                   DENY        Anywhere'
+  fi
+fi
 SH
 chmod +x "$tmp/bin/ufw"
 
@@ -91,6 +103,8 @@ printf '%s\n' "\$@" >>"\$PHPANEL_TEST_INSTALL_APPS_LOG"
 exec "$real_awk" "\$@"
 SH
 chmod +x "$tmp/bin/awk"
+chmod 0777 "$bundle/apps/file-manager/dist"
+chmod 0666 "$bundle/apps/file-manager/dist/index.html"
 
 if PHPANEL_INSTALL_ROOT="$install_root" \
 PHPANEL_BUNDLE_ROOT="$bundle" \
@@ -105,6 +119,9 @@ PHPANEL_MAIL_FQDN=$'mail.example.test"\nEnvironment="INSECURE_TLS=true' \
   exit 1
 fi
 grep -q "PHPANEL_MAIL_FQDN must be a DNS hostname" "$tmp/err-invalid-fqdn"
+
+mkdir -p "$install_root/opt/phpanel"
+chmod 0775 "$install_root/opt/phpanel"
 
 # Units written by earlier installers carried the signing key inline. A
 # rerun must replace them with units that hold no secret.
@@ -126,6 +143,15 @@ PHPANEL_TEST_INSTALL_APPS_LOG="$log_file" \
 file_mode() {
   stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"
 }
+
+# The service user runs the apps but must not be able to replace them.
+apps_dir="$install_root/opt/phpanel/apps"
+[[ "$(file_mode "$install_root/opt/phpanel")" == 755 ]] || { echo "service can replace apps directory" >&2; exit 1; }
+if [[ -n "$(find "$apps_dir" -perm /022)" || -n "$(find "$apps_dir" ! -perm -044)" ]]; then
+  echo "staged apps have the wrong mode" >&2
+  find "$apps_dir" -printf '%m %p\n' >&2
+  exit 1
+fi
 
 # Unit files are world-readable and `systemctl show` prints inline
 # Environment= values, so the signing key lives only in a 0640 env file.
@@ -236,6 +262,14 @@ grep -qx "APP_URLS=file-manager=http://panel.example.test:8081,db-manager=http:/
 grep -qx "systemctl enable --now phpanel-webmail.service" "$log_file"
 grep -qx "systemctl restart phpanel.service" "$log_file"
 grep -qx "ufw allow 5177/tcp" "$log_file"
+if grep -qx "ufw allow 8081/tcp" "$log_file"; then
+  echo "install-apps reopened a port the operator scoped" >&2
+  exit 1
+fi
+if grep -Eqx 'ufw allow 808[23]/tcp' "$log_file"; then
+  echo "install-apps reopened a port covered by a ufw profile" >&2
+  exit 1
+fi
 
 # IP-dialed bare-VM with PHPANEL_MAIL_FQDN: webmail dials the IP but the
 # TLS ServerName is set to the FQDN so verification matches the managed
@@ -334,7 +368,7 @@ run_fresh() {
   PHPANEL_SERVICE_USER="$(id -un)" \
   PHPANEL_SERVICE_GROUP="$(id -gn)" \
   PHPANEL_SYSTEMCTL_BIN="$tmp/bin/systemctl" \
-  PHPANEL_UFW_BIN="$tmp/bin/ufw" \
+  PHPANEL_UFW_BIN="${PHPANEL_TEST_UFW_BIN:-$tmp/bin/ufw}" \
   PHPANEL_TEST_INSTALL_APPS_LOG="$log_file" \
   PHPANEL_ADMIN_EMAIL="ops@example.com" \
   PATH="$tmp/bin:$PATH" \
@@ -461,6 +495,34 @@ grep -qxF "ENCRYPTION_KEY_PREVIOUS=$panel_key" "$fresh_env" || {
 }
 grep -qxF 'CORE_SERVICE_TOKEN=operator token' "$fresh_env"
 cmp -s "$fresh_root/etc/phpanel/operator.env" "$tmp/operator-before"
+
+: >"$log_file"
+if PHPANEL_TEST_UFW_BROKEN=1 run_fresh 2>"$tmp/ufw-error"; then
+  echo "install-apps accepted an unreadable ruleset" >&2
+  exit 1
+fi
+grep -q 'ufw' "$tmp/ufw-error"
+# A host may use another firewall. The upgrade must still finish there.
+: >"$log_file"
+PHPANEL_TEST_UFW_INACTIVE=1 run_fresh || {
+  echo "install-apps stopped on a host where ufw is inactive" >&2
+  exit 1
+}
+grep -q 'restart phpanel.service' "$log_file"
+PHPANEL_TEST_UFW_BIN="$tmp/bin/no-ufw" run_fresh || {
+  echo "install-apps stopped on a host without ufw" >&2
+  exit 1
+}
+mkdir -p "$fresh_root/opt/csm"
+touch "$fresh_root/opt/csm/csm"
+chmod +x "$fresh_root/opt/csm/csm"
+printf 'TRUSTED_PROXY_CIDRS=\n' >>"$fresh_env"
+PHPANEL_TEST_UFW_INACTIVE=1 run_fresh
+grep -qx 'TRUSTED_PROXY_CIDRS=' "$fresh_env"
+if grep -q '^ufw allow ' "$log_file"; then
+  echo "install-apps added rules to an inactive firewall" >&2
+  exit 1
+fi
 
 # An explicit empty token still overrides the base file in systemd.
 # Generating a replacement only in the base file would leave it unused.

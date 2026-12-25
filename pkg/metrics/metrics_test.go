@@ -135,3 +135,26 @@ func scrape(t *testing.T) string {
 	}
 	return rec.Body.String()
 }
+
+// Clients choose the method, so anything outside the standard set must share
+// one series.
+func TestHTTPMiddleware_UnknownMethodsShareOneLabel(t *testing.T) {
+	r := chi.NewRouter()
+	r.Use(metrics.HTTPMiddleware)
+	r.Get("/method-label", func(http.ResponseWriter, *http.Request) {})
+	for _, method := range []string{http.MethodGet, "PROPFIND", "MADEUP1", "MADEUP2", "get"} {
+		r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(method, "/method-label", nil))
+	}
+
+	body := scrape(t)
+	for _, leaked := range []string{"MADEUP1", "MADEUP2", "get"} {
+		if strings.Contains(body, `method="`+leaked+`"`) {
+			t.Errorf("client-chosen method %q became a label", leaked)
+		}
+	}
+	for _, want := range []string{`method="GET",route="/method-label"`, `method="PROPFIND"`, `method="other"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("expected %s in metrics, got:\n%s", want, body)
+		}
+	}
+}

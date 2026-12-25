@@ -188,7 +188,7 @@ Caller: Owner. Authentication: Session JWT.
 | POST | `/api/admin/nodes/{id}/ip-addresses/{ipID}/ptr` | Handles POST /api/admin/nodes/{id}/ip-addresses/{ipID}/ptr: the node's provider sets the address's reverse DNS to its name. |
 | PATCH | `/api/admin/nodes/{id}/labels` | Replaces the node's label set. |
 | GET | `/api/admin/nodes/{id}/preflight` | Executes the readiness probes for a single node. |
-| POST | `/api/admin/nodes/{id}/provision/retry` | Re-mints the bootstrap token and re-runs the state machine for a node stuck in `error` or for a node where the panel restarted mid-provision. |
+| POST | `/api/admin/nodes/{id}/provision/retry` | Re-mints the bootstrap token and re-runs the state machine for a node stuck in `error`, where a panel restart mid-provision also leaves it. |
 | POST | `/api/admin/nodes/{id}/ptr` | Maps an existing node's hostname to its IP at the provider's rDNS service. |
 | POST | `/api/admin/nodes/{id}/push` | Manually triggers a config push to the node's agent. |
 | POST | `/api/admin/nodes/{id}/services` | - |

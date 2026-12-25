@@ -149,7 +149,7 @@ func TestBootstrapFixtures_PreservePKI_Integration(t *testing.T) {
 	})
 	require.Equal(t, before, snapshot(t), "fixture cleanup changed unrelated PKI")
 	t.Run("provider provisioning", func(t *testing.T) {
-		r, fixtureDB, ownerID := setupProvisionerRouter(t)
+		r, fixtureDB, ownerID := setupProvisionerRouter(t, "")
 		require.Equal(t, before, snapshot(t), "fixture setup changed unrelated PKI")
 		nodeID, cleanup := seedFleetNode(t, fixtureDB, nil)
 		t.Cleanup(cleanup)

@@ -257,6 +257,8 @@ func (s *RestoreService) ListSnapshots(ctx context.Context, accountID uuid.UUID)
 	if s.list == nil {
 		return nil, ErrRestoreServiceMisconfigured
 	}
+	ctx, cancel := context.WithTimeout(ctx, RestoreJobTimeout)
+	defer cancel()
 	return s.list(ctx, &agentv1.ListBackupSnapshotsRequest{TenantId: accountID.String()})
 }
 
@@ -278,6 +280,8 @@ func (s *RestoreService) Browse(ctx context.Context, accountID uuid.UUID, snapsh
 	if err != nil {
 		return nil, err
 	}
+	ctx, cancel := context.WithTimeout(ctx, RestoreJobTimeout)
+	defer cancel()
 	return s.browse(ctx, &agentv1.BrowseBackupSnapshotRequest{
 		TenantId:   accountID.String(),
 		SnapshotId: snapshotID,
@@ -425,6 +429,8 @@ func (s *RestoreService) Restore(ctx context.Context, accountID uuid.UUID, req R
 		}
 	}
 
+	ctx, cancel := context.WithTimeout(ctx, RestoreJobTimeout)
+	defer cancel()
 	resp, err := s.restore(ctx, &agentv1.RestoreBackupPathsRequest{
 		TenantId:    accountID.String(),
 		SnapshotId:  snapshotID,

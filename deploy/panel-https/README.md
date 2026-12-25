@@ -77,9 +77,10 @@ The panel has its own setting, `PHPANEL_TRUSTED_PROXIES` in `/etc/phpanel/env`.
 The installer sets it to `127.0.0.1/32` and keeps a value that is already there.
 Without it the panel sees every request as coming from nginx: API token IP
 allowlists do not match, all users share one login failure counter and one
-request limit, and the session list shows `127.0.0.1`. A panel installed with an
-earlier release does not have it: add the line and restart `phpanel`, or run the
-installer again.
+request limit, and the session list shows `127.0.0.1`. Earlier releases did not
+set it, and an upgrade with an earlier `deploy/bare-vm/install.sh` removed it.
+Rerunning either installer puts a missing line back. To set your own value, or an
+empty one, use this line or `/etc/phpanel/operator.env`, which wins.
 
 Plain HTTP (`:80`) returns `301` to the HTTPS equivalent on every
 subdomain — except `/.well-known/acme-challenge/` which has to

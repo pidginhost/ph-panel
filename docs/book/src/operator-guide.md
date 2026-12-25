@@ -135,6 +135,15 @@ Provider provisioning (`POST /api/admin/providers/<id>/nodes`) and its retry
 If `PHPANEL_PUBLIC_URL` is unset all three answer `503 public_url_not_configured`
 and mint no token, and provisioning creates no node; the installers in
 `deploy/` set it.
+A retry is accepted only after provisioning has failed. While it is running, or
+once the node is ready, the retry answers `409 provision_not_retryable` and the
+current install command stays valid. A run that ended without recording its
+result, for example in a database outage, can be retried 43 minutes after
+its last change. The panel checks for abandoned runs at startup and every
+minute. Starting another replica leaves active runs alone.
+If the provider confirmed creation just as the panel stopped, the panel
+tries to save the VM ID before recording the failure. Retry polls a known
+VM. If the ID is missing, check the provider for an existing VM before retrying.
 
 The node preflight panel checks public DNS, reverse DNS, agent reachability, and
 provider VM state. For mail-enabled nodes it also queries the configured DNSBL
@@ -292,6 +301,10 @@ until the affected account and domain pins have been moved.
 
 ## Backup, restore, and migration jobs
 
+The panel waits up to 10 seconds for a node to save backup settings.
+Initializing the repository can take up to 6 hours, like listing snapshots.
+If either call times out, check the node before retrying.
+
 A running backup, full restore, node migration, or database cluster migration
 row carries a heartbeat that the panel refreshes every minute while the work is
 in progress. A row that goes five minutes without one was left by a panel
@@ -330,6 +343,11 @@ or live backup for the day. Liveness is checked when each tenant is reached,
 even in a long pass. A running row with a lapsed heartbeat does not count, so a
 crash does not cost the tenant that day's backup. A backup whose caller goes
 away still records its outcome.
+
+The pass visits nodes one after another. One tenant's backup may take up to 12
+hours and one forget up to 6. A node that reaches a limit is marked as failed
+for that tenant and left until the next pass, so it cannot stop the backups of
+the other nodes.
 
 The hourly retention sweep forgets expired snapshots, which prunes the whole
 restic repository under an exclusive lock. It does not run during a backup
@@ -419,6 +437,9 @@ and interrupted jobs that have no agent progress event. The tenant sees the outc
 the last restore on their Backups page when they sign back in. One restore runs
 per tenant at a time, and a restore and a node migration of the same tenant
 refuse each other with `409`.
+
+Listing, browsing and restoring selected paths each have a 6 hour limit.
+A restore during a node migration shares the migration's 12 hour limit.
 
 The restore keeps its account claim through resumption and outcome recording,
 including after cancellation. A worker whose claim was released cannot resume
@@ -1849,6 +1870,9 @@ keeps serving what it already has.
 
 Invalid conflict pages stop the current read. The panel retains valid
 diagnostics already read and retries the pending configuration later.
+The same applies when a node keeps sending pages past the size or time limit of
+one read. A zone health read past its limits fails instead, because a partial
+one would look like missing zones.
 
 A node whose agent stops sending heartbeats, or no longer reports DNS
 cluster support, gets nothing new until it reports again. A node that fails

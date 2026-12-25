@@ -556,3 +556,51 @@ func TestScan_RepairsAccountsWithMissingResources(t *testing.T) {
 		t.Fatalf("mail DNS owed for %v, want only the missing mailbox's domain", owed)
 	}
 }
+
+// hungAgent accepts the call and never answers.
+type hungAgent struct{ limit time.Duration }
+
+func (h *hungAgent) ListResources(ctx context.Context) (*agentv1.ListResourcesResponse, error) {
+	if deadline, ok := ctx.Deadline(); ok {
+		h.limit = time.Until(deadline)
+	}
+	return nil, context.DeadlineExceeded
+}
+
+func (*hungAgent) Close() error { return nil }
+
+// A scan visits nodes one after another, so a node that never answers must
+// not hold up the rest.
+func TestScanner_LimitsEachInventoryCall(t *testing.T) {
+	agent := &hungAgent{}
+	var events []*models.NodeEvent
+	s, err := orphans.NewScanner(orphans.ScannerDeps{
+		ListNodes: func(context.Context) ([]orphans.ScannableNode, error) {
+			return []orphans.ScannableNode{{ID: uuid.New(), AgentURL: "https://192.0.2.1:9443"}}, nil
+		},
+		PanelResources: func(context.Context, uuid.UUID) ([]orphans.Ref, error) { return nil, nil },
+		IsHealthy:      func(context.Context, uuid.UUID) (bool, error) { return true, nil },
+		Dial: func(context.Context, orphans.ScannableNode) (orphans.AgentLister, error) {
+			return agent, nil
+		},
+		Emit: func(_ context.Context, ev *models.NodeEvent) error {
+			events = append(events, ev)
+			return nil
+		},
+		ResolveStale:  func(context.Context, uuid.UUID, []orphans.DriftKey, time.Time) (int64, error) { return 0, nil },
+		ScanStartedAt: func(context.Context) (time.Time, error) { return time.Now(), nil },
+		Interval:      time.Hour,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Scan(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if agent.limit <= 0 || agent.limit > time.Minute {
+		t.Errorf("inventory call limit = %s, want one of at most a minute", agent.limit)
+	}
+	if len(events) != 1 || events[0].EventType != orphans.EventScanFailed {
+		t.Errorf("events = %+v, want one scan failure", events)
+	}
+}

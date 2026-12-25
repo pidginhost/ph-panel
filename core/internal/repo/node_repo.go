@@ -169,6 +169,42 @@ func (r *NodeRepo) SetProvisionState(ctx context.Context, id uuid.UUID, state, e
 	return err
 }
 
+// ClaimProvisionRetry moves a node whose provisioning run has ended back into
+// the state machine and reports whether it did, so of several retries only one
+// starts a run. A run ends in the error state. One that could not record its
+// end, after a crash or a database outage, is taken over once the row has not
+// changed for staleAfter, including time to record a failure.
+//
+// A node that has a VM resumes at creating: that stage only polls the VM, while
+// pending would create another one.
+func (r *NodeRepo) ClaimProvisionRetry(ctx context.Context, id uuid.UUID, staleAfter time.Duration) (bool, error) {
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE nodes SET provision_state = CASE WHEN COALESCE(provider_vm_id, '') = '' THEN $2 ELSE $3 END,
+		 provision_error = NULL, updated_at = clock_timestamp()
+		 WHERE id = $1 AND (provision_state = $4
+		   OR (provision_state IN ('pending','creating','cloud_init','registering') AND updated_at < NOW() - $5 * INTERVAL '1 second'))`,
+		id, models.ProvisionStatePending, models.ProvisionStateCreating, models.ProvisionStateError,
+		staleAfter.Seconds(),
+	)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// FailStaleProvisions checks age and state in the same write as the
+// transition, so a concurrent retry or successful bootstrap wins.
+func (r *NodeRepo) FailStaleProvisions(ctx context.Context, staleAfter time.Duration) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE nodes
+		SET provision_state = 'error',
+		    provision_error = 'Provisioning interrupted. Click Retry to issue a fresh install command.',
+		    updated_at = clock_timestamp()
+		WHERE provision_state IN ('pending','creating','cloud_init','registering')
+		  AND updated_at < NOW() - $1 * INTERVAL '1 second'`, staleAfter.Seconds())
+	return err
+}
+
 // SetProviderVMID records the provider-side VM identifier and
 // updates ip/agent_url once the VM has booted enough that we know
 // where to dial it.

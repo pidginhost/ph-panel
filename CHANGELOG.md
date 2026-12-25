@@ -57,6 +57,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Static site work left unfinished now waits quietly while the account is on billing hold and resumes when the hold ends.
 - A removed domain no longer keeps a DNS zone that blocks its next owner or changes to its node.
 
+- Servers can resend valid events and metrics after unrelated database errors.
+- Invalid server timestamps no longer hide fleet health or event listings.
+- Command-line cPanel imports now stop if the destination server never finishes the upload or import.
+- Panel and app upgrades respect incoming port restrictions set through ufw application profiles.
+- Retrying setup after a panel shutdown can reuse a server the provider just created.
+- Saving backup settings and testing the repository now time out if the server stops responding.
+- Starting another panel replica leaves active server setups alone and abandoned setups become retryable without a restart.
+- Servers can resend events and usage updates after a temporary database failure.
+- A silent server no longer holds a restore open indefinitely.
+- Upgrades keep explicitly empty lists of trusted proxies for the panel and Webmail.
+- Requests with made-up HTTP methods no longer make the panel and Webmail use more and more memory.
+- One server that reports broken usage figures no longer empties the fleet and account lists or zeroes the dashboard totals.
+- One event the panel cannot store no longer stops all later events and usage figures from that server.
+- One misbehaving DNS server can no longer stall DNS updates for the others or exhaust the panel's memory.
+- Backups, restores and other long operations no longer fail after about two minutes on servers with an older agent.
+- One server that stops answering no longer blocks backups, resource checks and cPanel migrations on all other servers.
+- Retrying a server's setup twice at once no longer creates a second server at the provider. The second attempt is refused.
+- Upgrading a panel behind HTTPS no longer makes all visitors share one login lockout and one request limit.
+- Upgrades keep your own ufw rules for the SSH, agent, panel and app ports instead of opening those ports to everyone again.
+- Panel and app programs now belong to root, so a compromised web app cannot replace a program that root runs.
 - Builds from source keep the same versions of shared controls and virtual lists when refreshing dependencies.
 - Webmail refreshes sidebar counts even when you open a folder just as new mail arrives.
 - Webmail no longer shows an empty message list now and then when you switch to a folder that has mail.
