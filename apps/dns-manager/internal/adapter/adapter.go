@@ -29,7 +29,7 @@ type RecordInput struct {
 	Name     string `json:"name"`
 	Content  string `json:"content"`
 	TTL      int    `json:"ttl"`
-	Priority int    `json:"priority,omitempty"`
+	Priority int    `json:"priority"`
 	Proxied  bool   `json:"proxied,omitempty"`
 	Comment  string `json:"comment,omitempty"`
 }

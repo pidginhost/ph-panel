@@ -1223,11 +1223,14 @@ func (h *Handler) ListSubdomains(w http.ResponseWriter, r *http.Request) {
 // record on the agent's knot zone.
 var subdomainPrefixRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$`)
 
+// maxSubdomainPrefixLen is what the prefix column holds.
+const maxSubdomainPrefixLen = 100
+
 // normalizeSubdomainPrefix lowercases and trims the prefix and reports
 // whether it is a valid subdomain label sequence.
 func normalizeSubdomainPrefix(raw string) (string, bool) {
 	p := strings.ToLower(strings.TrimSpace(raw))
-	if p == "" || len(p) > 253 || !subdomainPrefixRe.MatchString(p) {
+	if p == "" || len(p) > maxSubdomainPrefixLen || !subdomainPrefixRe.MatchString(p) {
 		return "", false
 	}
 	return p, true
@@ -1295,7 +1298,7 @@ func (h *Handler) AddSubdomain(w http.ResponseWriter, r *http.Request) {
 			httputil.RespondError(w, http.StatusNotFound, "domain_not_found")
 			return
 		}
-		httputil.RespondError(w, http.StatusConflict, "subdomain_already_exists")
+		respondCreateError(w, err, "subdomain_already_exists", "subdomain_create_failed")
 		return
 	}
 
@@ -1575,7 +1578,7 @@ func (h *Handler) CreateEmailAccount(w http.ResponseWriter, r *http.Request) {
 			httputil.RespondError(w, http.StatusNotFound, "domain_not_found")
 			return
 		}
-		httputil.RespondError(w, http.StatusConflict, fmt.Sprintf("email %s already exists", localPart))
+		respondCreateError(w, err, fmt.Sprintf("email %s already exists", localPart), "email_create_failed")
 		return
 	}
 
@@ -1826,7 +1829,7 @@ func (h *Handler) CreateEmailForwarder(w http.ResponseWriter, r *http.Request) {
 			httputil.RespondError(w, http.StatusNotFound, "domain_not_found")
 			return
 		}
-		httputil.RespondError(w, http.StatusConflict, "forwarder_already_exists")
+		respondCreateError(w, err, "forwarder_already_exists", "forwarder_create_failed")
 		return
 	}
 

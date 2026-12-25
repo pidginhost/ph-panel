@@ -58,7 +58,7 @@ type dnsRecordRequest struct {
 	Name     string `json:"name"`
 	Content  string `json:"content"`
 	TTL      int    `json:"ttl"`
-	Priority int    `json:"priority"`
+	Priority *int   `json:"priority"`
 	Comment  string `json:"comment"`
 }
 
@@ -110,7 +110,12 @@ func applyDNSRecordUpdate(rec *models.DnsRecord, req dnsRecordRequest) {
 	if req.TTL > 0 {
 		rec.TTL = req.TTL
 	}
-	rec.Priority = req.Priority
+	switch {
+	case req.Priority != nil:
+		rec.Priority = *req.Priority
+	case rec.Type != "MX" && rec.Type != "SRV":
+		rec.Priority = 0
+	}
 	rec.Comment = req.Comment
 	// An edit hands the record to the tenant for good: the mail DNS
 	// automation only rewrites rows it still owns.
@@ -300,13 +305,15 @@ func (h *Handler) CreateDNSRecord(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rec := &models.DnsRecord{
-		ZoneID:   zone.ID,
-		Type:     req.Type,
-		Name:     req.Name,
-		Content:  normalizeRecordContent(req.Type, req.Content),
-		TTL:      req.TTL,
-		Priority: req.Priority,
-		Comment:  req.Comment,
+		ZoneID:  zone.ID,
+		Type:    req.Type,
+		Name:    req.Name,
+		Content: normalizeRecordContent(req.Type, req.Content),
+		TTL:     req.TTL,
+		Comment: req.Comment,
+	}
+	if req.Priority != nil {
+		rec.Priority = *req.Priority
 	}
 	var err error
 	if rec.Type == "CAA" {
@@ -391,6 +398,10 @@ func (h *Handler) UpdateDNSRecord(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
+		if isUniqueViolation(err) {
+			httputil.RespondError(w, http.StatusConflict, "record_already_exists")
+			return
+		}
 		httputil.RespondError(w, http.StatusInternalServerError, "record_update_failed")
 		return
 	}

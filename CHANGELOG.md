@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Creating a subdomain, mailbox or forwarder now says that it already exists only when that is the reason it failed.
+- Changing a DNS record without giving a priority keeps the priority it has, and a change that repeats another record says so.
 - A failed app installation no longer leaves an unused database that counts against the plan and blocks a new try.
 - The limit on Git repositories now also holds when several are created at the same moment.
 - A download of a file, access log or mailbox that breaks off now fails in the browser instead of leaving a damaged file, and large transfers get more time.
