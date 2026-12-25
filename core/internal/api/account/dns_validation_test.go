@@ -6,9 +6,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/pidginhost/ph-panel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
 	"github.com/pidginhost/ph-panel/core/internal/service"
 )
 
@@ -244,4 +246,44 @@ func TestDNSZoneExportImportsUnchanged(t *testing.T) {
 		require.Equal(t, "NS", s.Type, "%+v", s)
 	}
 	require.ElementsMatch(t, before, published())
+}
+
+// An import replaces the customer's records, so a file with nothing to put
+// in their place must leave them alone.
+func TestImportDNSZoneWithNothingUsableKeepsRecords(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newApexDNSFixture(t)
+	f.createRecord(t, "A", "www", "192.0.2.50")
+	f.createRecord(t, "MX", "@", "mail.example.net.")
+	before := f.zoneRecords(t)
+	zoneBefore, err := repo.NewDnsZoneRepo(f.db).FindByDomainID(t.Context(), uuid.MustParse(f.domainID))
+	require.NoError(t, err)
+
+	for name, tc := range map[string]struct {
+		bind    string
+		skipped int
+	}{
+		"blank":              {"\n  \n", 0},
+		"only comments":      {"; exported zone\n$TTL 3600\n", 0},
+		"only refused":       {"www 3600 IN A not-an-ip\n@ 3600 IN HINFO \"PC\" \"Linux\"\n", 2},
+		"only panel records": {"@ 3600 IN NS ns1.example.net.\n", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body, err := json.Marshal(map[string]string{"bind_data": tc.bind})
+			require.NoError(t, err)
+			rec := f.do(t, http.MethodPost, "/dns/import", string(body))
+			requireStatus(t, rec, http.StatusUnprocessableEntity)
+			requireErrorCode(t, rec.Body.Bytes(), "no_importable_records")
+			var result dnsImportResult
+			decodeData(t, rec.Body.Bytes(), &result)
+			require.Len(t, result.Skipped, tc.skipped)
+
+			require.Equal(t, before, f.zoneRecords(t))
+			zone, err := repo.NewDnsZoneRepo(f.db).FindByDomainID(t.Context(), uuid.MustParse(f.domainID))
+			require.NoError(t, err)
+			require.Equal(t, zoneBefore.Serial, zone.Serial)
+		})
+	}
 }

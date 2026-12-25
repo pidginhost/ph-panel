@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 import {
   Dialog,
   DialogContent,
@@ -31,6 +32,8 @@ export function ImportDialog({
       await onImport(bindData);
       setBindData("");
       onOpenChange(false);
+    } catch (err) {
+      toast.error(`${err}`.includes("no_importable_records") ? t("importNothingUsable") : `${err}`);
     } finally {
       setLoading(false);
     }

@@ -571,6 +571,12 @@ func (h *Handler) ImportDNSZone(w http.ResponseWriter, r *http.Request) {
 		rec.ZoneID = zone.ID
 		toImport = append(toImport, rec)
 	}
+	// Replacing everything with nothing would only delete the zone's records.
+	if len(toImport) == 0 {
+		httputil.RespondErrorData(w, http.StatusUnprocessableEntity, "no_importable_records",
+			map[string]any{"skipped": skipped})
+		return
+	}
 
 	// The import replaces every customer record in one transaction; the
 	// panel-managed apex NS and SOA rows stay as they are.

@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Two quick changes to a domain, DNS zone, cron job or database user no longer end with the older one in effect on the server.
 - The DNS tab and API now refuse records the nameserver cannot use, which stopped later DNS changes of the domain, and accept full names such as www.example.com.
 - DNS zone import now reads normal zone files, including repeated names, multi-line values and $ORIGIN, and lists every record it skips with the reason.
+- Importing a zone file without any usable record now says so and leaves the DNS records of the domain unchanged.
 - An exported DNS zone can be imported again without damaging long TXT records such as DKIM keys.
 - Creating a subdomain, mailbox or forwarder now says that it already exists only when that is the reason it failed.
 - Changing a DNS record without giving a priority keeps the priority it has, and a change that repeats another record says so.

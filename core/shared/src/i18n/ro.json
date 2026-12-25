@@ -3535,6 +3535,7 @@
   "errors.invalid_webhook_id": "Acest webhook nu a putut fi identificat. Reîncărcați pagina și încercați din nou.",
   "errors.wordpress_install_failed": "WordPress nu a putut fi instalat deoarece cererea către server a eșuat. Încercați din nou peste câteva momente.",
   "errors.zone_get_failed": "Zona DNS nu a putut fi încărcată",
+  "errors.no_importable_records": "Nicio înregistrare din acest fișier nu poate fi importată. Înregistrările DNS nu au fost modificate.",
   "errors.zone_import_failed": "Zona DNS nu a putut fi importată",
   "errors.zone_lookup_failed": "Zona DNS nu a putut fi căutată",
   "errors.zones_list_failed": "Zonele DNS nu au putut fi încărcate",

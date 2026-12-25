@@ -1660,7 +1660,8 @@ of the same name is still accepted and the nameserver refuses it.
 A zone import takes a zone file as BIND reads it: `$TTL`, `$ORIGIN`, lines that
 repeat the last name, values in parentheses and several quoted strings. It
 replaces the records of the domain and lists each record it skipped with a
-reason. A zone export can be imported again.
+reason. A zone export can be imported again. A file with no usable record is
+refused with `422 no_importable_records` and changes nothing.
 
 ### Extra CAA issuers
 

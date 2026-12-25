@@ -3740,6 +3740,7 @@
   "errors.invalid_webhook_id": "This webhook could not be identified. Reload the page and try again.",
   "errors.wordpress_install_failed": "WordPress could not be installed because the request to the server failed. Try again in a moment.",
   "errors.zone_get_failed": "Could not load DNS zone",
+  "errors.no_importable_records": "No record in this file can be imported. Your DNS records were not changed.",
   "errors.zone_import_failed": "Could not import the DNS zone",
   "errors.zone_lookup_failed": "Could not look up DNS zone",
   "errors.zones_list_failed": "Could not load DNS zones",
