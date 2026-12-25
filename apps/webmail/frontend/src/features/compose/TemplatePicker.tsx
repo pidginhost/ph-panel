@@ -14,6 +14,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { call } from "@/lib/rpc";
 import { useAuth } from "@/features/auth/authStore";
 import { useCompose } from "./composeStore";
+import { textToHtml } from "./textToHtml";
 
 interface TemplateWire {
   id: string;
@@ -42,10 +43,10 @@ interface TemplateSetBody {
 const TEMPLATE_QUERY_KEY = ["templates"] as const;
 const TEMPLATE_CREATE_ID = "new";
 
-// draftHasContent reports whether the composer holds work that applying a
-// template would overwrite, so apply only prompts when there is something
-// to lose.
-function draftHasContent(): boolean {
+// draftHasContent reports whether the composer holds work that a template or
+// a reply would overwrite, so they only prompt when there is something to
+// lose.
+export function draftHasContent(): boolean {
   const s = useCompose.getState();
   return (
     s.subject.trim() !== "" ||
@@ -168,7 +169,7 @@ export function TemplatePicker() {
     }
     const store = useCompose.getState();
     store.setSubject(t.subject);
-    store.setBody(t.body_html ?? "", t.body_text);
+    store.setBody(t.body_html || textToHtml(t.body_text), t.body_text);
     setOpen(false);
   }
 

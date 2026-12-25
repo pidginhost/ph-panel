@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -55,9 +56,15 @@ func (f *fakeReplySender) SendReply(_ context.Context, _ uuid.UUID, to, subject 
 }
 
 type fakeInviteWriter struct {
-	calls int
-	ics   []byte
-	err   error
+	calls   int
+	ics     []byte
+	removed []string
+	err     error
+}
+
+func (f *fakeInviteWriter) RemoveEvent(_ context.Context, ics []byte) error {
+	f.removed = append(f.removed, string(ics))
+	return f.err
 }
 
 func (f *fakeInviteWriter) WriteAcceptedEvent(_ context.Context, ics []byte) error {
@@ -124,6 +131,32 @@ func TestCalendarRsvpAcceptSendsReplyAndWritesEvent(t *testing.T) {
 	}
 	if writer.calls != 1 {
 		t.Fatalf("event not written on accept: %d", writer.calls)
+	}
+}
+
+func TestCalendarRsvpDeclineRemovesEarlierAcceptedEvent(t *testing.T) {
+	sender := &fakeReplySender{}
+	writer := &fakeInviteWriter{}
+	h := CalendarRsvp(CalendarRsvpDeps{Source: &fakeInviteSource{raw: inviteRaw()}, Reply: sender, Writer: writer})
+	rsvp := func(partStat string) error {
+		_, err := h(inviteSession(t), json.RawMessage(`{"email_id":"`+inviteEmailID+`","part_stat":"`+partStat+`"}`))
+		return err
+	}
+	if err := rsvp("tentative"); err != nil {
+		t.Fatalf("tentative: %v", err)
+	}
+	if len(writer.removed) != 0 {
+		t.Fatalf("tentative removed %v", writer.removed)
+	}
+	if err := rsvp("declined"); err != nil {
+		t.Fatalf("declined: %v", err)
+	}
+	if len(writer.removed) != 1 || !strings.Contains(writer.removed[0], "UID:evt-9@x\r\n") {
+		t.Fatalf("decline removed %v", writer.removed)
+	}
+	writer.err = errors.New("agent down")
+	if err := rsvp("declined"); err == nil {
+		t.Fatal("a failed removal must be reported")
 	}
 }
 

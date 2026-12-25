@@ -8,9 +8,8 @@ import (
 
 // CacheKey scopes a cache entry to a single mailbox state. StateTok
 // is opaque from the cache's point of view; in practice callers pass
-// a string built from UIDVALIDITY plus the highest UID observed (or
-// any equivalent state token) so a mailbox mutation invalidates the
-// entry implicitly. AccountID groups entries for the per-account
+// a string built from UIDVALIDITY, UIDNEXT and the message count so a
+// mailbox mutation invalidates the entry implicitly. AccountID groups entries for the per-account
 // memory bound.
 type CacheKey struct {
 	AccountID string

@@ -20,6 +20,7 @@
 // real microtask order; the dedicated debounce tests still exercise
 // the timer with fake-time advancement.
 
+import { deferred } from "@/test/deferred";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
 
@@ -54,6 +55,7 @@ const draftId = "11111111-2222-3333-4444-555555555555";
 const originalFetch = globalThis.fetch;
 
 beforeEach(() => {
+  document.cookie = "phpanel_webmail_csrf=tab; Path=/";
   callMock.mockReset();
   localityMock.mockReset();
   blobBaseMock.mockReset();
@@ -208,6 +210,7 @@ describe("useDraftSync — hash-first agent locality save", () => {
         const url = typeof input === "string" ? input : input.toString();
         expect(url).toBe(`/dav-proxy/blob/${sha}`);
         expect(init?.method).toBe("PUT");
+        expect(new Headers(init?.headers).get("X-CSRF-Token")).toBe("tab");
         const sent = init?.body;
         // The body must be a Blob (or File which is a Blob subclass),
         // not a JSON-serialised representation.
@@ -354,4 +357,191 @@ describe("useDraftSync — panel locality fallback", () => {
     expect(args).not.toHaveProperty("mime_body_base64");
     expect(args).not.toHaveProperty("attachment_hashes");
   });
+});
+
+describe("useDraftSync — changes during a save", () => {
+  function pending(name: string): Attachment {
+    return {
+      blob_id: "",
+      filename: name,
+      mime: "text/plain",
+      size: name.length,
+      pendingBytes: new Blob([name]),
+    };
+  }
+
+  // startSave runs flushNow up to its first Draft/set, which waits.
+  async function startSave(reply: Record<string, unknown>) {
+    const { promise: gate, resolve: release } = deferred<void>();
+    callMock.mockImplementationOnce(async () => {
+      await gate;
+      return reply;
+    });
+    const { result, unmount } = renderHook(() => useDraftSync());
+    act(() => useCompose.getState().setBody("<p>one</p>", "one"));
+    let saving: Promise<void> = Promise.resolve();
+    act(() => {
+      saving = result.current.flushNow();
+    });
+    await waitFor(() => expect(callMock).toHaveBeenCalledTimes(1));
+    return {
+      unmount,
+      finish: () =>
+        act(async () => {
+          release();
+          await saving;
+        }),
+    };
+  }
+
+  it.each([
+    ["agent", { draft_id: draftId, revision: "1:2" }],
+    ["panel", { updated: { [draftId]: { content_version: 2 } } }],
+  ])("keeps the draft dirty under %s locality", async (locality, reply) => {
+    localityMock.mockResolvedValue(locality);
+    primeDraft();
+    const { finish, unmount } = await startSave(reply);
+    act(() => {
+      useCompose.getState().setBody("<p>one two</p>", "one two");
+      useCompose.getState().setAttachments([pending("late")]);
+    });
+    await finish();
+    const s = useCompose.getState();
+    expect(s.dirty).toBe(true);
+    expect(s.attachments[0]?.pendingBytes).toBeInstanceOf(Blob);
+    expect([s.revision, s.contentVersion]).toEqual(
+      locality === "agent" ? ["1:2", 1] : ["1:1", 2],
+    );
+    unmount();
+  });
+
+  it("does not touch another draft opened meanwhile", async () => {
+    primeDraft();
+    const { finish, unmount } = await startSave({
+      draft_id: draftId,
+      revision: "1:2",
+    });
+    act(() =>
+      useCompose.setState({ draftId: "other", revision: "9:9", dirty: true }),
+    );
+    await finish();
+    expect(useCompose.getState()).toMatchObject({
+      draftId: "other",
+      revision: "9:9",
+      dirty: true,
+    });
+    unmount();
+  });
+
+  it("does not save another draft's content under the old id", async () => {
+    primeDraft();
+    const { promise: gate, resolve: release } = deferred<void>();
+    localityMock.mockImplementation(async () => {
+      await gate;
+      return "agent";
+    });
+    const { result, unmount } = renderHook(() => useDraftSync());
+    act(() => useCompose.getState().setSubject("mine"));
+    const saving = result.current.flushNow();
+    act(() => useCompose.getState().reset());
+    await act(async () => {
+      release();
+      await saving;
+    });
+    expect(callMock).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it("keeps an attachment added while another one is hashed", async () => {
+    primeDraft();
+    const { promise: gate, resolve: release } = deferred<void>();
+    const first = pending("first");
+    const bytes = first.pendingBytes!;
+    const read = bytes.arrayBuffer.bind(bytes);
+    bytes.arrayBuffer = async () => {
+      await gate;
+      return read();
+    };
+    callMock.mockResolvedValue({ draft_id: draftId, revision: "1:2" });
+    const { result, unmount } = renderHook(() => useDraftSync());
+    act(() => useCompose.getState().setAttachments([first]));
+    const saving = result.current.flushNow();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    act(() =>
+      useCompose
+        .getState()
+        .setAttachments([
+          ...useCompose.getState().attachments,
+          pending("second"),
+        ]),
+    );
+    await act(async () => {
+      release();
+      await saving;
+    });
+    expect(useCompose.getState().attachments.map((a) => a.filename)).toEqual([
+      "first",
+      "second",
+    ]);
+    const args = callMock.mock.calls[0]?.[1] as { attachment_hashes: string[] };
+    expect(args.attachment_hashes).toHaveLength(2);
+    unmount();
+  });
+});
+
+it("does not upload or retry an old draft after an account reset", async () => {
+  primeDraft();
+  const sha = "a".repeat(64);
+  useCompose.getState().setAttachments([{
+    blob_id: "", filename: "note", mime: "text/plain", size: 1,
+    pendingBytes: new Blob(["a"]), sha256: sha,
+  }]);
+  callMock.mockImplementationOnce(async () => {
+    useCompose.getState().reset();
+    return { missing_attachment_hashes: [sha] };
+  }).mockResolvedValue({ revision: "1:3" });
+  globalThis.fetch = vi.fn(async () => new Response(null));
+  const { result } = renderHook(() => useDraftSync());
+  await act(async () => result.current.flushNow());
+  expect(fetch).not.toHaveBeenCalled();
+  expect(callMock).toHaveBeenCalledTimes(1);
+});
+
+it("serializes flushes across a composer remount", async () => {
+  primeDraft();
+  const first = deferred<void>();
+  callMock.mockImplementationOnce(async () => {
+    await first.promise;
+    return { revision: "1:2" };
+  }).mockResolvedValue({ revision: "1:3" });
+  useCompose.getState().setSubject("one");
+  const old = renderHook(() => useDraftSync());
+  const saving = old.result.current.flushNow();
+  await waitFor(() => expect(callMock).toHaveBeenCalledTimes(1));
+  old.unmount();
+  useCompose.getState().setSubject("two");
+  const next = renderHook(() => useDraftSync());
+  await act(async () => {
+    const second = next.result.current.flushNow();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    first.resolve();
+    await Promise.all([saving, second]);
+  });
+  expect(callMock.mock.calls[1]?.[1]).toMatchObject({ if_match: "1:2" });
+  expect(useCompose.getState()).toMatchObject({ dirty: false, revision: "1:3" });
+});
+
+it("keeps a panel draft dirty when the server omits the update result", async () => {
+  primeDraft();
+  localityMock.mockResolvedValue("panel");
+  callMock.mockResolvedValue({});
+  useCompose.getState().setSubject("unsaved");
+  const { result } = renderHook(() => useDraftSync());
+  await act(async () => {
+    await expect(result.current.flushNow()).rejects.toThrow(/version/i);
+  });
+  expect(useCompose.getState().dirty).toBe(true);
 });

@@ -29,7 +29,7 @@ import Image from "@tiptap/extension-image";
 import Placeholder from "@tiptap/extension-placeholder";
 import Typography from "@tiptap/extension-typography";
 import clsx from "clsx";
-import { type ReactNode, useEffect } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef } from "react";
 import {
   BoldIcon,
   ItalicIcon,
@@ -65,6 +65,8 @@ export function Editor({
   autoFocus = false,
   toolbar = false,
 }: Props) {
+  // shownHtml is the body the editor holds, as last given or reported.
+  const shownHtml = useRef(html);
   const editor = useEditor({
     extensions: [
       StarterKit.configure({ link: false }),
@@ -79,8 +81,20 @@ export function Editor({
     ],
     content: html,
     autofocus: autoFocus ? "end" : false,
-    onUpdate: ({ editor }) => onChange(editor.getHTML(), editor.getText()),
+    onUpdate: ({ editor }) => {
+      shownHtml.current = editor.getHTML();
+      onChange(shownHtml.current, editor.getText());
+    },
   });
+
+  // `content` is read only at mount, but drafts, templates and quoted
+  // messages arrive later. A layout effect runs before the next keystroke,
+  // so it never puts back an older body.
+  useLayoutEffect(() => {
+    if (!editor || html === shownHtml.current) return;
+    shownHtml.current = html;
+    editor.commands.setContent(html, { emitUpdate: false });
+  }, [editor, html]);
 
   // Tear the editor instance down on unmount so we don't leak ProseMirror
   // schemas / event listeners.

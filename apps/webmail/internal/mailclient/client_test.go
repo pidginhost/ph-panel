@@ -1054,6 +1054,9 @@ func TestListFoldersGatesReturnOptionsOnServerCapabilities(t *testing.T) {
 		if inbox.Messages != 1 || inbox.Unseen != 1 {
 			t.Fatalf("fallback STATUS counts: got messages=%d unseen=%d, want 1/1", inbox.Messages, inbox.Unseen)
 		}
+		if inbox.UIDNext != 2 {
+			t.Fatalf("fallback STATUS UIDNEXT = %d, want 2", inbox.UIDNext)
+		}
 	})
 
 	t.Run("extended server gets RETURN options", func(t *testing.T) {
@@ -1072,8 +1075,8 @@ func TestListFoldersGatesReturnOptionsOnServerCapabilities(t *testing.T) {
 		if !strings.Contains(listLine, "RETURN") || !strings.Contains(listLine, "STATUS") {
 			t.Fatalf("server advertising LIST-EXTENDED/LIST-STATUS should get RETURN STATUS, sent: %q", rc.sent())
 		}
-		if got := folderByName(folders, listFixtureMailbox); got == nil || got.Messages != 1 || got.Unseen != 1 {
-			t.Fatalf("LIST-STATUS counts: got %+v, want INBOX messages=1 unseen=1", got)
+		if got := folderByName(folders, listFixtureMailbox); got == nil || got.Messages != 1 || got.Unseen != 1 || got.UIDNext != 2 {
+			t.Fatalf("LIST-STATUS counts: got %+v, want INBOX messages=1 unseen=1 uidnext=2", got)
 		}
 	})
 

@@ -1,11 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { call, RpcError } from "@/lib/rpc";
 import { ReplyIcon, SendIcon, ExpandIcon, CloseIcon } from "@/components/icons";
 import { Editor } from "@/features/compose/Editor";
+import type { StartedReply } from "@/features/compose/replyDraft";
 import { RecipientField } from "@/features/compose/RecipientField";
 import type { MessageData } from "./MessageView";
+import {
+  buildReferences,
+  firstAddress,
+  headerValue,
+  replySubject,
+} from "./replyHeaders";
 
 interface Identity {
   id: string;
@@ -27,107 +34,9 @@ interface Props {
   onSent?: () => void;
 }
 
-function splitAddressList(raw: string): string[] {
-  const out: string[] = [];
-  let start = 0;
-  let inQuote = false;
-  let angleDepth = 0;
-
-  for (let i = 0; i < raw.length; i += 1) {
-    const ch = raw[i];
-    if (ch === '"' && raw[i - 1] !== "\\") {
-      inQuote = !inQuote;
-    } else if (!inQuote && ch === "<") {
-      angleDepth += 1;
-    } else if (!inQuote && ch === ">" && angleDepth > 0) {
-      angleDepth -= 1;
-    } else if (!inQuote && angleDepth === 0 && ch === ",") {
-      out.push(raw.slice(start, i));
-      start = i + 1;
-    }
-  }
-
-  out.push(raw.slice(start));
-  return out;
-}
-
-function extractEmail(raw: string): string {
-  const lt = raw.indexOf("<");
-  const gt = raw.indexOf(">", lt + 1);
-  const candidate = lt >= 0 && gt > lt ? raw.slice(lt + 1, gt) : raw;
-  return candidate.trim().replace(/^mailto:/i, "");
-}
-
-function hasHeaderBoundaryControl(value: string): boolean {
-  return (
-    value.includes("\r") || value.includes("\n") || value.includes("\u0000")
-  );
-}
-
-function isUsableReplyAddress(value: string): boolean {
-  return (
-    value !== "" && value.includes("@") && !hasHeaderBoundaryControl(value)
-  );
-}
-
-function addressCandidates(value: unknown): string[] {
-  if (typeof value === "string") {
-    return splitAddressList(value)
-      .map(extractEmail)
-      .filter(isUsableReplyAddress);
-  }
-  if (Array.isArray(value)) {
-    return value.flatMap(addressCandidates);
-  }
-  if (value && typeof value === "object") {
-    const obj = value as { email?: unknown; address?: unknown };
-    const email =
-      typeof obj.email === "string"
-        ? obj.email
-        : typeof obj.address === "string"
-          ? obj.address
-          : "";
-    return addressCandidates(email);
-  }
-  return [];
-}
-
-function firstAddress(value: unknown): string {
-  return addressCandidates(value)[0] ?? "";
-}
-
-// replySubject prefixes "Re: " unless the subject already carries one
-// (case-insensitive), matching how mail clients keep a single Re:.
-function replySubject(subject: string | undefined): string {
-  const s = subject?.trim() ?? "";
-  if (/^re:/i.test(s)) return s;
-  return `Re: ${s}`;
-}
-
-function headerValue(value: unknown): string {
-  if (typeof value !== "string") return "";
-  const trimmed = value.trim();
-  if (trimmed === "" || hasHeaderBoundaryControl(trimmed)) return "";
-  return trimmed;
-}
-
-function referenceValues(value: unknown): string[] {
-  if (Array.isArray(value)) return value.flatMap(referenceValues);
-  const refs = headerValue(value);
-  return refs ? refs.split(/\s+/).map(headerValue).filter(Boolean) : [];
-}
-
-function buildReferences(references: unknown, messageID: unknown): string[] {
-  const parts = referenceValues(references);
-  const repliedTo = headerValue(messageID);
-  if (repliedTo && parts[parts.length - 1] !== repliedTo) {
-    parts.push(repliedTo);
-  }
-  return parts;
-}
-
 export function QuickReply({ message, threadId, onSent }: Props) {
   const nav = useNavigate();
+  const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [bodyHtml, setBodyHtml] = useState("");
   const [bodyText, setBodyText] = useState("");
@@ -236,7 +145,14 @@ export function QuickReply({ message, threadId, onSent }: Props) {
   }
 
   function openFullComposer() {
-    nav(`/compose?${new URLSearchParams({ reply: threadId })}`);
+    const started: StartedReply = { bodyHtml, bodyText, cc, bcc };
+    // History survives logout and reload. Keep the text and addresses
+    // in the account's query cache and pass only a one-use lookup key.
+    const replyKey = crypto.getRandomValues(new Uint32Array(4)).join("-");
+    queryClient.setQueryData(["startedReply", replyKey], started);
+    nav(`/compose?${new URLSearchParams({ reply: threadId })}`, {
+      state: { replyKey },
+    });
   }
 
   function onKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {

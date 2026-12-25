@@ -50,6 +50,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Creating, renaming, moving or pasting an item in the file manager no longer replaces another one with the same name.
 - New files and folders can be created in the top folder of the web file manager.
 - Opening the database, file or DNS manager for a second account no longer makes tabs of the first account work on the second. Those tabs ask to be reopened.
+- Webmail always opens, moves and deletes the message shown in the row, also when new mail arrives just after another message is removed.
+- Webmail calendars show short hourly series and extra dates, and warn when they cannot show every occurrence.
+- CalDAV clients receive events that start at the beginning of a sync window or continue into it.
+- CalDAV clients that ask webmail for a date range now receive birthdays saved without a year.
+- Answering an invitation for one occurrence in webmail leaves the rest of the series intact.
+- Webmail shows invitations and calendar events sent from Outlook and Exchange at the right time.
+- Declining an invitation you accepted before in webmail now removes the event from your calendar.
+- An invitation can change or remove an event in your webmail calendar only when it comes with the same organizer. Events you created always stay.
+- The webmail calendar updates right after you answer an invitation.
+- The webmail calendar tells you when it cannot show every event, and one very large event no longer hides the others.
+- Webmail shows subjects and names written in older character sets, and sends attachments whose names contain quotes or accents correctly.
+- Messages sent from webmail carry the display name and reply-to address of the chosen identity.
+- Signing in to webmail with another mailbox no longer shows or saves mail from the previous one, and a failed sign-out is reported.
+- Webmail lets you sign in again after a session expires and keeps unfinished replies and uploads with their original mailbox.
+- The webmail composer keeps text and attachments that you add while a draft is being saved.
+- The webmail composer shows the text of saved drafts and chosen templates.
+- Webmail keeps private replies from going to other recipients when the sender is missing or asks you to reply to yourself.
+- Replies sent from webmail stay in the same conversation for the people who receive them.
+- External web links in webmail messages open in a new tab, and long messages get a taller frame that you can resize.
+- Quoted messages no longer change the appearance of the webmail composer.
+- Reply, Reply all and Forward in webmail open with the recipients, subject and quoted message filled in, and keep text started in the quick reply.
 
 ## [1.8.0] - 2026-12-21
 

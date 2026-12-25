@@ -17,12 +17,12 @@ import {
 //     fallback page. The cache key embeds VITE_BUILD_ID so each deploy gets a
 //     fresh cache and the activate step can purge older versions.
 //   - At fetch time we run a network-first strategy for navigations and
-//     same-origin GETs: hitting the network keeps mail data fresh, and on a
+//     public shell assets: hitting the network keeps mail data fresh, and on a
 //     successful response we mirror it back into the precache for the next
 //     offline boot. Network failures fall back to whatever is in the cache,
 //     and finally to /offline.html for navigation requests so the user always
 //     sees something, never a chrome error page.
-//   - /api/ is never cached. Mail state is too dynamic; caching would risk
+//   - API and DAV responses are never cached. Mail state is too dynamic; caching would risk
 //     showing stale message bodies or letting CSRF-bearing POST replays
 //     surface as cache hits. Returning early lets the request go straight to
 //     the network.
@@ -32,7 +32,7 @@ import {
 const sw = self as unknown as ServiceWorkerGlobalScope;
 
 const BUILD_ID = (import.meta.env.VITE_BUILD_ID as string | undefined) ?? "dev";
-const PRECACHE = `webmail-shell-${BUILD_ID}`;
+const PRECACHE = `webmail-shell-v2-${BUILD_ID}`;
 const SHELL_URLS = ["/", "/inbox", "/compose", "/offline.html"];
 
 sw.addEventListener("install", (event: ExtendableEvent) => {
@@ -67,12 +67,18 @@ sw.addEventListener("fetch", (event: FetchEvent) => {
 
   const url = new URL(req.url);
 
-  // Never cache API traffic. Mail data is dynamic and CSRF-bound.
-  if (url.pathname.startsWith("/api/")) return;
-
-  // Cross-origin requests (CDN assets etc.) go straight to the network; we
-  // would not be able to inspect their bodies safely for opaque responses.
+  // Mailbox URLs can carry private paths and search terms. For deep
+  // links use the cached shell offline without storing the requested URL.
   if (url.origin !== self.location.origin) return;
+  const publicAsset = url.pathname.startsWith("/assets/") || SHELL_URLS.includes(url.pathname);
+  if (!publicAsset || url.search) {
+    if (req.mode === "navigate" && /^\/(inbox|compose|calendar|contacts|search|settings)(\/|$)/.test(url.pathname)) {
+      event.respondWith(fetch(req).catch(async () =>
+        (await caches.match("/")) ?? (await caches.match("/offline.html")) ?? Response.error(),
+      ));
+    }
+    return;
+  }
 
   event.respondWith(handle(req));
 });
@@ -80,7 +86,7 @@ sw.addEventListener("fetch", (event: FetchEvent) => {
 async function handle(req: Request): Promise<Response> {
   try {
     const network = await fetch(req);
-    if (network.ok) {
+    if (network.ok && !network.redirected) {
       // Clone before the response body is consumed by the caller; put()
       // runs asynchronously and we deliberately do not await it so the
       // user sees the network response immediately.

@@ -20,6 +20,7 @@ export interface MessageData {
   id: string;
   from: unknown;
   to: unknown;
+  cc?: unknown;
   subject?: string;
   message_id?: string;
   in_reply_to?: string;

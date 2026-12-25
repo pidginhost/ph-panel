@@ -4,7 +4,7 @@
 // backend returns found:false for non-invite messages, so the card
 // simply renders nothing). useRsvp sends the accept / decline /
 // tentative response: the server emails a METHOD:REPLY to the organizer
-// and, on accept / tentative, writes the event into the user's calendar.
+// and writes the event into the user's calendar, or removes it on a decline.
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { call } from "@/lib/rpc";
@@ -38,8 +38,8 @@ export function useRsvp(emailId: string) {
       qc.setQueryData<CalendarInviteOut>(inviteQueryKey(emailId), (old) =>
         old ? { ...old, your_part_stat: result.part_stat.toUpperCase() } : old,
       );
-      // The accepted event lands in the calendar; refetch the grid.
-      void qc.invalidateQueries({ queryKey: ["events"] });
+      // The answer adds, changes or removes the event; refetch the grid.
+      void qc.invalidateQueries({ queryKey: ["calendar", "events"] });
     },
   });
 }

@@ -41,6 +41,7 @@ import {
 import { EventModal, type EventModalDraft } from "./EventModal";
 import {
   type EventInstanceWire,
+  type EventQueryOut,
   useCalendars,
   useEvents,
 } from "./useCalendars";
@@ -85,7 +86,7 @@ export default function Calendar() {
   }, [calendars]);
 
   const fcEvents: EventInput[] = useMemo(() => {
-    return (eventsQuery.data ?? []).map((ins) => ({
+    return (eventsQuery.data?.list ?? []).map((ins) => ({
       id: `${ins.event_id}:${ins.recurrence_key}`,
       title: ins.summary || "(no title)",
       start: formatFullCalendarDate(ins.starts_at, ins.all_day),
@@ -232,6 +233,15 @@ export default function Calendar() {
             )}
           </div>
         )}
+        {eventsQuery.data?.incomplete && (
+          <p
+            role="status"
+            className="shrink-0 border-b border-border bg-muted px-4 py-2 text-sm text-foreground"
+          >
+            Not every event is shown. An event repeats too often or holds too
+            much text.
+          </p>
+        )}
         <div className="min-h-0 flex-1 overflow-hidden p-2">
           <FullCalendar
             ref={calendarRef}
@@ -324,7 +334,7 @@ export default function Calendar() {
   }
 
   function onEventClick(arg: EventClickInfo) {
-    const instance = instanceForEvent(eventsQuery.data ?? [], arg.event);
+    const instance = instanceForEvent(eventsQuery.data?.list ?? [], arg.event);
     if (!instance || instance.recurrence_key !== "master") return;
     setDraft({
       eventId: instance.event_id,
@@ -348,7 +358,7 @@ export default function Calendar() {
   }
 
   async function persistEventTimeChange(event: EventApi, revert: () => void) {
-    const instance = instanceForEvent(eventsQuery.data ?? [], event);
+    const instance = instanceForEvent(eventsQuery.data?.list ?? [], event);
     if (
       !instance ||
       instance.recurrence_key !== "master" ||
@@ -427,17 +437,20 @@ function optimisticallyUpdateEventTime(
   endsAt: string,
   allDay: boolean,
 ): () => void {
-  const snapshots = qc.getQueriesData<EventInstanceWire[]>({
+  const snapshots = qc.getQueriesData<EventQueryOut>({
     queryKey: ["calendar", "events"],
   });
-  qc.setQueriesData<EventInstanceWire[]>(
+  qc.setQueriesData<EventQueryOut>(
     { queryKey: ["calendar", "events"] },
     (old) =>
-      old?.map((ins) =>
-        ins.event_id === eventID && ins.recurrence_key === recurrenceKey
-          ? { ...ins, starts_at: startsAt, ends_at: endsAt, all_day: allDay }
-          : ins,
-      ),
+      old && {
+        ...old,
+        list: old.list.map((ins) =>
+          ins.event_id === eventID && ins.recurrence_key === recurrenceKey
+            ? { ...ins, starts_at: startsAt, ends_at: endsAt, all_day: allDay }
+            : ins,
+        ),
+      },
   );
   return () => {
     for (const [queryKey, data] of snapshots) {

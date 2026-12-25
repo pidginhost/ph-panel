@@ -42,6 +42,9 @@ export interface Attachment {
 }
 
 export interface ComposeState {
+  // A draft id can be absent while creating a draft, or reused after
+  // resetting the store. Async work belongs to one open instance.
+  instance: symbol;
   draftId: string | null;
   identityId: string | null;
   to: string[];
@@ -71,6 +74,10 @@ export interface ComposeState {
   // outgoing message (Disposition-Notification-To header + a recorded
   // pending expectation). Local-only toggle; the server does the work.
   requestReceipt: boolean;
+  // inReplyTo and references tie a reply to its conversation. They are not
+  // part of the saved draft.
+  inReplyTo: string;
+  references: string[];
   contentVersion: number;
   // revision is the agent's "<uidvalidity>:<uid>" string for the
   // current draft saved on the agent. Echoed back on every
@@ -107,6 +114,8 @@ const initial = {
   signOpenpgp: false,
   encryptOpenpgp: false,
   requestReceipt: false,
+  inReplyTo: "",
+  references: [] as string[],
   contentVersion: 0,
   revision: "",
   dirty: false,
@@ -114,6 +123,7 @@ const initial = {
 
 export const useCompose = create<ComposeState>((set) => ({
   ...initial,
+  instance: Symbol(),
   setDraftId: (value: string | null) => set({ draftId: value }),
   setIdentityId: (value: string | null) =>
     set({ identityId: value, dirty: true }),
@@ -131,5 +141,10 @@ export const useCompose = create<ComposeState>((set) => ({
     set({ encryptOpenpgp: value, dirty: true }),
   setRequestReceipt: (value: boolean) =>
     set({ requestReceipt: value, dirty: true }),
-  reset: () => set({ ...initial }),
+  reset: () => set({ ...initial, instance: Symbol() }),
 }));
+
+export function isCurrentDraft(saved: ComposeState): boolean {
+  const now = useCompose.getState();
+  return now.instance === saved.instance && now.draftId === saved.draftId;
+}
