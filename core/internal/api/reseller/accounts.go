@@ -116,11 +116,7 @@ func (h *Handler) CreateAccount(w http.ResponseWriter, r *http.Request) {
 	if req.MainDomain != "" {
 		name, err := h.domainNames.CheckNewDomain(r.Context(), uuid.Nil, req.MainDomain)
 		if err != nil {
-			status, code := service.DomainNameErrorResponse(err)
-			if status == http.StatusInternalServerError {
-				slog.Error("main domain name check failed", "error", err)
-			}
-			httputil.RespondError(w, status, code)
+			respondMainDomainError(w, err)
 			return
 		}
 		req.MainDomain = name
@@ -328,6 +324,14 @@ func overrideError(req *updateAccountRequest, cap *models.Plan) string {
 	return ""
 }
 
+func respondMainDomainError(w http.ResponseWriter, err error) {
+	status, code := service.DomainNameErrorResponse(err)
+	if status == http.StatusInternalServerError {
+		slog.Error("main domain name check failed", "error", err)
+	}
+	httputil.RespondError(w, status, code)
+}
+
 // UpdateAccount updates an account's settings, plan, status and limit
 // overrides.
 func (h *Handler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
@@ -337,7 +341,8 @@ func (h *Handler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if _, ok := h.authorizeAccount(w, r, accountID); !ok {
+	account, ok := h.authorizeAccount(w, r, accountID)
+	if !ok {
 		return
 	}
 
@@ -350,6 +355,14 @@ func (h *Handler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
 	if req.Status != "" && req.Status != models.StatusActive && req.Status != models.StatusSuspended {
 		httputil.RespondError(w, http.StatusUnprocessableEntity, "invalid_status")
 		return
+	}
+	// A name stored before these rules may be sent back unchanged.
+	if req.MainDomain != "" && req.MainDomain != account.MainDomain {
+		req.MainDomain, err = h.domainNames.Validate(r.Context(), req.MainDomain)
+		if err != nil {
+			respondMainDomainError(w, err)
+			return
+		}
 	}
 	owner := mw.RoleFromCtx(r.Context()) == models.RoleOwner
 	var cap *models.Plan
