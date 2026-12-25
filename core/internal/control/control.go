@@ -17,6 +17,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -282,22 +284,9 @@ func (s *Service) Heartbeat(ctx context.Context, req *panelv1.HeartbeatRequest) 
 		if len(req.Load.Storage) > 0 && snapshot.Storage == nil {
 			s.logger.Warn("ignored invalid storage snapshot", "node_id", nodeID)
 		}
-		// Proto doc defines percentages as [0.0, 100.0]; values outside
-		// that range indicate a sampler bug in the agent. Store as-is
-		// for auditability (dashboards can flag the outlier) but log a
-		// warn so the condition does not stay invisible.
-		if pct := req.Load.GetCpuPct(); pct < 0 || pct > 100 {
-			s.logger.Warn("out-of-range cpu_pct in heartbeat", "node_id", nodeID, "cpu_pct", pct)
-		}
-		if pct := req.Load.GetMemPct(); pct < 0 || pct > 100 {
-			s.logger.Warn("out-of-range mem_pct in heartbeat", "node_id", nodeID, "mem_pct", pct)
-		}
-		if pct := req.Load.GetDiskPct(); pct < 0 || pct > 100 {
-			s.logger.Warn("out-of-range disk_pct in heartbeat", "node_id", nodeID, "disk_pct", pct)
-		}
-		snapshot.CPUPct = sql.NullFloat64{Float64: req.Load.GetCpuPct(), Valid: true}
-		snapshot.MemPct = sql.NullFloat64{Float64: req.Load.GetMemPct(), Valid: true}
-		snapshot.DiskPct = sql.NullFloat64{Float64: req.Load.GetDiskPct(), Valid: true}
+		snapshot.CPUPct = s.loadPercent(nodeID, "cpu_pct", req.Load.GetCpuPct())
+		snapshot.MemPct = s.loadPercent(nodeID, "mem_pct", req.Load.GetMemPct())
+		snapshot.DiskPct = s.loadPercent(nodeID, "disk_pct", req.Load.GetDiskPct())
 		snapshot.CPUCount = sql.NullInt32{Int32: req.Load.GetCpuCount(), Valid: true}
 		snapshot.MemTotalBytes = sql.NullInt64{Int64: int64(req.Load.GetMemTotalBytes()), Valid: true}   // #nosec G115 -- bounded by host RAM (uint64 → int64)
 		snapshot.DiskTotalBytes = sql.NullInt64{Int64: int64(req.Load.GetDiskTotalBytes()), Valid: true} // #nosec G115 -- bounded by disk size (uint64 → int64)
@@ -331,6 +320,18 @@ func (s *Service) Heartbeat(ctx context.Context, req *panelv1.HeartbeatRequest) 
 	}
 
 	return &panelv1.HeartbeatResponse{ServerTime: timestamppb.New(s.now())}, nil
+}
+
+// loadPercent prepares one heartbeat percentage for storage. The proto
+// defines them as [0.0, 100.0]; anything else is a sampler bug in the agent
+// and is logged. A finite outlier is stored as-is so dashboards can flag it.
+// NaN and infinities become unknown: JSON cannot encode them, so one stored
+// value would empty every response that includes the node.
+func (s *Service) loadPercent(nodeID uuid.UUID, name string, pct float64) sql.NullFloat64 {
+	if !(pct >= 0 && pct <= 100) {
+		s.logger.Warn("out-of-range percentage in heartbeat", "node_id", nodeID, "field", name, "value", pct)
+	}
+	return sql.NullFloat64{Float64: pct, Valid: !math.IsNaN(pct) && !math.IsInf(pct, 0)}
 }
 
 // ReportEvents ingests a batch of runtime events. Durable events and
@@ -530,7 +531,7 @@ func (s *Service) applyTenantUsage(ctx context.Context, nodeID uuid.UUID, md map
 	}
 	var writeErr error
 	if v, ok := md["disk_used_mb"]; ok && v != "" {
-		mb, err := parseInt64(v)
+		mb, err := parseUsageMB(v)
 		if err != nil {
 			s.logger.Warn("tenant_usage event: bad disk_used_mb", "value", v)
 		} else if err := s.usage.UpdateDiskUsed(ctx, nodeID, tid, mb); err != nil {
@@ -551,7 +552,7 @@ func (s *Service) applyTenantUsage(ctx context.Context, nodeID uuid.UUID, md map
 			writeErr = errors.Join(writeErr, errors.New("exact traffic writer unavailable"))
 		}
 	} else if v, ok := md["bandwidth_used_mb"]; ok && v != "" {
-		mb, err := parseInt64(v)
+		mb, err := parseUsageMB(v)
 		if err != nil {
 			s.logger.Warn("tenant_usage event: bad bandwidth_used_mb", "value", v)
 		} else if err := s.usage.UpdateBandwidthUsed(ctx, nodeID, tid, mb); err != nil {
@@ -561,7 +562,7 @@ func (s *Service) applyTenantUsage(ctx context.Context, nodeID uuid.UUID, md map
 		}
 	}
 	if v, ok := md["redis_used_mb"]; ok && v != "" {
-		mb, err := parseInt64(v)
+		mb, err := parseUsageMB(v)
 		if err != nil {
 			s.logger.Warn("tenant_usage event: bad redis_used_mb", "value", v)
 		} else if err := s.usage.UpdateRedisUsed(ctx, nodeID, tid, mb); err != nil {
@@ -624,14 +625,14 @@ func (s *Service) applyTenantUsage(ctx context.Context, nodeID uuid.UUID, md map
 		usedMB := int64(-1)
 		limitMB := int64(-1)
 		if v := md["memory_used_mb"]; v != "" {
-			if parsed, err := parseInt64(v); err != nil {
+			if parsed, err := parseUsageMB(v); err != nil {
 				s.logger.Warn("tenant_usage event: bad memory_used_mb", "value", v)
 			} else {
 				usedMB = parsed
 			}
 		}
 		if v := md["memory_limit_mb"]; v != "" {
-			if parsed, err := parseInt64(v); err != nil {
+			if parsed, err := parseUsageMB(v); err != nil {
 				s.logger.Warn("tenant_usage event: bad memory_limit_mb", "value", v)
 			} else {
 				limitMB = parsed
@@ -786,13 +787,27 @@ func parseInt64(v string) (int64, error) {
 	return int64(n), nil
 }
 
+// maxUsageMB is one EiB, far above any real host. Fleet totals sum these
+// columns into a BIGINT, so one value near its limit would fail them all.
+const maxUsageMB = 1 << 40
+
+func parseUsageMB(v string) (int64, error) {
+	mb, err := parseInt64(v)
+	if err == nil && mb > maxUsageMB {
+		return 0, errors.New("size out of range")
+	}
+	return mb, err
+}
+
+var plainDecimal = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?$`)
+
 // parseFloat64 parses cpu_pct_5min ("12.34" / "100.00" /
 // "0.0"). Strict — leading/trailing whitespace, sign characters,
 // hex floats, scientific notation are all rejected so a malformed
 // agent can't smuggle a non-numeric value through.
 func parseFloat64(v string) (float64, error) {
-	if v == "" {
-		return 0, errors.New("empty")
+	if !plainDecimal.MatchString(v) {
+		return 0, errors.New("not a plain decimal")
 	}
 	return strconv.ParseFloat(v, 64)
 }
