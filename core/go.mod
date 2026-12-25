@@ -12,7 +12,7 @@ require (
 	github.com/pidginhost/ph-panel/pkg/agentclient v0.0.0
 	github.com/pidginhost/ph-panel/pkg/appsdk v0.0.0
 	github.com/pidginhost/ph-panel/pkg/metrics v0.0.0
-	github.com/pidginhost/sdk-go v0.18.0
+	github.com/pidginhost/sdk-go v0.19.0
 	github.com/pquerna/otp v1.5.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/redis/go-redis/v9 v9.24.1
