@@ -155,6 +155,7 @@ func handleBootstrapForm[T any](store *Store[T], jwtSecret, panelURL, appName, b
 			adapter,
 			effectivePanelURL(panelURL, claims.Credentials),
 			csrfToken,
+			claims.AccountID,
 			preferences,
 		)
 		sess := store.Get(sessionID)
@@ -253,6 +254,7 @@ func sameOrigin(origin, panelURL string) bool {
 type SessionMeResponse struct {
 	ExpiresAt   string         `json:"expires_at"`
 	PanelURL    string         `json:"panel_url"`
+	AccountID   string         `json:"account_id,omitempty"`
 	Preferences map[string]any `json:"preferences,omitempty"`
 }
 
@@ -284,6 +286,7 @@ func HandleSessionMe[T any](store *Store[T], panelURL, appName, basePath string)
 		WriteJSON(w, http.StatusOK, SessionMeResponse{
 			ExpiresAt:   sess.ExpiresAt().UTC().Format(time.RFC3339),
 			PanelURL:    resolvedPanelURL,
+			AccountID:   sess.accountID,
 			Preferences: clonePreferences(sess.panelPreferences),
 		})
 	}
@@ -327,6 +330,10 @@ func HandleLogout[T any](store *Store[T], appName, basePath string) http.Handler
 			return
 		}
 		defer release()
+		if accountChanged(r, sess.accountID) {
+			WriteError(w, http.StatusConflict, "account_changed")
+			return
+		}
 		if code := validateCSRFRequest(r, csrfCookie, sess.csrfToken); code != "" {
 			WriteError(w, http.StatusForbidden, code)
 			return

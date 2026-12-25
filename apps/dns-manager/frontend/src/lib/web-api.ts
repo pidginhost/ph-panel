@@ -1,3 +1,5 @@
+import { toast } from "sonner";
+import i18n from "../i18n";
 import type { DNSManagerAPI, PreferencesAPI, ConnectionsAPI } from "./api";
 import type { Zone, DNSRecord } from "./types";
 import { redirectToPanel } from "./web-session";
@@ -26,6 +28,12 @@ function createApiClient() {
     }
     if (!resp.ok) {
       const err = await resp.json().catch(() => ({ error: resp.statusText }));
+      if (err.error === "account_changed") {
+        // The page stays open so that unsaved work can still be copied.
+        const message = i18n.t("accountChanged");
+        toast.error(message, { id: "account-changed", duration: Infinity });
+        throw new Error(message);
+      }
       throw new Error(err.error || resp.statusText);
     }
     return resp.json();

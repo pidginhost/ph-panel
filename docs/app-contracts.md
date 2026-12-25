@@ -41,7 +41,7 @@ router and expose these HTTP endpoints:
 GET  /api/health                       -> { "status": "ok" }
 GET  /api/info                         -> { "name": "<app>", "version": "<version>" }
 POST /                                  -> accepts token + panel preferences, sets session + CSRF cookies
-GET  /api/session/me                   -> returns expiry, panel URL, and panel preferences
+GET  /api/session/me                   -> returns expiry, panel URL, account ID, and panel preferences
 POST /api/session/logout               -> revokes cookie session and clears both cookies
 GET  /api/preferences                  -> read user preferences for this app
 PUT  /api/preferences                  -> write user preferences for this app
@@ -56,6 +56,15 @@ checks that token against the session. The pre-cookie JSON bootstrap and
 `/api/s/{sessionId}/*` routes are removed — a session id or launch token never
 appears in a URL. Webmail owns its session and CSRF contract in its RPC
 router; see [Webmail](book/src/webmail.md).
+
+All tabs of an app share one session cookie, so launching the app for a second
+account replaces the session of the first. `GET /api/session/me` returns
+`account_id`, and the SPA sends it as `X-Account-ID` on every later request,
+reads and logout included. When it differs from the account of the current
+session the server answers `409` with `{"error":"account_changed"}` and serves
+nothing. The SPA then asks the user to open the app again and stays on the page.
+Tabs of the same account keep working after a new launch. The header is
+optional, for pages loaded before an upgrade.
 
 An app mounted under a path prefix (`AppConfig.BasePath`, as
 `deploy/combined` does for `/file-manager`, `/db-manager` and `/dns-manager`)

@@ -75,5 +75,6 @@
   "apiToken": "Token API",
 
   "welcomeTitle": "Manager DNS",
-  "welcomeDescription": "Conectați-vă la un furnizor DNS pentru a gestiona zonele și înregistrările."
+  "welcomeDescription": "Conectați-vă la un furnizor DNS pentru a gestiona zonele și înregistrările.",
+  "accountChanged": "Aplicația este deschisă acum pentru alt cont în acest browser. Deschideți-o din nou din panou pentru a continua cu acesta."
 }

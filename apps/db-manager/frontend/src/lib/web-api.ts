@@ -1,3 +1,5 @@
+import { toast } from "sonner";
+import i18n from "../i18n";
 import type { DatabaseManagerAPI, PreferencesAPI } from "./api";
 import type {
   TableDataOptions,
@@ -13,20 +15,26 @@ import { apiPath } from "./api-path";
 function createApiClient() {
   const base = apiPath("/api");
 
-  function rejectExpiredSession(res: Response): void {
+  async function rejectFailure(res: Response): Promise<void> {
     if (res.status === 401) {
       redirectToPanel();
       throw new Error("Session expired");
+    }
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({ error: res.statusText }));
+      if (body.error === "account_changed") {
+        // The page stays open so that unsaved work can still be copied.
+        const message = i18n.t("accountChanged");
+        toast.error(message, { id: "account-changed", duration: Infinity });
+        throw new Error(message);
+      }
+      throw new Error(body.error || res.statusText);
     }
   }
 
   async function getResponse(path: string): Promise<Response> {
     const res = await fetch(`${base}${path}`, sessionRequest("GET"));
-    rejectExpiredSession(res);
-    if (!res.ok) {
-      const body = await res.json().catch(() => ({ error: res.statusText }));
-      throw new Error(body.error || res.statusText);
-    }
+    await rejectFailure(res);
     return res;
   }
 
@@ -43,11 +51,7 @@ function createApiClient() {
       headers: { "Content-Type": "application/json" },
       body: body !== undefined ? JSON.stringify(body) : undefined,
     }));
-    rejectExpiredSession(res);
-    if (!res.ok) {
-      const b = await res.json().catch(() => ({ error: res.statusText }));
-      throw new Error(b.error || res.statusText);
-    }
+    await rejectFailure(res);
     const text = await res.text();
     return text ? JSON.parse(text) : ({} as T);
   }
@@ -57,11 +61,7 @@ function createApiClient() {
       headers: { "Content-Type": "application/json" },
       body: body !== undefined ? JSON.stringify(body) : undefined,
     }));
-    rejectExpiredSession(res);
-    if (!res.ok) {
-      const b = await res.json().catch(() => ({ error: res.statusText }));
-      throw new Error(b.error || res.statusText);
-    }
+    await rejectFailure(res);
     const text = await res.text();
     return text ? JSON.parse(text) : ({} as T);
   }
@@ -71,11 +71,7 @@ function createApiClient() {
       headers: { "Content-Type": "application/json" },
       body: body !== undefined ? JSON.stringify(body) : undefined,
     }));
-    rejectExpiredSession(res);
-    if (!res.ok) {
-      const b = await res.json().catch(() => ({ error: res.statusText }));
-      throw new Error(b.error || res.statusText);
-    }
+    await rejectFailure(res);
     const text = await res.text();
     return text ? JSON.parse(text) : ({} as T);
   }

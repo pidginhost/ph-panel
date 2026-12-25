@@ -1,4 +1,5 @@
 {
   "connecting": "Connecting...",
-  "backToPanel": "Back to Panel"
+  "backToPanel": "Back to Panel",
+  "accountChanged": "This app is now open for another account in this browser. Open it again from the panel to go on with this one."
 }
