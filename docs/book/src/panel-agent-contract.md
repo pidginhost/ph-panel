@@ -35,6 +35,15 @@ missed the removal of a site and its name is now an alias of another site
 on that account, replay removes the old vhost before sending the new site.
 A live standalone replacement keeps its vhost.
 
+## Connections
+
+The panel opens up to two connections per agent client. Short calls use one
+that sends an HTTP/2 ping every 30 seconds. Calls that can stay quiet for
+minutes, such as backups, restores, installs and copies, use one that pings
+every six minutes and relies on TCP keepalive in between. Agents without a ping
+policy close a connection that pings more often than every five minutes, which
+used to cut those calls after about two minutes.
+
 ## Services
 
 ### `ControlService` (hosted by the panel)

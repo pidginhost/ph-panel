@@ -19,6 +19,9 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -38,6 +41,22 @@ var defaultKeepalive = keepalive.ClientParameters{
 	Timeout:             10 * time.Second,
 	PermitWithoutStream: true,
 }
+
+// longCallKeepalive is for calls that can send nothing for minutes, such as
+// a backup. Agents without a ping policy keep gRPC's server default: they
+// close the connection after a few pings less than five minutes apart, which
+// cuts the call after about two minutes. tcpKeepalive covers the time between
+// these pings.
+var longCallKeepalive = keepalive.ClientParameters{
+	Time:    6 * time.Minute,
+	Timeout: 10 * time.Second,
+}
+
+// tcpKeepalive finds a lost host and keeps NAT bindings warm on the timing of
+// defaultKeepalive. Unlike an HTTP/2 ping, the agent does not count it.
+var tcpKeepalive = net.Dialer{KeepAliveConfig: net.KeepAliveConfig{
+	Enable: true, Idle: 30 * time.Second, Interval: 10 * time.Second, Count: 3,
+}}
 
 // DialOptions bundles the knobs a caller might want to override.
 // Exactly one of Insecure or TLSConfig must be set.
@@ -62,15 +81,19 @@ type DialOptions struct {
 	Extra []grpc.DialOption
 }
 
-// Client is a thin, typed wrapper around a gRPC connection to one
-// agent's ProvisioningService + AppInstallerService. Constructed
-// via Dial; owned (and Close()-d) by the caller.
+// Client is a thin, typed wrapper around the gRPC connections to one
+// agent. Constructed via Dial; owned (and Close()-d) by the caller.
 //
-// Client is safe for concurrent use — the underlying grpc.ClientConn
-// multiplexes RPCs over a single connection.
+// Calls that can stay quiet for minutes run on longConn, all others on conn.
+// Each connects on its first call.
+//
+// Client is safe for concurrent use — a grpc.ClientConn multiplexes RPCs
+// over a single connection.
 type Client struct {
 	conn          *grpc.ClientConn
+	longConn      *grpc.ClientConn
 	provisioning  agentv1.ProvisioningServiceClient
+	longWork      agentv1.ProvisioningServiceClient
 	appInstaller  agentv1.AppInstallerServiceClient
 	git           agentv1.GitServiceClient
 	files         agentv1.FileServiceClient
@@ -99,40 +122,61 @@ func Dial(endpoint string, opts DialOptions) (*Client, error) {
 	}
 	target := stripScheme(endpoint)
 
-	dialOpts := []grpc.DialOption{
-		grpc.WithKeepaliveParams(defaultKeepalive),
-	}
+	var creds credentials.TransportCredentials
 	switch {
 	case opts.Insecure && opts.TLSConfig != nil:
 		return nil, errors.New("agentclient: Insecure=true conflicts with a non-nil TLSConfig")
 	case opts.Insecure:
-		dialOpts = append(dialOpts, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		creds = insecure.NewCredentials()
 	case opts.TLSConfig != nil:
-		dialOpts = append(dialOpts, grpc.WithTransportCredentials(credentials.NewTLS(opts.TLSConfig)))
+		creds = credentials.NewTLS(opts.TLSConfig)
 	default:
 		return nil, errors.New("agentclient: exactly one of Insecure or TLSConfig must be set")
 	}
-	dialOpts = append(dialOpts, opts.Extra...)
-
-	conn, err := grpc.NewClient(target, dialOpts...)
+	conn, err := grpc.NewClient(target, append([]grpc.DialOption{
+		grpc.WithTransportCredentials(creds),
+		grpc.WithKeepaliveParams(defaultKeepalive),
+	}, opts.Extra...)...)
 	if err != nil {
 		return nil, fmt.Errorf("agentclient: dial %q: %w", target, err)
 	}
+	longOpts := []grpc.DialOption{
+		grpc.WithTransportCredentials(creds),
+		grpc.WithKeepaliveParams(longCallKeepalive),
+	}
+	// A custom dialer turns off gRPC's HTTPS_PROXY support, so leave it out
+	// when a proxy serves this agent.
+	if proxy, err := http.ProxyFromEnvironment(&http.Request{URL: &url.URL{Scheme: "https", Host: target}}); err == nil && proxy == nil {
+		longOpts = append(longOpts, grpc.WithContextDialer(func(ctx context.Context, addr string) (net.Conn, error) {
+			return tcpKeepalive.DialContext(ctx, "tcp", addr)
+		}))
+	}
+	longConn, err := grpc.NewClient(target, append(longOpts, opts.Extra...)...)
+	if err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("agentclient: dial %q: %w", target, err)
+	}
+	return newClient(conn, longConn), nil
+}
+
+func newClient(conn, longConn *grpc.ClientConn) *Client {
 	return &Client{
 		conn:          conn,
+		longConn:      longConn,
 		provisioning:  agentv1.NewProvisioningServiceClient(conn),
-		appInstaller:  agentv1.NewAppInstallerServiceClient(conn),
-		git:           agentv1.NewGitServiceClient(conn),
-		files:         agentv1.NewFileServiceClient(conn),
-		databases:     agentv1.NewDatabaseServiceClient(conn),
-		mail:          agentv1.NewMailServiceClient(conn),
+		longWork:      agentv1.NewProvisioningServiceClient(longConn),
+		appInstaller:  agentv1.NewAppInstallerServiceClient(longConn),
+		git:           agentv1.NewGitServiceClient(longConn),
+		files:         agentv1.NewFileServiceClient(longConn),
+		databases:     agentv1.NewDatabaseServiceClient(longConn),
+		mail:          agentv1.NewMailServiceClient(longConn),
 		dns:           agentv1.NewDNSServiceClient(conn),
-		logs:          agentv1.NewLogServiceClient(conn),
+		logs:          agentv1.NewLogServiceClient(longConn),
 		webmailImport: agentv1.NewAgentWebmailImportServiceClient(conn),
-		migration:     agentv1.NewMigrationServiceClient(conn),
+		migration:     agentv1.NewMigrationServiceClient(longConn),
 		csm:           agentv1.NewCSMServiceClient(conn),
-		sites:         agentv1.NewSiteServiceClient(conn),
-	}, nil
+		sites:         agentv1.NewSiteServiceClient(longConn),
+	}
 }
 
 // Mail returns the agent's MailService client, used by the panel
@@ -173,35 +217,21 @@ func (c *Client) CSM() agentv1.CSMServiceClient { return c.csm }
 // activate and remove the versions of static sites.
 func (c *Client) Sites() agentv1.SiteServiceClient { return c.sites }
 
-// Conn exposes the underlying gRPC connection so callers that
+// Conn exposes the gRPC connection for long calls so callers that
 // embed a *Client (e.g. service.FilesClient) can construct other
 // service clients without re-dialing. The connection lifetime is
 // owned by the Client; callers must NOT call Close on it.
-func (c *Client) Conn() *grpc.ClientConn { return c.conn }
+func (c *Client) Conn() *grpc.ClientConn { return c.longConn }
 
 // NewClientFromConn wraps a pre-built grpc.ClientConn. Exposed so
 // tests (bufconn) and specialised callers (pooled conns) can bypass
 // the Dial path. The caller owns the connection and must Close it —
 // this wrapper does not take ownership.
 func NewClientFromConn(conn *grpc.ClientConn) *Client {
-	return &Client{
-		conn:          conn,
-		provisioning:  agentv1.NewProvisioningServiceClient(conn),
-		appInstaller:  agentv1.NewAppInstallerServiceClient(conn),
-		git:           agentv1.NewGitServiceClient(conn),
-		files:         agentv1.NewFileServiceClient(conn),
-		databases:     agentv1.NewDatabaseServiceClient(conn),
-		mail:          agentv1.NewMailServiceClient(conn),
-		dns:           agentv1.NewDNSServiceClient(conn),
-		logs:          agentv1.NewLogServiceClient(conn),
-		webmailImport: agentv1.NewAgentWebmailImportServiceClient(conn),
-		migration:     agentv1.NewMigrationServiceClient(conn),
-		csm:           agentv1.NewCSMServiceClient(conn),
-		sites:         agentv1.NewSiteServiceClient(conn),
-	}
+	return newClient(conn, conn)
 }
 
-// Close releases the underlying connection. Safe to call multiple
+// Close releases the underlying connections. Safe to call multiple
 // times; subsequent calls are no-ops. Has no effect on connections
 // created via NewClientFromConn — the external owner is responsible
 // for those.
@@ -210,7 +240,10 @@ func (c *Client) Close() error {
 		return nil
 	}
 	err := c.conn.Close()
-	c.conn = nil
+	if c.longConn != c.conn {
+		err = errors.Join(err, c.longConn.Close())
+	}
+	c.conn, c.longConn = nil, nil
 	return err
 }
 
@@ -245,7 +278,7 @@ func (c *Client) ApplyChange(ctx context.Context, req *agentv1.ChangeRequest) (*
 // Provisioning exposes the raw ProvisioningService client for callers
 // that drive a server-streaming RPC directly (backup archive download).
 // Mirrors Files()/Mail()/DNS().
-func (c *Client) Provisioning() agentv1.ProvisioningServiceClient { return c.provisioning }
+func (c *Client) Provisioning() agentv1.ProvisioningServiceClient { return c.longWork }
 
 // SyncState pushes a full desired state to the agent. Used for bulk
 // reconciliation (for example on node onboarding).
@@ -265,7 +298,7 @@ func (c *Client) SetFleetConfig(ctx context.Context, req *agentv1.FleetConfigReq
 // agent. Idempotent — the agent reconciles its
 // /etc/phpanel/runtimes/operator/ dir against the request payload.
 func (c *Client) SetRuntimes(ctx context.Context, req *agentv1.SetRuntimesRequest) (*agentv1.SetRuntimesResult, error) {
-	return c.provisioning.SetRuntimes(ctx, req)
+	return c.longWork.SetRuntimes(ctx, req)
 }
 
 // SetApps pushes the panel-managed app manifest catalog to the agent.
@@ -296,7 +329,7 @@ func (c *Client) InstallAppStatus(ctx context.Context, req *agentv1.InstallAppSt
 // restic repo on the agent. Runs once per node before the first
 // BackupTenant call against a fresh S3 prefix.
 func (c *Client) InitBackupRepo(ctx context.Context, req *agentv1.InitRepoRequest) (*agentv1.InitRepoResult, error) {
-	return c.provisioning.InitRepo(ctx, req)
+	return c.longWork.InitRepo(ctx, req)
 }
 
 // BackupTenant kicks one tenant snapshot end-to-end on the agent
@@ -306,7 +339,7 @@ func (c *Client) InitBackupRepo(ctx context.Context, req *agentv1.InitRepoReques
 // a gRPC error so the panel marks the catalog row failed without
 // retrying the whole pipeline.
 func (c *Client) BackupTenant(ctx context.Context, req *agentv1.BackupTenantRequest) (*agentv1.BackupTenantResult, error) {
-	return c.provisioning.BackupTenant(ctx, req)
+	return c.longWork.BackupTenant(ctx, req)
 }
 
 // RestoreTenant rolls a tenant back to a snapshot. The panel MUST
@@ -314,14 +347,14 @@ func (c *Client) BackupTenant(ctx context.Context, req *agentv1.BackupTenantRequ
 // before this call so the agent's runtime + web stack do not
 // observe a half-restored /home/<user>.
 func (c *Client) RestoreTenant(ctx context.Context, req *agentv1.RestoreTenantRequest) (*agentv1.RestoreTenantResult, error) {
-	return c.provisioning.RestoreTenant(ctx, req)
+	return c.longWork.RestoreTenant(ctx, req)
 }
 
 // ForgetBackup runs `restic forget --prune` for one snapshot id.
 // Idempotent: forgetting a snapshot already gone returns success
 // with already_forgotten=true.
 func (c *Client) ForgetBackup(ctx context.Context, req *agentv1.ForgetBackupRequest) (*agentv1.ForgetBackupResult, error) {
-	return c.provisioning.ForgetBackup(ctx, req)
+	return c.longWork.ForgetBackup(ctx, req)
 }
 
 // SetBackupConfig pushes the per-node backup configuration (restic
@@ -336,7 +369,7 @@ func (c *Client) SetBackupConfig(ctx context.Context, req *agentv1.SetBackupConf
 // a tenant on the agent's node. Backs the admin restore picker's
 // date selector.
 func (c *Client) ListBackupSnapshots(ctx context.Context, req *agentv1.ListBackupSnapshotsRequest) (*agentv1.ListBackupSnapshotsResponse, error) {
-	return c.provisioning.ListBackupSnapshots(ctx, req)
+	return c.longWork.ListBackupSnapshots(ctx, req)
 }
 
 // BrowseBackupSnapshot returns the in-snapshot directory listing at
@@ -345,7 +378,7 @@ func (c *Client) ListBackupSnapshots(ctx context.Context, req *agentv1.ListBacku
 // defence-in-depth so a compromised agent can't be tricked into a
 // traversal by a clever path from the panel UI either.
 func (c *Client) BrowseBackupSnapshot(ctx context.Context, req *agentv1.BrowseBackupSnapshotRequest) (*agentv1.BrowseBackupSnapshotResponse, error) {
-	return c.provisioning.BrowseBackupSnapshot(ctx, req)
+	return c.longWork.BrowseBackupSnapshot(ctx, req)
 }
 
 // RestoreBackupPaths kicks off a granular restore of one or more
@@ -353,7 +386,7 @@ func (c *Client) BrowseBackupSnapshot(ctx context.Context, req *agentv1.BrowseBa
 // the panel is responsible for flipping the tenant to suspended
 // before calling with mode=OVERWRITE.
 func (c *Client) RestoreBackupPaths(ctx context.Context, req *agentv1.RestoreBackupPathsRequest) (*agentv1.RestoreBackupPathsResponse, error) {
-	return c.provisioning.RestoreBackupPaths(ctx, req)
+	return c.longWork.RestoreBackupPaths(ctx, req)
 }
 
 // InstallWordPress drives the agent's AppInstallerService to lay
