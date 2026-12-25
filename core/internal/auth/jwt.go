@@ -7,6 +7,8 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+
+	"github.com/pidginhost/ph-panel/core/internal/models"
 )
 
 // verifyMulti parses tokenString against each secret in order, returning
@@ -55,7 +57,24 @@ type Claims struct {
 	Email          string    `json:"email"`
 	Username       string    `json:"username"`
 	Role           string    `json:"role"`
+	Actor          *Actor    `json:"act,omitempty"`
 	jwt.RegisteredClaims
+}
+
+// Actor is the owner or reseller who opened a session by impersonating its
+// user. Its session version is the one the actor had then, so the session
+// ends when the actor's password changes.
+type Actor struct {
+	Parent         *Actor    `json:"act,omitempty"`
+	UserID         uuid.UUID `json:"user_id"`
+	SessionVersion int64     `json:"session_version"`
+}
+
+// Valid reports whether user, the actor's current row, may still
+// impersonate. user is nil when the row is gone.
+func (a Actor) Valid(user *models.User) bool {
+	return user != nil && user.Status == models.StatusActive && user.SessionVersion == a.SessionVersion &&
+		(user.Role == models.RoleOwner || user.Role == models.RoleReseller)
 }
 
 // RefreshClaims represents the JWT claims for refresh tokens. SessionID
@@ -66,11 +85,13 @@ type RefreshClaims struct {
 	SessionVersion int64     `json:"session_version"`
 	UserID         uuid.UUID `json:"user_id"`
 	SessionID      string    `json:"sid"`
+	Actor          *Actor    `json:"act,omitempty"`
 	jwt.RegisteredClaims
 }
 
 // BootstrapClaims represents the JWT claims for app bootstrap tokens.
 type BootstrapClaims struct {
+	Actor       *Actor      `json:"act,omitempty"`
 	UserID      uuid.UUID   `json:"user_id"`
 	AccountID   uuid.UUID   `json:"account_id"`
 	App         string      `json:"app"`
@@ -85,6 +106,12 @@ type BootstrapClaims struct {
 // revoke a still-valid access token short of forcing a no-previous-secret
 // JWT_SECRET rotation.
 func GenerateAccessToken(secret string, ttl time.Duration, userID uuid.UUID, email, username, role string, sessionVersion int64) (string, error) {
+	return GenerateActorAccessToken(secret, ttl, userID, email, username, role, sessionVersion, nil)
+}
+
+// GenerateActorAccessToken is GenerateAccessToken for a session actor
+// opened by impersonation; actor is nil for the user's own session.
+func GenerateActorAccessToken(secret string, ttl time.Duration, userID uuid.UUID, email, username, role string, sessionVersion int64, actor *Actor) (string, error) {
 	now := time.Now()
 	claims := Claims{
 		SessionVersion: sessionVersion,
@@ -92,6 +119,7 @@ func GenerateAccessToken(secret string, ttl time.Duration, userID uuid.UUID, ema
 		Email:          email,
 		Username:       username,
 		Role:           role,
+		Actor:          actor,
 		RegisteredClaims: jwt.RegisteredClaims{
 			ExpiresAt: jwt.NewNumericDate(now.Add(ttl)),
 			IssuedAt:  jwt.NewNumericDate(now),
@@ -109,11 +137,18 @@ func GenerateAccessToken(secret string, ttl time.Duration, userID uuid.UUID, ema
 // GenerateRefreshToken creates a long-lived JWT refresh token for the
 // browser session sessionID.
 func GenerateRefreshToken(secret string, ttl time.Duration, userID uuid.UUID, sessionVersion int64, sessionID string) (string, error) {
+	return GenerateActorRefreshToken(secret, ttl, userID, sessionVersion, sessionID, nil)
+}
+
+// GenerateActorRefreshToken is GenerateRefreshToken for a session actor
+// opened by impersonation; actor is nil for the user's own session.
+func GenerateActorRefreshToken(secret string, ttl time.Duration, userID uuid.UUID, sessionVersion int64, sessionID string, actor *Actor) (string, error) {
 	now := time.Now()
 	claims := RefreshClaims{
 		SessionVersion: sessionVersion,
 		UserID:         userID,
 		SessionID:      sessionID,
+		Actor:          actor,
 		RegisteredClaims: jwt.RegisteredClaims{
 			ExpiresAt: jwt.NewNumericDate(now.Add(ttl)),
 			IssuedAt:  jwt.NewNumericDate(now),
@@ -130,8 +165,14 @@ func GenerateRefreshToken(secret string, ttl time.Duration, userID uuid.UUID, se
 
 // GenerateBootstrapToken creates a short-lived token for app session bootstrap.
 func GenerateBootstrapToken(secret string, userID, accountID uuid.UUID, app string, credentials interface{}) (string, error) {
+	return GenerateActorBootstrapToken(secret, userID, accountID, app, credentials, nil)
+}
+
+// GenerateActorBootstrapToken identifies the operator who launched the app.
+func GenerateActorBootstrapToken(secret string, userID, accountID uuid.UUID, app string, credentials interface{}, actor *Actor) (string, error) {
 	now := time.Now()
 	claims := BootstrapClaims{
+		Actor:       actor,
 		UserID:      userID,
 		AccountID:   accountID,
 		App:         app,

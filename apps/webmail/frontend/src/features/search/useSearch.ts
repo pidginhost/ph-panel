@@ -329,7 +329,7 @@ interface EmailQueryBody {
 }
 
 interface EmailGetRow {
-  id?: string;
+  id: string;
   thread_id?: string;
   from?: { email?: string } | string;
   subject?: string;
@@ -429,9 +429,11 @@ export function useSearchResults(pageSize = 50) {
       const getBody = findBody<EmailGetBody>(responses, "1");
       const ids = query?.ids ?? [];
       const list = getBody?.list ?? [];
-      const rows: SearchRow[] = list.map((row, idx) => ({
-        thread_id: row.thread_id || query?.thread_ids?.[idx] || "",
-        email_id: row.id ?? ids[idx] ?? "",
+      // Email/get leaves out ids that are gone, so positions can differ.
+      const rows: SearchRow[] = list.map((row) => ({
+        thread_id:
+          row.thread_id || query?.thread_ids?.[ids.indexOf(row.id)] || "",
+        email_id: row.id,
         from: fromAddress(row.from),
         subject: row.subject ?? "",
         preview: row.preview ?? "",
@@ -441,7 +443,7 @@ export function useSearchResults(pageSize = 50) {
       return {
         rows,
         total: query?.total ?? rows.length,
-        next: pageParam + rows.length,
+        next: pageParam + ids.length,
       };
     },
     getNextPageParam: (last) =>

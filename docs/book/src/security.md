@@ -63,7 +63,7 @@ Restoring the panel database from a snapshot taken before an agent renewed puts 
 - TOTP two-factor secrets → `users.totp_secret_enc`, AES-256-GCM with `ENCRYPTION_KEY`. The secret leaves the panel once, in the enrolment response that carries the QR code; no other response or log line includes it. A panel without `ENCRYPTION_KEY` refuses enrolment (`503 encryption_not_configured`) rather than store the secret in clear.
 - TOTP codes are single-use (RFC 6238 section 5.2). The panel records the last time step it accepted for the user's secret and accepts a code only when its step is newer, in the same statement that records it. This holds at login, enrolment, backup-code regeneration and 2FA disable, even for concurrent requests. Steps last 30 seconds, with one step of clock drift accepted either side. If nearby steps produce identical digits with overlapping validity windows, the later occurrence is refused once the earlier step expires; wait for a distinct code. Enrolling a new secret or disabling 2FA clears the record.
 - Two-factor backup codes → SHA-256 hashes, single-use across login and 2FA disable. Both consume the code atomically before accepting it. Recovery codes work even when the TOTP secret cannot be decrypted.
-- Second-factor guessing is limited per user, because a correct password clears the per-IP login counter. Login, 2FA disable and backup-code regeneration share a budget of five code checks per 15-minute window, counted in Redis before each check so parallel requests cannot exceed it. Past the budget every check, with any challenge, answers `429 too_many_2fa_attempts`, right code included. A correct code clears the budget.
+- Second-factor guessing is limited per user, because a correct password clears the failures counted for that username. Login, 2FA disable and backup-code regeneration share a budget of five code checks per 15-minute window, counted in Redis before each check so parallel requests cannot exceed it. Past the budget every check, with any challenge, answers `429 too_many_2fa_attempts`, right code included. A correct code clears the budget.
 - Session cookies + JWTs → HS256 signed with `JWT_SECRET`.
 
 The panels explain the second-factor wait and prompt users to sign in again
@@ -403,6 +403,11 @@ since one host often holds a whole /64.
 Suspended accounts return `401 invalid_credentials` for a wrong password,
 which counts toward the login failure limit. A correct password returns
 `403 account_suspended` without increasing or clearing the failure counter.
+Attempts count before the password check, so parallel requests cannot exceed
+the limit. A correct password for an active account clears only failures
+already recorded for that exact username when the check started. It does
+not extend the wait for other users. Login requests over 16 KiB return
+`413 request_body_too_large`.
 Once the client is locked out, both return `429` until the lockout expires.
 
 Admin/reseller mutating endpoints also keep their Redis-backed per-user mutation
@@ -423,12 +428,25 @@ The file manager opens files of up to 16 MiB for preview or editing and answers
 `413 file_too_large` above that. Editor saves encode UTF-8 content as base64 so
 escaped characters still fit the request limit. `POST /api/files/write` accepts
 `encoding: "base64"` with encoded `content`, or plain text when `encoding` is
-omitted. Invalid encoding is rejected before writing the file.
+omitted. Invalid encoding is rejected before writing the file. With
+`create: true` it answers `409 already_exists` when the path is in use.
+Omitting the flag keeps the normal editor save behavior. Rename, move and
+copy also check the destination. Moving an item onto itself does nothing.
+
+Local and WebDAV connections can check a name without listing the folder.
+FTP, cPanel and agent connections need a readable listing to distinguish
+an unused name from an inaccessible one. The manager reserves a destination
+during each change on the same connection. WebDAV requests and local file
+creation and copying also refuse replacements at write time. Other operations
+can race with writers on another connection.
 
 A direct database query result is limited to 10,000 rows and 32 MiB of encoded
 columns and rows, including column names and JSON escapes. A larger result
-fails with a message to narrow the query. FTP reads and copies stage the file
-in the service's temporary directory instead of memory.
+fails with a message to narrow the query. FTP reads, copies and new archives
+stage the file in the service's temporary directory instead of memory. A new
+archive over FTP has the same entry count and size limits as extraction.
+The manager checks the bytes received and the finished archive size before
+uploading, even if a source grew after the directory listing.
 
 ## Outbound webhooks
 

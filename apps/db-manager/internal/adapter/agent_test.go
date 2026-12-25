@@ -26,6 +26,11 @@ func newAgentAdapterSQLResponder(t *testing.T, respond func(sql string) runResp)
 	t.Helper()
 	var seen []string
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/account/agent-databases/list" {
+			_, err := io.WriteString(w, `{"data":[{"name":"app_db","engine":"mariadb"}]}`)
+			require.NoError(t, err)
+			return
+		}
 		require.Equal(t, "/api/account/agent-databases/execute", r.URL.Path)
 		require.Equal(t, "Bearer test-token", r.Header.Get("Authorization"))
 		var req struct {

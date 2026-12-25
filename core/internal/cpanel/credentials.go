@@ -27,7 +27,9 @@ func LoadDatabaseCredentials(ctx context.Context, client agentv1.DatabaseService
 		if !validSQLIdentifier(db.Engine, db.Name) || (db.Engine != "mysql" && db.Engine != "postgresql") {
 			return nil, errors.New("cpanel migration: invalid database identity")
 		}
-		resp, err := client.ExportDatabaseCredential(ctx, &agentv1.ExportDatabaseCredentialRequest{TenantId: tenantID, Database: db.Name, SealKey: key})
+		callCtx, cancel := context.WithTimeout(ctx, nodeCallTimeout)
+		resp, err := client.ExportDatabaseCredential(callCtx, &agentv1.ExportDatabaseCredentialRequest{TenantId: tenantID, Database: db.Name, SealKey: key})
+		cancel()
 		if err != nil {
 			return nil, fmt.Errorf("cpanel migration: load credential for %s: %w", db.Name, err)
 		}

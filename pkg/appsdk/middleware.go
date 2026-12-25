@@ -15,6 +15,10 @@ import (
 // every state-changing request.
 const HeaderCSRF = "X-CSRF-Token"
 
+// HeaderAccount carries the account a page was opened for, as /api/session/me
+// reported it.
+const HeaderAccount = "X-Account-ID"
+
 // CSRFCookieName returns the double-submit CSRF cookie name for an app. Unlike
 // the session cookie this one is not HttpOnly: the SPA reads it and mirrors it
 // in HeaderCSRF so the server can confirm the request came from the SPA and not
@@ -45,6 +49,8 @@ func CookieSessionMiddleware[T any](store *Store[T], appName string) func(http.H
 	cookieName := SessionCookieName(appName)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// A cache hit would bypass the account check after a new launch.
+			w.Header().Set("Cache-Control", "no-store")
 			c, err := r.Cookie(cookieName)
 			if err != nil || c.Value == "" {
 				WriteError(w, http.StatusUnauthorized, "session_expired")
@@ -59,6 +65,10 @@ func CookieSessionMiddleware[T any](store *Store[T], appName string) func(http.H
 				return
 			}
 			defer release()
+			if accountChanged(r, sess.accountID) {
+				WriteError(w, http.StatusConflict, "account_changed")
+				return
+			}
 			ctx := context.WithValue(r.Context(), adapterKey, sess.Adapter)
 			ctx = context.WithValue(ctx, sessionIDKey, c.Value)
 			ctx = withCSRFToken(ctx, sess.csrfToken)
@@ -66,6 +76,15 @@ func CookieSessionMiddleware[T any](store *Store[T], appName string) func(http.H
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
+}
+
+// accountChanged reports whether the page was opened for another account than
+// the session its cookie now names. All tabs of an app share one cookie, so
+// opening the app for a second account replaces the session of the first. The
+// header is optional: pages loaded before an upgrade do not send it.
+func accountChanged(r *http.Request, sessionAccount string) bool {
+	account := r.Header.Get(HeaderAccount)
+	return account != "" && account != sessionAccount
 }
 
 // CSRFMiddleware enforces the double-submit CSRF token on state-changing
@@ -152,7 +171,7 @@ func CORSMiddleware(allowedOrigins []string) func(http.Handler) http.Handler {
 					h := w.Header()
 					h.Set("Access-Control-Allow-Origin", origin)
 					h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-					h.Set("Access-Control-Allow-Headers", "Content-Type, X-CSRF-Token")
+					h.Set("Access-Control-Allow-Headers", "Content-Type, X-CSRF-Token, X-Account-ID")
 					h.Set("Access-Control-Allow-Credentials", "true")
 				}
 			}

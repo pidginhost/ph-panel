@@ -23,6 +23,10 @@ func (f jwtUserFinder) FindByID(context.Context, uuid.UUID) (*models.User, error
 	return f.user, f.err
 }
 
+func (f jwtUserFinder) ResolveActor(context.Context, *auth.Actor, uuid.UUID) (*models.User, error) {
+	return nil, f.err
+}
+
 func TestAPITokenAuthenticatorRejectsJWTForUnauthorizedUser(t *testing.T) {
 	secret := "test-secret-that-is-long-enough"
 	userID := uuid.New()

@@ -43,8 +43,10 @@ export function DialogManager() {
   async function handleImport(bindData: string) {
     if (!selectedZone) return;
     const records = await getDNSAPI().importZone(selectedZone.id, bindData);
-    toast.success(t("importSuccess", { count: records.length }));
     fetchRecords(selectedZone.id);
+    // Older panels can commit a replacement and return null or an empty list.
+    if (!records?.length) throw new Error(t("importZeroRecords"));
+    toast.success(t("importSuccess", { count: records.length }));
   }
 
   return (
@@ -69,11 +71,14 @@ export function DialogManager() {
         onConfirm={handleDeleteRecord}
       />
 
-      <ImportDialog
-        open={activeDialog === "import-zone"}
-        onOpenChange={(open) => !open && closeDialog()}
-        onImport={handleImport}
-      />
+      {activeDialog === "import-zone" && selectedZone && (
+        <ImportDialog
+          key={selectedZone.id}
+          open
+          onOpenChange={(open) => !open && closeDialog()}
+          onImport={handleImport}
+        />
+      )}
 
       <ExportDialog
         open={activeDialog === "export-zone"}

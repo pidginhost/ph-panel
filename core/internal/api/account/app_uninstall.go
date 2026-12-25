@@ -213,7 +213,8 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 	// so a failed drop never leaves a live database with no panel record.
 	var ownedDBRow *models.Database
 	ownedDBLookupFailed := false
-	if row.DatabaseOwned && row.DatabaseID != nil {
+	failedDatabase := row.Status == "failed" && row.DatabaseOwned && row.DatabaseID != nil
+	if !failedDatabase && row.DatabaseOwned && row.DatabaseID != nil {
 		dbRow, lerr := h.databases.FindByID(r.Context(), *row.DatabaseID)
 		if lerr != nil {
 			slog.Error("app uninstall: owned database lookup failed; retaining record for retry", // #nosec G706 -- slog JSON handler escapes structured values
@@ -301,6 +302,13 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 
 	// All agent-side deletions confirmed. Remove the owned DB's panel row now
 	// that the agent has dropped it.
+	if failedDatabase {
+		if err := h.releaseInstallDatabase(r.Context(), accountID, *account.NodeID, *row.DatabaseID, row.ID); err != nil {
+			slog.Warn("app uninstall: database rollback not confirmed", "install_id", row.ID, "error", err)
+			httputil.RespondError(w, http.StatusBadGateway, "uninstall_incomplete_retry")
+			return
+		}
+	}
 	if ownedDBRow != nil {
 		if derr := h.databases.Delete(r.Context(), ownedDBRow.ID); derr != nil {
 			slog.Error("app uninstall: panel db row delete failed; retaining install record", // #nosec G706 -- slog JSON handler escapes structured values

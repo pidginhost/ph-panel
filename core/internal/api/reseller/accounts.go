@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/pidginhost/ph-panel/core/internal/domainname"
 	"github.com/pidginhost/ph-panel/core/internal/httputil"
 	"github.com/pidginhost/ph-panel/core/internal/impersonation"
 	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
@@ -116,11 +117,7 @@ func (h *Handler) CreateAccount(w http.ResponseWriter, r *http.Request) {
 	if req.MainDomain != "" {
 		name, err := h.domainNames.CheckNewDomain(r.Context(), uuid.Nil, req.MainDomain)
 		if err != nil {
-			status, code := service.DomainNameErrorResponse(err)
-			if status == http.StatusInternalServerError {
-				slog.Error("main domain name check failed", "error", err)
-			}
-			httputil.RespondError(w, status, code)
+			respondMainDomainError(w, err)
 			return
 		}
 		req.MainDomain = name
@@ -328,6 +325,27 @@ func overrideError(req *updateAccountRequest, cap *models.Plan) string {
 	return ""
 }
 
+func respondMainDomainError(w http.ResponseWriter, err error) {
+	status, code := service.DomainNameErrorResponse(err)
+	if status == http.StatusInternalServerError {
+		slog.Error("main domain name check failed", "error", err)
+	}
+	httputil.RespondError(w, status, code)
+}
+
+// A main domain can already be hosted on this account. For a new name
+// apply the same zone and ownership checks as at account creation.
+func (h *Handler) mainDomain(ctx context.Context, accountID uuid.UUID, raw string) (string, error) {
+	name, err := h.domainNames.Validate(ctx, raw)
+	if err != nil {
+		return "", err
+	}
+	if err := domainname.CheckZoneName(name); err != nil {
+		return "", err
+	}
+	return name, h.domains.CheckMainDomain(ctx, accountID, name)
+}
+
 // UpdateAccount updates an account's settings, plan, status and limit
 // overrides.
 func (h *Handler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
@@ -337,7 +355,8 @@ func (h *Handler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if _, ok := h.authorizeAccount(w, r, accountID); !ok {
+	account, ok := h.authorizeAccount(w, r, accountID)
+	if !ok {
 		return
 	}
 
@@ -350,6 +369,16 @@ func (h *Handler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
 	if req.Status != "" && req.Status != models.StatusActive && req.Status != models.StatusSuspended {
 		httputil.RespondError(w, http.StatusUnprocessableEntity, "invalid_status")
 		return
+	}
+	// Do not write back an unchanged legacy name over a concurrent edit.
+	if req.MainDomain == account.MainDomain {
+		req.MainDomain = ""
+	} else if req.MainDomain != "" {
+		req.MainDomain, err = h.mainDomain(r.Context(), accountID, req.MainDomain)
+		if err != nil {
+			respondMainDomainError(w, err)
+			return
+		}
 	}
 	owner := mw.RoleFromCtx(r.Context()) == models.RoleOwner
 	var cap *models.Plan
@@ -405,6 +434,8 @@ func (h *Handler) setAccountStatus(ctx context.Context, owner bool, accountID uu
 // using fallback for anything unexpected.
 func respondAccountServiceError(w http.ResponseWriter, err error, fallback string) {
 	switch {
+	case errors.Is(err, service.ErrDomainNameTaken), errors.Is(err, service.ErrDomainNameForeignParent):
+		respondMainDomainError(w, err)
 	case errors.Is(err, service.ErrAccountNotFound):
 		httputil.RespondError(w, http.StatusNotFound, "account_not_found")
 	case errors.Is(err, service.ErrPlanKindMismatch):
@@ -548,7 +579,7 @@ func (h *Handler) Impersonate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	code, err := impersonation.Create(r.Context(), h.redis, resellerID, user.ID, impersonation.DefaultTTL)
+	code, err := impersonation.Create(r.Context(), h.redis, mw.HandoffActor(r.Context()), user.ID, impersonation.DefaultTTL)
 	if err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "handoff_failed")
 		return

@@ -101,10 +101,8 @@ func (r *DNSClusterReconciler) deleteOnPrimary(ctx context.Context, tx *sql.Tx, 
 		return fmt.Errorf("lock account of zone deletion: %w", err)
 	}
 	var live bool
-	if err := tx.QueryRowContext(ctx, `SELECT
-		EXISTS (SELECT 1 FROM domains WHERE lower(name) = $1 AND status <> 'deleted') OR
-		EXISTS (SELECT 1 FROM dns_zones z JOIN domains d ON d.id = z.domain_id WHERE lower(d.name) = $1)`,
-		t.Zone).Scan(&live); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM domains WHERE lower(name) = $1 AND status <> 'deleted')`, t.Zone).Scan(&live); err != nil {
 		return fmt.Errorf("check zone before deletion: %w", err)
 	}
 	if live {

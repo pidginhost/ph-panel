@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"path"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -137,7 +136,8 @@ func NewAgentPushHooks(pusher *ApplyChangePusher, db *sql.DB, keyring *crypto.Ke
 		spawn: func(fn func()) {
 			go fn()
 		},
-		pushTimeout: 45 * time.Second,
+		pushTimeout:   45 * time.Second,
+		resourceTurns: newResourceGate(), // the dispatcher's once registered
 	}
 }
 
@@ -218,14 +218,14 @@ func (h *AgentPushHooks) WithDBClusters(r *repo.DbClusterRepo) { h.dbClusters = 
 func RegisterAgentPushHooks(d *EventDispatcher, h *AgentPushHooks) {
 	h.resourceTurns = d.resourceTurns
 	d.On(EventDomainCreated, h.orderedSiteHandler(h.onDomainCreated))
-	d.On(EventDomainDeleted, h.resourceHandler(h.onDomainDeleted))
+	d.On(EventDomainDeleted, h.resourceHandler(h.trackDomain(h.onDomainDeleted)))
 	d.On(EventDomainUpdated, h.orderedSiteHandler(h.onDomainSSLChanged))
 	// A mail-policy (MTA-STS mode) change pushes the same domain
 	// UPDATE so the agent re-renders the policy host + manifest.
 	d.On(EventDomainMailPolicyChanged, h.orderedSiteHandler(h.onDomainSSLChanged))
 	d.On(EventDomainSSLChanged, h.orderedSiteHandler(h.onDomainSSLChanged))
-	d.On(EventDomainOwnershipVerified, h.resourceHandler(h.onDomainOwnershipVerified))
-	d.On(EventDomainOwnershipWithdrawn, h.resourceHandler(h.onDomainSSLChanged))
+	d.On(EventDomainOwnershipVerified, h.resourceHandler(h.trackDomain(h.onDomainOwnershipVerified)))
+	d.On(EventDomainOwnershipWithdrawn, h.resourceHandler(h.trackDomain(h.onDomainSSLChanged)))
 	d.On(EventEmailCreated, h.resourceHandler(h.onEmailCreated))
 	d.On(EventEmailUpdated, h.resourceHandler(h.onEmailUpdated))
 	d.On(EventEmailDeleted, h.resourceHandler(h.onEmailDeleted))
@@ -239,15 +239,15 @@ func RegisterAgentPushHooks(d *EventDispatcher, h *AgentPushHooks) {
 	d.On(EventAccountUpdated, h.resourceHandler(h.onAccountUpdated))
 	d.On(EventAccountCreated, h.orderedSiteHandler(h.onAccountCreated))
 	d.On(EventDomainDnsChanged, h.onDomainDnsChanged)
-	d.On(EventDatabaseCreated, h.onDatabaseCreated)
-	d.On(EventDatabaseUpdated, h.onDatabaseUpdated)
+	d.On(EventDatabaseCreated, h.resourceHandler(h.onDatabaseCreated))
+	d.On(EventDatabaseUpdated, h.resourceHandler(h.onDatabaseUpdated))
 	d.On(EventDatabaseDeleted, h.resourceHandler(h.onDatabaseDeleted))
-	d.On(EventDatabaseUserCreated, h.onDatabaseUserCreated)
-	d.On(EventDatabaseUserUpdated, h.onDatabaseUserUpdated)
-	d.On(EventDatabaseUserDeleted, h.onDatabaseUserDeleted)
-	d.On(EventCronJobCreated, h.onCronJobCreated)
-	d.On(EventCronJobUpdated, h.onCronJobUpdated)
-	d.On(EventCronJobDeleted, h.onCronJobDeleted)
+	d.On(EventDatabaseUserCreated, h.resourceHandler(h.onDatabaseUserCreated))
+	d.On(EventDatabaseUserUpdated, h.resourceHandler(h.onDatabaseUserUpdated))
+	d.On(EventDatabaseUserDeleted, h.resourceHandler(h.onDatabaseUserDeleted))
+	d.On(EventCronJobCreated, h.resourceHandler(h.onCronJobCreated))
+	d.On(EventCronJobUpdated, h.resourceHandler(h.onCronJobUpdated))
+	d.On(EventCronJobDeleted, h.resourceHandler(h.onCronJobDeleted))
 }
 
 // onDatabaseCreated fires an ApplyChange(CREATE Database) at the
@@ -413,48 +413,11 @@ func cronJobProto(job *models.CronJob) *agentv1.CronJob {
 	}
 }
 
-// onDomainDnsChanged fires a Domain UPDATE carrying the current zone
-// record set so the agent's Knot provisioner can re-sync. Reads the
-// authoritative state from the DB at push time rather than trusting
-// whatever payload a previous handler placed on the event — record
-// rows live in a separate table from Domain and one subscription
-// ordering accident away from pointing at stale data.
-//
-// A DNS-only change technically only needs the records, but the
-// agent's applyDomainChange UPDATE replaces the stored Domain
-// wholesale, so the push carries the full Domain buildDomainProto
-// assembles.
+// The agent replaces the whole domain on UPDATE, including its DNS
+// records. Both the publisher and event subscribers need the same fresh
+// domain as an ordinary site edit.
 func (h *AgentPushHooks) onDomainDnsChanged(ctx context.Context, e Event) {
-	if e.Domain == nil {
-		return
-	}
-	nodeID, ok := h.tenantNode(ctx, e.AccountID)
-	if !ok {
-		return
-	}
-
-	domain, err := h.domains.FindByID(ctx, e.Domain.ID)
-	if err != nil || domain == nil {
-		if err != nil {
-			recordPushError(ctx, err)
-		} else {
-			recordPushError(ctx, fmt.Errorf("DNS domain %s was not found", e.Domain.ID))
-		}
-		h.logger.Warn("agent push: domain lookup failed for DnsChanged",
-			"domain_id", e.Domain.ID, "error", err)
-		return
-	}
-	dom, ok := h.buildDomainProto(ctx, domain)
-	if !ok {
-		return
-	}
-
-	req := &agentv1.ChangeRequest{
-		TenantId: e.AccountID.String(),
-		Type:     agentv1.ChangeType_UPDATE,
-		Change:   &agentv1.ChangeRequest_Domain{Domain: dom},
-	}
-	h.dispatch(ctx, nodeID, req)
+	h.domainHandler(h.onDomainSSLChanged)(ctx, e)
 }
 
 // PushDomainDNS pushes the domain's current DNS to its account's node and
@@ -464,7 +427,8 @@ func (h *AgentPushHooks) onDomainDnsChanged(ctx context.Context, e Event) {
 // not have yet.
 func (h *AgentPushHooks) PushDomainDNS(ctx context.Context, d *models.Domain) error {
 	ctx, result := SynchronousAgentPushes(ctx)
-	h.onDomainDnsChanged(ctx, Event{Type: EventDomainDnsChanged, AccountID: d.AccountID, Domain: d})
+	e := Event{Type: EventDomainDnsChanged, AccountID: d.AccountID, Domain: d}
+	h.onDomainDnsChanged(ctx, e)
 	err := result()
 	var rejected *agentRejection
 	if errors.As(err, &rejected) && rejected.message != "" {
@@ -477,22 +441,12 @@ func (h *AgentPushHooks) PushDomainDNS(ctx context.Context, d *models.Domain) er
 // shape. MX and SRV records embed their Priority inside Data — the
 // agent proto has no dedicated priority field and the Knot provisioner
 // expects the RFC "<priority> <target>" form in the rdata column.
-// SRV priority is folded because it is a mandatory leading field of
-// the rdata and zero is a legitimate value (RFC 2782); priority-zero
-// operator rows that already carry complete SRV rdata are preserved so
-// they do not get double-prefixed. MX folds only when non-zero so A/
-// AAAA/CNAME/TXT and bare MX targets don't acquire a spurious "0 "
-// prefix. Exported so unit tests can cover the conversion without a
-// full DB fixture.
+// A priority-zero row that already carries the complete rdata is sent as it
+// is, so it does not get a second priority. Exported so unit tests can
+// cover the conversion without a full DB fixture.
 func DnsRecordsToProto(records []models.DnsRecord) []*agentv1.DNSRecord {
 	out := make([]*agentv1.DNSRecord, 0, len(records))
 	for _, r := range records {
-		data := r.Content
-		if r.Type == "SRV" {
-			data = srvRecordData(r.Priority, r.Content)
-		} else if r.Type == "MX" && r.Priority > 0 {
-			data = fmt.Sprintf("%d %s", r.Priority, r.Content)
-		}
 		ttl := r.TTL
 		if ttl < 0 {
 			ttl = 0
@@ -500,32 +454,11 @@ func DnsRecordsToProto(records []models.DnsRecord) []*agentv1.DNSRecord {
 		out = append(out, &agentv1.DNSRecord{
 			Name: r.Name,
 			Type: r.Type,
-			Data: data,
+			Data: dnsRecordData(&r),
 			Ttl:  uint32(ttl),
 		})
 	}
 	return out
-}
-
-func srvRecordData(priority int, content string) string {
-	content = strings.TrimSpace(content)
-	if priority == 0 && srvRDataAlreadyComplete(content) {
-		return content
-	}
-	return fmt.Sprintf("%d %s", priority, content)
-}
-
-func srvRDataAlreadyComplete(content string) bool {
-	fields := strings.Fields(content)
-	if len(fields) != 4 {
-		return false
-	}
-	for i := 0; i < 3; i++ {
-		if _, err := strconv.ParseUint(fields[i], 10, 16); err != nil {
-			return false
-		}
-	}
-	return fields[3] != ""
 }
 
 // DefaultRuntime / DefaultRuntimeVersion are the fallback runtime
@@ -1027,6 +960,17 @@ func (h *AgentPushHooks) loadProtectedDirectoriesForDomain(ctx context.Context, 
 	}
 	out := make([]*agentv1.ProtectedDirectory, 0, len(dirs))
 	for _, dir := range dirs {
+		// Rows from before the panel checked the node's rules. The node
+		// never protected such a folder, and the listing says so.
+		if !models.ValidProtectedPath(dir.Path) {
+			h.logger.Warn("agent push: leaving out a protected folder the node refuses",
+				"domain_id", d.ID, "protected_directory_id", dir.ID)
+			continue
+		}
+		realm := dir.Realm
+		if !models.ValidProtectedRealm(strings.TrimSpace(realm)) {
+			realm = models.DefaultProtectedRealm
+		}
 		users := make([]*agentv1.ProtectedDirectoryUser, 0, len(dir.Users))
 		for _, user := range dir.Users {
 			users = append(users, &agentv1.ProtectedDirectoryUser{
@@ -1036,7 +980,7 @@ func (h *AgentPushHooks) loadProtectedDirectoriesForDomain(ctx context.Context, 
 		}
 		out = append(out, &agentv1.ProtectedDirectory{
 			Path:  dir.Path,
-			Realm: dir.Realm,
+			Realm: realm,
 			Users: users,
 		})
 	}

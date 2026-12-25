@@ -43,9 +43,9 @@ func ValidateCAA(data string) error {
 	}
 	var err error
 	if s[0] == '"' {
-		s, err = readCAAQuoted(s[1:])
+		_, s, err = readDNSQuoted(s[1:])
 	} else {
-		s, err = readCAABare(s)
+		_, s, err = readDNSBare(s)
 	}
 	if err != nil {
 		return err
@@ -66,70 +66,77 @@ func cutCAAField(s string) (field, rest string) {
 	return s[:end], strings.TrimLeft(s[end:], " \t")
 }
 
-// readCAAQuoted reads a quoted value up to its closing quote and returns
-// what follows it. s starts after the opening quote.
-func readCAAQuoted(s string) (string, error) {
+// readDNSQuoted reads a quoted value up to its closing quote and returns it
+// with what follows. s starts after the opening quote.
+func readDNSQuoted(s string) (value []byte, rest string, err error) {
 	for i := 0; i < len(s); i++ {
 		ch := s[i]
 		switch {
 		case ch == '"':
-			return s[i+1:], nil
+			return value, s[i+1:], nil
 		case ch == '\\':
-			n, err := readCAAEscape(s[i+1:])
+			b, n, err := readDNSEscape(s[i+1:])
 			if err != nil {
-				return "", err
+				return nil, "", err
 			}
+			value = append(value, b)
 			i += n
 		case ch < 0x20 && ch != '\t', ch == 0x7f:
-			return "", fmt.Errorf("control character %#x in the value; write it as \\DDD", ch)
+			return nil, "", fmt.Errorf("control character %#x in the value; write it as \\DDD", ch)
+		default:
+			value = append(value, ch)
 		}
 	}
-	return "", errors.New("value has no closing quote")
+	return nil, "", errors.New("value has no closing quote")
 }
 
-// readCAABare reads an unquoted value up to the next space or tab and
-// returns what follows it.
-func readCAABare(s string) (string, error) {
+// readDNSBare reads an unquoted value up to the next space or tab and
+// returns it with what follows.
+func readDNSBare(s string) (value []byte, rest string, err error) {
 	for i := 0; i < len(s); i++ {
 		ch := s[i]
 		switch {
 		case ch == ' ' || ch == '\t':
-			return s[i:], nil
+			return value, s[i:], nil
 		case ch == '\\':
-			n, err := readCAAEscape(s[i+1:])
+			b, n, err := readDNSEscape(s[i+1:])
 			if err != nil {
-				return "", err
+				return nil, "", err
 			}
+			value = append(value, b)
 			i += n
 		case ch == '"' || ch == ';' || ch == '(' || ch == ')':
-			return "", fmt.Errorf("unquoted %q in the value; quote the value", ch)
+			return nil, "", fmt.Errorf("unquoted %q in the value; quote the value", ch)
 		case ch < 0x20 || ch == 0x7f:
-			return "", fmt.Errorf("control character %#x in the value; write it as \\DDD", ch)
+			return nil, "", fmt.Errorf("control character %#x in the value; write it as \\DDD", ch)
+		default:
+			value = append(value, ch)
 		}
 	}
-	return "", nil
+	return value, "", nil
 }
 
-// readCAAEscape reads the escape after a backslash: \DDD is the byte with
-// that decimal value, any other character stands for itself. It returns how
-// many characters of s it used.
-func readCAAEscape(s string) (int, error) {
+// readDNSEscape reads the escape after a backslash: \DDD is the byte with
+// that decimal value, any other character stands for itself. It returns the
+// byte and how many characters of s it used.
+func readDNSEscape(s string) (byte, int, error) {
 	if s == "" {
-		return 0, errors.New("backslash at the end of the value")
+		return 0, 0, errors.New("backslash at the end of the value")
 	}
 	if s[0] < '0' || s[0] > '9' {
 		if s[0] < 0x20 || s[0] == 0x7f {
-			return 0, fmt.Errorf("control character %#x in the value; write it as \\DDD", s[0])
+			return 0, 0, fmt.Errorf("control character %#x in the value; write it as \\DDD", s[0])
 		}
-		return 1, nil
+		return s[0], 1, nil
 	}
 	if len(s) < 3 || !caaAllDigits(s[:3]) {
-		return 0, errors.New(`a \DDD escape needs three digits`)
+		return 0, 0, errors.New(`a \DDD escape needs three digits`)
 	}
-	if _, err := strconv.ParseUint(s[:3], 10, 8); err != nil {
-		return 0, fmt.Errorf(`escape \%s is above 255`, s[:3])
+	n, err := strconv.ParseUint(s[:3], 10, 8)
+	if err != nil {
+		return 0, 0, fmt.Errorf(`escape \%s is above 255`, s[:3])
 	}
-	return 3, nil
+	return byte(n), 3, nil
 }
 
 func caaAllDigits(s string) bool {
@@ -143,10 +150,13 @@ func caaAllDigits(s string) bool {
 
 func caaAllAlphanumeric(s string) bool {
 	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if (ch < '0' || ch > '9') && (ch < 'a' || ch > 'z') && (ch < 'A' || ch > 'Z') {
+		if !isASCIIAlnum(s[i]) {
 			return false
 		}
 	}
 	return s != ""
+}
+
+func isASCIIAlnum(ch byte) bool {
+	return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
 }

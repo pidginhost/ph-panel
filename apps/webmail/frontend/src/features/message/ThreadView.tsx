@@ -2,12 +2,7 @@
 //
 // Rendered as the third column of the inbox 3-pane layout (folders |
 // list | reading pane) when a `:threadId` is present in the URL. Fetches
-// a thread plus its messages with a JMAP-shape batch:
-//   0. `Thread/get` returns the ordered `email_ids` for the thread.
-//   1. `Email/get` resolves `#0/list/0/email_ids` to load every message
-//      body the user will see.
-// Back-references mean we never round-trip the email id list to the
-// client and back; the server resolves it in one request.
+// a thread plus its messages with `threadQuery`.
 //
 // A toolbar across the top carries Reply / Reply all / Forward and a
 // Close control; the same actions are bound to keyboard shortcuts
@@ -25,8 +20,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import type { MethodResponse } from "@/lib/rpc";
-import { call, rpc } from "@/lib/rpc";
+import { call } from "@/lib/rpc";
 import { keyboard } from "@/lib/keyboard";
 import {
   inboxMailboxURL,
@@ -47,24 +41,13 @@ import {
 } from "@/features/inbox/useInboxQuery";
 import { useMailActions } from "@/features/inbox/mailActions";
 import { MoveMenu } from "@/features/inbox/MoveMenu";
-import { MessageView, type MessageData } from "./MessageView";
+import { MessageView } from "./MessageView";
 import { QuickReply } from "./QuickReply";
-
-interface EmailGetBody {
-  list?: MessageData[];
-}
+import { threadQuery } from "./threadQuery";
 
 interface EmailSetOut {
   updated?: string[];
   not_updated?: Record<string, unknown>;
-}
-
-function findBody<T>(
-  responses: MethodResponse[],
-  callId: string,
-): T | undefined {
-  const matched = responses.find((r) => r[2] === callId);
-  return matched ? (matched[1] as T) : undefined;
 }
 
 export default function ThreadView() {
@@ -78,38 +61,7 @@ export default function ThreadView() {
   const queryClient = useQueryClient();
 
   const { data, isLoading } = useQuery({
-    queryKey: ["thread", decodedThreadID],
-    queryFn: async () => {
-      const responses = await rpc([
-        ["Thread/get", { ids: [decodedThreadID] }, "0"],
-        [
-          "Email/get",
-          {
-            ids: "#0/list/0/email_ids",
-            properties: [
-              "from",
-              "to",
-              "subject",
-              "message_id",
-              "in_reply_to",
-              "references",
-              "reply_to",
-              "date",
-              "received_at",
-              "body_html",
-              "body_text",
-              "attachments",
-              "mailbox_id",
-              "uidvalidity",
-              "uid",
-            ],
-          },
-          "1",
-        ],
-      ]);
-      const body = findBody<EmailGetBody>(responses, "1");
-      return { messages: body?.list ?? [] };
-    },
+    ...threadQuery(decodedThreadID ?? ""),
     enabled: !!decodedThreadID,
   });
 

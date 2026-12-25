@@ -182,7 +182,7 @@ func TestAgentPushHooks_DatabaseCreated_FansOutToClusterMembers(t *testing.T) {
 	events.Emit(t.Context(), service.Event{
 		Type:             service.EventDatabaseCreated,
 		AccountID:        accountID,
-		Database:         &models.Database{Name: "appdb", Engine: "postgresql", Username: "appuser"},
+		Database:         storedDatabase(t, db, accountID, "appdb", "postgresql", "appuser"),
 		DatabasePassword: "secret",
 	})
 	wg.Wait()
@@ -244,7 +244,7 @@ func TestAgentPushHooks_DatabaseCreated_MysqlAliasMatchesMariaDBCluster(t *testi
 	events.Emit(t.Context(), service.Event{
 		Type:             service.EventDatabaseCreated,
 		AccountID:        accountID,
-		Database:         &models.Database{Name: "mdb", Engine: "mysql", Username: "muser"},
+		Database:         storedDatabase(t, db, accountID, "mdb", "mysql", "muser"),
 		DatabasePassword: "secret",
 	})
 	wg.Wait()
@@ -290,7 +290,7 @@ func TestAgentPushHooks_DatabaseCreated_OtherEngineFallsBackToNode(t *testing.T)
 	events.Emit(t.Context(), service.Event{
 		Type:             service.EventDatabaseCreated,
 		AccountID:        accountID,
-		Database:         &models.Database{Name: "mdb", Engine: "mariadb", Username: "muser"},
+		Database:         storedDatabase(t, db, accountID, "mdb", "mariadb", "muser"),
 		DatabasePassword: "secret",
 	})
 	wg.Wait()

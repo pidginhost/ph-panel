@@ -1,8 +1,8 @@
 // HTML mail body renderer.
 //
-// SECURITY-CRITICAL. Inbound HTML is rendered inside an iframe with the
-// most restrictive sandbox (`sandbox=""`): no scripts, no same-origin, no
-// top navigation, no popups. We never assign `innerHTML` in the parent
+// SECURITY-CRITICAL. Inbound HTML is rendered inside a sandboxed iframe: no
+// scripts, no same-origin, no top navigation. Popups are allowed, because
+// without them a browser ignores every link. We never assign `innerHTML` in the parent
 // document; the sanitised markup travels through the `srcDoc` attribute
 // so the browser parses it in an isolated origin-less document.
 //
@@ -12,9 +12,9 @@
 //      rel="noopener noreferrer" on links and to proxy or block remote
 //      images according to `allowRemoteImages`.
 //
-// We size the iframe to its content via ResizeObserver on the inner
-// documentElement so the parent scroll container does not nest a second
-// scrollbar. `<base target="_blank">` makes any anchor open in a new tab.
+// The sandbox hides the content height from the parent, so the frame gets an
+// estimated height, scrolls inside, and can be resized by the reader.
+// `<base target="_blank">` makes any anchor open in a new tab.
 //
 // The body background is transparent and the colour scheme follows the
 // app theme (read from the `dark` class the theme runtime puts on <html>),
@@ -22,7 +22,7 @@
 // glaring white block in dark mode. Reading the class directly avoids
 // coupling this security-critical leaf to the theme React context.
 
-import { useMemo, useRef, useEffect } from "react";
+import { useMemo } from "react";
 import { sanitise, rewrite } from "@/lib/htmlsafe";
 
 interface Props {
@@ -40,31 +40,19 @@ function resolvedColorScheme(): "light" | "dark" {
     : "light";
 }
 
+// shortcut: a rough line count, off for wide tables and narrow screens; the
+// frame scrolls when it is too low.
+export function estimateLines(html: string): number {
+  const breaks = html.match(/\n|<(?:p|div|br|li|tr|h[1-6]|hr|img)\b/gi) ?? [];
+  return 1 + breaks.length + html.replace(/<[^>]*>/g, "").length / 100;
+}
+
 export function HtmlBody({ html, allowRemoteImages }: Props) {
   const safe = useMemo(
     () => rewrite(sanitise(html), { allowRemoteImages }),
     [html, allowRemoteImages],
   );
-  const ref = useRef<HTMLIFrameElement | null>(null);
-
-  useEffect(() => {
-    const iframe = ref.current;
-    if (!iframe?.contentDocument) return;
-    const onResize = () => {
-      const h = iframe.contentDocument?.documentElement.scrollHeight ?? 0;
-      iframe.style.height = h + "px";
-    };
-    onResize();
-    const root = iframe.contentDocument.documentElement;
-    if (!root) return;
-    // ResizeObserver is missing in some test environments (jsdom) and very
-    // old browsers; fall back to a single sizing pass when unavailable.
-    if (typeof ResizeObserver === "undefined") return;
-    const obs = new ResizeObserver(onResize);
-    obs.observe(root);
-    return () => obs.disconnect();
-  }, [safe]);
-
+  const lines = Math.ceil(estimateLines(safe));
   const scheme = resolvedColorScheme();
   const srcDoc =
     '<!doctype html><html><head><base target="_blank">' +
@@ -85,12 +73,16 @@ export function HtmlBody({ html, allowRemoteImages }: Props) {
     "</body></html>";
 
   return (
-    <iframe
-      ref={ref}
-      title="Message body"
-      sandbox=""
-      srcDoc={srcDoc}
-      className="w-full min-w-0 max-w-full border-0"
-    />
+    <div
+      className="w-full min-w-0 max-w-full resize-y overflow-hidden"
+      style={{ height: `clamp(6rem, ${lines * 1.7 + 3}em, 75vh)` }}
+    >
+      <iframe
+        title="Message body"
+        sandbox="allow-popups allow-popups-to-escape-sandbox"
+        srcDoc={srcDoc}
+        className="block h-full w-full min-w-0 max-w-full border-0"
+      />
+    </div>
   );
 }

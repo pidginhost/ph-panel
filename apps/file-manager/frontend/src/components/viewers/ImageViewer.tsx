@@ -40,10 +40,11 @@ export function ImageViewer({ path }: ImageViewerProps) {
   const ext = path.split(".").pop()?.toLowerCase() || "";
   const isSvg = ext === "svg";
 
-  // SVG files come as text, raster images as base64
-  const src = isSvg
+  // UTF-8 SVG files come as text, everything else as base64
+  const mime = isSvg ? "svg+xml" : ext === "jpg" ? "jpeg" : ext;
+  const src = isSvg && !content.is_binary
     ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(content.content)}`
-    : `data:image/${ext === "jpg" ? "jpeg" : ext};base64,${content.content}`;
+    : `data:image/${mime};base64,${content.content}`;
 
   return (
     <div className="flex items-center justify-center h-full p-4 bg-muted/30">

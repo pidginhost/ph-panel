@@ -3,6 +3,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { call } from "@/lib/rpc";
 import Calendar from "./Calendar";
 
 function renderCalendar(path: string) {
@@ -18,6 +19,8 @@ function renderCalendar(path: string) {
     </QueryClientProvider>,
   );
 }
+
+vi.mock("@/lib/rpc", () => ({ call: vi.fn() }));
 
 function expectTitle(title: string) {
   // Intl range separators differ between ICU versions and FullCalendar majors.
@@ -38,6 +41,43 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+describe("Calendar completeness", () => {
+  it.each([true, false])("incomplete list: %s", async (incomplete) => {
+    vi.mocked(call).mockImplementation(async (method) =>
+      method === "Calendar/get"
+        ? { list: [{ id: "cal-1", name: "Work", color: "" }], not_found: [] }
+        : {
+            list: [
+              {
+                event_id: "e1",
+                calendar_id: "cal-1",
+                recurrence_key: "master",
+                starts_at: "2026-11-11T09:00:00Z",
+                ends_at: "2026-11-11T10:00:00Z",
+                all_day: false,
+                summary: "Standup",
+                is_exception: false,
+              },
+            ],
+            incomplete,
+          },
+    );
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={["/calendar"]}>
+          <Routes>
+            <Route path="/calendar/:view?" element={<Calendar />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText("Standup")).toBeInTheDocument();
+    const notice = screen.queryByText(/not every event is shown/i);
+    if (incomplete) expect(notice).toBeInTheDocument();
+    else expect(notice).toBeNull();
+  });
 });
 
 describe("Calendar titles", () => {

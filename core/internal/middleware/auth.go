@@ -24,7 +24,21 @@ const (
 	CtxJTI            contextKey = "user_jti"
 	CtxExpiresAt      contextKey = "user_exp"
 	CtxSessionVersion contextKey = "session_version"
+	CtxActor          contextKey = "session_actor"
 )
+
+// ActorFromCtx returns who opened the current session by impersonation, or
+// nil. App tokens carry it on, so they end with the actor's access too.
+func ActorFromCtx(ctx context.Context) *auth.Actor {
+	actor, _ := ctx.Value(CtxActor).(*auth.Actor)
+	return actor
+}
+
+// HandoffActor captures the authenticated session before the browser
+// crosses origins. A later exchange must not adopt a newer session version.
+func HandoffActor(ctx context.Context) auth.Actor {
+	return auth.Actor{UserID: UserIDFromCtx(ctx), SessionVersion: SessionVersionFromCtx(ctx), Parent: ActorFromCtx(ctx)}
+}
 
 // SessionVersionFromCtx carries the authenticated snapshot into app tokens.
 func SessionVersionFromCtx(ctx context.Context) int64 {
@@ -75,6 +89,7 @@ func Authenticator(jwtSecrets []string, users *repo.UserRepo, redis *redis_store
 // userFinder loads the user a credential belongs to.
 type userFinder interface {
 	FindByID(context.Context, uuid.UUID) (*models.User, error)
+	ResolveActor(context.Context, *auth.Actor, uuid.UUID) (*models.User, error)
 }
 
 // accessTokenBlocklist reports whether an access token's jti was revoked
@@ -176,6 +191,19 @@ func (a jwtAuth) authenticate(w http.ResponseWriter, r *http.Request, tokenStrin
 		http.Error(w, `{"error":"token revoked"}`, http.StatusUnauthorized)
 		return nil, false
 	}
+	// An impersonated session lasts no longer than the access of the owner
+	// or reseller who opened it.
+	if claims.Actor != nil {
+		actor, err := a.users.ResolveActor(r.Context(), claims.Actor, user.ID)
+		if err != nil {
+			http.Error(w, `{"error":"auth backend unavailable"}`, http.StatusServiceUnavailable)
+			return nil, false
+		}
+		if actor == nil {
+			http.Error(w, `{"error":"token revoked"}`, http.StatusUnauthorized)
+			return nil, false
+		}
+	}
 	if revocationErr != nil {
 		slog.WarnContext(r.Context(), "auth: session revocation check unavailable",
 			"user_id", claims.UserID, "error", revocationErr)
@@ -191,6 +219,7 @@ func (a jwtAuth) authenticate(w http.ResponseWriter, r *http.Request, tokenStrin
 	ctx = context.WithValue(ctx, CtxJTI, claims.ID)
 	ctx = context.WithValue(ctx, CtxExpiresAt, claims.ExpiresAt)
 	ctx = context.WithValue(ctx, CtxSessionVersion, user.SessionVersion)
+	ctx = context.WithValue(ctx, CtxActor, claims.Actor)
 	ctx = context.WithValue(ctx, CtxAuthMethod, AuthMethodJWT)
 	return ctx, true
 }

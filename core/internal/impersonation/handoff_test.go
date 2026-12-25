@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/pidginhost/ph-panel/core/internal/auth"
 	"github.com/pidginhost/ph-panel/core/internal/impersonation"
 )
 
@@ -37,7 +38,7 @@ func (f *fakeStore) ConsumeImpersonationHandoff(_ context.Context, code string) 
 
 func TestCreateConsumeRoundTrip(t *testing.T) {
 	store := newFakeStore()
-	actor := uuid.New()
+	actor := auth.Actor{UserID: uuid.New(), SessionVersion: 2, Parent: &auth.Actor{UserID: uuid.New(), SessionVersion: 5}}
 	target := uuid.New()
 
 	code, err := impersonation.Create(t.Context(), store, actor, target, impersonation.DefaultTTL)
@@ -53,7 +54,7 @@ func TestCreateConsumeRoundTrip(t *testing.T) {
 
 func TestConsumeIsSingleUse(t *testing.T) {
 	store := newFakeStore()
-	code, err := impersonation.Create(t.Context(), store, uuid.New(), uuid.New(), impersonation.DefaultTTL)
+	code, err := impersonation.Create(t.Context(), store, auth.Actor{UserID: uuid.New()}, uuid.New(), impersonation.DefaultTTL)
 	require.NoError(t, err)
 
 	_, _, ok, err := impersonation.Consume(t.Context(), store, code)
@@ -84,7 +85,7 @@ func TestCreateGeneratesUniqueHighEntropyCodes(t *testing.T) {
 	store := newFakeStore()
 	seen := map[string]struct{}{}
 	for i := 0; i < 256; i++ {
-		code, err := impersonation.Create(t.Context(), store, uuid.New(), uuid.New(), impersonation.DefaultTTL)
+		code, err := impersonation.Create(t.Context(), store, auth.Actor{UserID: uuid.New()}, uuid.New(), impersonation.DefaultTTL)
 		require.NoError(t, err)
 		// 32 random bytes -> 43 base64url chars (no padding).
 		assert.GreaterOrEqual(t, len(code), 43, "code must carry >=256 bits of entropy")

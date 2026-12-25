@@ -50,6 +50,8 @@ const (
 // Failure handling: per-account backup failures are logged at
 // warn but do not stop the tick. The catalog row records the
 // failure, surfacing in the admin SPA's per-tenant backup list.
+// A node that let a whole call time limit pass is left for the next
+// pass, so it costs the fleet one limit and not one per account.
 // BackupExecutor abstracts the per-account / per-snapshot calls
 // the scheduler dispatches. Production wiring satisfies it with
 // *BackupService; tests pass a recording fake to assert tick
@@ -332,6 +334,9 @@ func (s *BackupScheduler) backupNowLocked(ctx context.Context) (attempted, faile
 				s.logger.Warn("backup tick: account backup failed",
 					"node_id", nodeID, "account_id", acc.ID,
 					"retention", retentionClass, "error", err)
+				if errors.Is(err, ErrBackupNodeTimeout) {
+					break
+				}
 			}
 		}
 	}
@@ -373,9 +378,14 @@ func (s *BackupScheduler) RetentionSweepNow(ctx context.Context) (forgotten, err
 
 	now := s.now()
 	deferred := 0
+	// silent holds the nodes that let a call run out of time in this sweep.
+	silent := map[uuid.UUID]bool{}
 	// tally counts one forget. A repository in use is not a failure: the
 	// snapshot is still there for the next sweep.
-	tally := func(err error, msg string, attrs ...any) {
+	tally := func(nodeID uuid.UUID, err error, msg string, attrs ...any) {
+		if errors.Is(err, ErrBackupNodeTimeout) {
+			silent[nodeID] = true
+		}
 		switch {
 		case errors.Is(err, ErrBackupRepositoryBusy):
 			deferred++
@@ -417,7 +427,10 @@ func (s *BackupScheduler) RetentionSweepNow(ctx context.Context) (forgotten, err
 			continue
 		}
 		for _, b := range expired {
-			tally(s.service.Forget(ctx, b.ID), "retention sweep: forget failed",
+			if silent[node.ID] {
+				break
+			}
+			tally(node.ID, s.service.Forget(ctx, b.ID), "retention sweep: forget failed",
 				"catalog_id", b.ID, "node_id", node.ID)
 		}
 	}
@@ -434,7 +447,10 @@ func (s *BackupScheduler) RetentionSweepNow(ctx context.Context) (forgotten, err
 			if ctx.Err() != nil {
 				break
 			}
-			tally(s.service.ForgetPending(ctx, p), "retention sweep: forget of queued snapshot failed",
+			if silent[p.NodeID] {
+				continue
+			}
+			tally(p.NodeID, s.service.ForgetPending(ctx, p), "retention sweep: forget of queued snapshot failed",
 				"node_id", p.NodeID, "snapshot_id", p.SnapshotID, "tenant_id", p.TenantID,
 				"earlier_failures", p.Attempts)
 		}

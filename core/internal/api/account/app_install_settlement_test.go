@@ -2,9 +2,11 @@ package account_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -261,4 +263,141 @@ func TestInstallStatusMissingNodePreservesInstall(t *testing.T) {
 	got := f.stored(t, row.ID)
 	require.Equal(t, "unconfirmed", got.Status)
 	require.Equal(t, row.DatabaseID, got.DatabaseID)
+}
+
+// An install that ends before the node is asked to install must leave no
+// database behind: it would use up the plan and block the path.
+func TestInstallAppGivesBackItsDatabaseWhenItCannotStart(t *testing.T) {
+	databases := func(t *testing.T, f *folderFixture) int {
+		t.Helper()
+		rows, err := repo.NewDatabaseRepo(f.db).ListByAccount(t.Context(), f.accountID)
+		require.NoError(t, err)
+		return len(rows)
+	}
+	for _, tt := range []struct {
+		name, code string
+		fail       func(*testing.T, *folderFixture)
+	}{
+		{"node refuses the database", "db_provision_rejected", func(_ *testing.T, f *folderFixture) {
+			f.stub.createDatabaseResult = &agentv1.ChangeResult{Success: false, Message: "no space"}
+		}},
+		{"node unreachable for the install", "install_failed", func(t *testing.T, f *folderFixture) {
+			var failNext atomic.Bool
+			f.stub.createDatabaseHook = func() { failNext.Store(true) }
+			f.router = accountRouterWithInstallDialer(t, f.db, func(id uuid.UUID, addr string) (*agentclient.Client, error) {
+				if failNext.CompareAndSwap(true, false) {
+					return nil, errors.New("connection refused")
+				}
+				return f.dialer(id, addr)
+			})
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := setupFolderFixture(t)
+			before := databases(t, f)
+			slug := f.seedApp(t, makeDBManifest(folderSlug("nostart")))
+			router := f.router
+			tt.fail(t, f)
+			rec := doInstall(t, f.router, f.token, f.domainID, slug,
+				installBody(map[string]string{"site_title": "Blog"}, "/blog", "small"))
+			require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
+			requireErrorCode(t, rec.Body.Bytes(), tt.code)
+			require.Equal(t, before, databases(t, f))
+
+			f.stub.createDatabaseResult, f.stub.createDatabaseHook = nil, nil
+			f.router = router
+			f.install(t, slug, "/blog")
+		})
+	}
+}
+
+func TestRejectedInstallDatabaseKeepsExistingNodeDatabase(t *testing.T) {
+	f := setupFolderFixture(t)
+	slug := f.seedApp(t, makeDBManifest(folderSlug("collision")))
+	// The panel has no row for a database the node already knows.
+	f.stub.createDatabaseHook = func() {
+		db := f.stub.applyReqs[len(f.stub.applyReqs)-1].GetDatabase()
+		f.stub.agentDatabases[db.Name] = &agentv1.Database{Name: db.Name, Engine: db.Engine, Username: "previous_owner"}
+	}
+	f.stub.createDatabaseResult = &agentv1.ChangeResult{Message: "database already exists"}
+	rec := doInstall(t, f.router, f.token, f.domainID, slug,
+		installBody(map[string]string{"site_title": "Blog"}, "/blog", "small"))
+	require.Equal(t, http.StatusBadGateway, rec.Code)
+	requireErrorCode(t, rec.Body.Bytes(), "db_provision_rejected")
+	f.stub.mu.Lock()
+	defer f.stub.mu.Unlock()
+	require.Len(t, f.stub.agentDatabases, 1)
+	for _, db := range f.stub.agentDatabases {
+		require.Equal(t, "previous_owner", db.Username)
+	}
+	for _, req := range f.stub.applyReqs {
+		require.False(t, req.Type == agentv1.ChangeType_DELETE && req.GetDatabase() != nil)
+	}
+	rows, err := repo.NewDatabaseRepo(f.db).ListByAccount(t.Context(), f.accountID)
+	require.NoError(t, err)
+	require.Empty(t, rows)
+}
+
+func TestFailedInstallKeepsDatabaseInUseByAnotherApp(t *testing.T) {
+	f := setupFolderFixture(t)
+	row, own := f.failedInstall(t)
+	other := &models.InstalledApp{AccountID: f.accountID, DomainID: row.DomainID, DatabaseID: &own.ID,
+		InstallPath: "/other", AppSlug: "other", AppVersion: "1", Status: "ready"}
+	require.NoError(t, repo.NewInstalledAppRepo(f.db).Create(t.Context(), other))
+	requireStatus(t, doInstallStatus(t, f.router, f.token, f.domainID, row.ID.String()), http.StatusOK)
+	require.False(t, f.droppedDatabase(own.Name))
+	require.Equal(t, &own.ID, f.stored(t, other.ID).DatabaseID)
+	require.Nil(t, f.stored(t, row.ID).DatabaseID, "a later uninstall must leave the database alone too")
+}
+
+func TestRejectedInstallDatabaseCleansUpPartialCreation(t *testing.T) {
+	f := setupFolderFixture(t)
+	slug := f.seedApp(t, makeDBManifest(folderSlug("partial")))
+	f.stub.createDatabaseHook = func() {
+		db := f.stub.applyReqs[len(f.stub.applyReqs)-1].GetDatabase()
+		f.stub.agentDatabases[db.Name] = db
+	}
+	f.stub.createDatabaseResult = &agentv1.ChangeResult{Message: "a later step failed"}
+	rec := doInstall(t, f.router, f.token, f.domainID, slug,
+		installBody(map[string]string{"site_title": "Blog"}, "/blog", "small"))
+	requireStatus(t, rec, http.StatusBadGateway)
+	f.stub.mu.Lock()
+	defer f.stub.mu.Unlock()
+	require.Empty(t, f.stub.agentDatabases)
+	rows, err := repo.NewDatabaseRepo(f.db).ListByAccount(t.Context(), f.accountID)
+	require.NoError(t, err)
+	require.Empty(t, rows)
+}
+
+func TestUninstallFailedInstallKeepsDatabaseInUseByAnotherApp(t *testing.T) {
+	f := setupFolderFixture(t)
+	row, own := f.failedInstall(t)
+	other := &models.InstalledApp{AccountID: f.accountID, DomainID: row.DomainID, DatabaseID: &own.ID,
+		InstallPath: "/other", AppSlug: "other", AppVersion: "1", Status: "ready"}
+	require.NoError(t, repo.NewInstalledAppRepo(f.db).Create(t.Context(), other))
+	requireStatus(t, f.uninstall(t, row.ID, ""), http.StatusOK)
+	require.False(t, f.droppedDatabase(own.Name))
+	require.Equal(t, &own.ID, f.stored(t, other.ID).DatabaseID)
+}
+
+func TestFailedInstallKeepsReleasedDatabase(t *testing.T) {
+	f := setupFolderFixture(t)
+	row, own := f.failedInstall(t)
+	// Cleanup can race with a previous release of the database to the
+	// account. A stale install reference no longer proves ownership.
+	_, err := f.db.ExecContext(t.Context(), "UPDATE databases SET domain_id=NULL, install_path='' WHERE id=$1", own.ID)
+	require.NoError(t, err)
+	requireStatus(t, f.uninstall(t, row.ID, ""), http.StatusOK)
+	require.False(t, f.droppedDatabase(own.Name))
+	require.True(t, f.databaseExists(t, own.ID))
+}
+
+func TestFailedInstallConfirmsDatabaseGoneAfterDeleteError(t *testing.T) {
+	f := setupFolderFixture(t)
+	row, own := f.failedInstall(t)
+	f.stub.deleteDatabaseHook = func() { delete(f.stub.agentDatabases, own.Name) }
+	f.stub.setDeleteDatabaseResult(&agentv1.ChangeResult{Message: "database no longer exists"})
+	requireStatus(t, doInstallStatus(t, f.router, f.token, f.domainID, row.ID.String()), http.StatusOK)
+	require.True(t, f.droppedDatabase(own.Name))
+	require.False(t, f.databaseExists(t, own.ID))
 }

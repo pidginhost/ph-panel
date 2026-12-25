@@ -84,7 +84,7 @@ export function Toolbar() {
                       await commitNewRow();
                       toast.success("Row inserted");
                     }
-                    if (hasPendingEdits) {
+                    if (hasPendingEdits && useTableStore.getState().pendingEdits === pendingEdits) {
                       await commitEdits();
                       toast.success("Changes saved");
                     }

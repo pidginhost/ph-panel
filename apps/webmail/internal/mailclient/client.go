@@ -19,6 +19,7 @@ import (
 	"mime/multipart"
 	"mime/quotedprintable"
 	"net"
+	"net/mail"
 	"net/smtp"
 	"sort"
 	"strconv"
@@ -29,6 +30,7 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
+	"github.com/emersion/go-message/charset"
 
 	"github.com/pidginhost/ph-panel/apps/webmail/internal/mailaddr"
 	"github.com/pidginhost/ph-panel/apps/webmail/internal/tlsutil"
@@ -333,6 +335,7 @@ type Folder struct {
 	SpecialUse string `json:"special_use,omitempty"`
 	Messages   uint32 `json:"messages"`
 	Unseen     uint32 `json:"unseen"`
+	UIDNext    uint32 `json:"-"`
 	NoSelect   bool   `json:"no_select,omitempty"`
 }
 
@@ -375,6 +378,7 @@ func (m *MailClient) ListFolders(ctx context.Context) ([]Folder, error) {
 		listOpts.ReturnStatus = &imap.StatusOptions{
 			NumMessages: true,
 			NumUnseen:   true,
+			UIDNext:     true,
 		}
 	}
 	mailboxes, err := m.imap.List("", "*", listOpts).Collect()
@@ -432,6 +436,7 @@ func (m *MailClient) ListFolders(ctx context.Context) ([]Folder, error) {
 			if mb.Status.NumUnseen != nil {
 				f.Unseen = *mb.Status.NumUnseen
 			}
+			f.UIDNext = uint32(mb.Status.UIDNext)
 		} else if !f.NoSelect {
 			// Server didn't honour LIST-STATUS -- issue a STATUS for
 			// the folder. Best-effort: failures are logged but don't
@@ -439,6 +444,7 @@ func (m *MailClient) ListFolders(ctx context.Context) ([]Folder, error) {
 			if st, sErr := m.imap.Status(mb.Mailbox, &imap.StatusOptions{
 				NumMessages: true,
 				NumUnseen:   true,
+				UIDNext:     true,
 			}).Wait(); sErr == nil && st != nil {
 				if st.NumMessages != nil {
 					f.Messages = *st.NumMessages
@@ -446,6 +452,7 @@ func (m *MailClient) ListFolders(ctx context.Context) ([]Folder, error) {
 				if st.NumUnseen != nil {
 					f.Unseen = *st.NumUnseen
 				}
+				f.UIDNext = uint32(st.UIDNext)
 			}
 		}
 		out = append(out, f)
@@ -1113,6 +1120,11 @@ func (m *MailClient) leaveFolderForMailboxMutationLocked(ctx context.Context, na
 // outbound message envelope. Body is plain text; HTML, when
 // non-empty, is added as a multipart/alternative companion.
 type SendOptions struct {
+	// FromName is the display name in the From header. The address is
+	// always the login, the only sender the server accepts.
+	FromName string
+	// ReplyTo is one mailbox, or empty.
+	ReplyTo    string
 	To         []string
 	Cc         []string
 	Bcc        []string
@@ -1121,8 +1133,8 @@ type SendOptions struct {
 	HTML       string
 	InReplyTo  string
 	References []string
-	// Attachments are uploaded as multipart parts. Filename and
-	// ContentType are taken at face value -- the SPA already shows
+	// Attachments are uploaded as multipart parts. The media type in
+	// ContentType is taken at face value -- the SPA already shows
 	// the user what they're attaching, and a misclassified
 	// content-type rejection at the receiver is not a security
 	// risk we need to defend against here.
@@ -1176,6 +1188,13 @@ func (m *MailClient) Send(ctx context.Context, opts SendOptions) (SentCopy, erro
 	rcpts, err := sendRecipients(opts)
 	if err != nil {
 		return SentCopy{}, err
+	}
+	if opts.ReplyTo != "" {
+		replyTo, err := mailaddr.ParseMailbox(opts.ReplyTo)
+		if err != nil {
+			return SentCopy{}, fmt.Errorf("mailclient: invalid reply-to address: %w", err)
+		}
+		opts.ReplyTo = replyTo.String()
 	}
 	m.mu.Lock()
 	sent := m.sentFolder
@@ -1587,7 +1606,7 @@ func decodeHeader(s string) string {
 	if s == "" {
 		return s
 	}
-	dec := mime.WordDecoder{}
+	dec := mime.WordDecoder{CharsetReader: charset.Reader}
 	out, err := dec.DecodeHeader(s)
 	if err != nil {
 		return s
@@ -1611,7 +1630,14 @@ func decodeHeader(s string) string {
 func buildMIME(from string, opts SendOptions) []byte {
 	var hdr bytes.Buffer
 	enc := mime.QEncoding
-	fmt.Fprintf(&hdr, "From: %s\r\n", from)
+	sender := from
+	if name := strings.TrimSpace(opts.FromName); name != "" {
+		sender = (&mail.Address{Name: name, Address: from}).String()
+	}
+	fmt.Fprintf(&hdr, "From: %s\r\n", sender)
+	if opts.ReplyTo != "" {
+		fmt.Fprintf(&hdr, "Reply-To: %s\r\n", opts.ReplyTo)
+	}
 	if len(opts.To) > 0 {
 		fmt.Fprintf(&hdr, "To: %s\r\n", strings.Join(opts.To, ", "))
 	}
@@ -1636,11 +1662,11 @@ func buildMIME(from string, opts SendOptions) []byte {
 		}
 		fmt.Fprintf(&hdr, "Disposition-Notification-To: %s\r\n", receiptTo)
 	}
-	if opts.InReplyTo != "" {
-		fmt.Fprintf(&hdr, "In-Reply-To: %s\r\n", opts.InReplyTo)
+	if ids := bracketMessageIDs([]string{opts.InReplyTo}); ids != "" {
+		fmt.Fprintf(&hdr, "In-Reply-To: %s\r\n", ids)
 	}
-	if len(opts.References) > 0 {
-		fmt.Fprintf(&hdr, "References: %s\r\n", strings.Join(opts.References, " "))
+	if ids := bracketMessageIDs(opts.References); ids != "" {
+		fmt.Fprintf(&hdr, "References: %s\r\n", ids)
 	}
 
 	body := buildBody(opts)
@@ -1710,12 +1736,19 @@ func buildBody(opts SendOptions) builtBody {
 	mixed.WriteString("\r\n")
 	for _, a := range opts.Attachments {
 		fmt.Fprintf(&mixed, "--%s\r\n", mixedBoundary)
-		ct := a.ContentType
-		if ct == "" {
-			ct = "application/octet-stream"
+		// FormatMediaType quotes and encodes the filename. It returns an
+		// empty string for a type it cannot write.
+		mediaType, params, err := mime.ParseMediaType(a.ContentType)
+		if err != nil {
+			mediaType, params = "application/octet-stream", map[string]string{}
 		}
-		fmt.Fprintf(&mixed, "Content-Type: %s; name=\"%s\"\r\n", ct, mime.QEncoding.Encode("utf-8", a.Filename))
-		fmt.Fprintf(&mixed, "Content-Disposition: attachment; filename=\"%s\"\r\n", mime.QEncoding.Encode("utf-8", a.Filename))
+		params["name"] = a.Filename
+		ct := mime.FormatMediaType(mediaType, params)
+		if ct == "" {
+			ct = mime.FormatMediaType("application/octet-stream", map[string]string{"name": a.Filename})
+		}
+		fmt.Fprintf(&mixed, "Content-Type: %s\r\n", ct)
+		fmt.Fprintf(&mixed, "Content-Disposition: %s\r\n", mime.FormatMediaType("attachment", map[string]string{"filename": a.Filename}))
 		mixed.WriteString("Content-Transfer-Encoding: base64\r\n\r\n")
 		mixed.WriteString(base64Wrap(a.Body))
 		mixed.WriteString("\r\n")
@@ -2044,6 +2077,17 @@ func stripMessageIDBracketsList(ids []string) []string {
 		}
 	}
 	return out
+}
+
+// bracketMessageIDs writes ids in header form. Clients send them back as
+// they got them, without brackets. One id per line keeps a long thread
+// under the line length limit.
+func bracketMessageIDs(ids []string) string {
+	out := stripMessageIDBracketsList(ids)
+	for i, id := range out {
+		out[i] = "<" + id + ">"
+	}
+	return strings.Join(out, "\r\n ")
 }
 
 // AppendDraft appends RFC 822 mail data to the discovered Drafts

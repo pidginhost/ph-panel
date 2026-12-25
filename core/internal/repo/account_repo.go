@@ -249,6 +249,27 @@ func AccountPlacementError(err error) error {
 // later suspension is never taken for the bandwidth enforcer's. A stale
 // snapshot may preserve the current reason, but cannot restore a cleared one.
 func (r *AccountRepo) Update(ctx context.Context, a *models.Account) error {
+	return inTx(ctx, r.db, func(db DBTX) error {
+		// Lock the account before the namespace, as domain creation does.
+		// Unrelated edits must still work for legacy main domains.
+		var changed bool
+		if err := db.QueryRowContext(ctx, `SELECT main_domain IS DISTINCT FROM $2
+			FROM accounts WHERE id=$1 FOR NO KEY UPDATE`, a.ID, a.MainDomain).Scan(&changed); err != nil {
+			return fmt.Errorf("lock account for update: %w", err)
+		}
+		if changed && a.MainDomain != "" {
+			if err := lockDomainNames(ctx, db); err != nil {
+				return err
+			}
+			if err := NewDomainRepo(db).CheckMainDomain(ctx, a.ID, a.MainDomain); err != nil {
+				return err
+			}
+		}
+		return NewAccountRepo(db).updateLocked(ctx, a)
+	})
+}
+
+func (r *AccountRepo) updateLocked(ctx context.Context, a *models.Account) error {
 	overrides, err := json.Marshal(orEmptyMap(a.PHPIniOverrides))
 	if err != nil {
 		return err

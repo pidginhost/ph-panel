@@ -128,6 +128,15 @@ func CSRFMiddleware() func(http.Handler) http.Handler {
 				writeProblem(w, http.StatusForbidden, "urn:phpanel:webmail:problem:csrf", "csrf", "csrf token mismatch")
 				return
 			}
+			// A delayed Session/me can refresh the readable cookie after
+			// another tab changes the HttpOnly session. Only a fresh
+			// Session/me can reconcile that pair.
+			if sess, ok := SessionFromContext(r.Context()); ok && subtle.ConstantTimeCompare([]byte(header), []byte(sess.CSRFToken)) != 1 {
+				if r.URL.Path != "/api/rpc" || !isCSRFPrimingRequest(r) {
+					writeProblem(w, http.StatusForbidden, "urn:phpanel:webmail:problem:csrf", "csrf", "csrf session mismatch")
+					return
+				}
+			}
 			next.ServeHTTP(w, r)
 		})
 	}

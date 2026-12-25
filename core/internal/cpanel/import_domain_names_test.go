@@ -19,7 +19,7 @@ import (
 
 func TestImportedDNSOwnerIdentity(t *testing.T) {
 	const zone = "xn--bcher-kva.example"
-	assert.Equal(t, "_dmarc."+zone+".", importedDNSOwnerName("_dmarc。bücher。example。"))
+	assert.Equal(t, "_dmarc."+zone+".", service.DNSOwnerName("_dmarc。bücher。example。"))
 	for _, name := range []string{"www." + zone, "www.bücher.example"} {
 		_, found := matchingDNSRecord([]models.DnsRecord{{Type: "A", Name: "www", Content: "203.0.113.42"}},
 			DNSRecordEntry{Zone: zone, Type: "A", Name: name, Content: "203.0.113.42"})
@@ -28,7 +28,7 @@ func TestImportedDNSOwnerIdentity(t *testing.T) {
 	_, found := matchingDNSRecord([]models.DnsRecord{{Type: "A", Name: "www", Content: "203.0.113.42"}},
 		DNSRecordEntry{Zone: zone, Type: "A", Name: "www.bücher.example.", Content: "203.0.113.42"})
 	require.True(t, found, "an absolute owner must match its relative spelling")
-	_, skip := skipImportedDNSRecord(DNSRecordEntry{Zone: zone, Type: "A", Name: "mail." + zone})
+	_, skip := skipImportedDNSRecord(DNSRecordEntry{Zone: zone, Type: "A", Name: "mail." + zone, Content: "203.0.113.42"})
 	require.False(t, skip, "a relative child ending in the zone name is not the managed mail host")
 }
 

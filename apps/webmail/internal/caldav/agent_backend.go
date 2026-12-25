@@ -1072,9 +1072,18 @@ func (a *AgentBackend) QueryCalendarObjects(ctx context.Context, urlPath string,
 	if q == nil || q.CompFilter.Name == "" {
 		return objs, nil
 	}
-	filtered, err := wcaldav.Filter(q, objs)
-	if err != nil {
-		return nil, davBadRequest("calendar-query filter: " + err.Error())
+	filtered := make([]wcaldav.CalendarObject, 0, len(objs))
+	for i := range objs {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		ok, err := matchCalendarObject(q.CompFilter, &objs[i])
+		if err != nil {
+			return nil, davBadRequest("calendar-query filter: " + err.Error())
+		}
+		if ok {
+			filtered = append(filtered, objs[i])
+		}
 	}
 	return filtered, nil
 }

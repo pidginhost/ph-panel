@@ -69,11 +69,22 @@ func (r *DomainRepo) CheckTransferOwnership(ctx context.Context, id uuid.UUID) e
 
 // CheckNameAvailable must be repeated under withDomainNameWrite before insert.
 func (r *DomainRepo) CheckNameAvailable(ctx context.Context, accountID uuid.UUID, name string) error {
+	return r.checkNameAvailable(ctx, accountID, name, false)
+}
+
+// CheckMainDomain allows selecting a domain already hosted by this account.
+// The setting alone does not reserve a new name.
+func (r *DomainRepo) CheckMainDomain(ctx context.Context, accountID uuid.UUID, name string) error {
+	return r.checkNameAvailable(ctx, accountID, name, true)
+}
+
+func (r *DomainRepo) checkNameAvailable(ctx context.Context, accountID uuid.UUID, name string, allowHosted bool) error {
 	domains, err := r.FindActiveByNames(ctx, []string{name})
 	if err != nil {
 		return fmt.Errorf("look up domain %q: %w", name, err)
 	}
-	if len(domains) != 0 {
+	selectingOwn := allowHosted && len(domains) == 1 && domains[0].AccountID == accountID
+	if len(domains) != 0 && !selectingOwn {
 		return fmt.Errorf("%w: %s", domainname.ErrTaken, name)
 	}
 	exists, err := NewSubdomainRepo(r.db).ActiveFQDNExists(ctx, name)

@@ -263,9 +263,9 @@ func TestAuthLogin_SuspendedAccountNeedsPassword_Integration(t *testing.T) {
 	const ip = "198.51.100.77"
 	// A suspended sign-in never clears this shared Redis counter.
 	t.Cleanup(func() {
-		require.NoError(t, redis.ResetLoginFailures(context.Background(), ip))
+		require.NoError(t, redis.ResetLoginFailures(context.Background(), ip, username))
 	})
-	require.NoError(t, redis.ResetLoginFailures(t.Context(), ip))
+	require.NoError(t, redis.ResetLoginFailures(t.Context(), ip, username))
 	assertFailures := func(want int64) {
 		t.Helper()
 		failures, err := redis.LoginFailures(t.Context(), ip)

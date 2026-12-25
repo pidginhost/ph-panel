@@ -23,6 +23,9 @@ type PanelConfig struct {
 // the normal end of a web session, not a server fault.
 var ErrPanelUnauthorized = errors.New("panel rejected the session token")
 
+// ErrNoImportableRecords identifies a panel refusal before any records changed.
+var ErrNoImportableRecords = errors.New("no_importable_records")
+
 // PanelAdapter implements DNSAdapter by calling the PH Panel core DNS API.
 type PanelAdapter struct {
 	client   *http.Client
@@ -177,6 +180,9 @@ func (a *PanelAdapter) doRequest(ctx context.Context, method, path string, body 
 	if resp.StatusCode >= 400 {
 		var envelope jsonEnvelope
 		if json.Unmarshal(respBody, &envelope) == nil && envelope.Error != "" {
+			if resp.StatusCode == http.StatusUnprocessableEntity && envelope.Error == ErrNoImportableRecords.Error() {
+				return ErrNoImportableRecords
+			}
 			return fmt.Errorf("panel error: %s", envelope.Error)
 		}
 		return fmt.Errorf("panel returned status %d", resp.StatusCode)

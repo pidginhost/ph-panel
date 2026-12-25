@@ -8,6 +8,7 @@ import { useNavigationStore } from "./stores/navigation.store";
 import { useUiStore } from "./stores/ui.store";
 import { getFileAPI, initWebSession } from "./lib/client";
 import { setWebSessionInfo, redirectToPanel } from "./lib/web-session";
+import { setSessionAccount } from "./lib/csrf";
 import { isDesktop } from "./lib/runtime";
 import { apiPath } from "./lib/api-path";
 
@@ -32,11 +33,13 @@ function App() {
         return res.json() as Promise<{
           expires_at: string;
           panel_url: string;
+          account_id?: string;
           preferences?: Record<string, unknown>;
         }>;
       })
       .then((data) => {
         _bootstrapping = false;
+        setSessionAccount(data.account_id);
         setWebSessionInfo("", data.panel_url || "", data.expires_at || "");
         applyCorePanelPreferences(data.preferences, setMode);
         restoreSession();

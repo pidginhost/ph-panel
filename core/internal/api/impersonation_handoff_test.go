@@ -82,7 +82,7 @@ func TestImpersonationHandoffExchange_Integration(t *testing.T) {
 	}
 
 	t.Run("valid code yields tenant session and is single-use", func(t *testing.T) {
-		code, err := impersonation.Create(t.Context(), redis, ownerID, tenantID, impersonation.DefaultTTL)
+		code, err := impersonation.Create(t.Context(), redis, auth.Actor{UserID: ownerID}, tenantID, impersonation.DefaultTTL)
 		if err != nil {
 			t.Fatalf("mint handoff: %v", err)
 		}
@@ -151,7 +151,7 @@ func TestImpersonationHandoffExchange_Integration(t *testing.T) {
 		resellerID, _ := seedUser(t, db, "reseller")
 		resellerTenantID, _ := seedUser(t, db, "account")
 		seedAccount(t, db, resellerTenantID, resellerID)
-		code, err := impersonation.Create(t.Context(), redis, resellerID, resellerTenantID, impersonation.DefaultTTL)
+		code, err := impersonation.Create(t.Context(), redis, auth.Actor{UserID: resellerID}, resellerTenantID, impersonation.DefaultTTL)
 		if err != nil {
 			t.Fatalf("mint handoff: %v", err)
 		}
@@ -176,7 +176,7 @@ func TestImpersonationHandoffExchange_Integration(t *testing.T) {
 		otherResellerID, _ := seedUser(t, db, "reseller")
 		resellerTenantID, _ := seedUser(t, db, "account")
 		accountID := seedAccount(t, db, resellerTenantID, resellerID)
-		code, err := impersonation.Create(t.Context(), redis, resellerID, resellerTenantID, impersonation.DefaultTTL)
+		code, err := impersonation.Create(t.Context(), redis, auth.Actor{UserID: resellerID}, resellerTenantID, impersonation.DefaultTTL)
 		if err != nil {
 			t.Fatalf("mint handoff: %v", err)
 		}
@@ -192,7 +192,7 @@ func TestImpersonationHandoffExchange_Integration(t *testing.T) {
 	t.Run("inactive actor cannot consume a code", func(t *testing.T) {
 		inactiveActorID, _ := seedUser(t, db, "reseller")
 		inactiveTenantID, _ := seedUser(t, db, "account")
-		code, err := impersonation.Create(t.Context(), redis, inactiveActorID, inactiveTenantID, impersonation.DefaultTTL)
+		code, err := impersonation.Create(t.Context(), redis, auth.Actor{UserID: inactiveActorID}, inactiveTenantID, impersonation.DefaultTTL)
 		if err != nil {
 			t.Fatalf("mint handoff: %v", err)
 		}
@@ -206,7 +206,7 @@ func TestImpersonationHandoffExchange_Integration(t *testing.T) {
 
 	t.Run("deleted target returns not found", func(t *testing.T) {
 		deletedTargetID, _ := seedUser(t, db, "account")
-		code, err := impersonation.Create(t.Context(), redis, ownerID, deletedTargetID, impersonation.DefaultTTL)
+		code, err := impersonation.Create(t.Context(), redis, auth.Actor{UserID: ownerID}, deletedTargetID, impersonation.DefaultTTL)
 		if err != nil {
 			t.Fatalf("mint handoff: %v", err)
 		}
@@ -220,7 +220,7 @@ func TestImpersonationHandoffExchange_Integration(t *testing.T) {
 
 	t.Run("suspended target cannot receive a session", func(t *testing.T) {
 		suspendedTargetID, _ := seedUser(t, db, "account")
-		code, err := impersonation.Create(t.Context(), redis, ownerID, suspendedTargetID, impersonation.DefaultTTL)
+		code, err := impersonation.Create(t.Context(), redis, auth.Actor{UserID: ownerID}, suspendedTargetID, impersonation.DefaultTTL)
 		if err != nil {
 			t.Fatalf("mint handoff: %v", err)
 		}

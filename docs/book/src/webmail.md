@@ -25,6 +25,13 @@ Resetting the mailbox password, or suspending or deleting the mailbox,
 revokes its sessions and cancels logins already checking credentials.
 Suspending its domain or hosting account refuses sessions until it is
 active again.
+
+A browser tab holds the data of one mailbox. Signing out or signing in
+drops it. When another tab signs in, the older tab opens the new inbox
+instead of saving a draft or uploading an attachment to the new mailbox.
+Losing the readable session cookie alone does not force a reload.
+The offline cache holds the app shell and static assets only.
+
 Cleanup interrupts active IMAP commands and reconnects without waiting
 for a LOGOUT response, so a stalled server cannot hold up other sessions.
 Deletion and liveness queries have separate time limits. A blocked deletion
@@ -88,6 +95,21 @@ outbound HTTPS to the push services.
 Native mobile push (APNs/FCM) is not implemented; it is a tracked
 follow-up.
 
+## Replies and forwards
+
+Reply, Reply all and Forward open the composer with the recipients, the
+subject and the quoted message. The quote passes the same sanitiser as the
+reading pane and carries no images or sender-defined styles or classes.
+Messages allow mailto links and absolute HTTP and HTTPS links to other
+hosts. Web links open in a new tab.
+
+Reply uses Reply-To or the sender. Only replies to your own messages
+fall back to the original recipients. Quick reply text and recipients
+move to the composer without entering browser history. A forward omits
+the original attachments. The composer says so. An unfinished
+message in the composer is saved to Drafts first. Saved drafts do not keep
+the link to the conversation.
+
 ## Remote images
 
 The image proxy checks the upstream `Content-Type` before reading the
@@ -139,6 +161,31 @@ the remaining message; the next mail request reconnects. While a download
 streams it holds the session's
 IMAP connection: other mail requests from the same session wait for it,
 and a client that stops reading for 30 seconds is dropped.
+
+## Calendar limits
+
+A calendar view can cover up to 400 days. It shows at most 2,000
+occurrences and 1 MiB of data for one event, and 16 MiB in all. Simple
+hourly, minutely and secondly intervals with an explicit count of up to
+2,000 and no BY filters can expand. Other subdaily rules and rules with
+more than 24 times a day show only the first date. Explicit extra dates
+and exclusions still apply. The calendar shows a notice when it leaves
+something out. Repeated occurrences carry shortened titles and locations;
+the first one keeps the full text for editing.
+
+CalDAV clients receive complete events. When a time-range filter would
+cost too much to evaluate for an object, webmail returns the object and
+the client filters it.
+
+Invitations and events that use a Windows time zone name, as Outlook and
+Exchange write them, are read with the matching IANA zone.
+
+Accepting an invitation stores its event and declining removes it. A
+stored event changes only when the invitation names the same UID and
+organizer and does not have a lower sequence number. A reply to a single
+occurrence leaves the stored series alone. An ambiguous invitation or an
+invitation for an event you created also leaves the calendar unchanged.
+Webmail still sends the reply.
 
 ## Encryption (S/MIME and OpenPGP)
 

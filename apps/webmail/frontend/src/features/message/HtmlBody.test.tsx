@@ -2,9 +2,8 @@
 //
 // Verifies the two security-critical contracts of the HTML body renderer:
 //
-//   1. The iframe carries `sandbox=""` — the most restrictive policy the
-//      attribute supports. This blocks scripts, same-origin access, top
-//      navigation, popups, and forms.
+//   1. The iframe sandbox lets links open a new tab and nothing else. It
+//      blocks scripts, same-origin access, top navigation, and forms.
 //   2. The sanitised `srcDoc` payload contains no `<script>` tag. We do
 //      not assert on the raw `html` prop here (DOMPurify already has its
 //      own test suite); we assert on the value the iframe actually
@@ -12,7 +11,7 @@
 
 import { describe, it, expect } from "vitest";
 import { render } from "@testing-library/react";
-import { HtmlBody } from "./HtmlBody";
+import { estimateLines, HtmlBody } from "./HtmlBody";
 
 describe("HtmlBody", () => {
   it("renders sanitised HTML inside a sandboxed iframe", () => {
@@ -24,7 +23,10 @@ describe("HtmlBody", () => {
     );
     const iframe = container.querySelector("iframe");
     expect(iframe).not.toBeNull();
-    expect(iframe!.getAttribute("sandbox")).toBe("");
+    // Links open in a new tab; scripts and same-origin stay off.
+    expect(iframe!.getAttribute("sandbox")).toBe(
+      "allow-popups allow-popups-to-escape-sandbox",
+    );
     const srcDoc =
       iframe!.getAttribute("srcDoc") ?? iframe!.getAttribute("srcdoc") ?? "";
     expect(srcDoc).not.toContain("<script");
@@ -90,5 +92,12 @@ describe("HtmlBody", () => {
       "table{display:block;max-width:100%;overflow-x:auto}",
     );
     expect(srcDoc).toContain("overflow-x:hidden");
+  });
+
+  it("gives a long message more room than a short one", () => {
+    expect(estimateLines("<p>ok</p>")).toBeLessThan(3);
+    expect(estimateLines("<p>line</p>".repeat(30))).toBeGreaterThanOrEqual(30);
+    expect(estimateLines("word ".repeat(800))).toBeGreaterThanOrEqual(30);
+    expect(estimateLines("<pre>a\nb\nc\nd</pre>")).toBeGreaterThanOrEqual(4);
   });
 });

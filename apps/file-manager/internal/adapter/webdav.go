@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path"
 	"strings"
@@ -19,8 +20,9 @@ import (
 
 // WebDAVAdapter implements StorageAdapter over a WebDAV connection.
 type WebDAVAdapter struct {
-	client   *gowebdav.Client
-	rootPath string
+	client       *gowebdav.Client
+	createClient *gowebdav.Client
+	rootPath     string
 }
 
 // WebDAVConfig holds connection parameters for a WebDAV server.
@@ -44,7 +46,15 @@ func NewWebDAVAdapter(cfg WebDAVConfig) (*WebDAVAdapter, error) {
 	}
 	root = path.Clean(root)
 
-	return &WebDAVAdapter{client: client, rootPath: root}, nil
+	// Headers belong to the client. A conditional PUT must never change
+	// concurrent editor saves on the normal client.
+	createClient := gowebdav.NewClient(cfg.URL, cfg.Username, cfg.Password)
+	createClient.SetInterceptor(func(method string, req *http.Request) {
+		if method == http.MethodPut {
+			req.Header.Set("If-None-Match", "*")
+		}
+	})
+	return &WebDAVAdapter{client: client, createClient: createClient, rootPath: root}, nil
 }
 
 // Close is a no-op for WebDAV (HTTP-based, no persistent connection).
@@ -174,7 +184,18 @@ func (a *WebDAVAdapter) Read(_ context.Context, filePath string) (io.ReadCloser,
 	return io.NopCloser(bytes.NewReader(data)), nil
 }
 
+func webDAVChangeError(err error) error {
+	if gowebdav.IsErrCode(err, http.StatusPreconditionFailed) {
+		return ErrExists
+	}
+	return err
+}
+
 func (a *WebDAVAdapter) Write(_ context.Context, filePath string, r io.Reader, _ os.FileMode) error {
+	return a.write(a.client, filePath, r)
+}
+
+func (a *WebDAVAdapter) write(client *gowebdav.Client, filePath string, r io.Reader) error {
 	abs, err := a.resolve(filePath)
 	if err != nil {
 		return err
@@ -188,7 +209,7 @@ func (a *WebDAVAdapter) Write(_ context.Context, filePath string, r io.Reader, _
 	if err != nil {
 		return err
 	}
-	return a.client.Write(abs, data, 0o644)
+	return client.Write(abs, data, 0o644)
 }
 
 func (a *WebDAVAdapter) Mkdir(_ context.Context, dirPath string, _ os.FileMode) error {
@@ -244,7 +265,7 @@ func (a *WebDAVAdapter) Move(_ context.Context, src, dst string) error {
 	if err := a.mkdirAll(path.Dir(absDst)); err != nil {
 		return err
 	}
-	return a.client.Rename(absSrc, absDst, true)
+	return webDAVChangeError(a.client.Rename(absSrc, absDst, false))
 }
 
 func (a *WebDAVAdapter) Copy(_ context.Context, src, dst string) error {
@@ -259,7 +280,7 @@ func (a *WebDAVAdapter) Copy(_ context.Context, src, dst string) error {
 	if err := a.mkdirAll(path.Dir(absDst)); err != nil {
 		return err
 	}
-	return a.client.Copy(absSrc, absDst, true)
+	return webDAVChangeError(a.client.Copy(absSrc, absDst, false))
 }
 
 func (a *WebDAVAdapter) Rename(_ context.Context, filePath, newName string) error {
@@ -274,7 +295,7 @@ func (a *WebDAVAdapter) Rename(_ context.Context, filePath, newName string) erro
 	if err != nil {
 		return err
 	}
-	return a.client.Rename(abs, newAbs, true)
+	return webDAVChangeError(a.client.Rename(abs, newAbs, false))
 }
 
 func (a *WebDAVAdapter) Chmod(_ context.Context, _ string, _ os.FileMode) error {

@@ -275,3 +275,20 @@ func TestBuildReplyRejectsBadPartStat(t *testing.T) {
 		t.Fatal("want error for empty attendee")
 	}
 }
+
+func TestParseInviteReadsOutlookTimezone(t *testing.T) {
+	ics := strings.NewReplacer(
+		"DTSTART:20260610T140000Z", "DTSTART;TZID=GTB Standard Time:20260610T170000",
+		"DTEND:20260610T150000Z", `DTEND;TZID="GTB Standard Time":20260610T180000`,
+	).Replace(requestICS)
+	inv, err := ParseInvite(inviteMessage(t, "REQUEST", ics))
+	if err != nil {
+		t.Fatalf("ParseInvite: %v", err)
+	}
+	if got := inv.Start.UTC().Format(time.RFC3339); got != "2026-06-10T14:00:00Z" {
+		t.Errorf("start = %s", got)
+	}
+	if got := inv.End.UTC().Format(time.RFC3339); got != "2026-06-10T15:00:00Z" {
+		t.Errorf("end = %s", got)
+	}
+}

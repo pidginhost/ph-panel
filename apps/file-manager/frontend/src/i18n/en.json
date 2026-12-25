@@ -135,6 +135,8 @@
   "errors.invalid_or_expired_token": "Invalid or expired token",
   "errors.token_missing_credentials": "Token missing credentials",
   "errors.missing_session_id": "Missing session ID",
+  "errors.account_changed": "This app is now open for another account in this browser. Open it again from the panel to go on with this one.",
+  "errors.already_exists": "An item with this name already exists",
   "errors.no_adapter": "No adapter in context",
   "errors.path_required": "Path is required",
   "errors.search_pattern_required": "Search pattern is required",

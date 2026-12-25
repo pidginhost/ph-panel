@@ -122,8 +122,8 @@ func TestAgentPushHooks_DomainLoadFailureSkipsPush(t *testing.T) {
 		ownerless.AccountID = uuid.Nil
 		var events []service.Event
 		for _, e := range domainEvents(&ownerless) {
-			// DnsChanged re-reads the domain row, which has its owner.
-			if e.Type != service.EventDomainDnsChanged {
+			// Domain events re-read the domain row, which has its owner.
+			if e.Type == service.EventAccountCreated {
 				events = append(events, e)
 			}
 		}
@@ -382,4 +382,38 @@ func TestAgentPushHooks_TenantCreateRequest(t *testing.T) {
 			require.Nil(t, req, "no request may be built from a failed read")
 		})
 	}
+}
+
+// The node refuses the whole account's web configuration over one stored
+// folder it cannot serve. A folder it never protected stays out of the push;
+// a sign-in message it refuses must not cost the folder its password.
+func TestAgentPushHooks_StoredProtectedDirectoryNodeRefuses(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	db := openPusherTestDB(t)
+	defer db.Close() //nolint:errcheck
+	accountID := seedAccountOnNode(t, seedNode(t, db))
+	domainID := seedDomainForAccount(t, accountID, "stored-folders.example")
+	dirs := repo.NewProtectedDirectoryRepo(db)
+	for path, realm := range map[string]string{"/my files": "Staff", "/private": "off", "/paid": "Pay $5", "/good": "Staff", "/a%20b": "Staff"} {
+		require.NoError(t, dirs.Create(t.Context(), &models.ProtectedDirectory{AccountID: accountID, DomainID: domainID, Path: path, Realm: realm},
+			[]models.ProtectedDirectoryUser{{Username: "ana", PasswordHash: "hash"}}))
+	}
+	domain, err := repo.NewDomainRepo(db).FindByID(t.Context(), domainID)
+	require.NoError(t, err)
+
+	stub := &recordingProvisioning{}
+	pusher := service.NewApplyChangePusher(db, quietLogger(), nil)
+	pusher.WithDialer(startRecordingStub(t, stub))
+	hooks := service.NewAgentPushHooks(pusher, db, nil, quietLogger())
+	errs := emitSynchronously(t, hooks, []service.Event{{Type: service.EventDomainUpdated, AccountID: accountID, Domain: domain}})
+	require.NoError(t, errs[0])
+
+	got := map[string]string{}
+	for _, d := range stub.snapshotRequests()[0].GetDomain().GetProtectedDirectories() {
+		require.Len(t, d.GetUsers(), 1)
+		got[d.GetPath()] = d.GetRealm()
+	}
+	require.Equal(t, map[string]string{"/good": "Staff", "/a%20b": "Staff", "/private": "Protected Area", "/paid": "Protected Area"}, got)
 }

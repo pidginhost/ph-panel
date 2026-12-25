@@ -6,6 +6,7 @@ import { apiPath } from "./lib/api-path";
 import { initWebSession } from "./lib/client";
 import { createSingleFlight } from "./lib/single-flight";
 import { setWebSessionInfo, redirectToPanel } from "./lib/web-session";
+import { setSessionAccount } from "./lib/csrf";
 import { useConnectionStore } from "./stores/connection.store";
 import { useDNSStore } from "./stores/dns.store";
 import { AppShell } from "./components/layout/AppShell";
@@ -44,8 +45,10 @@ export default function App() {
     const data = await meResp.json() as {
       expires_at?: string;
       panel_url?: string;
+      account_id?: string;
       preferences?: Record<string, unknown>;
     };
+    setSessionAccount(data.account_id);
     setWebSessionInfo({
       sessionId: "",
       panelUrl: data.panel_url || "",

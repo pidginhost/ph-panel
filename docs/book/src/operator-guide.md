@@ -135,6 +135,15 @@ Provider provisioning (`POST /api/admin/providers/<id>/nodes`) and its retry
 If `PHPANEL_PUBLIC_URL` is unset all three answer `503 public_url_not_configured`
 and mint no token, and provisioning creates no node; the installers in
 `deploy/` set it.
+A retry is accepted only after provisioning has failed. While it is running, or
+once the node is ready, the retry answers `409 provision_not_retryable` and the
+current install command stays valid. A run that ended without recording its
+result, for example in a database outage, can be retried 43 minutes after
+its last change. The panel checks for abandoned runs at startup and every
+minute. Starting another replica leaves active runs alone.
+If the provider confirmed creation just as the panel stopped, the panel
+tries to save the VM ID before recording the failure. Retry polls a known
+VM. If the ID is missing, check the provider for an existing VM before retrying.
 
 The node preflight panel checks public DNS, reverse DNS, agent reachability, and
 provider VM state. For mail-enabled nodes it also queries the configured DNSBL
@@ -292,6 +301,10 @@ until the affected account and domain pins have been moved.
 
 ## Backup, restore, and migration jobs
 
+The panel waits up to 10 seconds for a node to save backup settings.
+Initializing the repository can take up to 6 hours, like listing snapshots.
+If either call times out, check the node before retrying.
+
 A running backup, full restore, node migration, or database cluster migration
 row carries a heartbeat that the panel refreshes every minute while the work is
 in progress. A row that goes five minutes without one was left by a panel
@@ -330,6 +343,11 @@ or live backup for the day. Liveness is checked when each tenant is reached,
 even in a long pass. A running row with a lapsed heartbeat does not count, so a
 crash does not cost the tenant that day's backup. A backup whose caller goes
 away still records its outcome.
+
+The pass visits nodes one after another. One tenant's backup may take up to 12
+hours and one forget up to 6. A node that reaches a limit is marked as failed
+for that tenant and left until the next pass, so it cannot stop the backups of
+the other nodes.
 
 The hourly retention sweep forgets expired snapshots, which prunes the whole
 restic repository under an exclusive lock. It does not run during a backup
@@ -419,6 +437,9 @@ and interrupted jobs that have no agent progress event. The tenant sees the outc
 the last restore on their Backups page when they sign back in. One restore runs
 per tenant at a time, and a restore and a node migration of the same tenant
 refuse each other with `409`.
+
+Listing, browsing and restoring selected paths each have a 6 hour limit.
+A restore during a node migration shares the migration's 12 hour limit.
 
 The restore keeps its account claim through resumption and outcome recording,
 including after cancellation. A worker whose claim was released cannot resume
@@ -1039,9 +1060,11 @@ the panel, keep the files" after either answer.
 Files that were kept must be deleted before the app is installed there again:
 the node installs nothing where it finds an earlier install, and the record is
 marked `wrote_nothing`. An install that got its own new database then ends as
-failed, and that database is removed. Releases before this one stored an
-install over existing files as a normal one, without the mark, so uninstalling
-such an entry still deletes those files.
+failed. Cleanup removes only the database created for that install. If another
+app now uses it, the account keeps it as an ordinary database. If the node
+cannot confirm removal, retry by uninstalling the failed entry.
+Earlier releases stored an install over existing files without the mark.
+Uninstalling such an entry still deletes those files.
 
 `GET` on the same address answers with the status of an install: `installing`,
 or one of the final `ready`, `failed` and `unconfirmed`. Only a failure that the
@@ -1086,6 +1109,13 @@ path on the same site. Folder and same-site redirects keep the query string
 unless the target supplies one. Exact redirects take priority over folders.
 Turn off preserve-path for folders and same-site targets. The panel refuses
 `:splat` without a `/*` source and path targets that lead back into the source.
+
+A protected folder may not contain spaces, quotes, `..` or any of `?#;${}`, and
+may not have the same path as a redirect. A new path is typed as the folder is
+named, without percent codes such as `%20`. A folder stored by an older version
+that breaks the first rule is left out of the web server configuration, so it
+does not hold up the account's other changes. The Protected folders tab shows it
+as not protected.
 
 The Site rules tab holds the domain's own rules, stored as rows in
 `domain_site_rules` and sent on every domain push:
@@ -1638,6 +1668,29 @@ non-digit. Quoted values may contain tabs and spaces. Quote or escape
 semicolons and parentheses. Line breaks are invalid. A zone import and a cPanel
 migration skip such records and list them. Records stored before this check are left as they are.
 
+The same holds for every other record type, because the nameserver refuses a
+whole zone update over one record it cannot read:
+
+- `422 invalid_record_name`: the name is outside the domain, is not a DNS name,
+  or is the domain itself for a CNAME. A name that ends in the domain's own
+  name is taken as a full name, so `www.example.com` becomes `www`.
+- `422 invalid_record_content`: the value does not fit the type.
+- `422 invalid_record_ttl`: the TTL is above 2147483647 seconds.
+
+An edit is checked only in the parts it changes. Omitting the comment or
+priority keeps it. Send an empty comment to clear it. Changing the TTL leaves
+relative targets as written. A CNAME next to other records of the same name
+is still accepted and the nameserver refuses it.
+
+Zone import accepts `$TTL`, `$ORIGIN`, lines that repeat the last name, values
+in parentheses, escaped spaces and several quoted strings. It replaces the
+domain's records and lists each skipped record with a reason. A zone export
+can be imported again. Use `@` alone for the apex. Imports skip malformed
+owners such as `@.example.com.` or `www.example.com..`. A relative name or
+target must not end with an unfinished escape.
+A file with no usable record is refused with
+`422 no_importable_records` and changes nothing.
+
 ### Extra CAA issuers
 
 Nodes on `ssl.acme.provider: custom` order from a CA the panel does not know.
@@ -1820,6 +1873,9 @@ keeps serving what it already has.
 
 Invalid conflict pages stop the current read. The panel retains valid
 diagnostics already read and retries the pending configuration later.
+The same applies when a node keeps sending pages past the size or time limit of
+one read. A zone health read past its limits fails instead, because a partial
+one would look like missing zones.
 
 A node whose agent stops sending heartbeats, or no longer reports DNS
 cluster support, gets nothing new until it reports again. A node that fails
@@ -2455,7 +2511,18 @@ and also applies to cPanel imports and mail orphan adoption. Adoption accepts
 catch-all forwarders and resolves mixed-case parent domains, but never attaches
 mail to a deleted domain.
 
+## Changing the main domain
+
+A new main domain must fit a DNS zone and pass the same name checks as
+at account creation. You can select a domain the account already hosts.
+If another account claims a conflicting domain before the edit is saved,
+the panel returns a conflict and leaves all account settings unchanged.
+Changing this setting alone does not create a site or DNS zone.
+
 ## Launching tenant apps
+
+An app switched off for the account returns `403 app_disabled` even if a
+saved connection is missing or invalid.
 
 The account SPA launches the file, database and DNS managers with a
 short-lived launch token. Every panel URL in that token comes from
@@ -2481,6 +2548,17 @@ amber banner ends impersonation and returns the operator to their own
 management UI. Owner sessions stay on the admin origin; reseller sessions
 are restored from tab-scoped storage when the handoff stays on the account
 origin.
+
+The panel checks each operator on handoff, on every request and at refresh.
+If an owner signs in as a reseller and then as a tenant, both operators must
+remain active. Changing an operator password or suspending a reseller
+invalidates pending handoffs and sessions. Reactivation does not restore them.
+A reseller who loses the account loses access on the next request.
+These checks cover app calls to the panel. During impersonation you can
+open DNS Manager and use agent-backed file and database connections.
+Only the tenant can launch an app with a saved FTP, database or IMAP
+connection. API tokens created during impersonation belong to the tenant
+and stay valid until they are revoked.
 
 For this to work the panel must know both external origins:
 

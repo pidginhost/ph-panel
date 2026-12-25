@@ -1,8 +1,11 @@
 package account
 
 import (
+	"errors"
+	"io"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -10,6 +13,28 @@ import (
 	"github.com/pidginhost/ph-panel/core/internal/httputil"
 	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
 )
+
+// fileTransferTimeout bounds one file, log or mailbox archive sent between
+// the browser and the node. Long enough for a large file on a slow line, and
+// finite so a stuck transfer ends.
+const fileTransferTimeout = time.Hour
+
+// sendDownload writes the first frame and all that follow it, until recv
+// returns io.EOF. An error can no longer be reported in the response here, so
+// the connection is aborted and the browser shows a failed download instead
+// of keeping a cut-off file.
+func sendDownload(w http.ResponseWriter, r *http.Request, data []byte, err error, recv func() ([]byte, error)) {
+	for ; !errors.Is(err, io.EOF); data, err = recv() {
+		if err == nil {
+			if _, err = w.Write(data); err == nil {
+				continue
+			}
+		}
+		slog.WarnContext(r.Context(), "download interrupted",
+			"account_id", mw.AccountIDFromCtx(r.Context()), "path", r.URL.Path, "error", err)
+		panic(http.ErrAbortHandler)
+	}
+}
 
 // respondAgentCallFailed answers a failed agent call with the bare code and
 // logs the cause. The gRPC text names node addresses and agent internals,

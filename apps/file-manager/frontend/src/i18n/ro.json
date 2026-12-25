@@ -135,6 +135,8 @@
   "errors.invalid_or_expired_token": "Token invalid sau expirat",
   "errors.token_missing_credentials": "Tokenul nu conține credențiale",
   "errors.missing_session_id": "ID sesiune lipsă",
+  "errors.account_changed": "Aplicația este deschisă acum pentru alt cont în acest browser. Deschideți-o din nou din panou pentru a continua cu acesta.",
+  "errors.already_exists": "Există deja un element cu acest nume",
   "errors.no_adapter": "Niciun adaptor în context",
   "errors.path_required": "Calea este obligatorie",
   "errors.search_pattern_required": "Modelul de căutare este obligatoriu",

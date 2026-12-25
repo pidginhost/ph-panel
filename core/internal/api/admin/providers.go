@@ -312,10 +312,10 @@ func (h *Handler) SetNodePTR(w http.ResponseWriter, r *http.Request) {
 }
 
 // RetryProvision re-mints the bootstrap token and re-runs the
-// state machine for a node stuck in `error` or for a node where
-// the panel restarted mid-provision. Returns the fresh install
-// command — the prior token may be expired/consumed, so the
-// operator has to re-paste on the VM.
+// state machine for a node stuck in `error`, where a panel restart
+// mid-provision also leaves it. Any other node gets 409. Returns
+// the fresh install command — the prior token may be
+// expired/consumed, so the operator has to re-paste on the VM.
 func (h *Handler) RetryProvision(w http.ResponseWriter, r *http.Request) {
 	if h.provisioner == nil {
 		httputil.RespondError(w, http.StatusServiceUnavailable, "provisioner_not_configured")
@@ -329,6 +329,10 @@ func (h *Handler) RetryProvision(w http.ResponseWriter, r *http.Request) {
 	res, err := h.provisioner.Resume(r.Context(), id)
 	if errors.Is(err, service.ErrPanelURLNotConfigured) {
 		httputil.RespondError(w, http.StatusServiceUnavailable, "public_url_not_configured")
+		return
+	}
+	if errors.Is(err, service.ErrProvisionNotRetryable) {
+		httputil.RespondError(w, http.StatusConflict, "provision_not_retryable")
 		return
 	}
 	if err != nil {

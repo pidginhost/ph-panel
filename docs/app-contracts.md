@@ -41,7 +41,7 @@ router and expose these HTTP endpoints:
 GET  /api/health                       -> { "status": "ok" }
 GET  /api/info                         -> { "name": "<app>", "version": "<version>" }
 POST /                                  -> accepts token + panel preferences, sets session + CSRF cookies
-GET  /api/session/me                   -> returns expiry, panel URL, and panel preferences
+GET  /api/session/me                   -> returns expiry, panel URL, account ID, and panel preferences
 POST /api/session/logout               -> revokes cookie session and clears both cookies
 GET  /api/preferences                  -> read user preferences for this app
 PUT  /api/preferences                  -> write user preferences for this app
@@ -56,6 +56,18 @@ checks that token against the session. The pre-cookie JSON bootstrap and
 `/api/s/{sessionId}/*` routes are removed — a session id or launch token never
 appears in a URL. Webmail owns its session and CSRF contract in its RPC
 router; see [Webmail](book/src/webmail.md).
+
+All tabs of an app share one session cookie, so launching the app for a second
+account replaces the session of the first. `GET /api/session/me` returns
+`account_id`, and the SPA sends it as `X-Account-ID` on every later request,
+reads and logout included. When it differs from the account of the current
+session the server answers `409` with `{"error":"account_changed"}` and serves
+nothing. The SPA then asks the user to open the app again and stays on the page.
+Tabs of the same account keep working after a new launch. The header is
+optional for the initial session lookup and pages loaded before an upgrade.
+Later session lookups with a mismatched account leave the CSRF cookie alone.
+Session responses use `Cache-Control: no-store` so reads reach the current
+account check.
 
 An app mounted under a path prefix (`AppConfig.BasePath`, as
 `deploy/combined` does for `/file-manager`, `/db-manager` and `/dns-manager`)
@@ -136,6 +148,15 @@ token and sign a browser into someone else's session. The comparison uses
 HTTP(S) origins with equivalent default ports, numeric ports and IPv6 spellings
 normalized. Missing, opaque and malformed origins are refused.
 
+Core refuses launches of explicitly disabled apps with `403 app_disabled`
+before decrypting credentials or issuing tokens. During impersonation
+the bootstrap token and any embedded panel access token carry an `act`
+claim with the operator's `user_id` and `session_version`. A nested `act`
+identifies the preceding operator. Core checks the chain on panel calls.
+Direct services cannot check that chain. During impersonation, core returns
+`403 forbidden` for launches that would use a stored connection. It issues
+no token and does not switch the launch to another backend.
+
 Each token carries a `jti` and permits one launch attempt. The app checks
 expiry and records the id atomically before opening a service connection.
 Used ids remain in process memory until the 30-second token expires. An
@@ -145,16 +166,22 @@ After a failed attempt, relaunch from the panel to obtain a fresh token.
 ```json
 {
   "jti": "unique token id",
+  "iss": "phpanel",
+  "aud": ["bootstrap"],
+  "sub": "user id",
   "user_id": "string",
-  "username": "string",
-  "app": "db-manager | file-manager | webmail | dns-manager",
+  "account_id": "string",
+  "app": "db-manager | file-manager | dns-manager",
   "credentials": { },
-  "issued_at": "RFC3339 timestamp",
-  "expires_at": "RFC3339 timestamp"
+  "iat": 1700000000,
+  "exp": 1700000030
 }
 ```
 
-The `credentials` field contains the domain-specific credential shape (see below). The app does not interpret the token signature — it trusts core's signing key, which is shared during app registration or deployment configuration.
+The app verifies the signature with the signing key shared with core. The
+manager stores the signed `account_id` on the session. A launch from an older
+panel that omits it still works. The `credentials` field contains the
+domain-specific credential shape below.
 
 Every launch also carries `credentials.origin_panel_url`, the app's "Back to
 Panel" link. It and any `panel_url` (the origin an app calls back to with a
@@ -301,6 +328,15 @@ type DatabaseAdapter interface {
 ### Implementations
 
 The manager servers open the backend named in the launch credentials. File and DB Manager can call the panel's account agent proxy or open a direct connection. DNS Manager's panel provider calls the account DNS API.
+
+The panel refuses a zone import with no usable records before creating or
+changing a zone. It returns HTTP 422 with `error: "no_importable_records"`
+and the reasons in `data.skipped`. The DNS Manager web proxy returns the same
+status and error code. The desktop service rejects with that code. A partial
+import replaces the zone's customer records and the panel lists the rejected
+records in `data.skipped`. Older panels can return success with zero imports
+after deleting records. DNS Manager refreshes the list and asks the user to
+check it in that case.
 
 In standalone desktop builds, bound Wails services open the configured backend. The desktop-via-core contract above specifies how an HTTP adapter would instead call the app server through core.
 

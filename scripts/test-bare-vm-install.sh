@@ -51,9 +51,16 @@ done
 cat >"$bin/ufw" <<'SH'
 #!/usr/bin/env bash
 printf 'ufw %s\n' "$*" >>"$PHPANEL_TEST_INSTALL_LOG"
-if [ "$*" = status ]; then
+if [ "$*" = status ] || [ "$*" = 'status verbose' ]; then
   [ "${LC_ALL:-}" = C ] || exit 2
-  printf 'Status: %s\n' "$PHPANEL_TEST_UFW_STATUS"
+  printf 'Status: %s\n\n%s\n' "$PHPANEL_TEST_UFW_STATUS" "${PHPANEL_TEST_UFW_RULES:-}"
+  if [ "${PHPANEL_TEST_UFW_PROFILE:-}" = 1 ]; then
+    if [ "$*" = 'status verbose' ]; then
+      echo '9090/tcp (Panel Control)   ALLOW IN    192.0.2.20'
+    else
+      echo 'Panel Control              ALLOW       192.0.2.20'
+    fi
+  fi
   exit "$PHPANEL_TEST_UFW_STATUS_EXIT"
 fi
 SH
@@ -107,7 +114,7 @@ existing_db=0
 owner_query_fail=0
 owner_result='owner "admin" created (admin@192.0.2.10)'
 owner_exit=0
-ufw_status=inactive
+ufw_status=active
 ufw_status_exit=0
 csm_status='{"status":"running","automation":{"firewall_enabled":true,"firewall_managed":true}}'
 csm_status_exit=0
@@ -163,7 +170,24 @@ if [ -n "$(ls -A "$root")" ]; then
   fail "installer wrote to the host before refusing a non-apt distro"
 fi
 
-run_install http://192.0.2.10:7980
+# A strict umask on the operator's shell and loose modes in the bundle must
+# not decide who can read or replace the installed binaries.
+mkdir -p "$bundle/agent"
+printf 'agent\n' >"$bundle/agent/phpanel-agent"
+chmod 0777 "$bundle/bin" "$bundle/bin/phpanelctl"
+chmod 0664 "$bundle/agent/phpanel-agent"
+(umask 077; run_install http://192.0.2.10:7980)
+
+# Root runs phpanelctl from here, and nodes run the agent binaries as root,
+# so the service user may read this tree but never change it.
+grep -qxF "chown -R root:phpanel $root/opt/phpanel" "$log" || fail "the install tree does not belong to root"
+if grep '^chown .*phpanel:phpanel' "$log" | grep -qF "$root/opt/phpanel"; then
+  fail "the service user owns the installed binaries"
+fi
+[ -z "$(find "$root/opt/phpanel" ! -type l -perm /022)" ] || fail "group or others can write to the install tree"
+[ -z "$(find "$root/opt/phpanel" ! -perm -044)" ] || fail "the service user cannot read the install tree"
+[ -z "$(find "$root/opt/phpanel" -type d ! -perm -011)" ] || fail "the service user cannot enter the install tree"
+[ "$(file_mode "$root/opt/phpanel/bin/phpanel")" = "755" ] || fail "the panel binary is not executable for the service user"
 
 [ -f "$panel_env" ] || fail "panel env was not written under the install root"
 [ -f "$root/etc/systemd/system/phpanel.service" ] || fail "panel unit was not written under the install root"
@@ -217,6 +241,11 @@ restic_password="$(value_of "$backup_env" RESTIC_PASSWORD)"
 [ "$(value_of "$backup_env" PANEL_BACKUP_KEEP_DAILY)" = "14" ] || fail "restic env sets no retention"
 grep -q "off-host" "$tmp/out" || fail "installer does not tell the operator the default repository is on this host"
 
+# Nothing fronts the panel yet, so no proxy may name the client address.
+if grep -q '^PHPANEL_TRUSTED_PROXIES=' "$panel_env"; then
+  fail "fresh install trusts a proxy that does not exist"
+fi
+
 # Before the TLS overlay the panel ports are reachable directly. Agents
 # dial the gRPC control port, which stays open in every case.
 for port in 22 7979 7980 9090; do
@@ -249,6 +278,21 @@ for port in 7979 7980; do
     fail "rerun behind the TLS overlay reopened plain-HTTP port $port"
   fi
 done
+# nginx fronts the panel, so without this line every visitor shares one
+# login failure counter and one request limit. A panel that lost the line
+# gets it back; a value that is there, even an empty one, stays.
+[ "$(grep '^PHPANEL_TRUSTED_PROXIES=' "$panel_env")" = "PHPANEL_TRUSTED_PROXIES=127.0.0.1/32" ] || \
+  fail "rerun behind the TLS overlay leaves the panel without its trusted proxy"
+for own in 192.0.2.0/24,127.0.0.1/32 ""; do
+  sed -i.bak "s|^PHPANEL_TRUSTED_PROXIES=.*|PHPANEL_TRUSTED_PROXIES=$own|" "$panel_env"
+  run_install http://192.0.2.10:7980
+  [ "$(grep '^PHPANEL_TRUSTED_PROXIES=' "$panel_env")" = "PHPANEL_TRUSTED_PROXIES=$own" ] || \
+    fail "rerun behind the TLS overlay replaced the trusted proxies '$own'"
+done
+# EnvironmentFile accepts whitespace and the last assignment wins.
+printf '%s\n' 'PHPANEL_TRUSTED_PROXIES=192.0.2.0/24' '  PHPANEL_TRUSTED_PROXIES = "198.51.100.0/24"' >>"$panel_env"
+run_install http://192.0.2.10:7980
+grep -qxF 'PHPANEL_TRUSTED_PROXIES=198.51.100.0/24' "$panel_env" || fail "effective trusted proxy changed on upgrade"
 rm -f "$root/etc/nginx/sites-enabled/phpanel"
 
 # The owner exists now: a rerun leaves it alone and prints no password,
@@ -532,6 +576,59 @@ for override in 9090 9092 0 65536 7980 07980 90a; do
 done
 root="$saved_root"
 run_install http://192.0.2.10:7980
+
+# Any rule the operator has for a port is their decision: a rerun must not
+# open that port to everyone again. A port without a rule is still opened.
+PHPANEL_TEST_UFW_PROFILE=1 run_install http://192.0.2.10:7980
+if grep -qx 'ufw allow 9090/tcp' "$log"; then
+  fail "rerun reopened the port scoped by a ufw application profile"
+fi
+for rules in \
+  '9090/tcp                   ALLOW       192.0.2.20' \
+  '9090                       DENY        Anywhere' \
+  '192.0.2.10 9090/tcp        ALLOW       192.0.2.20' \
+  '80,9090/tcp                ALLOW IN    192.0.2.20                 # node a' \
+  '9000:9100/tcp (v6)         LIMIT       2001:db8::/32'; do
+  PHPANEL_TEST_UFW_RULES="To                         Action      From
+--                         ------      ----
+OpenSSH                    LIMIT       198.51.100.0/24
+$rules" run_install http://192.0.2.10:7980
+  for port in 22 9090; do
+    if grep -qx "ufw allow $port/tcp" "$log"; then
+      fail "rerun reopened port $port although ufw has: $rules"
+    fi
+  done
+  grep -qx 'ufw allow 7979/tcp' "$log" || fail "a rule for another port keeps 7979 closed"
+done
+for rules in \
+  '9090/udp                   ALLOW       Anywhere' \
+  '9090/tcp                   ALLOW OUT   Anywhere' \
+  '9090/tcp                   ALLOW FWD   Anywhere' \
+  '9000/tcp (Service 9090 Demo) ALLOW IN  Anywhere' \
+  '19090/tcp                  ALLOW       Anywhere' \
+  'Anywhere                   DENY        192.0.2.90 9090' \
+  '8000/tcp                   ALLOW       Anywhere                   # 9090 ALLOW x'; do
+  PHPANEL_TEST_UFW_RULES="$rules" run_install http://192.0.2.10:7980
+  grep -qx 'ufw allow 9090/tcp' "$log" || fail "9090 stays closed although no rule covers it: $rules"
+done
+
+# A failed or unrecognized probe must not look like an empty ruleset.
+for probe in failure unknown inactive; do
+  ufw_status="$probe"
+  ufw_status_exit=0
+  if [[ "$probe" == failure ]]; then
+    ufw_status=active
+    ufw_status_exit=1
+  fi
+  if run_install http://192.0.2.10:7980; then
+    fail "installer accepted ufw probe $probe"
+  fi
+  if grep -q '^ufw allow ' "$log"; then
+    fail "installer changed rules with ufw probe $probe"
+  fi
+done
+ufw_status=inactive
+ufw_status_exit=0
 
 # CSM must be managing its firewall before the installer can leave ufw
 # inactive. No package step may install or upgrade the competing manager.

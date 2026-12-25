@@ -25,6 +25,10 @@ const (
 	EventScanFailed      = "orphan_scan_failed"
 )
 
+// listTimeout bounds one inventory call. Nodes are visited one after another,
+// so one that never answers would end the scan for the rest.
+const listTimeout = 30 * time.Second
+
 // ScannableNode is the subset of a Node the Scanner needs: an id for
 // events + a way to dial the agent.
 type ScannableNode struct {
@@ -207,7 +211,9 @@ func (s *Scanner) scanNode(ctx context.Context, node ScannableNode) {
 	}
 	defer func() { _ = client.Close() }()
 
-	agentResp, err := client.ListResources(ctx)
+	callCtx, cancel := context.WithTimeout(ctx, listTimeout)
+	defer cancel()
+	agentResp, err := client.ListResources(callCtx)
 	if err != nil {
 		s.emitScanFailed(ctx, node.ID, "list_resources", err)
 		return

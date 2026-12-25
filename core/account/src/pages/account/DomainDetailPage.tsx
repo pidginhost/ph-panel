@@ -1074,7 +1074,10 @@ export function DomainDetailPage() {
         <TableBody>
           {protectedDirs.map((row) => (
             <TableRow key={row.id}>
-              <TableCell className="font-mono text-xs">{row.path}</TableCell>
+              <TableCell className="text-xs">
+                <span className="font-mono">{row.path}</span>
+                {row.not_applied && <p className="text-destructive">{t("domainDetail.protectedDirNotApplied")}</p>}
+              </TableCell>
               <TableCell>{row.realm}</TableCell>
               <TableCell>{row.users?.map((u) => u.username).join(", ") || NO_VALUE}</TableCell>
               <TableCell>

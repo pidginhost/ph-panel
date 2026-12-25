@@ -162,7 +162,7 @@ func TestWalkLabelsCallersAndScopes(t *testing.T) {
 	}
 
 	login := find(ops, http.MethodPost, "/api/auth/login")
-	assert.Equal(t, "Authenticates a user with email and password.", login.Summary)
+	assert.Equal(t, "Authenticates a user with username and password.", login.Summary)
 	plans := find(ops, http.MethodGet, "/api/admin/plans")
 	assert.Equal(t, "Returns a paginated list of plans.", plans.Summary)
 }

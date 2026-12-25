@@ -349,3 +349,34 @@ func TestGetAppSessionSendsStoredDBConnectionAsDriver(t *testing.T) {
 		})
 	}
 }
+
+// An app its reseller or owner switched off cannot be launched, and an app
+// that was never switched still can.
+func TestGetAppSessionRefusesDisabledApp(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	t.Setenv("PHPANEL_ACCOUNT_PUBLIC_URL", testAccountPublicURL)
+	router, db, userID, accountID := setupAccountRouter(t)
+	t.Cleanup(func() { _ = db.Close() })
+	registry := repo.NewAppRegistryRepo(db)
+	t.Cleanup(func() { _, _ = db.Exec("DELETE FROM app_registry WHERE account_id = $1", accountID) })
+
+	for _, app := range []string{"file-manager", "dns-manager"} {
+		launch := func() *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodGet, "/apps/"+app+"/session", nil)
+			req.Header.Set("Authorization", "Bearer "+accountToken(t, userID))
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			return rec
+		}
+		require.NoError(t, registry.SetEnabled(t.Context(), accountID, app, false))
+		rec := launch()
+		require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+		require.Contains(t, rec.Body.String(), "app_disabled")
+		require.NotContains(t, rec.Body.String(), `"token"`)
+
+		require.NoError(t, registry.SetEnabled(t.Context(), accountID, app, true))
+		require.Equal(t, http.StatusOK, launch().Code)
+	}
+}

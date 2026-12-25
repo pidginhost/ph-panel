@@ -110,6 +110,19 @@ describe("TemplatePicker", () => {
     expect(state.bodyText).toBe("Glad you joined.");
   });
 
+  it("shows a template that has only plain text", async () => {
+    const response = templateListResponse();
+    response.list[0]!.body_html = "";
+    callMock.mockResolvedValue(response);
+    const user = userEvent.setup();
+    render(providers(<TemplatePicker />));
+
+    await user.click(await screen.findByRole("button", { name: /templates/i }));
+    await user.click(await screen.findByRole("button", { name: "Welcome" }));
+
+    expect(useCompose.getState().bodyHtml).toBe("<p>Glad you joined.</p>");
+  });
+
   it("saves the current draft as a new template", async () => {
     const user = userEvent.setup();
     vi.spyOn(window, "prompt").mockReturnValue("My Template");

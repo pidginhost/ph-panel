@@ -35,6 +35,16 @@ missed the removal of a site and its name is now an alias of another site
 on that account, replay removes the old vhost before sending the new site.
 A live standalone replacement keeps its vhost.
 
+## Connections
+
+The panel opens up to two connections per agent client. Short calls use one
+that sends an HTTP/2 ping every 30 seconds. Calls that can stay quiet for
+minutes use one that pings every six minutes and relies on TCP keepalive in
+between. These include backups, restores, installs, copies, bulk state syncs
+and Webmail imports. Agents without a ping
+policy close a connection that pings more often than every five minutes, which
+used to cut those calls after about two minutes.
+
 ## Services
 
 ### `ControlService` (hosted by the panel)
@@ -107,6 +117,19 @@ Today the hook covers:
 - `EventTenantStatusChanged` (suspend / activate) → `ChangeRequest.Tenant` UPDATE with id + username + status. The agent applies the status delta without having to diff a full tenant payload.
 
 `EventDomainUpdated` (mail routing, redirects, protected directories, custom error pages) re-emits the full `ChangeRequest.Domain`, so each `Domain` push carries the domain's current redirects, protected directories, and `error_pages` (HTML for 403/404/500) loaded fresh from their tenant-owned tables.
+
+Ordinary site edits and DNS publications do not wait for other pushes on
+the account. When pushes for the same name overlap in one panel process,
+the last to finish sends the stored state again after any account
+transaction ends. The panel locks each former account while checking
+for reuse and removing its copy. Only a missing domain or tenant counts
+as a successful repeat removal. The panel then reloads the current site.
+After a move it sends an idempotent CREATE because the old copy may have
+blocked the first one. A dedicated alias travels on its target site.
+
+An edit that overtakes this correction starts another pass. If the
+caller runs out of time while more work is pending, it receives an
+error and a background worker finishes the corrections.
 
 Each domain keeps its own `site_rules` on every push. The agent ignores them while serving a static site. On hosting plans the domain's preferred name still sets `canonical_name` and adds the www alias. On dedicated static plans the site's names and canonical name take precedence, even when no preferred name is set.
 
@@ -328,6 +351,15 @@ agent outbox identity used by `node_events`. Retention is based on the panel's
 `received_at` timestamp so agent clock skew cannot extend or shorten it.
 If a side-effect-only usage write fails, its ID stays unacknowledged so the
 agent retries it; these writes are absolute values and are safe to repeat.
+
+An event the database can never store, such as an over-long severity, is logged,
+dropped and acknowledged. Agents deliver in order, so leaving it unacknowledged
+would hold back everything queued behind it. The panel removes NUL characters
+from stored text and metadata. It validates usage values against the original
+message so removing a character cannot change a counter or mailbox address.
+Database errors that the submitted fields do not explain and failed usage
+writes leave the event queued for retry. The panel uses receipt time for a
+missing or invalid event timestamp and omits invalid heartbeat send times.
 
 Side effects are bound to the reporting node. The node id in the request is
 already tied to the caller's mTLS leaf, but the tenant, domain, and mailbox an

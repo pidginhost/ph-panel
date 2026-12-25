@@ -32,7 +32,7 @@ Caller: Anyone. Authentication: None. The sign-in routes take credentials or a o
 |---|---|---|
 | GET | `/.well-known/autoconfig/mail/config-v1.1.xml` | - |
 | POST | `/api/auth/impersonation-handoff` | Exchanges a one-time impersonation code for a tenant session. |
-| POST | `/api/auth/login` | Authenticates a user with email and password. |
+| POST | `/api/auth/login` | Authenticates a user with username and password. |
 | POST | `/api/auth/logout` | Ends the browser session of the refresh token in the body and of the access token in the Authorization header: the refresh token stops working and every access token the session issued is refused. |
 | POST | `/api/auth/refresh` | Rotates a refresh token, returning new access + refresh tokens. |
 | POST | `/api/auth/verify-2fa` | Completes login by validating a TOTP code against a challenge token. |
@@ -188,7 +188,7 @@ Caller: Owner. Authentication: Session JWT.
 | POST | `/api/admin/nodes/{id}/ip-addresses/{ipID}/ptr` | Handles POST /api/admin/nodes/{id}/ip-addresses/{ipID}/ptr: the node's provider sets the address's reverse DNS to its name. |
 | PATCH | `/api/admin/nodes/{id}/labels` | Replaces the node's label set. |
 | GET | `/api/admin/nodes/{id}/preflight` | Executes the readiness probes for a single node. |
-| POST | `/api/admin/nodes/{id}/provision/retry` | Re-mints the bootstrap token and re-runs the state machine for a node stuck in `error` or for a node where the panel restarted mid-provision. |
+| POST | `/api/admin/nodes/{id}/provision/retry` | Re-mints the bootstrap token and re-runs the state machine for a node stuck in `error`, where a panel restart mid-provision also leaves it. |
 | POST | `/api/admin/nodes/{id}/ptr` | Maps an existing node's hostname to its IP at the provider's rDNS service. |
 | POST | `/api/admin/nodes/{id}/push` | Manually triggers a config push to the node's agent. |
 | POST | `/api/admin/nodes/{id}/services` | - |
@@ -388,7 +388,7 @@ Caller: Account user. Authentication: Session JWT, or an API token with one of t
 | POST | `/api/account/domains/{domainID}/ownership/check` | `*`, `dns:write`, `dns:domain:{domainID}` | Checks a domain's delegation and TXT record now. |
 | GET | `/api/account/domains/{domainID}/php-version` | `*`, `account:read` | Returns the domain's PHP version override plus the context the SPA needs to render the selector (account default and catalog choices). |
 | PUT | `/api/account/domains/{domainID}/php-version` | `*` | Sets or clears the domain's PHP version override (MultiPHP). |
-| GET | `/api/account/domains/{domainID}/protected-directories` | `*`, `account:read` | - |
+| GET | `/api/account/domains/{domainID}/protected-directories` | `*`, `account:read` | Returns the domain's protected folders. |
 | POST | `/api/account/domains/{domainID}/protected-directories` | `*` | - |
 | GET | `/api/account/domains/{domainID}/redirects` | `*`, `account:read` | - |
 | POST | `/api/account/domains/{domainID}/redirects` | `*` | - |

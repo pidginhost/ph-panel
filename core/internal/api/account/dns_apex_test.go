@@ -294,10 +294,8 @@ func TestImportDNSZoneSkipsUnsupportedTypes(t *testing.T) {
 		skipped[s.Type] = s.Reason
 	}
 	require.Equal(t, map[string]string{
-		"SOA":                   "apex NS/SOA managed by the panel",
-		"HOSTMASTER.EVIL.TEST.": "unsupported record type",
-		"1209600":               "unsupported record type",
-		"HINFO":                 "unsupported record type",
+		"SOA":   "apex NS/SOA managed by the panel",
+		"HINFO": "unsupported record type",
 	}, skipped)
 
 	require.Equal(t, []string{
@@ -306,4 +304,20 @@ func TestImportDNSZoneSkipsUnsupportedTypes(t *testing.T) {
 		"NS @ ns1.fleet.test.",
 		"NS @ ns2.fleet.test.",
 	}, f.zoneRecords(t))
+}
+
+// The former owner of a removed domain has no DNS page for it, and opening
+// one leaves no zone behind.
+func TestDNSRecordsRefuseARemovedDomain(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newApexDNSFixture(t)
+	require.NoError(t, repo.NewDomainRepo(f.db).Delete(t.Context(), uuid.MustParse(f.domainID)))
+
+	requireStatus(t, f.do(t, "GET", "/dns/records", ""), http.StatusNotFound)
+	requireStatus(t, f.do(t, "POST", "/dns/records", `{"type":"A","name":"www","content":"192.0.2.1"}`), http.StatusNotFound)
+	zone, err := repo.NewDnsZoneRepo(f.db).FindByDomainID(t.Context(), uuid.MustParse(f.domainID))
+	require.NoError(t, err)
+	require.Nil(t, zone)
 }

@@ -210,6 +210,11 @@ func TestStaticSiteListAbandoned(t *testing.T) {
 	_, err = f.db.ExecContext(t.Context(), `UPDATE static_sites SET updated_at=NOW() - INTERVAL '11 minutes' WHERE domain_id=$1`, undoing)
 	require.NoError(t, err)
 	require.Equal(t, []uuid.UUID{undoing}, abandoned())
+	_, err = f.db.ExecContext(t.Context(), `UPDATE accounts SET billing_hold=true WHERE id=$1`, f.accountID)
+	require.NoError(t, err)
+	require.Empty(t, abandoned(), "billing hold")
+	_, err = f.db.ExecContext(t.Context(), `UPDATE accounts SET billing_hold=false WHERE id=$1`, f.accountID)
+	require.NoError(t, err)
 	for _, accountStatus := range []string{models.StatusSuspended, models.StatusDeleted} {
 		_, err = f.db.ExecContext(t.Context(), `UPDATE accounts SET status=$2 WHERE id=$1`, f.accountID, accountStatus)
 		require.NoError(t, err)

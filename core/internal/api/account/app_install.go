@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"path"
@@ -369,6 +370,16 @@ func (h *Handler) runAppInstall(
 				Engine:      engine,
 				Username:    dbUser,
 			}
+			// CREATE replaces a matching database in the node's desired state.
+			// A database missing from the panel may still exist there.
+			checkCtx, cancelCheck := context.WithTimeout(r.Context(), 10*time.Second)
+			_, checkErr := h.applyPusher.GetResource(checkCtx, *account.NodeID, accountID.String(), "database", dbName)
+			cancelCheck()
+			if status.Code(checkErr) != codes.NotFound {
+				slog.Error("app install: database name not confirmed free", "account_id", accountID, "error", checkErr)
+				httputil.RespondError(w, http.StatusBadGateway, "db_provision_failed")
+				return
+			}
 			addDatabase := h.limits.AddSiteDatabase
 			if t.SubdomainID != nil {
 				addDatabase = h.limits.AddDatabase
@@ -401,11 +412,13 @@ func (h *Handler) runAppInstall(
 			dbResult, err := h.applyPusher.PushWithRetry(dbCtx, *account.NodeID, dbChangeReq, service.DefaultRetryPolicy())
 			if err != nil {
 				slog.Error("app install: db push failed", "account_id", accountID, "site_domain", t.SiteDomain, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
+				h.rollbackInstallDatabase(r.Context(), accountID, *account.NodeID, dbRow.ID, uuid.Nil)
 				httputil.RespondError(w, http.StatusBadGateway, "db_provision_failed")
 				return
 			}
-			if dbResult != nil && !dbResult.Success {
-				slog.Error("app install: db push rejected", "account_id", accountID, "agent_message", dbResult.Message) // #nosec G706 -- slog JSON handler escapes structured values
+			if !dbResult.GetSuccess() {
+				slog.Error("app install: db push rejected", "account_id", accountID, "agent_message", dbResult.GetMessage()) // #nosec G706 -- slog JSON handler escapes structured values
+				h.rollbackInstallDatabase(r.Context(), accountID, *account.NodeID, dbRow.ID, uuid.Nil)
 				httputil.RespondError(w, http.StatusBadGateway, "db_provision_rejected")
 				return
 			}
@@ -434,6 +447,9 @@ func (h *Handler) runAppInstall(
 	client, err := h.applyPusher.ProvisioningClient(r.Context(), *account.NodeID)
 	if err != nil {
 		slog.Error("app install: agent dial failed", "account_id", accountID, "error", err)
+		if dbOwned {
+			h.rollbackInstallDatabase(r.Context(), accountID, *account.NodeID, *dbID, uuid.Nil)
+		}
 		httputil.RespondError(w, http.StatusBadGateway, "install_failed")
 		return
 	}
@@ -692,30 +708,7 @@ func (h *Handler) rollBackInstall(ctx context.Context, nodeID uuid.UUID, row *mo
 	if !stored || !row.DatabaseOwned || row.DatabaseID == nil {
 		return nil
 	}
-	dbRow, err := h.databases.FindByID(ctx, *row.DatabaseID)
-	if err != nil || dbRow == nil {
-		slog.Warn("install status: rollback db lookup failed; the uninstall removes it", "install_id", row.ID, "db_id", *row.DatabaseID, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
-		return nil
-	}
-	dropCtx, cancelDrop := context.WithTimeout(ctx, databaseDropLimit)
-	defer cancelDrop()
-	res, err := h.applyPusher.PushWithRetry(dropCtx, nodeID, &agentv1.ChangeRequest{
-		TenantId: row.AccountID.String(),
-		Type:     agentv1.ChangeType_DELETE,
-		Change: &agentv1.ChangeRequest_Database{Database: &agentv1.Database{
-			Name:     dbRow.Name,
-			Engine:   dbRow.Engine,
-			Username: dbRow.Username,
-		}},
-	}, service.DefaultRetryPolicy())
-	if err != nil || !res.GetSuccess() {
-		slog.Warn("install status: rollback db drop not confirmed; the uninstall removes it", // #nosec G706 -- slog JSON handler escapes structured values
-			"install_id", row.ID, "db_id", dbRow.ID, "db_name", dbRow.Name, "message", res.GetMessage(), "error", err)
-		return nil
-	}
-	if err := h.databases.Delete(ctx, dbRow.ID); err != nil {
-		slog.Warn("install status: rollback db row failed; the uninstall removes it", "install_id", row.ID, "db_id", dbRow.ID, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
-	}
+	h.rollbackInstallDatabase(ctx, row.AccountID, nodeID, *row.DatabaseID, row.ID)
 	return nil
 }
 
@@ -1130,35 +1123,110 @@ func (h *Handler) dropInstallDatabase(ctx context.Context, row *models.Installed
 	h.rollbackInstallDatabase(ctx, row.AccountID, *account.NodeID, *row.DatabaseID, row.ID)
 }
 
-// rollbackInstallDatabase drops the database dbID on the node and its
-// panel row. Best effort: failures are logged.
 func (h *Handler) rollbackInstallDatabase(ctx context.Context, accountID, nodeID, dbID, installID uuid.UUID) {
-	dbRow, err := h.databases.FindByID(ctx, dbID)
-	if err != nil || dbRow == nil {
-		return
+	if err := h.releaseInstallDatabase(ctx, accountID, nodeID, dbID, installID); err != nil {
+		slog.Warn("app install: database rollback not confirmed", "db_id", dbID, "error", err)
 	}
-	// Push a Database DELETE to the agent to drop the physical database that
-	// was provisioned during install. Best-effort: log on error.
-	dbDelCtx, dbDelCancel := context.WithTimeout(ctx, 30*time.Second)
-	defer dbDelCancel()
-	dbDelReq := &agentv1.ChangeRequest{
-		TenantId: accountID.String(),
-		Type:     agentv1.ChangeType_DELETE,
-		Change: &agentv1.ChangeRequest_Database{Database: &agentv1.Database{
-			Name:     dbRow.Name,
-			Engine:   dbRow.Engine,
-			Username: dbRow.Username,
-		}},
+}
+
+// releaseInstallDatabase removes only the reservation made for this install.
+// A failed CREATE can mean the name belonged to another database, or that
+// provisioning failed after the node had already saved our database.
+func (h *Handler) releaseInstallDatabase(ctx context.Context, accountID, nodeID, dbID, installID uuid.UUID) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), installRollbackLimit)
+	defer cancel()
+	// Resolve the node before locking. No second pooled connection is
+	// needed while another request may be waiting for this database.
+	client, err := h.applyPusher.ProvisioningClient(ctx, nodeID)
+	if err != nil {
+		return fmt.Errorf("dial for database rollback: %w", err)
 	}
-	result, pushErr := h.applyPusher.PushWithRetry(dbDelCtx, nodeID, dbDelReq, service.DefaultRetryPolicy())
-	if pushErr != nil || !result.GetSuccess() {
-		slog.Warn("install status: rollback not confirmed, retaining database for retry",
-			"install_id", installID, "db_id", dbID, "db_name", dbRow.Name, "error", pushErr) // #nosec G706 -- slog JSON handler escapes structured values
-		return
+	defer func() {
+		if err := client.Close(); err != nil {
+			slog.Warn("app install: close rollback client", "error", err)
+		}
+	}()
+	return h.limits.WithAccountLock(ctx, accountID, func(tx *sql.Tx, account *models.Account) error {
+		if account.NodeID == nil || *account.NodeID != nodeID {
+			return errors.New("account moved during install")
+		}
+		// FOR UPDATE also excludes new foreign key references from apps
+		// using this database, including installs on subdomains.
+		var name, engine, user string
+		err := tx.QueryRowContext(ctx, `SELECT name, engine, username FROM databases
+			WHERE id=$1 AND account_id=$2 AND domain_id IS NOT NULL FOR UPDATE`, dbID, accountID).Scan(&name, &engine, &user)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("lock install database: %w", err)
+		}
+		var shared bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM installed_apps WHERE database_id=$1 AND id<>$2)`, dbID, installID).Scan(&shared); err != nil {
+			return fmt.Errorf("check install database use: %w", err)
+		}
+		if shared {
+			// The customer reused the database. Release the failed install's
+			// path and ownership so a retry or domain removal leaves it alone.
+			if _, err := tx.ExecContext(ctx, `UPDATE databases SET domain_id=NULL, install_path='' WHERE id=$1`, dbID); err != nil {
+				return fmt.Errorf("release database path: %w", err)
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE installed_apps SET database_id=NULL, database_owned=false
+				WHERE id=$1 AND database_id=$2`, installID, dbID); err != nil {
+				return fmt.Errorf("release database ownership: %w", err)
+			}
+			return nil
+		}
+		nodeCtx, cancelNode := context.WithTimeout(ctx, databaseDropLimit)
+		defer cancelNode()
+		tenant := accountID.String()
+		db, err := installDatabaseOnNode(nodeCtx, client, tenant, name)
+		switch {
+		case err != nil:
+			return err
+		case db == nil:
+			// A prior attempt already removed the database.
+		case db.GetUsername() != user || normalizeDBEngine(db.GetEngine()) != normalizeDBEngine(engine):
+			slog.Warn("app install: keeping a different database on the node", "db_id", dbID)
+		default:
+			// The random owner was generated independently of the name.
+			result, err := client.ApplyChange(nodeCtx, &agentv1.ChangeRequest{
+				OperationId: uuid.NewString(), TenantId: tenant, Type: agentv1.ChangeType_DELETE,
+				Change: &agentv1.ChangeRequest_Database{Database: &agentv1.Database{Name: name, Engine: engine, Username: user}},
+			})
+			if err != nil || !result.GetSuccess() {
+				// The node may have applied the delete but lost its reply.
+				verifyCtx, cancelVerify := context.WithTimeout(ctx, 10*time.Second)
+				defer cancelVerify()
+				remaining, verifyErr := installDatabaseOnNode(verifyCtx, client, tenant, name)
+				if verifyErr != nil || remaining != nil {
+					return errors.Join(errors.New("node did not confirm database removal"), err, verifyErr)
+				}
+			}
+		}
+		return repo.NewDatabaseRepo(tx).Delete(ctx, dbID)
+	})
+}
+
+func installDatabaseOnNode(ctx context.Context, client *agentclient.Client, tenant, name string) (*agentv1.Database, error) {
+	res, err := client.GetResource(ctx, tenant, "database", name)
+	if status.Code(err) == codes.NotFound {
+		// NotFound also covers a missing tenant.
+		found, err := client.GetResource(ctx, tenant, "tenant", tenant)
+		if err != nil || found.GetTenant().GetId() != tenant {
+			return nil, errors.Join(errors.New("cannot confirm database absence"), err)
+		}
+		return nil, nil
 	}
-	if delErr := h.databases.Delete(ctx, dbID); delErr != nil {
-		slog.Warn("install status: rollback db row failed", "install_id", installID, "db_id", dbID, "error", delErr) // #nosec G706 -- slog JSON handler escapes structured values
+	if err != nil {
+		return nil, fmt.Errorf("verify install database: %w", err)
 	}
+	db := res.GetDatabase()
+	if db.GetName() != name || db.GetUsername() == "" || db.GetEngine() == "" {
+		return nil, errors.New("incomplete database identity from node")
+	}
+	return db, nil
 }
 
 // installRowError answers a failed install row: refused by static hosting,

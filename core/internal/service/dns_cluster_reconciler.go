@@ -48,6 +48,10 @@ const (
 	// clusterResultRestarts bounds how often a conflict read starts over
 	// after the agent invalidated its cursor.
 	clusterResultRestarts = 3
+	// maxClusterConflictBytes and clusterConflictReads bound a whole conflict
+	// read, in bytes received and in apply timeouts.
+	maxClusterConflictBytes = 16 << 20
+	clusterConflictReads    = 4
 	// clusterViewChangedRetry is the uncounted wait before rebuilding a
 	// snapshot whose view changed under the fleet lock: the dirty-mark
 	// coalesce delay.
@@ -680,18 +684,24 @@ func (r *DNSClusterReconciler) record(ctx context.Context, c *repo.DNSClusterCla
 
 // readConflicts follows the result's continuation cursor to the last
 // conflict page. A cursor the agent no longer honours restarts the read.
-// If the rest cannot be read, the pages read so far are kept; a lost lease
-// stops the read with an error. The returned first page supplies the
+// If the rest cannot be read, or the read passes its size or time limit, the
+// pages read so far are kept; a lost lease stops the read with an error. The returned first page supplies the
 // totals for the result revision that produced the collected conflicts.
 func (r *DNSClusterReconciler) readConflicts(ctx context.Context, c *repo.DNSClusterClaim, first *agentv1.ApplyDNSClusterResponse) (*agentv1.ApplyDNSClusterResponse, []repo.DNSClusterConflict, error) {
 	nodeID, gen := c.State.NodeID, first.GetGeneration()
+	readCtx, cancelRead := context.WithTimeout(ctx, clusterConflictReads*r.applyTimeout)
+	defer cancelRead()
+	received := proto.Size(first)
 	result := func(cursor string) (*agentv1.ApplyDNSClusterResponse, error) {
 		if err := r.renew(ctx, c); err != nil {
 			return nil, err
 		}
-		callCtx, cancel := context.WithTimeout(ctx, r.applyTimeout)
+		callCtx, cancel := context.WithTimeout(readCtx, r.applyTimeout)
 		defer cancel()
 		resp, err := r.agent.DNSClusterResult(callCtx, nodeID, gen, cursor)
+		if received += proto.Size(resp); received > maxClusterConflictBytes {
+			return nil, errors.New("agent sent too many conflicts")
+		}
 		if err == nil && (resp.GetGeneration() != gen || resp.GetState() != first.GetState()) {
 			return nil, errors.New("agent returned conflicts for a different generation or state")
 		}

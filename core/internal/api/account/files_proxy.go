@@ -140,27 +140,22 @@ func (h *Handler) AgentFilesStat(w http.ResponseWriter, r *http.Request) {
 // Streams the file body back to the client.
 func (h *Handler) AgentFilesRead(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Query().Get("path")
-	h.withFilesClient(w, r, func(ctx context.Context, files agentv1.FileServiceClient, tid string) error {
+	h.withFilesClientTimeout(w, r, fileTransferTimeout, func(ctx context.Context, files agentv1.FileServiceClient, tid string) error {
 		stream, err := files.Read(ctx, &agentv1.FileReadRequest{TenantId: tid, Path: path})
 		if err != nil {
 			return err
 		}
-		w.Header().Set("Content-Type", "application/octet-stream")
-		for {
+		recv := func() ([]byte, error) {
 			chunk, err := stream.Recv()
-			if errors.Is(err, io.EOF) {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			if _, werr := w.Write(chunk.Data); werr != nil {
-				return werr
-			}
-			if chunk.Eof {
-				return nil
-			}
+			return chunk.GetData(), err
 		}
+		first, err := recv()
+		if err != nil && !errors.Is(err, io.EOF) {
+			return err
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		sendDownload(w, r, first, err, recv)
+		return nil
 	})
 }
 
@@ -168,7 +163,7 @@ func (h *Handler) AgentFilesRead(w http.ResponseWriter, r *http.Request) {
 // Body is the raw file bytes.
 func (h *Handler) AgentFilesWrite(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Query().Get("path")
-	h.withFilesClient(w, r, func(ctx context.Context, files agentv1.FileServiceClient, tid string) error {
+	h.withFilesClientTimeout(w, r, fileTransferTimeout, func(ctx context.Context, files agentv1.FileServiceClient, tid string) error {
 		stream, err := files.Write(ctx)
 		if err != nil {
 			return err

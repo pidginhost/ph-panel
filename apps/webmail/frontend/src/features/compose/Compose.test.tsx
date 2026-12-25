@@ -16,8 +16,9 @@
 // React Router ships `MemoryRouter`, `Routes`, and `Route` from the
 // `react-router` package; there is no `react-router-dom` peer.
 
+import { deferred } from "@/test/deferred";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Routes, Route } from "react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -28,7 +29,10 @@ const defaultCall = async (
   method: string,
   args?: Record<string, unknown>,
 ): Promise<Record<string, unknown>> => {
-  void args;
+  if (method === "Draft/set" && args?.update) {
+    const id = Object.keys(args.update)[0]!;
+    return { updated: { [id]: { content_version: 2 } } };
+  }
   if (method === "Draft/set") {
     return { created: { tmp: { id: "draft-1", content_version: 1 } } };
   }
@@ -39,11 +43,13 @@ const defaultCall = async (
 };
 
 const callMock = vi.fn(defaultCall);
+const rpcMock = vi.fn();
 
-vi.mock("@/lib/rpc", () => ({
+vi.mock("@/lib/rpc", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/rpc")>()),
   call: (method: string, args?: Record<string, unknown>) =>
     callMock(method, args),
-  rpc: vi.fn(),
+  rpc: (...args: unknown[]) => rpcMock(...args),
   ref: (name: string, ...path: string[]) =>
     `#${name}${path.length > 0 ? "/" + path.join("/") : ""}`,
   RpcError: class RpcError extends Error {
@@ -90,10 +96,16 @@ import { buildDraftMimeString } from "./draftMime";
 import { RpcError } from "@/lib/rpc";
 import * as openpgpCrypto from "@/lib/openpgpCrypto";
 
-function renderCompose(initialEntry = "/compose", routePath = "/compose") {
+function renderCompose(
+  initialEntry: string | { pathname: string; search: string; state: unknown } =
+    "/compose",
+  routePath = "/compose",
+  started?: unknown,
+) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
+  if (started) client.setQueryData(["startedReply", "key"], started);
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[initialEntry]}>
@@ -124,6 +136,27 @@ describe("Compose", () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: /cancel/i }));
     expect(await screen.findByText("Inbox here")).toBeInTheDocument();
+  });
+
+  it("binds uploads to the tab and ignores completion after reset", async () => {
+    document.cookie = "phpanel_webmail_csrf=tab; Path=/";
+    const upload = deferred<Response>();
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockReturnValue(upload.promise);
+    try {
+      renderCompose();
+      await waitFor(() => expect(useCompose.getState().draftId).toBe("draft-1"));
+      await userEvent.upload(screen.getByLabelText("Attach files"), new File(["a"], "note"));
+      await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
+      const headers = new Headers(fetchSpy.mock.calls[0]?.[1]?.headers);
+      expect(headers.get("X-CSRF-Token")).toBe("tab");
+      await act(async () => {
+        useCompose.getState().reset();
+        upload.resolve(Response.json({ blob_id: "a", filename: "note", mime: "text/plain", size: 1 }));
+      });
+      expect(useCompose.getState().attachments).toEqual([]);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 
   it("sends request_receipt when the read-receipt toggle is on", async () => {
@@ -287,6 +320,10 @@ describe("Compose", () => {
     const state = useCompose.getState();
     expect(callMock).toHaveBeenCalledWith("Draft/get", { draft_id: draftID });
     expect(state.revision).toBe("9:2");
+    await waitFor(() =>
+      expect(document.querySelector(".ProseMirror")).toHaveTextContent("body"),
+    );
+    expect(state.dirty).toBe(false);
     expect(state.attachments).toEqual([
       {
         blob_id: "",
@@ -467,5 +504,161 @@ describe("Compose", () => {
         "Signed-and-encrypted OpenPGP messages cannot include attachments.",
       ),
     ).toBeInTheDocument();
+  });
+});
+
+describe("Compose reply and forward", () => {
+  const original = {
+    id: "m:mbox-inbox:1:1",
+    from: "Jane <jane@example.org>",
+    to: "me@example.net, bob@example.org",
+    cc: "eve@example.org",
+    subject: "Plan",
+    message_id: "m1@example.org",
+    references: ["m0@example.org"],
+    date: "2026-01-02T03:04:05Z",
+    body_html: '<p>original</p><img src="https://track.example/p.gif">',
+    body_text: "original",
+    attachments: [] as unknown[],
+  };
+  const sent = () =>
+    callMock.mock.calls.find(([m]) => m === "Email/send")?.[1] ?? {};
+  const surface = () => document.querySelector(".ProseMirror");
+
+  beforeEach(() => {
+    callMock.mockReset();
+    callMock.mockImplementation(async (method, args) =>
+      method === "Identity/get"
+        ? {
+            list: [
+              { id: "id-1", from_email: "me@example.net", is_default: true },
+            ],
+          }
+        : defaultCall(method, args),
+    );
+    rpcMock.mockReset();
+    rpcMock.mockResolvedValue([
+      ["Email/get", { list: [{ subject: "older" }, original] }, "1"],
+    ]);
+    localityMock.mockReset();
+    localityMock.mockResolvedValue("panel");
+    useCompose.getState().reset();
+  });
+
+  it("opens a reply to the last message and sends its references", async () => {
+    renderCompose("/compose?reply=t1");
+    expect(await screen.findByDisplayValue("Re: Plan")).toBeInTheDocument();
+    expect(screen.getByText("jane@example.org")).toBeInTheDocument();
+    expect(screen.queryByText("bob@example.org")).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(surface()?.querySelector("blockquote")).toHaveTextContent(
+        "original",
+      ),
+    );
+    expect(surface()?.querySelector("img[src]")).toBeNull();
+    await waitFor(() => expect(useCompose.getState().draftId).toBe("draft-1"));
+    await userEvent.click(screen.getByRole("button", { name: /send/i }));
+    await waitFor(() =>
+      expect(sent()).toMatchObject({
+        to: ["jane@example.org"],
+        in_reply_to: "m1@example.org",
+        references: ["m0@example.org", "m1@example.org"],
+      }),
+    );
+    expect(await screen.findByText("Inbox here")).toBeInTheDocument();
+    expect(useCompose.getState().inReplyTo).toBe("");
+  });
+
+  it("adds the other recipients to a reply to all", async () => {
+    renderCompose("/compose?reply=t1&all=1");
+    expect(await screen.findByText("bob@example.org")).toBeInTheDocument();
+    expect(screen.getByText("eve@example.org")).toBeInTheDocument();
+    expect(useCompose.getState().to).not.toContain("me@example.net");
+  });
+
+  it("keeps the text started in the quick reply", async () => {
+    renderCompose({
+      pathname: "/compose",
+      search: "?reply=t1",
+      state: { replyKey: "key" },
+    }, "/compose", {
+        bodyHtml: "<p>my answer</p>",
+        bodyText: "my answer",
+        cc: ["carol@example.org"],
+        bcc: ["dan@example.org"],
+    });
+    await screen.findByDisplayValue("Re: Plan");
+    await waitFor(() => expect(surface()).toHaveTextContent(/original/));
+    expect(surface()?.textContent).toMatch(/^my answer.*original/);
+    expect(useCompose.getState()).toMatchObject({
+      cc: ["carol@example.org"],
+      bcc: ["dan@example.org"],
+    });
+  });
+
+  it("says that a forward leaves the attachments out", async () => {
+    rpcMock.mockResolvedValue([
+      ["Email/get", { list: [{ ...original, attachments: [{}] }] }, "1"],
+    ]);
+    renderCompose("/compose?forward=t1");
+    expect(await screen.findByDisplayValue("Fwd: Plan")).toBeInTheDocument();
+    expect(screen.getByText(/attachments .* not included/i)).toBeInTheDocument();
+    expect(useCompose.getState()).toMatchObject({ to: [], inReplyTo: "" });
+  });
+
+  it("saves an unfinished message before it opens the reply", async () => {
+    useCompose.setState({ draftId: "old", subject: "Unfinished", dirty: true });
+    renderCompose("/compose?reply=t1");
+    await screen.findByDisplayValue("Re: Plan");
+    expect(callMock).toHaveBeenCalledWith("Draft/set", {
+      update: { old: expect.objectContaining({ subject: "Unfinished" }) },
+    });
+    await waitFor(() => expect(useCompose.getState().draftId).toBe("draft-1"));
+  });
+
+  it("keeps an unfinished message that could not be saved", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    callMock.mockImplementation(async (method) => {
+      if (method === "Draft/set") throw new Error("offline");
+      return { list: [] };
+    });
+    useCompose.setState({ draftId: "old", subject: "Unfinished", dirty: true });
+    renderCompose("/compose?reply=t1");
+    await waitFor(() => expect(confirm).toHaveBeenCalled());
+    expect(useCompose.getState()).toMatchObject({
+      draftId: "old",
+      subject: "Unfinished",
+    });
+    confirm.mockRestore();
+  });
+
+  it("ignores reply contents left in browser history by an older login", async () => {
+    renderCompose({
+      pathname: "/compose", search: "?reply=t1",
+      state: { bodyHtml: "<p>old</p>", bodyText: "old", bcc: ["old@example.net"], cc: [] },
+    });
+    await screen.findByDisplayValue("Re: Plan");
+    expect(useCompose.getState().bcc).toEqual([]);
+    expect(useCompose.getState().bodyText).not.toContain("old");
+  });
+
+  it("keeps an unsaved recipient when replacing a draft is declined", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    try {
+      useCompose.getState().setTo(["pending@example.net"]);
+      renderCompose("/compose?reply=t1");
+      await waitFor(() => expect(confirm).toHaveBeenCalled());
+      expect(useCompose.getState().to).toEqual(["pending@example.net"]);
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+
+  it("reports an original that cannot be loaded", async () => {
+    rpcMock.mockRejectedValue(new Error("offline"));
+    renderCompose("/compose?reply=t1");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /could not load the original message/i,
+    );
   });
 });

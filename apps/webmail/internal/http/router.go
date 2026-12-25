@@ -155,12 +155,23 @@ func NewRouter(d RouterDeps) http.Handler {
 		r.Method("PROPFIND", "/.well-known/carddav", d.CardDAVWellKnown)
 	}
 
-	rpc := http.Handler(rpcHandler(d.Dispatcher))
-	if d.RPCSessionMW != nil {
-		rpc = d.RPCSessionMW(rpc)
-	}
+	dispatch := rpcHandler(d.Dispatcher)
+	rpc := http.Handler(dispatch)
 	if d.CSRFMW != nil {
 		rpc = csrfWhenSessionCookie(d.CSRFMW, d.OriginCheckMW)(rpc)
+	}
+	if d.RPCSessionMW != nil {
+		protected := rpc
+		rpc = d.RPCSessionMW(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			// A browser can retain the HttpOnly cookie past server-side
+			// expiry. With an accepted Origin and no live session, handle
+			// login like any other anonymous request.
+			if _, ok := SessionFromContext(req.Context()); !ok && d.OriginCheckMW != nil && req.Header.Get("Origin") != "" {
+				dispatch.ServeHTTP(w, req)
+				return
+			}
+			protected.ServeHTTP(w, req)
+		}))
 	}
 	r.Post("/api/rpc", rpc.ServeHTTP)
 

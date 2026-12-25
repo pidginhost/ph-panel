@@ -20,11 +20,98 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Billing integrations can check Static plan limits, node availability and free storage before taking payment with `POST /api/service/v1/capacity`.
 
 
+### Security
+
+- Only tenants signed in as themselves can launch apps that connect directly to a saved service.
+- Parallel sign-ins share the same limit, and a successful sign-in clears only that user's earlier failures.
+- Resellers lose tenant access as soon as the account changes hands.
+- Tenant sessions end when any operator who opened them is suspended, deleted or changes password.
+
 ### Fixed
 
+- An app turned off for an account can no longer be opened from a direct link.
+- Main domain changes reject invalid, excessively long or conflicting names, even when another account claims a domain during the edit.
+- Switching tables during a save leaves new drafts intact, and retrying a failed save skips rows already saved.
+- PostgreSQL exports keep tabs and line breaks, and SQLite exports keep text after embedded null characters.
+- The file manager detects more name conflicts and can create files in writable local and WebDAV folders that hide their contents.
+- FTP archives stop if files grow beyond the archive limits.
+- Manager tabs no longer reuse cached account data after switching accounts.
+- Sites and DNS zones keep their latest settings when changes overlap, even during account setup or after a domain is removed and added again.
+- A domain moved between accounts keeps its current site, even when the original account takes the name back during an update.
+- Cron jobs and database user grants keep the latest changes when updates arrive out of order.
+- The DNS tab and API now refuse records the nameserver cannot use, which stopped later DNS changes of the domain, and accept full names such as www.example.com.
+- DNS zone import now reads normal zone files, including repeated names, multi-line values and $ORIGIN, and lists every record it skips with the reason.
+- Importing a zone file without any usable record now says so and leaves the DNS records of the domain unchanged.
+- DNS Manager keeps refused imports open for correction, and a refused import no longer creates a DNS zone.
+- Publishing DNS changes now reports a failure if the domain was removed before delivery.
+- DNS imports skip malformed names that would put records on the wrong host.
+- Exporting and importing a DNS zone preserves long TXT records, escaped spaces, quoted values and relative names.
+- Creating a subdomain, mailbox or forwarder now says that it already exists only when that is the reason it failed.
+- DNS edits preserve omitted priorities and comments, leave unchanged values alone and report duplicate records.
+- Failed app installs free unused databases for a retry and keep existing databases and those another app now uses.
+- The limit on Git repositories now also holds when several are created at the same moment.
+- Browsers report interrupted file, access log and mailbox downloads as failed, and large transfers get more time.
+- Cron jobs now refuse oversized schedules and times the server cannot run.
+- Password protection now refuses folder names and sign-in messages the web server cannot use.
+- Protected folders now require the name shown in the file manager and reject encoded characters even beside a literal percent sign.
+- A folder saved earlier under such a name is now shown as not protected and no longer holds up the account's other web changes.
+- A redirect and a protected folder can no longer be set on the same path, which stopped the account's web changes.
+- Static site work left unfinished now waits quietly while the account is on billing hold and resumes when the hold ends.
+- A removed domain no longer keeps a DNS zone that blocks its next owner or changes to its node.
+- Servers can resend events, metrics and usage updates after a temporary database failure.
+- Invalid server timestamps no longer hide fleet health or event listings.
+- Command-line cPanel imports now stop if the destination server never finishes the upload or import.
+- App upgrades finish when ufw is missing or inactive and stop if its status cannot be read.
+- Retrying setup after a panel shutdown can reuse a server the provider just created.
+- Saving backup settings and testing the repository now time out if the server stops responding.
+- Starting another panel replica leaves active server setups alone and abandoned setups become retryable without a restart.
+- A silent server no longer holds a restore open indefinitely.
+- Upgrades keep explicitly empty lists of trusted proxies for the panel and Webmail.
+- Requests with made-up HTTP methods no longer make the panel and Webmail use more and more memory.
+- One server that reports broken usage figures no longer empties the fleet and account lists or zeroes the dashboard totals.
+- One event the panel cannot store no longer stops all later events and usage figures from that server.
+- One misbehaving DNS server can no longer stall DNS updates for the others or exhaust the panel's memory.
+- Backups, restores and other long operations no longer fail after about two minutes on servers with an older agent.
+- One server that stops answering no longer blocks backups, resource checks and cPanel migrations on all other servers.
+- Retrying a server's setup twice at once no longer creates a second server at the provider.
+- Upgrading a panel behind HTTPS no longer makes all visitors share one login lockout and one request limit.
+- Panel and app upgrades respect existing ufw port restrictions, including application profiles.
+- Panel and app programs now belong to root, so a compromised web app cannot replace a program that root runs.
 - Builds from source keep the same versions of shared controls and virtual lists when refreshing dependencies.
 - Webmail refreshes sidebar counts even when you open a folder just as new mail arrives.
 - Webmail no longer shows an empty message list now and then when you switch to a folder that has mail.
+- The database manager runs each query in the selected database when two MySQL databases are used at the same time over a direct connection.
+- SQL exports from a direct database connection keep quotes, backslashes, line breaks, binary data and dates intact, and importing one never runs stored text as a command.
+- Editing or deleting a row with a very large numeric key over a direct database connection changes that row and not its neighbour.
+- PostgreSQL databases can be changed from the web database manager: edit rows, create, alter and drop tables and indexes, and export a table.
+- Table exports download again in the web database manager, and one that fails partway shows an error and never saves an incomplete file as finished.
+- The database manager applies edits and deletions to the rows you chose, even after you sort, filter, change page or switch tables.
+- The file manager no longer opens text files in older encodings for editing, so saving can no longer replace their accented letters.
+- Compressing files over FTP reports an error when a file cannot be read, and no longer leaves it out of the archive without a message.
+- Creating, renaming, moving or pasting an item in the file manager no longer replaces another one with the same name.
+- New files and folders can be created in the top folder of the web file manager.
+- When you switch accounts, open database, file and DNS manager tabs ask you to reopen them before continuing.
+- Webmail always opens, moves and deletes the message shown in the row, also when new mail arrives just after another message is removed.
+- Webmail calendars show short hourly series and extra dates, and warn when they cannot show every occurrence.
+- CalDAV clients receive events that start at the beginning of a sync window or continue into it.
+- CalDAV clients that ask webmail for a date range now receive birthdays saved without a year.
+- Answering an invitation for one occurrence in webmail leaves the rest of the series intact.
+- Webmail shows invitations and calendar events sent from Outlook and Exchange at the right time.
+- Declining an invitation you accepted before in webmail now removes the event from your calendar.
+- Webmail invitations leave your own events and events from other organizers unchanged.
+- The webmail calendar updates right after you answer an invitation.
+- The webmail calendar tells you when it cannot show every event, and one very large event no longer hides the others.
+- Webmail shows subjects and names written in older character sets, and sends attachments whose names contain quotes or accents correctly.
+- Messages sent from webmail carry the display name and reply-to address of the chosen identity.
+- Signing in to webmail with another mailbox no longer shows or saves mail from the previous one, and a failed sign-out is reported.
+- Webmail lets you sign in again after a session expires and keeps unfinished replies and uploads with their original mailbox.
+- The webmail composer keeps text and attachments that you add while a draft is being saved.
+- The webmail composer shows the text of saved drafts and chosen templates.
+- Webmail keeps private replies from going to other recipients when the sender is missing or asks you to reply to yourself.
+- Replies sent from webmail stay in the same conversation for the people who receive them.
+- External web links in webmail messages open in a new tab, and long messages get a taller frame that you can resize.
+- Quoted messages no longer change the appearance of the webmail composer.
+- Reply, Reply all and Forward in webmail open with the recipients, subject and quoted message filled in, and keep text started in the quick reply.
 
 ## [1.8.0] - 2026-12-21
 

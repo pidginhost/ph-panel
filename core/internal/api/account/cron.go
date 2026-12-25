@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -27,9 +29,51 @@ var cronShortcuts = map[string]bool{
 	"@hourly":   true,
 }
 
-// cronFieldRE accepts digits, ranges, step, comma lists, names, *.
-// crontab(1) does the strict lint at install time.
-var cronFieldRE = regexp.MustCompile(`^[0-9*/,\-A-Za-z]+$`)
+// cronItemRE matches one item of a field's comma list: * or a range, either
+// with a step, or a single value.
+var cronItemRE = regexp.MustCompile(`^(?:\*|([0-9A-Za-z]+)(?:-([0-9A-Za-z]+))?)(?:/([0-9]+))?$`)
+
+// cronFields are the five fields in order, with the names cron knows.
+var cronFields = []struct {
+	min, max int
+	names    []string // names[i] stands for min+i
+}{
+	{0, 59, nil},
+	{0, 23, nil},
+	{1, 31, nil},
+	{1, 12, []string{"jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"}},
+	{0, 7, []string{"sun", "mon", "tue", "wed", "thu", "fri", "sat"}},
+}
+
+// validCronField accepts what the cron daemons of every supported system
+// accept. A daemon ignores the account's whole file over one bad field.
+func validCronField(index int, field string) bool {
+	f := cronFields[index]
+	inRange := func(s string) bool {
+		if slices.Contains(f.names, strings.ToLower(s)) {
+			return true
+		}
+		n, err := strconv.Atoi(s)
+		return err == nil && n >= f.min && n <= f.max
+	}
+	for item := range strings.SplitSeq(field, ",") {
+		m := cronItemRE.FindStringSubmatch(item)
+		if m == nil {
+			return false
+		}
+		from, to, step := m[1], m[2], m[3]
+		if (from != "" && !inRange(from)) || (to != "" && !inRange(to)) {
+			return false
+		}
+		if step != "" {
+			// A step needs * or a range before it.
+			if n, err := strconv.ParseUint(step, 10, 31); err != nil || n < 1 || (from != "" && to == "") {
+				return false
+			}
+		}
+	}
+	return true
+}
 
 const maxCronCommandLen = 4096
 
@@ -44,15 +88,18 @@ func validateCronSchedule(s string) string {
 	if s == "" {
 		return "schedule_required"
 	}
+	if len(s) > 255 { // cron_jobs.schedule
+		return "invalid_cron_field"
+	}
 	if cronShortcuts[s] {
 		return ""
 	}
-	fields := strings.Fields(s)
-	if len(fields) != 5 {
+	fields := strings.FieldsFunc(s, func(r rune) bool { return r == ' ' || r == '\t' })
+	if len(fields) != len(cronFields) {
 		return "invalid_cron_field_count"
 	}
-	for _, f := range fields {
-		if !cronFieldRE.MatchString(f) {
+	for i, f := range fields {
+		if !validCronField(i, f) {
 			return "invalid_cron_field"
 		}
 	}

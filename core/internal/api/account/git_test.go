@@ -3,8 +3,12 @@ package account_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -196,4 +200,66 @@ func TestGitAgentFailureReportsNodeMessage(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGitRepositoryLimitHoldsForParallelCreates(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	_, db, userID, accountID := setupAccountRouter(t)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	placeAccountOnAgentNode(t, db, accountID)
+	store := repo.NewGitRepositoryRepo(db)
+	token := accountToken(t, userID)
+	router := accountRouterWithInstallDialer(t, db, func(uuid.UUID, string) (*agentclient.Client, error) {
+		return agentclient.Dial("example.com:443", agentclient.DialOptions{
+			Insecure: true,
+			Extra: []grpc.DialOption{grpc.WithUnaryInterceptor(func(_ context.Context, _ string, _, reply any, _ *grpc.ClientConn, _ grpc.UnaryInvoker, _ ...grpc.CallOption) error {
+				reply.(*agentv1.GitRepositoryResponse).Success = true
+				return nil
+			})},
+		})
+	})
+	for i := range models.GitMaxPerAccount - 1 {
+		require.NoError(t, store.Create(t.Context(), &models.GitRepository{
+			AccountID: accountID, Name: fmt.Sprint(i), RepoPath: fmt.Sprintf("repositories/r%d", i),
+		}))
+	}
+
+	// Hold the account until both requests wait for it, so that neither sees
+	// the row of the other unless the limit is checked under the lock.
+	tx, err := db.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	defer tx.Rollback() //nolint:errcheck
+	_, err = tx.ExecContext(t.Context(), "SELECT 1 FROM accounts WHERE id=$1 FOR UPDATE", accountID)
+	require.NoError(t, err)
+
+	var wg sync.WaitGroup
+	var created atomic.Int32
+	for i := range 2 {
+		wg.Go(func() {
+			rec := doJSON(t, router, token, http.MethodPost, "/git/repositories",
+				fmt.Sprintf(`{"name":"p%d","repo_path":"repositories/p%d"}`, i, i))
+			switch rec.Code {
+			case http.StatusCreated:
+				created.Add(1)
+			case http.StatusUnprocessableEntity:
+				assert.Contains(t, rec.Body.String(), "git_limit_reached")
+			default:
+				t.Errorf("create %d: %d %s", i, rec.Code, rec.Body.String())
+			}
+		})
+	}
+	assert.Eventually(t, func() bool {
+		var waiting int
+		err := db.QueryRowContext(t.Context(), `SELECT count(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting)
+		return err == nil && waiting == 2
+	}, 10*time.Second, 10*time.Millisecond)
+	require.NoError(t, tx.Commit())
+	wg.Wait()
+	assert.EqualValues(t, 1, created.Load())
+	count, err := store.CountByAccount(t.Context(), accountID)
+	require.NoError(t, err)
+	assert.Equal(t, models.GitMaxPerAccount, count)
 }

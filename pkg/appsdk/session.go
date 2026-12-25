@@ -38,6 +38,7 @@ type Session[T any] struct {
 	absoluteDeadline time.Time
 	expires          time.Time
 	csrfToken        string
+	accountID        string
 	panelPreferences map[string]any
 	// appPrefs is the app's own preference slice. Keeping it on the session
 	// means logout and expiry drop it with everything else.
@@ -128,10 +129,10 @@ func (s *Store[T]) CreateWithPanelURL(adapter T, panelURL string) string {
 }
 
 func (s *Store[T]) CreateWithPanelURLAndCSRF(adapter T, panelURL, csrfToken string) string {
-	return s.createWithSessionMetadata(adapter, panelURL, csrfToken, nil)
+	return s.createWithSessionMetadata(adapter, panelURL, csrfToken, "", nil)
 }
 
-func (s *Store[T]) createWithSessionMetadata(adapter T, panelURL, csrfToken string, preferences map[string]any) string {
+func (s *Store[T]) createWithSessionMetadata(adapter T, panelURL, csrfToken, accountID string, preferences map[string]any) string {
 	id := uuid.New().String()
 	now := s.now()
 	expires := now.Add(s.ttl)
@@ -147,6 +148,7 @@ func (s *Store[T]) createWithSessionMetadata(adapter T, panelURL, csrfToken stri
 		absoluteDeadline: absolute,
 		expires:          expires,
 		csrfToken:        csrfToken,
+		accountID:        accountID,
 		panelPreferences: clonePreferences(preferences),
 		appPrefs:         &appPreferences{},
 	}

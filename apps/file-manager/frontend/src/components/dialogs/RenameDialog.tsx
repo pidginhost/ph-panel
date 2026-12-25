@@ -37,7 +37,6 @@ export function RenameDialog({
     e.preventDefault();
     if (!name.trim() || name === currentName) return;
     await rename(filePath, name.trim());
-    onOpenChange(false);
   }
 
   return (

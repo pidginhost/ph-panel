@@ -18,7 +18,7 @@ interface TableState {
   error: string | null;
 
   // Inline editing
-  pendingEdits: Record<number, Record<string, unknown>>;
+  pendingEdits: Record<string, PendingEdit>; // by rowKey, so edits follow their row
   selectedRows: Set<number>;
 
   // Inline new row
@@ -42,9 +42,29 @@ interface TableState {
   cancelAddRow: () => void;
   commitNewRow: () => Promise<void>;
   insertNewRow: (values: Record<string, unknown>) => Promise<void>;
-  deleteSelectedRows: () => Promise<void>;
+  deleteSelectedRows: (selection?: Set<number>) => Promise<void>;
   reset: () => void;
 }
+
+interface PendingEdit {
+  primaryKey: Record<string, unknown>;
+  changes: Record<string, unknown>;
+}
+
+function primaryKeyOf(row: Record<string, unknown>, primaryKeyColumns: string[]) {
+  return Object.fromEntries(primaryKeyColumns.map((col) => [col, row[col]]));
+}
+
+export function rowKey(row: Record<string, unknown>, primaryKeyColumns: string[]): string {
+  return JSON.stringify(primaryKeyColumns.map((col) => row[col]));
+}
+
+// Only the newest request may fill the grid. An answer that arrives late
+// belongs to another table, page or sort order.
+let latestRequest = 0;
+// Writes survive paging, but must never update a newly opened grid, even
+// when the user has reopened the same table.
+let tableVersion = 0;
 
 export const useTableStore = create<TableState>((set, get) => ({
   activeDatabase: "",
@@ -66,6 +86,7 @@ export const useTableStore = create<TableState>((set, get) => ({
   newRowValues: {},
 
   openTable: async (database, table) => {
+    tableVersion++;
     set({
       activeDatabase: database,
       activeTable: table,
@@ -77,35 +98,20 @@ export const useTableStore = create<TableState>((set, get) => ({
       selectedRows: new Set(),
       isAddingRow: false,
       newRowValues: {},
-      isLoading: true,
+      columns: [],
+      rows: [],
+      totalRows: 0,
+      primaryKeyColumns: [],
       error: null,
     });
-
-    try {
-      const opts: TableDataOptions = {
-        offset: 0,
-        limit: get().pageSize,
-        sort_by: "",
-        sort_dir: "asc",
-        filters: [],
-      };
-      const result = await getDatabaseAPI().getTableData(database, table, opts);
-      set({
-        columns: result.columns,
-        rows: result.rows,
-        totalRows: result.total_rows,
-        primaryKeyColumns: result.primary_key_columns || [],
-        isLoading: false,
-      });
-    } catch (err) {
-      set({ error: err instanceof Error ? err.message : String(err), isLoading: false });
-    }
+    await get().fetchPage(0);
   },
 
   fetchPage: async (offset) => {
     const { activeDatabase, activeTable, pageSize, sortBy, sortDir, filters } = get();
     if (!activeTable) return;
 
+    const request = ++latestRequest;
     set({ isLoading: true });
     try {
       const opts: TableDataOptions = {
@@ -116,13 +122,19 @@ export const useTableStore = create<TableState>((set, get) => ({
         filters,
       };
       const result = await getDatabaseAPI().getTableData(activeDatabase, activeTable, opts);
+      if (request !== latestRequest) return;
       set({
+        columns: result.columns,
         rows: result.rows,
         totalRows: result.total_rows,
+        primaryKeyColumns: result.primary_key_columns || [],
+        error: null,
         currentOffset: offset,
+        selectedRows: new Set(),
         isLoading: false,
       });
     } catch (err) {
+      if (request !== latestRequest) return;
       set({ error: err instanceof Error ? err.message : String(err), isLoading: false });
     }
   },
@@ -145,42 +157,43 @@ export const useTableStore = create<TableState>((set, get) => ({
   },
 
   setEdit: (rowIndex, column, value) => {
-    set((state) => ({
-      pendingEdits: {
-        ...state.pendingEdits,
-        [rowIndex]: {
-          ...state.pendingEdits[rowIndex],
-          [column]: value,
+    set((state) => {
+      const row = state.rows[rowIndex];
+      if (!row) return {};
+      const key = rowKey(row, state.primaryKeyColumns);
+      return {
+        pendingEdits: {
+          ...state.pendingEdits,
+          [key]: {
+            primaryKey: primaryKeyOf(row, state.primaryKeyColumns),
+            changes: { ...state.pendingEdits[key]?.changes, [column]: value },
+          },
         },
-      },
-    }));
+      };
+    });
   },
 
   cancelEdits: () => set({ pendingEdits: {} }),
 
   commitEdits: async () => {
-    const { activeDatabase, activeTable, rows, primaryKeyColumns, pendingEdits } = get();
+    const { activeDatabase, activeTable, primaryKeyColumns, pendingEdits } = get();
     if (primaryKeyColumns.length === 0) {
       set({ error: "Cannot edit: table has no primary key" });
       return;
     }
 
     const api = getDatabaseAPI();
-    for (const [rowIdxStr, changes] of Object.entries(pendingEdits)) {
-      const rowIdx = parseInt(rowIdxStr, 10);
-      const row = rows[rowIdx];
-      if (!row) continue;
-
-      const pk: Record<string, unknown> = {};
-      for (const col of primaryKeyColumns) {
-        pk[col] = row[col];
+    const version = tableVersion;
+    for (const [key, edit] of Object.entries(pendingEdits)) {
+      if (version !== tableVersion) throw new Error("Table changed before all rows could be saved");
+      await api.updateRow(activeDatabase, activeTable, edit.primaryKey, edit.changes);
+      if (version === tableVersion && get().pendingEdits[key] === edit) {
+        const remaining = { ...get().pendingEdits };
+        delete remaining[key];
+        set({ pendingEdits: remaining });
       }
-
-      await api.updateRow(activeDatabase, activeTable, pk, changes);
     }
-
-    set({ pendingEdits: {} });
-    await get().refresh();
+    if (version === tableVersion) await get().refresh();
   },
 
   toggleRowSelection: (rowIndex) => {
@@ -226,41 +239,43 @@ export const useTableStore = create<TableState>((set, get) => ({
         row[col.name] = val;
       }
     }
+    const version = tableVersion;
     await getDatabaseAPI().insertRow(activeDatabase, activeTable, row);
-    set({ isAddingRow: false, newRowValues: {} });
+    if (version !== tableVersion) return;
+    if (get().newRowValues === newRowValues) {
+      set({ isAddingRow: false, newRowValues: {} });
+    }
     await get().refresh();
   },
 
   insertNewRow: async (values) => {
     const { activeDatabase, activeTable } = get();
+    const version = tableVersion;
     await getDatabaseAPI().insertRow(activeDatabase, activeTable, values);
-    await get().refresh();
+    if (version === tableVersion) await get().refresh();
   },
 
-  deleteSelectedRows: async () => {
-    const { activeDatabase, activeTable, rows, primaryKeyColumns, selectedRows } = get();
+  deleteSelectedRows: async (selectedRows = get().selectedRows) => {
+    const { activeDatabase, activeTable, rows, primaryKeyColumns } = get();
+    if (selectedRows.size === 0) return;
     if (primaryKeyColumns.length === 0) {
       set({ error: "Cannot delete: table has no primary key" });
       return;
     }
 
-    const pks: Record<string, unknown>[] = [];
-    for (const rowIdx of selectedRows) {
-      const row = rows[rowIdx];
-      if (!row) continue;
-      const pk: Record<string, unknown> = {};
-      for (const col of primaryKeyColumns) {
-        pk[col] = row[col];
-      }
-      pks.push(pk);
-    }
-
-    await getDatabaseAPI().deleteRows(activeDatabase, activeTable, pks);
-    set({ selectedRows: new Set() });
+    const selected = rows.filter((_, index) => selectedRows.has(index));
+    const version = tableVersion;
+    await getDatabaseAPI().deleteRows(activeDatabase, activeTable, selected.map((row) => primaryKeyOf(row, primaryKeyColumns)));
+    if (version !== tableVersion) return;
+    const pendingEdits = { ...get().pendingEdits };
+    for (const row of selected) delete pendingEdits[rowKey(row, primaryKeyColumns)];
+    set({ selectedRows: new Set(), pendingEdits });
     await get().refresh();
   },
 
   reset: () => {
+    tableVersion++;
+    latestRequest++;
     set({
       activeDatabase: "",
       activeTable: "",
@@ -274,6 +289,9 @@ export const useTableStore = create<TableState>((set, get) => ({
       filters: [],
       pendingEdits: {},
       selectedRows: new Set(),
+      isAddingRow: false,
+      newRowValues: {},
+      isLoading: false,
       error: null,
     });
   },

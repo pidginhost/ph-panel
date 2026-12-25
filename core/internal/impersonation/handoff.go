@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/pidginhost/ph-panel/core/internal/auth"
 )
 
 // DefaultTTL is the lifetime of a handoff code. It only has to cover a
@@ -39,19 +41,19 @@ type Store interface {
 // rest: the exchange endpoint re-loads the target user and mints a fresh
 // session, so a compromised store yields identities, not credentials.
 type grant struct {
-	ActorID  uuid.UUID `json:"actor_id"`
-	TargetID uuid.UUID `json:"target_id"`
+	Actor    auth.Actor `json:"actor"`
+	TargetID uuid.UUID  `json:"target_id"`
 }
 
 // Create mints a single-use handoff code authorising actor to assume
 // target's identity. The returned code is the capability handed to the
 // browser; the store keeps only its hash (see the Store implementation).
-func Create(ctx context.Context, store Store, actorID, targetID uuid.UUID, ttl time.Duration) (string, error) {
+func Create(ctx context.Context, store Store, actor auth.Actor, targetID uuid.UUID, ttl time.Duration) (string, error) {
 	code, err := generateCode()
 	if err != nil {
 		return "", err
 	}
-	body, err := json.Marshal(grant{ActorID: actorID, TargetID: targetID})
+	body, err := json.Marshal(grant{Actor: actor, TargetID: targetID})
 	if err != nil {
 		return "", fmt.Errorf("impersonation: marshal grant: %w", err)
 	}
@@ -64,22 +66,22 @@ func Create(ctx context.Context, store Store, actorID, targetID uuid.UUID, ttl t
 // Consume validates and burns a handoff code, returning the actor and
 // target it authorised. ok is false (with no error) when the code is
 // empty, unknown, expired, or already used.
-func Consume(ctx context.Context, store Store, code string) (actorID, targetID uuid.UUID, ok bool, err error) {
+func Consume(ctx context.Context, store Store, code string) (actor auth.Actor, targetID uuid.UUID, ok bool, err error) {
 	if code == "" {
-		return uuid.Nil, uuid.Nil, false, nil
+		return auth.Actor{}, uuid.Nil, false, nil
 	}
 	body, err := store.ConsumeImpersonationHandoff(ctx, code)
 	if err != nil {
-		return uuid.Nil, uuid.Nil, false, fmt.Errorf("impersonation: consume handoff: %w", err)
+		return auth.Actor{}, uuid.Nil, false, fmt.Errorf("impersonation: consume handoff: %w", err)
 	}
 	if body == nil {
-		return uuid.Nil, uuid.Nil, false, nil
+		return auth.Actor{}, uuid.Nil, false, nil
 	}
 	var g grant
 	if err := json.Unmarshal(body, &g); err != nil {
-		return uuid.Nil, uuid.Nil, false, fmt.Errorf("impersonation: unmarshal grant: %w", err)
+		return auth.Actor{}, uuid.Nil, false, fmt.Errorf("impersonation: unmarshal grant: %w", err)
 	}
-	return g.ActorID, g.TargetID, true, nil
+	return g.Actor, g.TargetID, g.Actor.UserID != uuid.Nil, nil
 }
 
 // generateCode returns 32 cryptographically-random bytes encoded as

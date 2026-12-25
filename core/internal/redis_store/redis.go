@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -128,39 +129,102 @@ func (s *Store) RecordAdminMutation(ctx context.Context, userID uuid.UUID, windo
 // Redis is the right backing store for this so a multi-replica
 // panel deployment shares failure counts; an in-memory limiter
 // would let an attacker rotate replicas to multiply the lockout
-// budget. Atomic INCR + EXPIRE in a pipeline keeps the
-// "increment + extend window" pair distributed-safe.
+// budget. An address has one budget, counted per username in a hash, so
+// a correct login gives back only the failures of its own username.
 
-// RecordLoginFailure increments the per-IP failed-login counter
-// and returns the post-increment count. Counter resets `window`
-// after the latest failure (sliding-on-failure window).
-func (s *Store) RecordLoginFailure(ctx context.Context, ip string, window time.Duration) (int64, error) {
-	key := "login_fail:" + ip
-	pipe := s.client.TxPipeline()
-	incr := pipe.Incr(ctx, key)
-	pipe.Expire(ctx, key, window)
-	if _, err := pipe.Exec(ctx); err != nil {
-		return 0, err
-	}
-	return incr.Val(), nil
+func loginFailuresKey(ip string) string { return "login_failures:" + ip }
+
+// A pending check has a unique field. Only a completed failure gets the
+// username prefix. Field values are absolute deadlines on Redis's clock.
+var reserveLoginScript = redis.NewScript(`
+if redis.call('HLEN', KEYS[1]) >= tonumber(ARGV[2]) then
+ return {}
+end
+local now = redis.call('TIME')
+local deadline = now[1] * 1000 + math.floor(now[2] / 1000) + tonumber(ARGV[3])
+redis.call('HSET', KEYS[1], ARGV[1], deadline)
+redis.call('PEXPIREAT', KEYS[1], deadline)
+return redis.call('HKEYS', KEYS[1])
+`)
+
+type LoginAttempt struct {
+	key, id, prefix string
+	earlier         []string
 }
 
-// LoginFailures returns the current count without mutating it.
-// Used by the rate-limit gate before honouring a request.
+// ReserveLoginAttempt returns nil at the limit. Snapshot only completed
+// failures so a successful check cannot clear concurrent guesses.
+func (s *Store) ReserveLoginAttempt(ctx context.Context, ip, username string, limit int, window time.Duration) (*LoginAttempt, error) {
+	a := &LoginAttempt{key: loginFailuresKey(ip), id: uuid.NewString(), prefix: HashToken(username) + ":"}
+	fields, err := reserveLoginScript.Run(ctx, s.client, []string{a.key}, a.id, limit, window.Milliseconds()).StringSlice()
+	if err != nil {
+		return nil, fmt.Errorf("reserve login attempt: %w", err)
+	}
+	if len(fields) == 0 {
+		return nil, nil
+	}
+	a.earlier = loginFields(fields, a.prefix)
+	return a, nil
+}
+
+func loginFields(fields []string, prefix string) []string {
+	return slices.DeleteFunc(fields, func(field string) bool { return !strings.HasPrefix(field, prefix) })
+}
+
+// Renaming the field keeps the charge without recreating an expired key.
+var failLoginScript = redis.NewScript(`
+local deadline = redis.call('HGET', KEYS[1], ARGV[1])
+if deadline then
+ redis.call('HSET', KEYS[1], ARGV[2], deadline)
+ redis.call('HDEL', KEYS[1], ARGV[1])
+end
+return 1
+`)
+
+func (s *Store) FailLoginAttempt(ctx context.Context, a *LoginAttempt) error {
+	return failLoginScript.Run(ctx, s.client, []string{a.key}, a.id, a.prefix+a.id).Err()
+}
+
+// Removing a successful check must not extend other users' failures.
+// The latest remaining deadline determines the sliding window.
+var releaseLoginScript = redis.NewScript(`
+if redis.call('HDEL', KEYS[1], unpack(ARGV)) > 0 then
+ local latest = 0
+ for _, deadline in ipairs(redis.call('HVALS', KEYS[1])) do
+  latest = math.max(latest, tonumber(deadline))
+ end
+ if latest > 0 then redis.call('PEXPIREAT', KEYS[1], latest) end
+end
+return 1
+`)
+
+// ReleaseLoginAttempt refunds this check. Only an active user's correct
+// password also clears earlier failures for the exact username.
+func (s *Store) ReleaseLoginAttempt(ctx context.Context, a *LoginAttempt, clearEarlier bool) error {
+	fields := []string{a.id}
+	if clearEarlier {
+		fields = append(fields, a.earlier...)
+	}
+	return releaseLoginScript.Run(ctx, s.client, []string{a.key}, fields).Err()
+}
+
+// LoginFailures includes pending checks against the address.
 func (s *Store) LoginFailures(ctx context.Context, ip string) (int64, error) {
-	key := "login_fail:" + ip
-	v, err := s.client.Get(ctx, key).Int64()
-	if err == redis.Nil {
-		return 0, nil
-	}
-	return v, err
+	return s.client.HLen(ctx, loginFailuresKey(ip)).Result()
 }
 
-// ResetLoginFailures clears the counter for ip. Called on a
-// successful authentication so an operator's "wrong-password-
-// then-correct" sequence doesn't drift toward lockout.
-func (s *Store) ResetLoginFailures(ctx context.Context, ip string) error {
-	return s.client.Del(ctx, "login_fail:"+ip).Err()
+// ResetLoginFailures clears completed failures for one username.
+func (s *Store) ResetLoginFailures(ctx context.Context, ip, username string) error {
+	key := loginFailuresKey(ip)
+	fields, err := s.client.HKeys(ctx, key).Result()
+	if err != nil {
+		return err
+	}
+	matches := loginFields(fields, HashToken(username)+":")
+	if len(matches) == 0 {
+		return nil
+	}
+	return releaseLoginScript.Run(ctx, s.client, []string{key}, matches).Err()
 }
 
 // RecordCredentialAttempt reserves a password check in a per-user fixed

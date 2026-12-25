@@ -58,4 +58,18 @@ describe("useRsvp", () => {
         ?.your_part_stat,
     ).toBe("ACCEPTED");
   });
+
+  it("refetches the calendar grid after an answer", async () => {
+    const client = new QueryClient();
+    const events = ["calendar", "events", "cal-1", "from", "to"];
+    client.setQueryData(events, []);
+    callMock.mockResolvedValue({ ok: true, part_stat: "declined" });
+    const { result } = renderHook(() => useRsvp("m:mbox-inbox:42:7"), {
+      wrapper: wrapper(client),
+    });
+    await act(async () => {
+      await result.current.mutateAsync("declined");
+    });
+    expect(client.getQueryState(events)?.isInvalidated).toBe(true);
+  });
 });

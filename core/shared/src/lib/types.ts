@@ -203,6 +203,7 @@ export interface ProtectedDirectory {
   path: string;
   realm: string;
   users?: ProtectedDirectoryUser[];
+  not_applied?: boolean;
   created_at: string;
   updated_at: string;
 }

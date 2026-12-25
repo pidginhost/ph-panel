@@ -325,7 +325,10 @@ fi
 if [[ -d "$INSTALL_DIR/agent" ]]; then
     chmod +x "$INSTALL_DIR/agent/"* 2>/dev/null || true
 fi
-chown -R "$SERVICE_USER:$SERVICE_USER" "$INSTALL_DIR"
+# Root runs phpanelctl from here and nodes run the agent binaries as root, so
+# the service user may read and run these files but not replace them.
+chown -R "root:$SERVICE_USER" "$INSTALL_DIR"
+chmod -R u+rwX,go+rX,go-w "$INSTALL_DIR"
 # phpanelctl reads DATABASE_URL and the keys from its environment. The
 # wrapper on root's PATH loads the panel env first, so operators run
 # `sudo phpanelctl <command>`.
@@ -422,6 +425,17 @@ if [[ -e "$OVERLAY_VHOST" ]]; then
     done
 fi
 
+# The overlay sets the proxies the panel takes client addresses from. Keep
+# the line as it is, an empty value too. Installers before this one dropped
+# it, so behind the overlay a missing line comes back with its default.
+TRUSTED_PROXIES_LINE=""
+if [[ -f "$PANEL_ENV" ]] && grep -qE '^[[:space:]]*PHPANEL_TRUSTED_PROXIES[[:space:]]*=' "$PANEL_ENV"; then
+    trusted_proxies="$(read_panel_value PHPANEL_TRUSTED_PROXIES "$PANEL_ENV")"
+    TRUSTED_PROXIES_LINE="PHPANEL_TRUSTED_PROXIES=$(encode_panel_value "$trusted_proxies")"
+elif [[ -e "$OVERLAY_VHOST" ]]; then
+    TRUSTED_PROXIES_LINE="PHPANEL_TRUSTED_PROXIES=127.0.0.1/32"
+fi
+
 cat >"$PANEL_ENV" <<EOF
 PHPANEL_HOST=0.0.0.0
 PHPANEL_PORT=7979
@@ -443,6 +457,7 @@ JWT_SECRET=$JWT_SECRET
 ENCRYPTION_KEY=$ENCRYPTION_KEY
 CORE_SERVICE_TOKEN=$CORE_SERVICE_TOKEN
 APP_URLS=$APP_URLS
+${TRUSTED_PROXIES_LINE}
 ${AGENT_BIN_LINE}
 EOF
 chmod 0640 "$PANEL_ENV"
@@ -594,10 +609,8 @@ if [[ "$CSM_FIREWALL" -eq 1 ]]; then
         echo "TLS backends must stay private; close tcp 7979 7980 5177 8081 8082 8083 in CSM"
     fi
 else
-    ufw --force enable >/dev/null 2>&1 || true
-    for port in "${ufw_ports[@]}"; do
-        ufw allow "${port}/tcp" >/dev/null 2>&1 || true
-    done
+    ufw --force enable >/dev/null
+    open_ufw_ports ufw "${ufw_ports[@]}"
 fi
 
 echo
