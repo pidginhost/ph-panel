@@ -19,6 +19,7 @@ import (
 	"mime/multipart"
 	"mime/quotedprintable"
 	"net"
+	"net/mail"
 	"net/smtp"
 	"sort"
 	"strconv"
@@ -1119,6 +1120,11 @@ func (m *MailClient) leaveFolderForMailboxMutationLocked(ctx context.Context, na
 // outbound message envelope. Body is plain text; HTML, when
 // non-empty, is added as a multipart/alternative companion.
 type SendOptions struct {
+	// FromName is the display name in the From header. The address is
+	// always the login, the only sender the server accepts.
+	FromName string
+	// ReplyTo is one mailbox, or empty.
+	ReplyTo    string
 	To         []string
 	Cc         []string
 	Bcc        []string
@@ -1182,6 +1188,13 @@ func (m *MailClient) Send(ctx context.Context, opts SendOptions) (SentCopy, erro
 	rcpts, err := sendRecipients(opts)
 	if err != nil {
 		return SentCopy{}, err
+	}
+	if opts.ReplyTo != "" {
+		replyTo, err := mailaddr.ParseMailbox(opts.ReplyTo)
+		if err != nil {
+			return SentCopy{}, fmt.Errorf("mailclient: invalid reply-to address: %w", err)
+		}
+		opts.ReplyTo = replyTo.String()
 	}
 	m.mu.Lock()
 	sent := m.sentFolder
@@ -1617,7 +1630,14 @@ func decodeHeader(s string) string {
 func buildMIME(from string, opts SendOptions) []byte {
 	var hdr bytes.Buffer
 	enc := mime.QEncoding
-	fmt.Fprintf(&hdr, "From: %s\r\n", from)
+	sender := from
+	if name := strings.TrimSpace(opts.FromName); name != "" {
+		sender = (&mail.Address{Name: name, Address: from}).String()
+	}
+	fmt.Fprintf(&hdr, "From: %s\r\n", sender)
+	if opts.ReplyTo != "" {
+		fmt.Fprintf(&hdr, "Reply-To: %s\r\n", opts.ReplyTo)
+	}
 	if len(opts.To) > 0 {
 		fmt.Fprintf(&hdr, "To: %s\r\n", strings.Join(opts.To, ", "))
 	}

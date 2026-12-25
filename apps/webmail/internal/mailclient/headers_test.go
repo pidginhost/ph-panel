@@ -59,3 +59,35 @@ func TestBuildMIMEAttachmentNamesSurvive(t *testing.T) {
 		require.NoError(t, err)
 	}
 }
+
+func TestBuildMIMEIdentityHeaders(t *testing.T) {
+	header := func(opts SendOptions) mail.Header {
+		opts.To = []string{"b@example.net"}
+		msg, err := mail.ReadMessage(strings.NewReader(string(buildMIME("a@example.net", opts))))
+		require.NoError(t, err)
+		return msg.Header
+	}
+	plain := header(SendOptions{})
+	assert.Equal(t, "a@example.net", plain.Get("From"))
+	assert.Empty(t, plain.Get("Reply-To"))
+
+	for _, name := range []string{"Jane Doe", "Popescu, Ion", `The "Team"`, "\u0218tefan", "x\r\nBcc: c@example.net", "evil@example.org <"} {
+		h := header(SendOptions{FromName: name, ReplyTo: "team@example.net"})
+		assert.Empty(t, h.Get("Bcc"), name)
+		from, err := h.AddressList("From")
+		require.NoError(t, err, name)
+		require.Len(t, from, 1)
+		assert.Equal(t, name, from[0].Name)
+		assert.Equal(t, "a@example.net", from[0].Address)
+		replyTo, err := h.AddressList("Reply-To")
+		require.NoError(t, err)
+		assert.Equal(t, "team@example.net", replyTo[0].Address)
+	}
+}
+
+func TestSendRejectsUnsafeReplyTo(t *testing.T) {
+	for _, replyTo := range []string{"a@example.net\r\nBcc: c@example.net", "a@example.net, b@example.net", "nobody"} {
+		_, err := (&MailClient{}).Send(t.Context(), SendOptions{To: []string{"b@example.net"}, ReplyTo: replyTo})
+		assert.ErrorContains(t, err, "reply-to", replyTo)
+	}
+}

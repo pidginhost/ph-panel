@@ -925,6 +925,8 @@ func (s *Sender) Send(ctx context.Context, accountID, identityID uuid.UUID, msg 
 		return 0, "", err
 	}
 	sendOpts := mailclient.SendOptions{
+		FromName:    ident.DisplayName,
+		ReplyTo:     ident.ReplyTo,
 		To:          msg.To,
 		Cc:          msg.Cc,
 		Bcc:         msg.Bcc,

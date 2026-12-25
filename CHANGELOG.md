@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The webmail calendar updates right after you answer an invitation.
 - The webmail calendar tells you when it cannot show every event, and one very large event no longer hides the others.
 - Webmail shows subjects and names written in older character sets, and sends attachments whose names contain quotes or accents correctly.
+- Messages sent from webmail carry the display name and reply-to address of the chosen identity.
 
 ## [1.8.0] - 2026-12-21
 

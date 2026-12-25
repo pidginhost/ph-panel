@@ -16,6 +16,8 @@ import (
 	"github.com/emersion/go-imap/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/identity"
 	maildom "github.com/pidginhost/ph-panel/apps/webmail/internal/domain/mail"
@@ -1012,6 +1014,25 @@ func TestSenderAppendsSignatureAndDispatches(t *testing.T) {
 	if !strings.HasSuffix(mc.sentInvocations[0].HTML, "<p>Alice</p>") {
 		t.Fatalf("html did not gain signature: %q", mc.sentInvocations[0].HTML)
 	}
+}
+
+func TestSenderPassesIdentityHeaders(t *testing.T) {
+	mc := newFakeMailClient()
+	mc.folders = []mailclient.Folder{{Name: "Sent", SpecialUse: "sent", Messages: 0}}
+	mc.specialSent = "Sent"
+	mc.uidValidityByName["Sent"] = 7
+	ids := &fakeIdentityRepo{row: identity.Identity{
+		ID:          uuid.New(),
+		DisplayName: "Alice Example",
+		FromEmail:   "alice@example.net",
+		ReplyTo:     "team@example.net",
+	}}
+	s := newSenderWithClient(mc, buildSlugMap(t, "Sent"), ids)
+	_, _, err := s.Send(context.Background(), uuid.New(), ids.row.ID, methods.SendMessage{To: []string{"to@example.net"}})
+	require.NoError(t, err)
+	require.Len(t, mc.sentInvocations, 1)
+	assert.Equal(t, "Alice Example", mc.sentInvocations[0].FromName)
+	assert.Equal(t, "team@example.net", mc.sentInvocations[0].ReplyTo)
 }
 
 // When the mail client returns a resolved Sent copy, the sender must use it
