@@ -217,6 +217,11 @@ restic_password="$(value_of "$backup_env" RESTIC_PASSWORD)"
 [ "$(value_of "$backup_env" PANEL_BACKUP_KEEP_DAILY)" = "14" ] || fail "restic env sets no retention"
 grep -q "off-host" "$tmp/out" || fail "installer does not tell the operator the default repository is on this host"
 
+# Nothing fronts the panel yet, so no proxy may name the client address.
+if grep -q '^PHPANEL_TRUSTED_PROXIES=' "$panel_env"; then
+  fail "fresh install trusts a proxy that does not exist"
+fi
+
 # Before the TLS overlay the panel ports are reachable directly. Agents
 # dial the gRPC control port, which stays open in every case.
 for port in 22 7979 7980 9090; do
@@ -248,6 +253,17 @@ for port in 7979 7980; do
   if grep -q "^ufw allow $port/tcp" "$log"; then
     fail "rerun behind the TLS overlay reopened plain-HTTP port $port"
   fi
+done
+# nginx fronts the panel, so without this line every visitor shares one
+# login failure counter and one request limit. A panel that lost the line
+# gets it back; a value that is there, even an empty one, stays.
+[ "$(grep '^PHPANEL_TRUSTED_PROXIES=' "$panel_env")" = "PHPANEL_TRUSTED_PROXIES=127.0.0.1/32" ] || \
+  fail "rerun behind the TLS overlay leaves the panel without its trusted proxy"
+for own in 192.0.2.0/24,127.0.0.1/32 ""; do
+  sed -i.bak "s|^PHPANEL_TRUSTED_PROXIES=.*|PHPANEL_TRUSTED_PROXIES=$own|" "$panel_env"
+  run_install http://192.0.2.10:7980
+  [ "$(grep '^PHPANEL_TRUSTED_PROXIES=' "$panel_env")" = "PHPANEL_TRUSTED_PROXIES=$own" ] || \
+    fail "rerun behind the TLS overlay replaced the trusted proxies '$own'"
 done
 rm -f "$root/etc/nginx/sites-enabled/phpanel"
 

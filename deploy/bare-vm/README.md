@@ -240,7 +240,9 @@ their intended clients. A panel installer rerun prints these CSM ports
 when the HTTPS overlay is enabled.
 
 Reruns of `install.sh` and `install-apps.sh` behind the overlay also keep
-the https origins and `APP_URLS` it wrote to `/etc/phpanel/env`.
+the https origins and `APP_URLS` it wrote to `/etc/phpanel/env`, and the
+`PHPANEL_TRUSTED_PROXIES` line. If that line is missing behind the overlay,
+`install.sh` adds it with `127.0.0.1/32`.
 
 ## Upgrades
 

@@ -422,6 +422,14 @@ if [[ -e "$OVERLAY_VHOST" ]]; then
     done
 fi
 
+# The overlay sets the proxies the panel takes client addresses from. Keep
+# the line as it is, an empty value too. Installers before this one dropped
+# it, so behind the overlay a missing line comes back with its default.
+TRUSTED_PROXIES_LINE="$(grep -m1 '^PHPANEL_TRUSTED_PROXIES=' "$PANEL_ENV" 2>/dev/null || true)"
+if [[ -z "$TRUSTED_PROXIES_LINE" && -e "$OVERLAY_VHOST" ]]; then
+    TRUSTED_PROXIES_LINE="PHPANEL_TRUSTED_PROXIES=127.0.0.1/32"
+fi
+
 cat >"$PANEL_ENV" <<EOF
 PHPANEL_HOST=0.0.0.0
 PHPANEL_PORT=7979
@@ -443,6 +451,7 @@ JWT_SECRET=$JWT_SECRET
 ENCRYPTION_KEY=$ENCRYPTION_KEY
 CORE_SERVICE_TOKEN=$CORE_SERVICE_TOKEN
 APP_URLS=$APP_URLS
+${TRUSTED_PROXIES_LINE}
 ${AGENT_BIN_LINE}
 EOF
 chmod 0640 "$PANEL_ENV"
