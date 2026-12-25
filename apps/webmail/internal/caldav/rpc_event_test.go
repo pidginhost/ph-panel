@@ -541,6 +541,7 @@ type fakeEventBackend struct {
 	putOpts   []*wcaldav.PutCalendarObjectOptions
 	putCals   []*goical.Calendar
 	deleted   []string
+	delMatch  []webdav.ConditionalMatch
 	queried   []string
 	queryFunc func(context.Context, string, *wcaldav.CalendarQuery) ([]wcaldav.CalendarObject, error)
 }
@@ -574,7 +575,8 @@ func (f *fakeEventBackend) PutCalendarObject(_ context.Context, _ string, cal *g
 	return &wcaldav.CalendarObject{ETag: `"new"`}, nil
 }
 
-func (f *fakeEventBackend) DeleteCalendarObject(_ context.Context, urlPath string) error {
+func (f *fakeEventBackend) DeleteCalendarObject(ctx context.Context, urlPath string) error {
+	f.delMatch = append(f.delMatch, davConditionalsFromContext(ctx).IfMatch)
 	if f.delErr != nil {
 		return f.delErr
 	}

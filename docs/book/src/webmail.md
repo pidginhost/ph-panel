@@ -151,6 +151,12 @@ event with its rule.
 Invitations and events that use a Windows time zone name, as Outlook and
 Exchange write them, are read with the matching IANA zone.
 
+Accepting an invitation stores its event and declining removes it. A
+stored event changes only when the invitation names the same UID and
+organizer and does not have a lower sequence number. An event you created
+is never changed by an invitation. In all other cases webmail sends the
+reply and leaves the calendar alone.
+
 ## Encryption (S/MIME and OpenPGP)
 
 S/MIME signing uses a user-uploaded PKCS#12 certificate; the server

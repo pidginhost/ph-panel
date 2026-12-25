@@ -62,8 +62,8 @@ type fakeInviteWriter struct {
 	err     error
 }
 
-func (f *fakeInviteWriter) RemoveEvent(_ context.Context, uid string) error {
-	f.removed = append(f.removed, uid)
+func (f *fakeInviteWriter) RemoveEvent(_ context.Context, ics []byte) error {
+	f.removed = append(f.removed, string(ics))
 	return f.err
 }
 
@@ -151,7 +151,7 @@ func TestCalendarRsvpDeclineRemovesEarlierAcceptedEvent(t *testing.T) {
 	if err := rsvp("declined"); err != nil {
 		t.Fatalf("declined: %v", err)
 	}
-	if len(writer.removed) != 1 || !strings.Contains(string(inviteRaw()), "UID:"+writer.removed[0]+"\r\n") {
+	if len(writer.removed) != 1 || !strings.Contains(writer.removed[0], "UID:evt-9@x\r\n") {
 		t.Fatalf("decline removed %v", writer.removed)
 	}
 	writer.err = errors.New("agent down")

@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Webmail calendars stay fast when an event repeats too often. An hourly or more frequent series shows only its first date.
 - Webmail shows invitations and calendar events sent from Outlook and Exchange at the right time.
 - Declining an invitation you accepted before in webmail now removes the event from your calendar.
+- An invitation can change or remove an event in your webmail calendar only when it comes with the same organizer. Events you created always stay.
 
 ## [1.8.0] - 2026-12-21
 

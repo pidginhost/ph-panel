@@ -14,10 +14,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 
 	goical "github.com/emersion/go-ical"
+	"github.com/emersion/go-webdav"
 	wcaldav "github.com/emersion/go-webdav/caldav"
 	"github.com/google/uuid"
 
@@ -42,11 +45,38 @@ func NewInviteWriter(
 	return &InviteWriter{backend: backend, reveal: reveal, getSess: getSess}
 }
 
-// WriteAcceptedEvent decodes the storable iCalendar object and PUTs it
-// into the session's default calendar. The resource name is a stable
-// hash of the VEVENT UID so re-accepting the same invitation overwrites
-// the existing event instead of duplicating it.
+// WriteAcceptedEvent PUTs the invitation's event into the session's default
+// calendar. The resource name is a stable hash of the VEVENT UID so
+// re-accepting the same invitation overwrites the existing event instead
+// of duplicating it. A stored event the invitation may not change stays.
 func (w *InviteWriter) WriteAcceptedEvent(ctx context.Context, ics []byte) error {
+	return w.withStoredEvent(ctx, ics, func(ctx context.Context, path string, cal *goical.Calendar, etag webdav.ConditionalMatch) error {
+		opts := &wcaldav.PutCalendarObjectOptions{IfMatch: etag}
+		if !etag.IsSet() {
+			opts.IfNoneMatch = webdav.ConditionalMatch("*")
+		}
+		_, err := w.backend.PutCalendarObject(ctx, path, cal, opts)
+		return err
+	})
+}
+
+// RemoveEvent deletes the event an earlier acceptance of the invitation
+// stored. It is not an error when there is none, or when the invitation may
+// not change it.
+func (w *InviteWriter) RemoveEvent(ctx context.Context, ics []byte) error {
+	return w.withStoredEvent(ctx, ics, func(ctx context.Context, path string, _ *goical.Calendar, etag webdav.ConditionalMatch) error {
+		if !etag.IsSet() {
+			return nil
+		}
+		return w.backend.DeleteCalendarObject(contextWithDAVConditionals(ctx, etag, ""), path)
+	})
+}
+
+// withStoredEvent decodes the invitation, looks up the event stored for its
+// UID and runs fn with the session's DAV credentials. etag is empty when no
+// event is stored. fn does not run when mayReplaceEvent turns the invitation
+// down.
+func (w *InviteWriter) withStoredEvent(ctx context.Context, ics []byte, fn func(ctx context.Context, path string, cal *goical.Calendar, etag webdav.ConditionalMatch) error) error {
 	if w.backend == nil || w.reveal == nil || w.getSess == nil {
 		return errors.New("caldav: InviteWriter is not wired")
 	}
@@ -58,54 +88,94 @@ func (w *InviteWriter) WriteAcceptedEvent(ctx context.Context, ics []byte) error
 	if len(events) == 0 {
 		return rpcInternalProblem("invite has no event to store")
 	}
-	uid, _ := events[0].Props.Text(goical.PropUID)
-	uid = strings.TrimSpace(uid)
+	invited := events[0].Component
+	uid := eventUID(invited)
 	if uid == "" {
 		return rpcInternalProblem("invite event has no UID")
 	}
-	return w.withEventPath(ctx, uid, func(authCtx context.Context, path string) error {
-		_, putErr := w.backend.PutCalendarObject(authCtx, path, cal, &wcaldav.PutCalendarObjectOptions{})
-		return putErr
-	})
-}
 
-// RemoveEvent deletes the event an earlier acceptance of the invitation
-// stored. It is not an error when there is none.
-func (w *InviteWriter) RemoveEvent(ctx context.Context, uid string) error {
-	if w.backend == nil || w.reveal == nil || w.getSess == nil {
-		return errors.New("caldav: InviteWriter is not wired")
-	}
-	return w.withEventPath(ctx, strings.TrimSpace(uid), func(authCtx context.Context, path string) error {
-		err := w.backend.DeleteCalendarObject(authCtx, path)
-		if code, ok := extractHTTPStatus(err); ok && code == http.StatusNotFound {
-			return nil
-		}
-		return err
-	})
-}
-
-// withEventPath runs fn with the session's DAV credentials and the path of the
-// invitation's event in the default calendar.
-func (w *InviteWriter) withEventPath(ctx context.Context, uid string, fn func(ctx context.Context, path string) error) error {
 	sess, ok := w.getSess(ctx)
 	if !ok || sess.ID == uuid.Nil {
 		return rpcUnauthenticatedProblem()
 	}
-	err := w.reveal.WithRevealedPassword(ctx, sess.ID, func(s session.Session, pw []byte) error {
+	err = w.reveal.WithRevealedPassword(ctx, sess.ID, func(s session.Session, pw []byte) error {
 		authCtx, cred, idErr := authContextForSession(ctx, s, pw)
 		if idErr != nil {
 			return idErr
 		}
 		defer cred.clear()
-		return fn(authCtx, w.backend.panelResourcePath(s.EmailAccountID, DefaultCalendarSlug, inviteResourceID(uid)+".ics"))
-	})
-	if err != nil {
-		if errors.Is(err, session.ErrNotFound) {
-			return rpcUnauthenticatedProblem()
+		path := w.backend.panelResourcePath(s.EmailAccountID, DefaultCalendarSlug, inviteResourceID(uid)+".ics")
+		stored, getErr := w.backend.GetCalendarObject(authCtx, path, nil)
+		if code, ok := extractHTTPStatus(getErr); ok && code == http.StatusNotFound {
+			return fn(authCtx, path, cal, "")
 		}
-		return err
+		if getErr != nil {
+			return getErr
+		}
+		if stored == nil {
+			return fn(authCtx, path, cal, "")
+		}
+		if stored.ETag == "" {
+			return rpcInternalProblem("stored event has no etag")
+		}
+		if !mayReplaceEvent(stored.Data, invited, s.OwnerEmail) {
+			slog.WarnContext(ctx, "caldav: invitation does not match the stored event", "account_id", s.EmailAccountID)
+			return nil
+		}
+		return fn(authCtx, path, cal, webdav.ConditionalMatch(strconv.Quote(stored.ETag)))
+	})
+	if errors.Is(err, session.ErrNotFound) {
+		return rpcUnauthenticatedProblem()
 	}
-	return nil
+	return err
+}
+
+// mayReplaceEvent reports whether an invitation may change the stored event.
+// Anyone can mail an invitation with a known UID, so it must name the same
+// organizer and must not be older. The owner's own events are never touched.
+func mayReplaceEvent(stored *goical.Calendar, invited *goical.Component, owner string) bool {
+	if stored == nil {
+		return false
+	}
+	event := masterEventComponent(stored)
+	if event == nil {
+		return false
+	}
+	organizer := eventOrganizer(event)
+	return organizer != "" &&
+		!strings.EqualFold(organizer, strings.TrimSpace(owner)) &&
+		strings.EqualFold(organizer, eventOrganizer(invited)) &&
+		eventUID(event) == eventUID(invited) &&
+		eventSequence(invited) >= eventSequence(event)
+}
+
+func eventUID(event *goical.Component) string {
+	uid, _ := event.Props.Text(goical.PropUID)
+	return strings.TrimSpace(uid)
+}
+
+func eventOrganizer(event *goical.Component) string {
+	prop := event.Props.Get(goical.PropOrganizer)
+	if prop == nil {
+		return ""
+	}
+	address := strings.TrimSpace(prop.Value)
+	if len(address) >= len("mailto:") && strings.EqualFold(address[:len("mailto:")], "mailto:") {
+		address = address[len("mailto:"):]
+	}
+	return strings.TrimSpace(address)
+}
+
+func eventSequence(event *goical.Component) int {
+	prop := event.Props.Get(goical.PropSequence)
+	if prop == nil {
+		return 0
+	}
+	sequence, err := prop.Int()
+	if err != nil {
+		return 0
+	}
+	return sequence
 }
 
 // inviteResourceID derives a path-safe, deterministic resource name from

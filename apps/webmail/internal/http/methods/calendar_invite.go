@@ -27,10 +27,12 @@ type CalendarReplySender interface {
 }
 
 // CalendarInviteWriter stores the accepted event in the recipient's own
-// calendar. A decline removes the event an earlier acceptance stored.
+// calendar. A decline removes the event an earlier acceptance stored. Both
+// take the invitation's event and leave a stored event alone when the
+// invitation does not come from its organizer.
 type CalendarInviteWriter interface {
 	WriteAcceptedEvent(ctx context.Context, ics []byte) error
-	RemoveEvent(ctx context.Context, uid string) error
+	RemoveEvent(ctx context.Context, ics []byte) error
 }
 
 // InviteAttendeeWire is one ATTENDEE row the invite card renders.
@@ -241,19 +243,16 @@ func CalendarRsvp(deps CalendarRsvpDeps) wmhttp.Handler {
 		if err != nil {
 			return nil, internalProblem("could not build reply")
 		}
-		var eventICS []byte
-		if partStat != imip.PartStatDeclined {
-			eventICS, err = imip.BuildCalendarObject(inv, ownerEmail, partStat)
-			if err != nil {
-				return nil, internalProblem("could not build calendar event")
-			}
+		eventICS, err := imip.BuildCalendarObject(inv, ownerEmail, partStat)
+		if err != nil {
+			return nil, internalProblem("could not build calendar event")
 		}
 		subject := rsvpSubjectPrefix(partStat) + inv.Summary
 		if err := deps.Reply.SendReply(ctx, s.EmailAccountID, inv.Organizer, subject, replyICS); err != nil {
 			return nil, internalProblem("could not send reply to the organizer")
 		}
 		if partStat == imip.PartStatDeclined {
-			err = deps.Writer.RemoveEvent(ctx, inv.UID)
+			err = deps.Writer.RemoveEvent(ctx, eventICS)
 		} else {
 			err = deps.Writer.WriteAcceptedEvent(ctx, eventICS)
 		}
