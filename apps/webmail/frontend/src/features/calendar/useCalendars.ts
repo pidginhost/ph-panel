@@ -49,8 +49,10 @@ export interface EventInstanceWire {
   is_exception: boolean;
 }
 
-interface EventQueryOut {
+export interface EventQueryOut {
   list: EventInstanceWire[];
+  // Set when a limit left occurrences out of the list.
+  incomplete?: boolean;
 }
 
 export function useEvents(params: {
@@ -60,7 +62,7 @@ export function useEvents(params: {
 }) {
   const enabled =
     !!params.start && !!params.end && params.calendarIDs.length > 0;
-  return useQuery<EventInstanceWire[]>({
+  return useQuery<EventQueryOut>({
     queryKey: [
       "calendar",
       "events",
@@ -69,13 +71,12 @@ export function useEvents(params: {
       params.end?.toISOString() ?? "",
     ],
     queryFn: async () => {
-      if (!params.start || !params.end) return [];
-      const res = await call<EventQueryOut>("Event/query", {
+      if (!params.start || !params.end) return { list: [] };
+      return call<EventQueryOut>("Event/query", {
         calendar_ids: params.calendarIDs,
         start: params.start.toISOString(),
         end: params.end.toISOString(),
       });
-      return res?.list ?? [];
     },
     enabled,
     staleTime: 30 * 1000,

@@ -17,7 +17,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -62,6 +61,8 @@ type EventQueryIn struct {
 // EventQueryOut is the Event/query response.
 type EventQueryOut struct {
 	List []EventInstanceWire `json:"list"`
+	// Incomplete says that List misses occurrences because of a limit.
+	Incomplete bool `json:"incomplete,omitempty"`
 }
 
 // eventPatch is the per-event payload in Event/set create/update maps.
@@ -125,8 +126,14 @@ const (
 	maxEventWindow         = 400 * 24 * time.Hour
 	maxOccurrencesPerEvent = 2000
 	maxEventQueryBytes     = 16 << 20
-	// eventWireOverhead is the JSON size of one occurrence without its texts.
-	eventWireOverhead = 512
+	// maxEventBytes is the share of one event, so it cannot hide the others.
+	maxEventBytes = 1 << 20
+	// maxOccurrenceText shortens the texts of repeated occurrences, in
+	// characters.
+	maxOccurrenceText = 200
+	// maxTimeRangeValues caps the dates one object makes a CalDAV time-range
+	// filter parse.
+	maxTimeRangeValues = 1000
 )
 
 // EventQuery returns the Event/query RPC handler.
@@ -186,12 +193,25 @@ func EventQuery(
 					if err := ctx.Err(); err != nil {
 						return err
 					}
-					for _, inst := range expandObject(&objs[i], calID, winStart, winEnd) {
-						budget -= eventWireSize(inst)
-						if budget < 0 {
-							slog.WarnContext(ctx, "caldav: Event/query response is full", "account_id", s.EmailAccountID)
+					list, complete := expandEvent(ctx, &objs[i], calID, winStart, winEnd)
+					out.Incomplete = out.Incomplete || !complete
+					share := maxEventBytes
+					for _, inst := range list {
+						row, err := json.Marshal(inst)
+						if err != nil {
+							return err
+						}
+						if len(row) >= budget {
+							out.Incomplete = true
 							return nil
 						}
+						if len(row) >= share {
+							out.Incomplete = true
+							break
+						}
+						// The comma between two rows counts too.
+						share -= len(row) + 1
+						budget -= len(row) + 1
 						out.List = append(out.List, inst)
 					}
 				}
@@ -206,12 +226,6 @@ func EventQuery(
 		}
 		return out, nil
 	}
-}
-
-// eventWireSize estimates the JSON size of one occurrence. A control or HTML
-// character in a text takes up to six bytes.
-func eventWireSize(inst EventInstanceWire) int {
-	return eventWireOverhead + 6*(len(inst.Summary)+len(inst.Location)+len(inst.RRule)) + len(inst.EventID) + len(inst.CalendarID) + len(inst.ETag)
 }
 
 // EventSet returns the Event/set RPC handler.
@@ -500,13 +514,15 @@ func setDateProp(comp *goical.Component, name string, t time.Time) {
 
 // ----- expansion -----
 
-func expandObject(obj *wcaldav.CalendarObject, calendarID string, winStart, winEnd time.Time) []EventInstanceWire {
+// expandEvent lists the occurrences of one object in the window. The second
+// result is false when a limit left some out. It stops early when ctx ends.
+func expandEvent(ctx context.Context, obj *wcaldav.CalendarObject, calendarID string, winStart, winEnd time.Time) ([]EventInstanceWire, bool) {
 	if obj == nil || obj.Data == nil {
-		return nil
+		return nil, true
 	}
 	eventID := eventIDFromPath(obj.Path)
 	if eventID == "" {
-		return nil
+		return nil, true
 	}
 	icaltz.Normalize(obj.Data)
 	// Preserve the etag verbatim (quotes included) so the SPA can round it
@@ -528,13 +544,13 @@ func expandObject(obj *wcaldav.CalendarObject, calendarID string, winStart, winE
 		}
 	}
 	if master == nil {
-		return nil
+		return nil, true
 	}
 
 	allDay := isAllDayProp(master.Props.Get(goical.PropDateTimeStart))
 	mStart, err := propDateTime(master, goical.PropDateTimeStart)
 	if err != nil {
-		return nil
+		return nil, true
 	}
 	defaultLoc := mStart.Location()
 	mEnd := eventEnd(master, mStart, allDay, defaultLoc)
@@ -558,6 +574,9 @@ func expandObject(obj *wcaldav.CalendarObject, calendarID string, winStart, winE
 
 	overrides := map[string]eventOverride{}
 	for _, child := range overrideComps {
+		if ctx.Err() != nil {
+			return nil, false
+		}
 		t, err := recurrenceIDTime(child, defaultLoc, mStart, allDay)
 		if err != nil {
 			continue
@@ -568,16 +587,17 @@ func expandObject(obj *wcaldav.CalendarObject, calendarID string, winStart, winE
 	var out []EventInstanceWire
 	if rruleStr == "" {
 		if !overlaps(mStart, mEnd, winStart, winEnd) {
-			return nil
+			return nil, true
 		}
 		inst := base
 		inst.RecurrenceKey = recurrenceKeyMaster
 		inst.StartsAt = formatWireTime(mStart, allDay)
 		inst.EndsAt = formatWireTime(mEnd, allDay)
-		return append(out, inst)
+		return append(out, inst), true
 	}
 
-	for _, occ := range expandRecurrence(master, mStart, rruleStr, duration, allDay, winStart, winEnd) {
+	occurrences, complete := expandRecurrence(ctx, master, mStart, rruleStr, duration, allDay, winStart, winEnd)
+	for _, occ := range occurrences {
 		occEnd := occ.Add(duration)
 		if !overlaps(occ, occEnd, winStart, winEnd) {
 			continue
@@ -599,6 +619,12 @@ func expandObject(obj *wcaldav.CalendarObject, calendarID string, winStart, winE
 		}
 		inst := base
 		inst.RecurrenceKey = recurrenceKeyForOccurrence(occ, mStart)
+		if inst.RecurrenceKey != recurrenceKeyMaster {
+			// Clients edit a series through its master, so only that one
+			// needs the full texts.
+			inst.Summary = shortenText(inst.Summary)
+			inst.Location = shortenText(inst.Location)
+		}
 		inst.OriginalStartsAt = formatWireTime(occ, allDay)
 		inst.StartsAt = formatWireTime(occ, allDay)
 		inst.EndsAt = formatWireTime(occEnd, allDay)
@@ -607,6 +633,9 @@ func expandObject(obj *wcaldav.CalendarObject, calendarID string, winStart, winE
 	// Overrides whose recurrence-id fell outside the generated set (e.g.
 	// moved into the window) still render.
 	for _, ov := range overrides {
+		if ctx.Err() != nil {
+			return nil, false
+		}
 		ovStart, ovEnd, _, err := eventTimeRange(ov.component, defaultLoc, allDay)
 		if err != nil || !overlaps(ovStart, ovEnd, winStart, winEnd) {
 			continue
@@ -620,7 +649,18 @@ func expandObject(obj *wcaldav.CalendarObject, calendarID string, winStart, winE
 			allDay,
 		))
 	}
-	return out
+	return out, complete
+}
+
+func shortenText(text string) string {
+	count := 0
+	for i := range text {
+		if count == maxOccurrenceText {
+			return text[:i] + "..."
+		}
+		count++
+	}
+	return text
 }
 
 type eventOverride struct {
@@ -648,41 +688,47 @@ func overrideInstance(base EventInstanceWire, comp *goical.Component, key, origi
 	return inst
 }
 
-func expandRecurrence(master *goical.Component, dtstart time.Time, rruleStr string, duration time.Duration, allDay bool, winStart, winEnd time.Time) []time.Time {
+func expandRecurrence(ctx context.Context, master *goical.Component, dtstart time.Time, rruleStr string, duration time.Duration, allDay bool, winStart, winEnd time.Time) ([]time.Time, bool) {
 	rule := normaliseRRule(rruleStr)
 	opt, err := rrule.StrToROption(rule)
 	if err != nil {
-		return nil
+		return nil, true
 	}
 	if !expandableRule(rule, opt) {
-		return []time.Time{dtstart}
+		return []time.Time{dtstart}, !dtstart.Before(winEnd)
 	}
 	opt.Dtstart = dtstart
 	rr, err := rrule.NewRRule(*opt)
 	if err != nil {
-		return nil
+		return nil, true
 	}
 	set := &rrule.Set{}
 	set.DTStart(dtstart)
 	set.RRule(rr)
-	for _, ex := range exceptionDates(master, dtstart, allDay) {
+	for _, ex := range exceptionDates(ctx, master, dtstart, allDay) {
 		set.ExDate(ex)
+	}
+	if ctx.Err() != nil {
+		return nil, false
 	}
 	// Widen the lower bound by the event duration so occurrences that start
 	// before the window but overlap it still surface.
 	from := winStart.Add(-duration)
 	next := set.Iterator()
 	var out []time.Time
-	for len(out) < maxOccurrencesPerEvent {
+	for {
 		occ, ok := next()
 		if !ok || occ.After(winEnd) {
-			break
+			return out, true
 		}
-		if !occ.Before(from) {
-			out = append(out, occ)
+		if occ.Before(from) {
+			continue
 		}
+		if len(out) == maxOccurrencesPerEvent {
+			return out, false
+		}
+		out = append(out, occ)
 	}
-	return out
 }
 
 // expandableRule reports whether a rule is cheap enough to expand. It turns
@@ -708,7 +754,8 @@ func expandableRule(rule string, opt *rrule.ROption) bool {
 // can cause. An object whose range cannot be evaluated is returned: the DAV
 // client filters again, and leaving it out would hide the event.
 func matchCalendarObject(filter wcaldav.CompFilter, obj *wcaldav.CalendarObject) (bool, error) {
-	if canMatchTimeRange(filter, obj.Data.Component) {
+	recurring, values := 0, 0
+	if canMatchTimeRange(filter, obj.Data.Component, &recurring, &values) {
 		if ok, err := wcaldav.Match(filter, obj); err == nil {
 			return ok, nil
 		}
@@ -716,31 +763,38 @@ func matchCalendarObject(filter wcaldav.CompFilter, obj *wcaldav.CalendarObject)
 	return wcaldav.Match(withoutTimeRange(filter), obj)
 }
 
-func canMatchTimeRange(filter wcaldav.CompFilter, comp *goical.Component) bool {
-	return !hasRecurrence(comp) || (boundedTimeRange(filter) && expandableComponent(comp))
-}
-
-func hasRecurrence(comp *goical.Component) bool {
-	return comp.Props.Get(goical.PropRecurrenceRule) != nil || slices.ContainsFunc(comp.Children, hasRecurrence)
-}
-
-func expandableComponent(comp *goical.Component) bool {
-	if rule := currentRRule(comp); rule != "" {
-		opt, err := rrule.StrToROption(rule)
-		if err != nil || !expandableRule(rule, opt) {
+// canMatchTimeRange walks the components wcaldav.Match evaluates a time range
+// on. All components of a calendar object share one series (RFC 4791, section
+// 4.1), so a second rule is not evaluated.
+func canMatchTimeRange(filter wcaldav.CompFilter, comp *goical.Component, recurring, values *int) bool {
+	if comp.Name != filter.Name {
+		return true
+	}
+	if !filter.Start.IsZero() {
+		*values += 1 + len(comp.Props[goical.PropExceptionDates]) + len(comp.Props[goical.PropRecurrenceDates])
+		if rule := currentRRule(comp); rule != "" {
+			*recurring++
+			opt, err := rrule.StrToROption(rule)
+			if err != nil || !expandableRule(rule, opt) {
+				return false
+			}
+			// wcaldav.Match finds no occurrence in a range without an end.
+			if filter.End.IsZero() || filter.End.Sub(filter.Start) > maxEventWindow {
+				return false
+			}
+		}
+		if *recurring > 1 || *values > maxTimeRangeValues {
 			return false
 		}
 	}
-	return !slices.ContainsFunc(comp.Children, func(child *goical.Component) bool { return !expandableComponent(child) })
-}
-
-// boundedTimeRange also turns down ranges without an end: wcaldav.Match finds
-// no occurrence in them.
-func boundedTimeRange(filter wcaldav.CompFilter) bool {
-	if !filter.Start.IsZero() && (filter.End.IsZero() || filter.End.Sub(filter.Start) > maxEventWindow) {
-		return false
+	for _, childFilter := range filter.Comps {
+		for _, child := range comp.Children {
+			if !canMatchTimeRange(childFilter, child, recurring, values) {
+				return false
+			}
+		}
 	}
-	return !slices.ContainsFunc(filter.Comps, func(child wcaldav.CompFilter) bool { return !boundedTimeRange(child) })
+	return true
 }
 
 func withoutTimeRange(filter wcaldav.CompFilter) wcaldav.CompFilter {
@@ -756,10 +810,13 @@ func withoutTimeRange(filter wcaldav.CompFilter) wcaldav.CompFilter {
 	return filter
 }
 
-func exceptionDates(comp *goical.Component, dtstart time.Time, allDay bool) []time.Time {
+func exceptionDates(ctx context.Context, comp *goical.Component, dtstart time.Time, allDay bool) []time.Time {
 	var out []time.Time
 	for _, p := range comp.Props[goical.PropExceptionDates] {
 		for _, raw := range strings.Split(p.Value, ",") {
+			if ctx.Err() != nil {
+				return nil
+			}
 			if t, err := parseICalPropTime(&p, strings.TrimSpace(raw), dtstart.Location(), dtstart, allDay); err == nil {
 				out = append(out, t)
 			}

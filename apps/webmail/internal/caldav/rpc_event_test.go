@@ -46,6 +46,11 @@ func objWith(ics string) *wcaldav.CalendarObject {
 	}
 }
 
+func expandObject(obj *wcaldav.CalendarObject, calendarID string, winStart, winEnd time.Time) []EventInstanceWire {
+	list, _ := expandEvent(context.Background(), obj, calendarID, winStart, winEnd)
+	return list
+}
+
 func win(t *testing.T, start, end string) (time.Time, time.Time) {
 	t.Helper()
 	s, err := time.Parse(time.RFC3339, start)

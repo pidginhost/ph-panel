@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Declining an invitation you accepted before in webmail now removes the event from your calendar.
 - An invitation can change or remove an event in your webmail calendar only when it comes with the same organizer. Events you created always stay.
 - The webmail calendar updates right after you answer an invitation.
+- The webmail calendar tells you when it cannot show every event, and one very large event no longer hides the others.
 
 ## [1.8.0] - 2026-12-21
 

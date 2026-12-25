@@ -143,10 +143,15 @@ and a client that stops reading for 30 seconds is dropped.
 ## Calendar limits
 
 A calendar view can cover up to 400 days. It shows at most 2,000
-occurrences of one event and stops when the response reaches 16 MiB. A
-series that repeats every hour, minute or second, or more than 24 times a
-day, shows only its first date. CalDAV clients still receive the complete
-event with its rule.
+occurrences and 1 MiB of data for one event, and 16 MiB in all. A series
+that repeats every hour, minute or second, or more than 24 times a day,
+shows only its first date. The calendar shows a notice when it leaves
+something out. Repeated occurrences carry shortened titles and locations;
+the first one keeps the full text for editing.
+
+CalDAV clients receive complete events. When a time-range filter would
+cost too much to evaluate for an object, webmail returns the object and
+the client filters it.
 
 Invitations and events that use a Windows time zone name, as Outlook and
 Exchange write them, are read with the matching IANA zone.

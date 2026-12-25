@@ -69,7 +69,37 @@ func TestExpandKeepsOrdinarySeriesComplete(t *testing.T) {
 func TestExpandCapsOccurrencesPerEvent(t *testing.T) {
 	ws, we := win(t, "2026-01-01T00:00:00Z", "2027-01-01T00:00:00Z")
 	obj := seriesObject(t, "u", "20260101T000000Z", "FREQ=DAILY;BYHOUR=0,1,2,3,4,5,6,7,8,9,10,11", "s")
-	assert.Len(t, expandObject(&obj, "default", ws, we), maxOccurrencesPerEvent)
+	got, complete := expandEvent(t.Context(), &obj, "default", ws, we)
+	assert.Len(t, got, maxOccurrencesPerEvent)
+	assert.False(t, complete)
+}
+
+func TestExpandReportsCompleteness(t *testing.T) {
+	ws, we := win(t, "2026-02-01T00:00:00Z", "2026-03-01T00:00:00Z")
+	for _, tc := range []struct {
+		start, rule string
+		want        bool
+	}{
+		{"20260101T080000Z", "FREQ=DAILY", true},
+		{"20260101T080000Z", "FREQ=HOURLY", false},
+		{"20270101T080000Z", "FREQ=HOURLY", true},
+	} {
+		obj := seriesObject(t, "u", tc.start, tc.rule, "s")
+		_, complete := expandEvent(t.Context(), &obj, "default", ws, we)
+		assert.Equal(t, tc.want, complete, "%s from %s", tc.rule, tc.start)
+	}
+}
+
+func TestExpandStopsInsideObjectWhenCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	body := "BEGIN:VEVENT\r\nUID:u\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20260101T080000Z\r\nRRULE:FREQ=DAILY\r\nEND:VEVENT\r\n" +
+		"BEGIN:VEVENT\r\nUID:u\r\nDTSTAMP:20260101T000000Z\r\nRECURRENCE-ID:20260105T080000Z\r\nDTSTART:20260105T090000Z\r\nEND:VEVENT\r\n"
+	obj := wcaldav.CalendarObject{Path: "/x/u.ics", Data: decodeICS(t, ics(body))}
+	ws, we := win(t, "2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z")
+	require.Len(t, expandObject(&obj, "default", ws, we), 31)
+	got, _ := expandEvent(ctx, &obj, "default", ws, we)
+	assert.Empty(t, got)
 }
 
 func queryEvents(ctx context.Context, be *fakeEventBackend, start, end string) (EventQueryOut, error) {
@@ -91,18 +121,53 @@ func TestEventQueryRejectsLongWindow(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestEventQueryKeepsRoomForOtherEvents(t *testing.T) {
+	long := strings.Repeat("<", 100_000)
+	be := &fakeEventBackend{objs: []wcaldav.CalendarObject{
+		seriesObject(t, "noisy", "20260101T000000Z", "FREQ=DAILY;BYHOUR=0,1,2,3,4,5,6,7,8,9,10,11", long),
+		seriesObject(t, "quiet", "20260101T080000Z", "FREQ=DAILY", "Standup"),
+	}}
+	out, err := queryEvents(t.Context(), be, "2026-01-01T00:00:00Z", "2027-01-01T00:00:00Z")
+	require.NoError(t, err)
+	count, size := map[string]int{}, map[string]int{}
+	for _, inst := range out.List {
+		row, err := json.Marshal(inst)
+		require.NoError(t, err)
+		count[inst.EventID]++
+		size[inst.EventID] += len(row) + 1
+		if inst.EventID == "noisy" {
+			// The edit dialog saves the text of the first occurrence back.
+			assert.Equal(t, inst.RecurrenceKey == recurrenceKeyMaster, inst.Summary == long)
+		}
+	}
+	assert.Equal(t, 365, count["quiet"])
+	assert.Positive(t, count["noisy"])
+	assert.LessOrEqual(t, size["noisy"], maxEventBytes)
+	assert.True(t, out.Incomplete)
+}
+
 func TestEventQueryCapsResponseSize(t *testing.T) {
 	be := &fakeEventBackend{}
-	long := strings.Repeat("x", 100_000)
-	for range 5 {
+	long := strings.Repeat("x", 900_000)
+	for range 25 {
 		be.objs = append(be.objs, seriesObject(t, "u", "20260101T080000Z", "FREQ=DAILY", long))
 	}
-	out, err := queryEvents(t.Context(), be, "2026-01-01T00:00:00Z", "2027-01-01T00:00:00Z")
+	out, err := queryEvents(t.Context(), be, "2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z")
 	require.NoError(t, err)
 	body, err := json.Marshal(out)
 	require.NoError(t, err)
 	assert.NotEmpty(t, out.List)
-	assert.LessOrEqual(t, len(body), maxEventQueryBytes)
+	const envelope = 64
+	assert.LessOrEqual(t, len(body), maxEventQueryBytes+envelope)
+	assert.True(t, out.Incomplete)
+}
+
+func TestEventQueryReportsCompleteList(t *testing.T) {
+	be := &fakeEventBackend{objs: []wcaldav.CalendarObject{seriesObject(t, "u", "20160101T080000Z", "FREQ=DAILY", "Standup")}}
+	out, err := queryEvents(t.Context(), be, "2026-01-01T00:00:00Z", "2027-01-01T00:00:00Z")
+	require.NoError(t, err)
+	assert.Len(t, out.List, 365)
+	assert.False(t, out.Incomplete)
 }
 
 func TestEventQueryStopsWhenCanceled(t *testing.T) {
@@ -142,4 +207,36 @@ func TestMatchCalendarObjectTimeRange(t *testing.T) {
 			assert.Equal(t, tc.want, got)
 		})
 	}
+}
+
+func TestMatchCalendarObjectBoundsWorkPerObject(t *testing.T) {
+	ws, we := win(t, "2026-03-01T00:00:00Z", "2026-04-01T00:00:00Z")
+	filter := wcaldav.CompFilter{Name: "VCALENDAR", Comps: []wcaldav.CompFilter{{Name: "VEVENT", Start: ws, End: we}}}
+	match := func(body string) bool {
+		got, err := matchCalendarObject(filter, &wcaldav.CalendarObject{Path: "/x/u.ics", Data: decodeICS(t, ics(body))})
+		require.NoError(t, err)
+		return got
+	}
+	event := func(extra string) string {
+		return "BEGIN:VEVENT\r\nUID:u\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20260101T080000Z\r\n" + extra + "END:VEVENT\r\n"
+	}
+	// None of these occurs in the range. A match means it was not evaluated.
+	never := "RRULE:FREQ=DAILY;BYMONTH=2;BYMONTHDAY=30\r\n"
+	assert.False(t, match(event(never)))
+	assert.True(t, match(event(never)+event(never)))
+	assert.False(t, match(event("")+event("RECURRENCE-ID:20260101T080000Z\r\n")))
+	assert.True(t, match(strings.Repeat(event(""), maxTimeRangeValues+1)))
+	assert.True(t, match(event("RRULE:FREQ=DAILY;COUNT=1\r\n"+strings.Repeat("EXDATE:20260101T080000Z\r\n", maxTimeRangeValues+1))))
+}
+
+// The rules of a time zone are not the rules of the event.
+func TestMatchCalendarObjectIgnoresTimezoneRules(t *testing.T) {
+	ws, _ := win(t, "2026-03-01T00:00:00Z", "2026-04-01T00:00:00Z")
+	filter := wcaldav.CompFilter{Name: "VCALENDAR", Comps: []wcaldav.CompFilter{{Name: "VEVENT", Start: ws}}}
+	body := "BEGIN:VTIMEZONE\r\nTZID:Europe/Paris\r\nBEGIN:STANDARD\r\nDTSTART:19701025T030000\r\nTZOFFSETFROM:+0200\r\n" +
+		"TZOFFSETTO:+0100\r\nRRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n" +
+		"BEGIN:VEVENT\r\nUID:u\r\nDTSTAMP:20260101T000000Z\r\nDTSTART;TZID=Europe/Paris:20260101T080000\r\nEND:VEVENT\r\n"
+	got, err := matchCalendarObject(filter, &wcaldav.CalendarObject{Path: "/x/u.ics", Data: decodeICS(t, ics(body))})
+	require.NoError(t, err)
+	assert.False(t, got)
 }
