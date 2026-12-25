@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -170,6 +171,11 @@ func normalizeValue(v any) any {
 	case time.Time:
 		return val.Format(time.RFC3339)
 	case int64:
+		// The browser holds JSON numbers as doubles. Past 2^53 a key would come
+		// back as its neighbour, and an edit would change another row.
+		if val > 1<<53 || val < -1<<53 {
+			return strconv.FormatInt(val, 10)
+		}
 		return val
 	case float64:
 		return val

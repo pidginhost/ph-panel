@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Webmail no longer shows an empty message list now and then when you switch to a folder that has mail.
 - The database manager runs each query in the selected database when two MySQL databases are used at the same time over a direct connection.
 - SQL exports from a direct database connection keep quotes, backslashes, line breaks, binary data and dates intact, and importing one never runs stored text as a command.
+- Editing or deleting a row with a very large numeric key over a direct database connection changes that row and not its neighbour.
 
 ## [1.8.0] - 2026-12-21
 
