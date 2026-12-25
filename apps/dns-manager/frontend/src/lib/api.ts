@@ -19,7 +19,7 @@ export interface DNSManagerAPI {
   updateRecord(zoneId: string, recordId: string, input: RecordInput): Promise<DNSRecord>;
   deleteRecord(zoneId: string, recordId: string): Promise<void>;
   previewImport(zoneId: string, bindData: string): Promise<ImportPreview>;
-  importZone(zoneId: string, bindData: string): Promise<DNSRecord[]>;
+  importZone(zoneId: string, bindData: string, expectedReplace: number | null): Promise<DNSRecord[]>;
   exportZone(zoneId: string): Promise<string>;
 }
 

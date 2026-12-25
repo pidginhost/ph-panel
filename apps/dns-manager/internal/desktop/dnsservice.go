@@ -203,11 +203,11 @@ func (s *DNSService) PreviewImport(zoneID, bindData string) (*adapter.ImportPrev
 	return adapter.PreviewImport(s.ctx, s.adapter, zoneID, bindData)
 }
 
-func (s *DNSService) ImportZone(zoneID, bindData string) ([]adapter.Record, error) {
+func (s *DNSService) ImportZone(zoneID, bindData string, expectedReplace *int) ([]adapter.Record, error) {
 	if err := s.ensureConnected(); err != nil {
 		return nil, err
 	}
-	return s.adapter.ImportZone(s.ctx, zoneID, bindData)
+	return adapter.ImportZone(s.ctx, s.adapter, zoneID, bindData, expectedReplace)
 }
 
 func (s *DNSService) ExportZone(zoneID string) (string, error) {

@@ -40,9 +40,9 @@ export function DialogManager() {
     fetchRecords(selectedZone.id);
   }
 
-  async function handleImport(bindData: string) {
+  async function handleImport(bindData: string, expectedReplace: number | null) {
     if (!selectedZone) return;
-    const records = await getDNSAPI().importZone(selectedZone.id, bindData);
+    const records = await getDNSAPI().importZone(selectedZone.id, bindData, expectedReplace);
     fetchRecords(selectedZone.id);
     // Older panels can commit a replacement and return null or an empty list.
     if (!records?.length) throw new Error(t("importZeroRecords"));

@@ -136,30 +136,32 @@ func (s *BackupService) WithEvents(events *EventDispatcher) *BackupService {
 // and a cancelled ctx also mark the row failed, and surface the error
 // so callers can retry on a higher level.
 func (s *BackupService) RunBackupForAccount(ctx context.Context, accountID uuid.UUID, retentionClass string) (*models.Backup, error) {
-	return s.runBackup(ctx, accountID, retentionClass, nil)
+	return s.runBackup(ctx, ctx, accountID, retentionClass, nil)
 }
 
 // RunTrackedBackup is RunBackupForAccount for a caller that follows the
 // backup by its catalog row. started gets the row's id once the row exists.
 // While a backup of the account runs, it starts no other: started gets the id
-// of that one, and its row is returned.
-func (s *BackupService) RunTrackedBackup(ctx context.Context, accountID uuid.UUID, retentionClass string, started func(uuid.UUID)) (*models.Backup, error) {
-	return s.runBackup(ctx, accountID, retentionClass, started)
+// of that one, and its row is returned. Only startCtx follows the HTTP
+// request. Once the insert commits, the job owns the row even if the
+// request was cancelled during Commit.
+func (s *BackupService) RunTrackedBackup(ctx, startCtx context.Context, accountID uuid.UUID, retentionClass string, started func(uuid.UUID)) (*models.Backup, error) {
+	return s.runBackup(ctx, startCtx, accountID, retentionClass, started)
 }
 
-func (s *BackupService) runBackup(ctx context.Context, accountID uuid.UUID, retentionClass string, started func(uuid.UUID)) (*models.Backup, error) {
+func (s *BackupService) runBackup(ctx, startCtx context.Context, accountID uuid.UUID, retentionClass string, started func(uuid.UUID)) (*models.Backup, error) {
 	if retentionClass == "" {
 		retentionClass = models.BackupRetentionDaily
 	}
 
-	acct, err := s.accounts.FindByID(ctx, accountID)
+	acct, err := s.accounts.FindByID(startCtx, accountID)
 	if err != nil {
 		return nil, fmt.Errorf("backup: load account %s: %w", accountID, err)
 	}
 	if acct == nil || acct.NodeID == nil {
 		return nil, fmt.Errorf("backup: account %s has no node assigned", accountID)
 	}
-	node, err := s.nodes.FindByID(ctx, *acct.NodeID)
+	node, err := s.nodes.FindByID(startCtx, *acct.NodeID)
 	if err != nil {
 		return nil, fmt.Errorf("backup: load node: %w", err)
 	}
@@ -167,19 +169,13 @@ func (s *BackupService) runBackup(ctx context.Context, accountID uuid.UUID, rete
 		return nil, fmt.Errorf("backup: node %s missing", *acct.NodeID)
 	}
 
-	cfg, err := s.configs.Get(ctx, node.ID)
+	cfg, err := s.configs.Get(startCtx, node.ID)
 	if err != nil {
 		return nil, fmt.Errorf("backup: node config: %w", err)
 	}
 	if !cfg.Enabled {
 		return nil, fmt.Errorf("backup: node %s has backups disabled", node.ID)
 	}
-	release, err := repo.LockBackupRepository(ctx, s.db, node.ID, false)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-
 	pending := &models.Backup{
 		TenantID:       acct.ID,
 		NodeID:         node.ID,
@@ -187,19 +183,26 @@ func (s *BackupService) runBackup(ctx context.Context, accountID uuid.UUID, rete
 		Status:         models.BackupStatusRunning,
 	}
 	if started == nil {
+		release, err := repo.LockBackupRepository(ctx, s.db, node.ID, false)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
 		err = s.catalog.Insert(ctx, pending)
+		if err != nil {
+			return nil, fmt.Errorf("backup: insert catalog row: %w", err)
+		}
 	} else {
-		var running *models.Backup
-		running, err = s.catalog.InsertUnlessRunning(ctx, pending, time.Now().Add(-JobStaleAfter))
+		// Publish one row across replicas before waiting for a cleanup.
+		// Only its owner may pin a repository connection.
+		running, err := s.catalog.InsertUnlessRunning(startCtx, pending, time.Now().Add(-JobStaleAfter))
+		if err != nil {
+			return nil, fmt.Errorf("backup: insert catalog row: %w", err)
+		}
 		if running != nil {
 			started(running.ID)
 			return running, nil
 		}
-	}
-	if err != nil {
-		return nil, fmt.Errorf("backup: insert catalog row: %w", err)
-	}
-	if started != nil {
 		started(pending.ID)
 	}
 
@@ -237,6 +240,14 @@ func (s *BackupService) runBackup(ctx context.Context, accountID uuid.UUID, rete
 			})
 		s.emitPanelEvent(finalCtx, Event{Type: EventBackupFailed, AccountID: acct.ID})
 		return nil, cause
+	}
+
+	if started != nil {
+		release, err := repo.LockBackupRepository(runCtx, s.db, node.ID, false)
+		if err != nil {
+			return fail(err.Error(), err)
+		}
+		defer release()
 	}
 
 	cli, err := s.dial(node.ID, node.AgentURL)

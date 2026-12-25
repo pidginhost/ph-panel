@@ -2535,6 +2535,27 @@ describe("DomainDetailPage slow confirmations", () => {
     return screen.findByRole("alertdialog");
   }
 
+  it("stops polling before an update can start after leaving the page", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      apiMocks.wordPressUpdate.mockReset()
+        .mockResolvedValueOnce({ data: { pending: true, backup_id: "b-1" } })
+        .mockResolvedValue({ data: { success: true } });
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      const view = renderDomainDetailPage();
+      await user.click(await screen.findByRole("tab", { name: /^apps/i }));
+      await user.click(await screen.findByRole("button", { name: "Update WordPress" }));
+      await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Update" }));
+      expect(apiMocks.wordPressUpdate).toHaveBeenCalledTimes(1);
+      view.unmount();
+      await act(() => vi.advanceTimersByTimeAsync(5000));
+      expect(apiMocks.wordPressUpdate).toHaveBeenCalledTimes(1);
+      expect(toast.success).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("repeats the WordPress update with the backup's id until the backup is done", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {

@@ -16,7 +16,7 @@ interface ImportDialogProps {
   onOpenChange: (open: boolean) => void;
   zoneName: string;
   onPreview: (bindData: string) => Promise<ImportPreview>;
-  onImport: (bindData: string) => Promise<void>;
+  onImport: (bindData: string, expectedReplace: number | null) => Promise<void>;
 }
 
 export function ImportDialog({
@@ -41,14 +41,16 @@ export function ImportDialog({
     setError("");
     setLoading(true);
     try {
-      if (!confirming) {
-        const next = await onPreview(bindData);
+      const next = confirming ? preview : await onPreview(bindData);
+      if (!confirming && next.replaces) {
         const harmless = next.counted && next.import > 0 && next.replace === 0 && !next.skipped?.length;
-        setPreview(next.replaces ? next : null);
-        if (next.replaces && next.counted && next.import === 0) setError(t("importNothingUsable"));
-        if (next.replaces && !harmless) return;
+        if (!harmless) {
+          setPreview(next);
+          if (next.counted && next.import === 0) setError(t("importNothingUsable"));
+          return;
+        }
       }
-      await onImport(bindData);
+      await onImport(bindData, next.counted ? next.replace : null);
       setBindData("");
       setPreview(null);
       onOpenChange(false);
@@ -56,7 +58,8 @@ export function ImportDialog({
       const message = err instanceof Error ? err.message : String(err);
       // Older managers prefix the panel code in both HTTP and Wails errors.
       const refused = message === "no_importable_records" || message === "panel error: no_importable_records";
-      setError(refused ? t("importNothingUsable") : message);
+      const changed = message === "dns_import_changed" || message === "panel error: dns_import_changed";
+      setError(changed ? t("importChanged") : refused ? t("importNothingUsable") : message);
       setPreview(null);
     } finally {
       setLoading(false);
@@ -111,7 +114,11 @@ export function ImportDialog({
           </Button>
           <Button
             variant={confirming ? "destructive" : "default"}
-            onClick={handleImport}
+            onClick={(event) => {
+              // A fast preview can finish between clicks of a double click.
+              if (confirming && event.detail > 1) return;
+              void handleImport();
+            }}
             disabled={loading || !bindData.trim()}
           >
             {loading ? t("importing") : confirming ? t("importReplace") : t("import")}

@@ -145,7 +145,8 @@ export default function Compose() {
   const [sendError, setSendError] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   // Files of a forwarded message that are not attached yet.
-  const [originals, setOriginals] = useState<EmailAttachment[]>([]);
+  const [forward, setForward] = useState<{ instance: symbol; files: EmailAttachment[] } | null>(null);
+  const originals = forward?.instance === state.instance ? forward.files : null;
   const smimeCertsQuery = useQuery({
     queryKey: ["smime-certs"],
     queryFn: async () => {
@@ -170,13 +171,15 @@ export default function Compose() {
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      setOriginals([]);
+      setForward(null);
       setSendError(null);
       setUploadError(null);
       const replyThread = searchParams.get("reply");
       const thread = replyThread ?? searchParams.get("forward");
+      let opening = useCompose.getState();
       if (!routeDraftId && thread) {
         if (!(await makeRoomForReply(() => cancelled)) || cancelled) return;
+        opening = useCompose.getState();
         const replyKey = location.state?.replyKey;
         if (replyThread && typeof replyKey === "string") {
           const queryKey = ["startedReply", replyKey];
@@ -185,14 +188,14 @@ export default function Compose() {
           if (started) useCompose.setState({ ...started, dirty: true });
         }
         try {
-          await fillFromThread(thread, replyThread !== null, () => cancelled);
+          await fillFromThread(thread, replyThread !== null, () => cancelled || !isCurrentDraft(opening));
         } catch (err) {
           console.warn("load original message failed", err);
-          if (!cancelled) {
+          if (!cancelled && isCurrentDraft(opening)) {
             setSendError("Could not load the original message.");
           }
         }
-        if (cancelled) return;
+        if (cancelled || !isCurrentDraft(opening)) return;
       }
       if (!routeDraftId && !thread && useCompose.getState().draftId) return;
       let locality: "panel" | "agent" = "panel";
@@ -201,14 +204,14 @@ export default function Compose() {
       } catch (err) {
         console.warn("locality probe failed; defaulting to panel", err);
       }
-      if (cancelled) return;
+      if (cancelled || !isCurrentDraft(opening)) return;
       if (routeDraftId) {
         if (locality === "agent") {
           try {
             const body = await call<DraftAgentGetBody>("Draft/get", {
               draft_id: routeDraftId,
             });
-            if (cancelled) return;
+            if (cancelled || !isCurrentDraft(opening)) return;
             hydrateAgentDraft(routeDraftId, body);
           } catch (err) {
             console.warn("Draft/get failed", err);
@@ -219,7 +222,7 @@ export default function Compose() {
           const body = await call<DraftGetBody>("Draft/get", {
             ids: [routeDraftId],
           });
-          if (cancelled) return;
+          if (cancelled || !isCurrentDraft(opening)) return;
           const draft = body?.list?.[0];
           if (!draft) return;
           useCompose.getState().reset();
@@ -256,7 +259,7 @@ export default function Compose() {
         const body = await call<DraftSetBody>("Draft/set", {
           create: { tmp: { subject: "" } },
         });
-        if (cancelled) return;
+        if (cancelled || !isCurrentDraft(opening)) return;
         const created = body?.created?.tmp;
         if (!created) return;
         useCompose.setState({
@@ -277,11 +280,11 @@ export default function Compose() {
 
   // Attaching needs the draft id, so it starts once the composer is ready.
   useEffect(() => {
-    if (readyLocation !== location.key || originals.length === 0) return;
+    if (readyLocation !== location.key || !originals?.length) return;
     const abort = new AbortController();
     const stale = () => abort.signal.aborted || !isCurrentDraft(state);
     void (async () => {
-      const failed: string[] = [];
+      const remaining = [...state.unattachedOriginals];
       for (const { name, type, download_url } of originals) {
         const filename = name || "attachment";
         let attached = false;
@@ -293,22 +296,20 @@ export default function Compose() {
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const bytes = await res.blob();
           if (stale()) break;
-          attached = await uploadFile(new File([bytes], filename, { type }));
+          attached = await uploadFile(new File([bytes], filename, { type }), abort.signal);
         } catch (err) {
           if (!abort.signal.aborted) {
             console.warn("attach original file failed", err);
           }
         }
         if (stale()) break;
-        if (!attached) failed.push(filename);
+        if (attached) {
+          remaining.splice(remaining.indexOf(filename), 1);
+          useCompose.setState({ unattachedOriginals: [...remaining] });
+        }
       }
       if (abort.signal.aborted) return;
-      setOriginals([]);
-      if (failed.length > 0 && isCurrentDraft(state)) {
-        setUploadError(
-          `Couldn’t attach ${failed.join(", ")} from the original message. Download it there and add it here if you need it.`,
-        );
-      }
+      setForward(null);
     })();
     return () => abort.abort();
   }, [location.key, originals, readyLocation]);
@@ -356,7 +357,12 @@ export default function Compose() {
           own: identities.map((i) => i.from_email),
         })
       : forwardDraft(message);
-    if (!isReply) setOriginals(message.attachments ?? []);
+    if (!isReply && message.attachments?.length) {
+      setForward({ instance: useCompose.getState().instance, files: message.attachments });
+      useCompose.setState({
+        unattachedOriginals: message.attachments.map(({ name }) => name || "attachment"),
+      });
+    }
     // Keep what the user wrote in the quick reply or while this loaded.
     useCompose.setState((s) => ({
       ...draft,
@@ -505,8 +511,13 @@ export default function Compose() {
   }
 
   // uploadFile reports whether the file is attached to the open message.
-  async function uploadFile(file: File): Promise<boolean> {
-    setUploadError(null);
+  async function uploadFile(file: File, signal?: AbortSignal): Promise<boolean> {
+    const stale = () => signal?.aborted || !isCurrentDraft(state);
+    // A forward reports all missing files together after the last attempt.
+    const report = (message: string | null) => {
+      if (!signal && !stale()) setUploadError(message);
+    };
+    report(null);
     let locality: "panel" | "agent";
     try {
       locality = await loadDAVLocality();
@@ -514,7 +525,7 @@ export default function Compose() {
       console.warn("locality probe failed; defaulting to panel", err);
       locality = "panel";
     }
-    if (!isCurrentDraft(state)) return false;
+    if (stale()) return false;
     if (locality === "agent") {
       // Hash now so the next debounced save can serialise the
       // canonical hash list without an async hop. The Blob bytes
@@ -525,10 +536,10 @@ export default function Compose() {
         sha = await hashBlob(file);
       } catch (err) {
         console.warn("attachment hash failed", err);
-        setUploadError(`Couldn’t attach ${file.name}.`);
+        report(`Couldn’t attach ${file.name}.`);
         return false;
       }
-      if (!isCurrentDraft(state)) return false;
+      if (stale()) return false;
       const current = useCompose.getState().attachments;
       const attachment: Attachment = {
         blob_id: "",
@@ -548,31 +559,33 @@ export default function Compose() {
     }
     try {
       const token = await uploadCsrfToken();
-      if (!isCurrentDraft(state)) return false;
+      if (stale()) return false;
       const res = await fetch("/api/upload", {
         method: "POST",
         credentials: "same-origin",
         headers: { "X-CSRF-Token": token },
         body: form,
+        signal,
       });
       if (!res.ok) {
         console.warn("upload failed", res.status);
-        setUploadError(`Couldn’t attach ${file.name} (server error).`);
+        report(`Couldn’t attach ${file.name} (server error).`);
         return false;
       }
       const payload: unknown = await res.json();
       if (!isUploadResponse(payload)) {
         console.warn("upload response missing fields", payload);
-        setUploadError(`Couldn’t attach ${file.name}.`);
+        report(`Couldn’t attach ${file.name}.`);
         return false;
       }
-      if (!isCurrentDraft(state)) return false;
+      if (stale()) return false;
       const current = useCompose.getState().attachments;
       useCompose.getState().setAttachments([...current, payload]);
       return true;
     } catch (err) {
+      if (stale()) return false;
       console.warn("upload threw", err);
-      setUploadError(`Couldn’t attach ${file.name}.`);
+      report(`Couldn’t attach ${file.name}.`);
       return false;
     }
   }
@@ -777,7 +790,7 @@ export default function Compose() {
           </button>
           <button
             type="button"
-            disabled={originals.length > 0}
+            disabled={!!originals?.length}
             onClick={() => {
               void send();
             }}
@@ -816,12 +829,18 @@ export default function Compose() {
           onChange={(html, text) => state.setBody(html, text)}
         />
       </div>
-      {originals.length > 0 && (
+      {!!originals?.length && (
         <p
           role="status"
           className="shrink-0 border-t border-border bg-muted px-4 py-2 text-sm text-foreground"
         >
           Adding the attachments of the original message…
+        </p>
+      )}
+      {!originals && state.unattachedOriginals.length > 0 && (
+        <p role="alert" className="shrink-0 border-t px-4 py-2 text-sm text-destructive">
+          Could not attach {state.unattachedOriginals.join(", ")} from the original message.
+          Download the missing files there and add them here if needed.
         </p>
       )}
       {uploadError && (

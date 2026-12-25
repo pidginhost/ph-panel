@@ -74,8 +74,8 @@ export function createWebDNSAPI(): DNSManagerAPI {
     deleteRecord: (zoneId, recordId) => api.del(`/zones/${zoneId}/records/${recordId}`),
     previewImport: (zoneId, bindData) =>
       api.post<ImportPreview>(`/zones/${zoneId}/import/preview`, { bind_data: bindData }),
-    importZone: async (zoneId, bindData) => {
-      const res = await api.post<{ records: DNSRecord[] }>(`/zones/${zoneId}/import`, { bind_data: bindData });
+    importZone: async (zoneId, bindData, expectedReplace) => {
+      const res = await api.post<{ records: DNSRecord[] }>(`/zones/${zoneId}/import`, { bind_data: bindData, expected_replace: expectedReplace });
       return res.records;
     },
     exportZone: async (zoneId) => {

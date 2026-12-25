@@ -329,6 +329,13 @@ type DatabaseAdapter interface {
 
 The manager servers open the backend named in the launch credentials. File and DB Manager can call the panel's account agent proxy or open a direct connection. DNS Manager's panel provider calls the account DNS API.
 
+DNS Manager posts `bind_data` to the domain's `/dns/import/preview` endpoint.
+It returns `import`, `replace` and `skipped` without modifying the zone.
+A 404 requires confirmation without counts. Otherwise the manager includes
+the preview's `replace` count as `expected_replace` on `/dns/import`, even
+when zero. A different count returns HTTP 409 with `dns_import_changed`.
+Clients that omit the count can still import.
+
 The panel refuses a zone import with no usable records before creating or
 changing a zone. It returns HTTP 422 with `error: "no_importable_records"`
 and the reasons in `data.skipped`. The DNS Manager web proxy returns the same

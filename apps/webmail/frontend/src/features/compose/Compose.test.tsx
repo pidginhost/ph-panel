@@ -94,6 +94,7 @@ import Compose from "./Compose";
 import { useCompose } from "./composeStore";
 import { buildDraftMimeString } from "./draftMime";
 import { RpcError } from "@/lib/rpc";
+import * as hashing from "./hashAttachment";
 import * as openpgpCrypto from "@/lib/openpgpCrypto";
 
 function InboxStub() {
@@ -643,7 +644,7 @@ describe("Compose reply and forward", () => {
       rpcMock.mockResolvedValue([
         ["Email/get", { list: [{ ...original, attachments }] }, "1"],
       ]);
-      renderCompose("/compose?forward=t1");
+      return renderCompose("/compose?forward=t1");
     };
     afterEach(() => vi.unstubAllGlobals());
 
@@ -683,6 +684,67 @@ describe("Compose reply and forward", () => {
       expect(screen.getByRole("alert")).not.toHaveTextContent(/kept\.pdf/);
       expect(useCompose.getState().attachments.map((a) => a.filename)).toEqual(["kept.pdf"]);
       expect(screen.getByRole("button", { name: /^send$/i })).toBeEnabled();
+    });
+
+    it("ignores an upload that finishes after leaving the composer", async () => {
+      const upload = deferred<Response>();
+      const fetch = vi.fn(async (url: string) =>
+        url === "/api/upload" ? upload.promise : new Response("original"),
+      );
+      vi.stubGlobal("fetch", fetch);
+      const view = forward(attachment("2", "late.pdf"));
+      await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/upload", expect.anything()));
+      view.unmount();
+      await act(async () => {
+        upload.resolve(Response.json({ blob_id: "b", filename: "late.pdf", mime: "application/pdf", size: 8 }));
+      });
+      expect(useCompose.getState().attachments).toEqual([]);
+      renderCompose();
+      expect(await screen.findByRole("alert")).toHaveTextContent("late.pdf");
+      expect(screen.getByRole("button", { name: /^send$/i })).toBeEnabled();
+    });
+
+    it("does not populate a replacement draft while the original is loading", async () => {
+      const load = deferred<unknown>();
+      rpcMock.mockReturnValue(load.promise);
+      const uploads = serveFiles();
+      renderCompose("/compose?forward=t1");
+      await waitFor(() => expect(rpcMock).toHaveBeenCalled());
+      act(() => {
+        useCompose.getState().reset();
+        useCompose.getState().setDraftId("replacement");
+      });
+      await act(async () => {
+        load.resolve([["Email/get", { list: [{ ...original, attachments: [attachment("2", "late.pdf")] }] }, "1"]]);
+      });
+      expect(await screen.findByPlaceholderText(/subject/i)).toHaveValue("");
+      expect(useCompose.getState().draftId).toBe("replacement");
+      expect(uploads).toEqual([]);
+    });
+
+    it("waits for the agent hash and sends the file by hash", async () => {
+      const hash = deferred<string>();
+      const sha = "a".repeat(64);
+      const hasher = vi.spyOn(hashing, "hashBlob").mockReturnValue(hash.promise);
+      try {
+        localityMock.mockResolvedValue("agent");
+        callMock.mockImplementation(async (method, args) =>
+          method === "Draft/set" ? { revision: "1:2" } : defaultCall(method, args),
+        );
+        const uploads = serveFiles();
+        forward(attachment("2", "plan.pdf"));
+        await waitFor(() => expect(hasher).toHaveBeenCalledWith(expect.any(File)));
+        expect(screen.getByRole("button", { name: /^send$/i })).toBeDisabled();
+        await act(async () => hash.resolve(sha));
+        expect(useCompose.getState().attachments[0]?.pendingBytes).toBeInstanceOf(File);
+        await userEvent.click(screen.getByRole("button", { name: /^send$/i }));
+        await waitFor(() => expect(sent()).toMatchObject({
+          attachments: [{ filename: "plan.pdf", sha256: sha }],
+        }));
+        expect(uploads).toEqual([]);
+      } finally {
+        hasher.mockRestore();
+      }
     });
 
     it("does not add files to a message opened meanwhile", async () => {

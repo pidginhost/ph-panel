@@ -69,6 +69,7 @@
   "importDeletes": "Înregistrări actuale de șters: {{count}}",
   "importSkips": "Înregistrări care nu pot fi importate: {{count}}",
   "importReplace": "Înlocuiți înregistrările",
+  "importChanged": "Numărul de înregistrări s-a schimbat. Verificați din nou importul.",
   "importUnknown": "Acest panou nu poate afișa înregistrările care ar fi omise.",
   "importSuccess": "{{count}} înregistrări importate",
   "importNothingUsable": "Nicio înregistrare din acest text nu poate fi importată. Înregistrările DNS nu au fost modificate.",

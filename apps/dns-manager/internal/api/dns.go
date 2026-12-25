@@ -114,11 +114,11 @@ func HandleExportZone(w http.ResponseWriter, r *http.Request) {
 // HandlePreviewImport tells what HandleImportZone would do with the same body.
 func HandlePreviewImport(w http.ResponseWriter, r *http.Request) {
 	a := appsdk.AdapterFromCtx[adapter.DNSAdapter](r.Context())
-	bindData, ok := readBindData(w, r)
+	body, ok := readBindData(w, r)
 	if !ok {
 		return
 	}
-	preview, err := adapter.PreviewImport(r.Context(), a, chi.URLParam(r, "zoneId"), bindData)
+	preview, err := adapter.PreviewImport(r.Context(), a, chi.URLParam(r, "zoneId"), body.BindData)
 	if err != nil {
 		writeAdapterError(w, err)
 		return
@@ -126,30 +126,37 @@ func HandlePreviewImport(w http.ResponseWriter, r *http.Request) {
 	appsdk.WriteJSON(w, http.StatusOK, preview)
 }
 
-func readBindData(w http.ResponseWriter, r *http.Request) (string, bool) {
-	var body struct {
-		BindData string `json:"bind_data"`
-	}
+type importRequest struct {
+	BindData        string `json:"bind_data"`
+	ExpectedReplace *int   `json:"expected_replace"`
+}
+
+func readBindData(w http.ResponseWriter, r *http.Request) (importRequest, bool) {
+	var body importRequest
 	if !appsdk.DecodeJSON(w, r, &body, "invalid request body") {
-		return "", false
+		return body, false
 	}
 	if body.BindData == "" {
 		appsdk.WriteError(w, http.StatusBadRequest, "bind_data is required")
-		return "", false
+		return body, false
 	}
-	return body.BindData, true
+	return body, true
 }
 
 func HandleImportZone(w http.ResponseWriter, r *http.Request) {
 	a := appsdk.AdapterFromCtx[adapter.DNSAdapter](r.Context())
 	zoneID := chi.URLParam(r, "zoneId")
 
-	bindData, ok := readBindData(w, r)
+	body, ok := readBindData(w, r)
 	if !ok {
 		return
 	}
 
-	records, err := a.ImportZone(r.Context(), zoneID, bindData)
+	records, err := adapter.ImportZone(r.Context(), a, zoneID, body.BindData, body.ExpectedReplace)
+	if errors.Is(err, adapter.ErrImportChanged) {
+		appsdk.WriteError(w, http.StatusConflict, adapter.ErrImportChanged.Error())
+		return
+	}
 	if errors.Is(err, adapter.ErrNoImportableRecords) {
 		appsdk.WriteError(w, http.StatusUnprocessableEntity, adapter.ErrNoImportableRecords.Error())
 		return

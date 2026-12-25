@@ -459,9 +459,9 @@ type uninstallWordPressRequest struct {
 // take hours. The client repeats the request with that BackupID: 202 while the
 // backup runs, and the update itself once it is done.
 type updateWordPressRequest struct {
-	Path       string    `json:"path"`
-	Background bool      `json:"background"`
-	BackupID   uuid.UUID `json:"backup_id"`
+	Path       string     `json:"path"`
+	Background bool       `json:"background"`
+	BackupID   *uuid.UUID `json:"backup_id"`
 }
 
 // wordPressBackupMaxAge is how long a finished background backup may be used.
@@ -474,69 +474,6 @@ type updateWordPressResponse struct {
 	BackupID         string `json:"backup_id"`
 	BackupSnapshotID string `json:"backup_snapshot_id"`
 	Message          string `json:"message"`
-}
-
-// maxWordPressBackups bounds the background backups of one panel process.
-// Each keeps a database connection for as long as it runs.
-const maxWordPressBackups = 4
-
-// wordPressBackupStartTimeout bounds the wait for the backup repository, which
-// a cleanup may hold.
-const wordPressBackupStartTimeout = time.Minute
-
-var errWordPressBackupsBusy = errors.New("too many backups before WordPress updates are running")
-
-// startWordPressBackup starts the backup before an update as a background job
-// and returns the id of its catalog row. A backup of the account that already
-// runs serves as well.
-func (h *Handler) startWordPressBackup(ctx context.Context, accountID uuid.UUID) (uuid.UUID, error) {
-	if h.jobs == nil {
-		return uuid.Nil, errors.New("background jobs are not configured")
-	}
-	running, err := h.backups.FindRunning(ctx, accountID, time.Now().Add(-service.JobStaleAfter))
-	if err != nil {
-		return uuid.Nil, err
-	}
-	if running != nil {
-		return running.ID, nil
-	}
-	select {
-	case h.wpBackups <- struct{}{}:
-	default:
-		return uuid.Nil, errWordPressBackupsBusy
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, wordPressBackupStartTimeout)
-	defer cancel()
-	started := make(chan uuid.UUID, 1)
-	failed := make(chan error, 1)
-	if err := h.jobs.Go(ctx, "wordpress_update_backup", service.AccountMigrationJobTimeout, func(jobCtx context.Context) {
-		defer func() { <-h.wpBackups }()
-		// The request can only follow a backup that has a row. Until then the
-		// job ends with the request.
-		jobCtx, stop := context.WithCancel(jobCtx)
-		defer stop()
-		detach := context.AfterFunc(ctx, stop)
-		_, err := h.backupSvc.RunTrackedBackup(jobCtx, accountID, models.BackupRetentionDaily, func(id uuid.UUID) {
-			detach()
-			started <- id
-		})
-		if err != nil {
-			slog.WarnContext(jobCtx, "wp update: background backup failed", "account_id", accountID, "error", err)
-			failed <- err
-		}
-	}); err != nil {
-		<-h.wpBackups
-		return uuid.Nil, err
-	}
-	select {
-	case id := <-started:
-		return id, nil
-	case err := <-failed:
-		return uuid.Nil, err
-	case <-ctx.Done():
-		return uuid.Nil, ctx.Err()
-	}
 }
 
 // finishedWordPressBackup returns the account's background backup once it can
@@ -580,8 +517,8 @@ func (h *Handler) UpdateWordPress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req updateWordPressRequest
-	if r.ContentLength > 0 {
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if r.ContentLength != 0 {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && (r.ContentLength > 0 || !errors.Is(err, io.EOF)) {
 			httputil.RespondError(w, http.StatusBadRequest, "invalid_request_body")
 			return
 		}
@@ -592,8 +529,8 @@ func (h *Handler) UpdateWordPress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var backup *models.Backup
-	if req.BackupID != uuid.Nil {
-		if backup = h.finishedWordPressBackup(w, r, accountID, req.BackupID, installPath); backup == nil {
+	if req.BackupID != nil {
+		if backup = h.finishedWordPressBackup(w, r, accountID, *req.BackupID, installPath); backup == nil {
 			return
 		}
 	}

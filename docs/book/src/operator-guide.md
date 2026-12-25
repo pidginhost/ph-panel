@@ -1164,8 +1164,9 @@ is refused.
 
 The page sends `{"path": "", "background": true}` and gets 202 with a
 `backup_id` while the backup runs, for up to 12 hours. It repeats the request
-with that `backup_id` until the answer is 200. If the page is closed before
-that, the backup finishes and WordPress is not updated. A finished backup can
+with that `backup_id` until the answer is 200. Leaving the domain page while
+the backup runs stops polling. The backup finishes without updating WordPress.
+Leaving after the update starts does not undo it. A finished backup can
 be used for one hour. An account has one such backup at a time: a second start
 gets the id of the one that runs. A panel runs four of them at once and answers
 503 `wordpress_update_busy` to more. Without `background` the backup must finish within the
@@ -1703,8 +1704,10 @@ A file with no usable record is refused with
 DNS Manager first asks `POST .../dns/import/preview` with the same body. The
 answer tells how many records the import adds and deletes and which it skips,
 and nothing changes. DNS Manager shows this and asks before it replaces the
-records. With an older panel it asks without the numbers. Other DNS providers
-only add records, so there is nothing to confirm.
+records. If the number to delete changes before import, the panel refuses
+the import. Preview it again. With an older panel DNS Manager asks without
+the numbers. Other DNS providers only add records, so there is nothing to
+confirm.
 
 ### Extra CAA issuers
 

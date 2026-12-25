@@ -108,7 +108,9 @@ fall back to the original recipients. Quick reply text and recipients
 move to the composer without entering browser history. A forward
 carries the original attachments. The composer copies them into the new
 message, keeps Send disabled until that is done, and names each file it
-could not attach. When a message is delivered but its copy cannot be saved
+could not attach. Leaving the composer stops copying the remaining files.
+If you return to that open draft, it lists the missing files.
+When a message is delivered but its copy cannot be saved
 in Sent, webmail says so and does not ask to send it again. An unfinished
 message in the composer is saved to Drafts first. Saved drafts do not keep
 the link to the conversation.

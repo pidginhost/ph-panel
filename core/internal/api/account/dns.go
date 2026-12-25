@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -535,18 +536,27 @@ type skippedDNSRecord struct {
 	Reason  string `json:"reason"`
 }
 
+type dnsImportRequest struct {
+	BindData string `json:"bind_data"`
+	// Older managers import without a preview.
+	ExpectedReplace *int `json:"expected_replace"`
+}
+
+func replaceableDNSRecords(records []models.DnsRecord, zone string) []models.DnsRecord {
+	return slices.DeleteFunc(records, func(rec models.DnsRecord) bool {
+		return isPanelManagedRecord(rec.Type, rec.Name, zone)
+	})
+}
+
 // readDNSImport reads an import request and sorts its records into those the
 // zone can take and those it cannot, with the reason.
-func (h *Handler) readDNSImport(w http.ResponseWriter, r *http.Request) (domain *models.Domain, toImport []models.DnsRecord, skipped []skippedDNSRecord, ok bool) {
+func (h *Handler) readDNSImport(w http.ResponseWriter, r *http.Request, req *dnsImportRequest) (domain *models.Domain, toImport []models.DnsRecord, skipped []skippedDNSRecord, ok bool) {
 	domain, ok = h.loadDomainForDNS(w, r, true)
 	if !ok {
 		return nil, nil, nil, false
 	}
 
-	var req struct {
-		BindData string `json:"bind_data"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(r.Body).Decode(req); err != nil {
 		httputil.RespondError(w, http.StatusBadRequest, "invalid_request_body")
 		return nil, nil, nil, false
 	}
@@ -569,7 +579,7 @@ func (h *Handler) readDNSImport(w http.ResponseWriter, r *http.Request) (domain 
 
 // PreviewDNSImport tells what an import would add, delete and skip, and changes nothing.
 func (h *Handler) PreviewDNSImport(w http.ResponseWriter, r *http.Request) {
-	domain, toImport, skipped, ok := h.readDNSImport(w, r)
+	domain, toImport, skipped, ok := h.readDNSImport(w, r, &dnsImportRequest{})
 	if !ok {
 		return
 	}
@@ -585,11 +595,7 @@ func (h *Handler) PreviewDNSImport(w http.ResponseWriter, r *http.Request) {
 			httputil.RespondError(w, http.StatusInternalServerError, "records_list_failed")
 			return
 		}
-		for _, rec := range existing {
-			if !isPanelManagedRecord(rec.Type, rec.Name, domain.Name) {
-				replace++
-			}
-		}
+		replace = len(replaceableDNSRecords(existing, domain.Name))
 	}
 	httputil.RespondJSON(w, http.StatusOK, map[string]any{
 		"import":  len(toImport),
@@ -600,7 +606,8 @@ func (h *Handler) PreviewDNSImport(w http.ResponseWriter, r *http.Request) {
 
 // ImportDNSZone imports records from BIND zone file format.
 func (h *Handler) ImportDNSZone(w http.ResponseWriter, r *http.Request) {
-	domain, toImport, skipped, ok := h.readDNSImport(w, r)
+	var req dnsImportRequest
+	domain, toImport, skipped, ok := h.readDNSImport(w, r, &req)
 	if !ok {
 		return
 	}
@@ -618,16 +625,18 @@ func (h *Handler) ImportDNSZone(w http.ResponseWriter, r *http.Request) {
 
 	// The import replaces every customer record in one transaction; the
 	// panel-managed apex NS and SOA rows stay as they are.
+	changed := errors.New("DNS replacement count changed")
 	var imported []models.DnsRecord
 	err := h.caa.Mutate(r.Context(), zone.ID, func(records *repo.DnsRecordRepo) error {
 		existing, err := records.ListByZone(r.Context(), zone.ID)
 		if err != nil {
 			return fmt.Errorf("listing records: %w", err)
 		}
-		for _, rec := range existing {
-			if isPanelManagedRecord(rec.Type, rec.Name, domain.Name) {
-				continue
-			}
+		replace := replaceableDNSRecords(existing, domain.Name)
+		if req.ExpectedReplace != nil && len(replace) != *req.ExpectedReplace {
+			return changed
+		}
+		for _, rec := range replace {
 			if err := records.Delete(r.Context(), rec.ID); err != nil {
 				return fmt.Errorf("deleting record %s: %w", rec.ID, err)
 			}
@@ -641,6 +650,10 @@ func (h *Handler) ImportDNSZone(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	})
+	if errors.Is(err, changed) {
+		httputil.RespondError(w, http.StatusConflict, "dns_import_changed")
+		return
+	}
 	if err != nil {
 		slog.Error("dns zone import failed", "domain", domain.Name, "error", err)
 		httputil.RespondError(w, http.StatusInternalServerError, "zone_import_failed")

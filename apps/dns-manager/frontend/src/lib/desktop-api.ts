@@ -32,8 +32,8 @@ export function createDesktopDNSAPI(): DNSManagerAPI {
       callService("DNSService.DeleteRecord", zoneId, recordId),
     previewImport: (zoneId, bindData): Promise<ImportPreview> =>
       callService("DNSService.PreviewImport", zoneId, bindData),
-    importZone: (zoneId, bindData): Promise<DNSRecord[]> =>
-      callService("DNSService.ImportZone", zoneId, bindData),
+    importZone: (zoneId, bindData, expectedReplace): Promise<DNSRecord[]> =>
+      callService("DNSService.ImportZone", zoneId, bindData, expectedReplace),
     exportZone: (zoneId): Promise<string> =>
       callService("DNSService.ExportZone", zoneId),
   };

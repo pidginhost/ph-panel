@@ -265,12 +265,15 @@ func TestAPITokens_NoNewTokenWhileImpersonating(t *testing.T) {
 		t.Skip("skipping integration test")
 	}
 	router, db, userID, _ := setupAccountRouter(t)
-	defer db.Close() //nolint:errcheck
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	ownerID := uuid.New()
 	_, err := db.Exec(`INSERT INTO users (id, email, username, password_hash, role) VALUES ($1, $2, $3, 'x', 'owner')`,
 		ownerID, ownerID.String()+"@example.com", "o"+ownerID.String()[:8])
 	require.NoError(t, err)
-	t.Cleanup(func() { _, _ = db.Exec(`DELETE FROM users WHERE id = $1`, ownerID) })
+	t.Cleanup(func() {
+		_, err := db.Exec(`DELETE FROM users WHERE id = $1`, ownerID)
+		require.NoError(t, err)
+	})
 	operator, err := auth.GenerateActorAccessToken(testSecret, 15*time.Minute, userID, "x@x.com", "x", "account", 0,
 		&auth.Actor{UserID: ownerID})
 	require.NoError(t, err)
@@ -285,7 +288,7 @@ func TestAPITokens_NoNewTokenWhileImpersonating(t *testing.T) {
 	}
 	const body = `{"name":"ci","scopes":["*"]}`
 	rec := call(accountToken(t, userID), http.MethodPost, "/api-tokens", body)
-	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	require.Equal(t, http.StatusCreated, rec.Code)
 	var created struct {
 		ID string `json:"id"`
 	}
@@ -299,7 +302,7 @@ func TestAPITokens_NoNewTokenWhileImpersonating(t *testing.T) {
 
 	for _, path := range []string{"/api-tokens", "/api-tokens/" + created.ID + "/rotate"} {
 		rec = call(operator, http.MethodPost, path, body)
-		require.Equal(t, http.StatusForbidden, rec.Code, "%s: %s", path, rec.Body.String())
+		require.Equal(t, http.StatusForbidden, rec.Code, "%s", path)
 		require.Contains(t, rec.Body.String(), "api_token_while_impersonating")
 	}
 	require.Equal(t, before, stored())

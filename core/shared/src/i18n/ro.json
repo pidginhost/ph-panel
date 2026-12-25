@@ -3294,6 +3294,7 @@
   "errors.invalid_nameservers": "Servere de nume invalide",
   "errors.nameserver_apply_running": "O aplicare a serverelor de nume rulează deja",
   "errors.nameservers_not_configured": "Setați mai întâi serverele de nume ale flotei",
+  "errors.dns_import_changed": "Numărul de înregistrări s-a schimbat. Verificați din nou importul.",
   "errors.dns_setup_required": "DNS-ul nu este încă configurat pe acest server",
   "errors.publisher_retirement_unavailable": "Serverul de nume nu a fost eliminat",
   "errors.nameserver_stage_in_progress": "Serverele de nume nu au fost salvate",

@@ -342,6 +342,12 @@ export function DomainDetailPage() {
   // WordPress installer state (update/uninstall actions still use legacy path per Spec 2)
   const [wpUpdatingPath, setWpUpdatingPath] = useState<string | null>(null);
   const [wpUpdateTarget, setWpUpdateTarget] = useState<WordPressInstallEntry | null>(null);
+  const wpUpdateRequest = useRef(0);
+  useEffect(() => {
+    setWpUpdatingPath(null);
+    setWpUpdateTarget(null);
+    return () => { wpUpdateRequest.current += 1; };
+  }, [id]);
   // installs is the live list of WordPress instances under this
   // domain — empty array means "nothing installed yet".
   const [wpInstalls, setWpInstalls] = useState<WordPressInstallEntry[]>([]);
@@ -664,21 +670,26 @@ export function DomainDetailPage() {
 
   async function updateWordPress(path: string) {
     if (!id) return;
+    const request = ++wpUpdateRequest.current;
+    const current = () => request === wpUpdateRequest.current && currentDomainIDRef.current === id;
     setWpUpdatingPath(path);
     try {
       let res = await apps_installer.updateWordPress(id, { path, background: true });
-      while (res.data?.pending) {
+      while (current() && res.data?.pending) {
         await new Promise((resolve) => setTimeout(resolve, 5000));
+        // Polling a completed backup starts the update.
+        if (!current()) return;
         res = await apps_installer.updateWordPress(id, { path, backup_id: res.data.backup_id });
       }
+      if (!current()) return;
       toast.success(t("wpInstall.updated"));
       setWpUpdateTarget(null);
       // The update is done; a failed read of the list must not look like a failed update.
       void loadSection("wordpress", apps_installer.wordPressStatus(id), (r) => setWpInstalls(r.data?.installs || []));
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("wpInstall.updateFailed"));
+      if (current()) toast.error(err instanceof Error ? err.message : t("wpInstall.updateFailed"));
     } finally {
-      setWpUpdatingPath(null);
+      if (current()) setWpUpdatingPath(null);
     }
   }
 

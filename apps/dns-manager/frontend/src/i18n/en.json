@@ -69,6 +69,7 @@
   "importDeletes": "Current records to delete: {{count}}",
   "importSkips": "Records that cannot be imported: {{count}}",
   "importReplace": "Replace records",
+  "importChanged": "The number of records changed. Preview the import again.",
   "importUnknown": "This panel cannot list the records that would be skipped.",
   "importSuccess": "{{count}} records imported",
   "importNothingUsable": "No record in this text can be imported. Your DNS records were not changed.",

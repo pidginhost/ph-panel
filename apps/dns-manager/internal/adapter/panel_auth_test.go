@@ -126,3 +126,20 @@ func TestPreviewImportWithoutReplacement(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, &ImportPreview{}, got)
 }
+
+func TestPanelImportChecksEmptyPreview(t *testing.T) {
+	panel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil || r.URL.Path != "/api/account/domains/zone-1/dns/import" ||
+			string(body) != `{"bind_data":"www IN A 192.0.2.1","expected_replace":0}` {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusConflict)
+		_, _ = io.WriteString(w, `{"error":"dns_import_changed"}`)
+	}))
+	t.Cleanup(panel.Close)
+	a := &PanelAdapter{client: panel.Client(), baseURL: panel.URL}
+	_, err := ImportZone(t.Context(), a, "zone-1", "www IN A 192.0.2.1", new(int))
+	require.ErrorIs(t, err, ErrImportChanged)
+}

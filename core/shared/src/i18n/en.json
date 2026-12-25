@@ -3499,6 +3499,7 @@
   "errors.invalid_nameservers": "Invalid nameservers",
   "errors.nameserver_apply_running": "A nameserver apply job is already running",
   "errors.nameservers_not_configured": "Set the fleet nameservers first",
+  "errors.dns_import_changed": "The number of records changed. Preview the import again.",
   "errors.dns_setup_required": "DNS is not set up on this server yet",
   "errors.publisher_retirement_unavailable": "Nameserver not removed",
   "errors.nameserver_stage_in_progress": "Nameservers not saved",

@@ -161,3 +161,35 @@ it("imports into an empty zone without asking", async () => {
   await submit("www IN A 192.0.2.1");
   expect(answer).toHaveBeenCalledTimes(1);
 });
+
+it.each(["web", "desktop"])("protects the empty zone seen in the preview (%s)", async (mode) => {
+  const bind = "www IN A 192.0.2.1";
+  mockBackend(mode, { replaces: true, counted: true, import: 1, replace: 0, skipped: [] }, () => {
+    if (mode === "desktop") throw new Error("panel error: dns_import_changed");
+    return Response.json({ error: "dns_import_changed" }, { status: 409 });
+  });
+  await submit(bind);
+  if (mode === "desktop") {
+    expect(callService).toHaveBeenLastCalledWith("DNSService.ImportZone", "zone", bind, 0);
+  } else {
+    expect(fetch).toHaveBeenLastCalledWith(expect.stringMatching(/\/import$/), expect.objectContaining({
+      body: JSON.stringify({ bind_data: bind, expected_replace: 0 }),
+    }));
+  }
+  expect(document.querySelector('[role="alert"]')?.textContent).toMatch(/changed/i);
+  expect(document.querySelector("textarea")?.value).toBe(bind);
+  expect(toast.success).not.toHaveBeenCalled();
+});
+
+it("does not treat a double click on Import as confirmation", async () => {
+  const answer = vi.fn(() => [{ id: "one" }]);
+  mockBackend("desktop", { ...adds, replaces: true }, answer);
+  await submit("www IN A 192.0.2.1");
+  const button = Array.from(document.querySelectorAll("button")).find((b) => b.textContent === en.importReplace)!;
+  await act(async () => {
+    button.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2 }));
+  });
+  expect(answer).not.toHaveBeenCalled();
+  await click(en.importReplace);
+  expect(answer).toHaveBeenCalledTimes(1);
+});
