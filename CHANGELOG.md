@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-25
+
+Paired with server agent 1.9.0. Apply migration 213 during the upgrade. Apps that were open before the upgrade must be opened again from the panel.
+
 ### Changed
 
 - Size temporary space for one incoming Static site when checking managed release capacity for large accounts. Keep the existing rollback and node reserve.
@@ -18,7 +22,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Billing integrations can check Static plan limits, node availability and free storage before taking payment with `POST /api/service/v1/capacity`.
-
 
 ### Security
 
