@@ -600,6 +600,17 @@ func (h *Handler) CreateDomainRedirect(w http.ResponseWriter, r *http.Request) {
 		StatusCode:   statusCode,
 		PreservePath: req.PreservePath,
 	}
+	dirs, err := repo.NewProtectedDirectoryRepo(tx).ListPathsByDomain(r.Context(), accountID, domainID)
+	if err != nil {
+		httputil.RespondError(w, http.StatusInternalServerError, "protected_directories_list_failed")
+		return
+	}
+	for _, dir := range dirs {
+		if models.RedirectOnProtectedPath(*redirect, dir.Path) {
+			httputil.RespondError(w, http.StatusConflict, "redirect_overlaps_protected_directory")
+			return
+		}
+	}
 	if err := redirects.Create(r.Context(), redirect); err != nil {
 		if isUniqueViolation(err) {
 			httputil.RespondError(w, http.StatusConflict, "redirect_already_exists")

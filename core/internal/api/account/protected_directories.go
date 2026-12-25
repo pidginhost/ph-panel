@@ -30,6 +30,8 @@ type protectedDirectoryUserRequest struct {
 	Password string `json:"password"`
 }
 
+// ListProtectedDirectories returns the domain's protected folders. A folder
+// with not_applied set has a name the node refuses, so it is not protected.
 func (h *Handler) ListProtectedDirectories(w http.ResponseWriter, r *http.Request) {
 	domain, ok := h.accountDomainFromParam(w, r)
 	if !ok {
@@ -39,6 +41,9 @@ func (h *Handler) ListProtectedDirectories(w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "protected_directories_list_failed")
 		return
+	}
+	for i := range dirs {
+		dirs[i].NotApplied = !models.ValidProtectedPath(dirs[i].Path)
 	}
 	httputil.RespondJSON(w, http.StatusOK, dirs)
 }
@@ -61,7 +66,7 @@ func (h *Handler) CreateProtectedDirectory(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	defer tx.Rollback() //nolint:errcheck
-	if !directoryIndexRulesAllowProtectedDirectory(w, r, tx, domain, pathValue) {
+	if !siteRulesAllowProtectedDirectory(w, r, tx, domain, pathValue) {
 		return
 	}
 	dir := &models.ProtectedDirectory{
@@ -101,7 +106,7 @@ func (h *Handler) UpdateProtectedDirectory(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	defer tx.Rollback() //nolint:errcheck
-	if !directoryIndexRulesAllowProtectedDirectory(w, r, tx, domain, pathValue) {
+	if !siteRulesAllowProtectedDirectory(w, r, tx, domain, pathValue) {
 		return
 	}
 	dir.Path = pathValue
@@ -197,9 +202,9 @@ func normalizeProtectedDirectoryInput(w http.ResponseWriter, req protectedDirect
 	}
 	realm := strings.TrimSpace(req.Realm)
 	if realm == "" {
-		realm = "Protected Area"
+		realm = models.DefaultProtectedRealm
 	}
-	if len(realm) > 120 || containsControl(realm) {
+	if len(realm) > 120 || !models.ValidProtectedRealm(realm) {
 		httputil.RespondError(w, http.StatusUnprocessableEntity, "invalid_protected_directory_realm")
 		return "", "", nil, false
 	}
@@ -234,7 +239,7 @@ func normalizeProtectedDirectoryInput(w http.ResponseWriter, req protectedDirect
 	return pathValue, realm, users, true
 }
 
-func directoryIndexRulesAllowProtectedDirectory(w http.ResponseWriter, r *http.Request, tx *sql.Tx, domain *models.Domain, pathValue string) bool {
+func siteRulesAllowProtectedDirectory(w http.ResponseWriter, r *http.Request, tx *sql.Tx, domain *models.Domain, pathValue string) bool {
 	rules, err := repo.NewDomainDirectoryIndexRuleRepo(tx).ListByDomain(r.Context(), domain.ID)
 	if err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "directory_index_rules_list_failed")
@@ -255,6 +260,17 @@ func directoryIndexRulesAllowProtectedDirectory(w http.ResponseWriter, r *http.R
 	for _, rule := range siteRules {
 		if rule.Kind == models.SiteRuleFrontController && models.FrontControllerInsideProtected(rule.Path, protected) {
 			httputil.RespondError(w, http.StatusConflict, "protected_directory_overlaps_front_controller")
+			return false
+		}
+	}
+	redirects, err := repo.NewDomainRedirectRepo(tx).ListByDomain(r.Context(), domain.ID)
+	if err != nil {
+		httputil.RespondError(w, http.StatusInternalServerError, "redirects_list_failed")
+		return false
+	}
+	for _, redirect := range redirects {
+		if models.RedirectOnProtectedPath(redirect, pathValue) {
+			httputil.RespondError(w, http.StatusConflict, "protected_directory_overlaps_redirect")
 			return false
 		}
 	}
@@ -281,12 +297,7 @@ func normalizeProtectedDirectoryPath(input string) (string, string) {
 	if cleaned == "." {
 		cleaned = "/"
 	}
-	for _, part := range strings.Split(cleaned, "/") {
-		if part == ".." {
-			return "", "invalid_protected_directory_path"
-		}
-	}
-	if containsControl(cleaned) {
+	if !models.ValidProtectedPath(cleaned) {
 		return "", "invalid_protected_directory_path"
 	}
 	return cleaned, ""
@@ -302,13 +313,4 @@ func validProtectedDirectoryUsername(username string) bool {
 		}
 	}
 	return true
-}
-
-func containsControl(value string) bool {
-	for _, r := range value {
-		if unicode.IsControl(r) {
-			return true
-		}
-	}
-	return false
 }

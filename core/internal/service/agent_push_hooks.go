@@ -1027,6 +1027,17 @@ func (h *AgentPushHooks) loadProtectedDirectoriesForDomain(ctx context.Context, 
 	}
 	out := make([]*agentv1.ProtectedDirectory, 0, len(dirs))
 	for _, dir := range dirs {
+		// Rows from before the panel checked the node's rules. The node
+		// never protected such a folder, and the listing says so.
+		if !models.ValidProtectedPath(dir.Path) {
+			h.logger.Warn("agent push: leaving out a protected folder the node refuses",
+				"domain_id", d.ID, "protected_directory_id", dir.ID)
+			continue
+		}
+		realm := dir.Realm
+		if !models.ValidProtectedRealm(strings.TrimSpace(realm)) {
+			realm = models.DefaultProtectedRealm
+		}
 		users := make([]*agentv1.ProtectedDirectoryUser, 0, len(dir.Users))
 		for _, user := range dir.Users {
 			users = append(users, &agentv1.ProtectedDirectoryUser{
@@ -1036,7 +1047,7 @@ func (h *AgentPushHooks) loadProtectedDirectoriesForDomain(ctx context.Context, 
 		}
 		out = append(out, &agentv1.ProtectedDirectory{
 			Path:  dir.Path,
-			Realm: dir.Realm,
+			Realm: realm,
 			Users: users,
 		})
 	}

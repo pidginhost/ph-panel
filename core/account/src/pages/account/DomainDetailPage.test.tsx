@@ -2254,6 +2254,19 @@ describe("DomainDetailPage delete confirmations", () => {
     expect(toast.success).toHaveBeenCalledWith(toastText);
   });
 
+  it("says which stored protected folder is not protected", async () => {
+    apiMocks.protectedDirectoriesList.mockResolvedValue({ data: [
+      { id: "dir-1", path: "/private", realm: "Staff", users: [] },
+      { id: "dir-2", path: "/my files", realm: "Staff", users: [], not_applied: true },
+    ] });
+    const user = userEvent.setup();
+    renderDomainDetailPage();
+    await user.click(await screen.findByRole("tab", { name: /^protected folders/i }));
+
+    expect(within(screen.getByRole("row", { name: /my files/ })).getByText(/^Not protected:/)).toBeInTheDocument();
+    expect(within(screen.getByRole("row", { name: /private/ })).queryByText(/^Not protected:/)).toBeNull();
+  });
+
   it("leaves the item alone when the dialog is cancelled", async () => {
     const user = userEvent.setup();
     renderDomainDetailPage();
