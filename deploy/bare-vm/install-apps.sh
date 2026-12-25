@@ -387,6 +387,8 @@ mv "$APPS_ENV_TMP" "$APPS_ENV"
 APPS_ENV_TMP=""
 
 mkdir -p "$INSTALL_BASE"
+chown_path "root:$SERVICE_GROUP" "$INSTALL_BASE"
+chmod 0755 "$INSTALL_BASE"
 
 for app in file-manager db-manager dns-manager webmail; do
     if [[ ! -x "$APPS_SRC/$app/$app" || ! -d "$APPS_SRC/$app/dist" ]]; then
@@ -403,7 +405,9 @@ for app in file-manager db-manager dns-manager webmail; do
     install -m 0755 "$APPS_SRC/$app/$app" "$INSTALL_BASE/$app/$app"
     rm -rf "$INSTALL_BASE/$app/dist"
     cp -r "$APPS_SRC/$app/dist" "$INSTALL_BASE/$app/dist"
-    chown_path -R "$SERVICE_USER:$SERVICE_GROUP" "$INSTALL_BASE/$app"
+    # The service user runs the app but must not be able to replace it.
+    chown_path -R "root:$SERVICE_GROUP" "$INSTALL_BASE/$app"
+    chmod -R u+rwX,go+rX,go-w "$INSTALL_BASE/$app"
 
     # Webmail Phase 1 reads SPA assets from $WEBMAIL_DATA_DIR/spa via
     # spaFallback. Keep dist/ as the canonical install location and

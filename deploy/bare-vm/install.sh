@@ -325,7 +325,10 @@ fi
 if [[ -d "$INSTALL_DIR/agent" ]]; then
     chmod +x "$INSTALL_DIR/agent/"* 2>/dev/null || true
 fi
-chown -R "$SERVICE_USER:$SERVICE_USER" "$INSTALL_DIR"
+# Root runs phpanelctl from here and nodes run the agent binaries as root, so
+# the service user may read and run these files but not replace them.
+chown -R "root:$SERVICE_USER" "$INSTALL_DIR"
+chmod -R u+rwX,go+rX,go-w "$INSTALL_DIR"
 # phpanelctl reads DATABASE_URL and the keys from its environment. The
 # wrapper on root's PATH loads the panel env first, so operators run
 # `sudo phpanelctl <command>`.

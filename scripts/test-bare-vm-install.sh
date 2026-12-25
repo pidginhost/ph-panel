@@ -163,7 +163,24 @@ if [ -n "$(ls -A "$root")" ]; then
   fail "installer wrote to the host before refusing a non-apt distro"
 fi
 
-run_install http://192.0.2.10:7980
+# A strict umask on the operator's shell and loose modes in the bundle must
+# not decide who can read or replace the installed binaries.
+mkdir -p "$bundle/agent"
+printf 'agent\n' >"$bundle/agent/phpanel-agent"
+chmod 0777 "$bundle/bin" "$bundle/bin/phpanelctl"
+chmod 0664 "$bundle/agent/phpanel-agent"
+(umask 077; run_install http://192.0.2.10:7980)
+
+# Root runs phpanelctl from here, and nodes run the agent binaries as root,
+# so the service user may read this tree but never change it.
+grep -qxF "chown -R root:phpanel $root/opt/phpanel" "$log" || fail "the install tree does not belong to root"
+if grep '^chown .*phpanel:phpanel' "$log" | grep -qF "$root/opt/phpanel"; then
+  fail "the service user owns the installed binaries"
+fi
+[ -z "$(find "$root/opt/phpanel" ! -type l -perm /022)" ] || fail "group or others can write to the install tree"
+[ -z "$(find "$root/opt/phpanel" ! -perm -044)" ] || fail "the service user cannot read the install tree"
+[ -z "$(find "$root/opt/phpanel" -type d ! -perm -011)" ] || fail "the service user cannot enter the install tree"
+[ "$(file_mode "$root/opt/phpanel/bin/phpanel")" = "755" ] || fail "the panel binary is not executable for the service user"
 
 [ -f "$panel_env" ] || fail "panel env was not written under the install root"
 [ -f "$root/etc/systemd/system/phpanel.service" ] || fail "panel unit was not written under the install root"

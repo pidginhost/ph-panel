@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# The installed modes must not depend on the operator's umask.
+umask 002
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 tmp="$(mktemp -d)"
@@ -94,6 +96,8 @@ printf '%s\n' "\$@" >>"\$PHPANEL_TEST_INSTALL_APPS_LOG"
 exec "$real_awk" "\$@"
 SH
 chmod +x "$tmp/bin/awk"
+chmod 0777 "$bundle/apps/file-manager/dist"
+chmod 0666 "$bundle/apps/file-manager/dist/index.html"
 
 if PHPANEL_INSTALL_ROOT="$install_root" \
 PHPANEL_BUNDLE_ROOT="$bundle" \
@@ -129,6 +133,14 @@ PHPANEL_TEST_INSTALL_APPS_LOG="$log_file" \
 file_mode() {
   stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"
 }
+
+# The service user runs the apps but must not be able to replace them.
+apps_dir="$install_root/opt/phpanel/apps"
+if [[ -n "$(find "$apps_dir" -perm /022)" || -n "$(find "$apps_dir" ! -perm -044)" ]]; then
+  echo "staged apps have the wrong mode" >&2
+  find "$apps_dir" -printf '%m %p\n' >&2
+  exit 1
+fi
 
 # Unit files are world-readable and `systemctl show` prints inline
 # Environment= values, so the signing key lives only in a 0640 env file.

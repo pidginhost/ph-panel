@@ -106,6 +106,10 @@ If the existing installation has lost its database password, JWT secret,
 or encryption key from both files, the installer stops; restore the missing
 secret before rerunning. URL-encoded database passwords are preserved.
 
+Everything under `/opt/phpanel` belongs to root. The `phpanel` service user can
+read and run it but not change it. A rerun corrects the owner on hosts installed
+by an earlier release.
+
 Every run rewrites `/etc/phpanel/env`. Put your own panel settings, such
 as `PHPANEL_CSM_AUTO_RESPONSE` or `PHPANEL_CSM_INFRA_IPS`, in
 `/etc/phpanel/operator.env` (mode 0600). The installer creates it once and
