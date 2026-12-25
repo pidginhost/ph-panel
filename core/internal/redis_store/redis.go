@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -128,39 +129,78 @@ func (s *Store) RecordAdminMutation(ctx context.Context, userID uuid.UUID, windo
 // Redis is the right backing store for this so a multi-replica
 // panel deployment shares failure counts; an in-memory limiter
 // would let an attacker rotate replicas to multiply the lockout
-// budget. Atomic INCR + EXPIRE in a pipeline keeps the
-// "increment + extend window" pair distributed-safe.
+// budget. An address has one budget, counted per username in a hash, so
+// a correct login gives back only the failures of its own username.
 
-// RecordLoginFailure increments the per-IP failed-login counter
-// and returns the post-increment count. Counter resets `window`
-// after the latest failure (sliding-on-failure window).
-func (s *Store) RecordLoginFailure(ctx context.Context, ip string, window time.Duration) (int64, error) {
-	key := "login_fail:" + ip
-	pipe := s.client.TxPipeline()
-	incr := pipe.Incr(ctx, key)
-	pipe.Expire(ctx, key, window)
-	if _, err := pipe.Exec(ctx); err != nil {
+func loginFailuresKey(ip string) string { return "login_failures:" + ip }
+
+var reserveLoginScript = redis.NewScript(`
+local total = 0
+for _, count in ipairs(redis.call('HVALS', KEYS[1])) do
+	total = total + tonumber(count)
+end
+if total >= tonumber(ARGV[2]) then
+	return 0
+end
+redis.call('HINCRBY', KEYS[1], ARGV[1], 1)
+redis.call('PEXPIRE', KEYS[1], ARGV[3])
+return 1
+`)
+
+// ReserveLoginAttempt counts a password check as failed before it runs, so
+// parallel guesses cannot exceed limit. It reports false, and counts
+// nothing, once ip has used its budget. The budget returns window after the
+// latest counted attempt. Call ReleaseLoginAttempt or ResetLoginFailures
+// when the password was right.
+func (s *Store) ReserveLoginAttempt(ctx context.Context, ip, username string, limit int, window time.Duration) (bool, error) {
+	ok, err := reserveLoginScript.Run(ctx, s.client, []string{loginFailuresKey(ip)},
+		HashToken(username), limit, window.Milliseconds()).Bool()
+	if err != nil {
+		return false, fmt.Errorf("reserve login attempt: %w", err)
+	}
+	return ok, nil
+}
+
+var releaseLoginScript = redis.NewScript(`
+local count = tonumber(redis.call('HGET', KEYS[1], ARGV[1]) or '0')
+if count > 1 then
+	redis.call('HINCRBY', KEYS[1], ARGV[1], -1)
+elseif count == 1 then
+	redis.call('HDEL', KEYS[1], ARGV[1])
+end
+return count
+`)
+
+// ReleaseLoginAttempt gives back one reserved attempt and keeps the
+// earlier failures.
+func (s *Store) ReleaseLoginAttempt(ctx context.Context, ip, username string) error {
+	return releaseLoginScript.Run(ctx, s.client, []string{loginFailuresKey(ip)}, HashToken(username)).Err()
+}
+
+// LoginFailures returns the number of attempts counted against ip.
+func (s *Store) LoginFailures(ctx context.Context, ip string) (int64, error) {
+	counts, err := s.client.HVals(ctx, loginFailuresKey(ip)).Result()
+	if err != nil {
 		return 0, err
 	}
-	return incr.Val(), nil
-}
-
-// LoginFailures returns the current count without mutating it.
-// Used by the rate-limit gate before honouring a request.
-func (s *Store) LoginFailures(ctx context.Context, ip string) (int64, error) {
-	key := "login_fail:" + ip
-	v, err := s.client.Get(ctx, key).Int64()
-	if err == redis.Nil {
-		return 0, nil
+	var total int64
+	for _, count := range counts {
+		n, err := strconv.ParseInt(count, 10, 64)
+		if err != nil {
+			return 0, fmt.Errorf("decode login failures: %w", err)
+		}
+		total += n
 	}
-	return v, err
+	return total, nil
 }
 
-// ResetLoginFailures clears the counter for ip. Called on a
+// ResetLoginFailures clears the failures ip has for username. Called on a
 // successful authentication so an operator's "wrong-password-
-// then-correct" sequence doesn't drift toward lockout.
-func (s *Store) ResetLoginFailures(ctx context.Context, ip string) error {
-	return s.client.Del(ctx, "login_fail:"+ip).Err()
+// then-correct" sequence doesn't drift toward lockout. Failures for other
+// usernames stay: a login to one's own account must not buy more guesses at
+// someone else's.
+func (s *Store) ResetLoginFailures(ctx context.Context, ip, username string) error {
+	return s.client.HDel(ctx, loginFailuresKey(ip), HashToken(username)).Err()
 }
 
 // RecordCredentialAttempt reserves a password check in a per-user fixed

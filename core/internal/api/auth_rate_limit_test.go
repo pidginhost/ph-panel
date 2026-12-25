@@ -62,7 +62,7 @@ func TestAuthLogin_IPv6SubnetLockout_Integration(t *testing.T) {
 			}
 			for _, prefix := range []string{subnet, otherSubnet} {
 				t.Cleanup(func() {
-					require.NoError(t, redis.ResetLoginFailures(context.Background(), counterKey(prefix)))
+					require.NoError(t, redis.ResetLoginFailures(context.Background(), counterKey(prefix), username))
 				})
 			}
 			failures := func(prefix string, want int64) {

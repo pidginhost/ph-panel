@@ -2482,6 +2482,11 @@ management UI. Owner sessions stay on the admin origin; reseller sessions
 are restored from tab-scoped storage when the handoff stays on the account
 origin.
 
+The tenant session ends when the owner or reseller who opened it is suspended,
+deleted or changes password. A reseller who no longer owns the account loses it
+at the next token refresh. API tokens created during impersonation belong to
+the tenant and stay valid until they are revoked.
+
 For this to work the panel must know both external origins:
 
 - `PHPANEL_ACCOUNT_PUBLIC_URL` — the account SPA origin (the `:7979`

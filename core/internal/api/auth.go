@@ -1,12 +1,14 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -39,6 +41,15 @@ const (
 	loginMaxFailures = 5
 	loginLockout     = time.Minute
 )
+
+// unknownUserHash is a password hash no user has.
+var unknownUserHash = sync.OnceValue(func() string {
+	hash, err := auth.HashPassword(uuid.NewString())
+	if err != nil {
+		slog.Error("auth: hash for unknown usernames", "error", err)
+	}
+	return hash
+})
 
 // loginIP returns the client key for the login failure counter: the
 // IPv4 address or the IPv6 /64. The TrustedRealIP middleware has already
@@ -82,20 +93,6 @@ type verify2FARequest struct {
 // HandleLogin authenticates a user with email and password.
 // If 2FA is enabled, returns a challenge token instead of full auth tokens.
 func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
-	ip := loginIP(r)
-	// Pre-flight: if this IP is already locked out, refuse
-	// without bothering the DB. Production scale concern: a
-	// brute-forcer's first $loginMaxFailures attempts still hit
-	// the slow CheckPassword path; a higher-throughput defence
-	// would memoize "this IP just hit max" in a sub-second TTL
-	// to skip even the Redis read on every subsequent attempt.
-	// Punted — first-line is rare enough that the Redis-only
-	// path is fine.
-	if fails, err := h.redis.LoginFailures(r.Context(), ip); err == nil && fails >= int64(loginMaxFailures) {
-		httputil.RespondError(w, http.StatusTooManyRequests,
-			"too many failed attempts; try again in a minute")
-		return
-	}
 	var req loginRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		httputil.RespondError(w, http.StatusBadRequest, "invalid_request_body")
@@ -107,19 +104,34 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The attempt counts before the password check, so parallel guesses
+	// cannot pass the limit. Sessions need Redis too, so refusing while it
+	// is down loses no login.
+	ip := loginIP(r)
+	allowed, err := h.redis.ReserveLoginAttempt(r.Context(), ip, req.Username, loginMaxFailures, loginLockout)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "auth: login limit unavailable", "error", err)
+		httputil.RespondError(w, http.StatusInternalServerError, "internal_error")
+		return
+	}
+	if !allowed {
+		httputil.RespondError(w, http.StatusTooManyRequests,
+			"too many failed attempts; try again in a minute")
+		return
+	}
+
 	user, err := h.users.FindByUsername(r.Context(), req.Username)
 	if err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
-	if user == nil {
-		_, _ = h.redis.RecordLoginFailure(r.Context(), ip, loginLockout)
-		httputil.RespondError(w, http.StatusUnauthorized, "invalid_credentials")
-		return
+	// An unknown username costs the same check as a known one, so the
+	// answer time does not tell which usernames exist.
+	passwordHash := unknownUserHash()
+	if user != nil {
+		passwordHash = user.PasswordHash
 	}
-
-	if strings.HasSuffix(user.Email, "@service.invalid") || !auth.CheckPassword(user.PasswordHash, req.Password) {
-		_, _ = h.redis.RecordLoginFailure(r.Context(), ip, loginLockout)
+	if !auth.CheckPassword(passwordHash, req.Password) || user == nil || strings.HasSuffix(user.Email, "@service.invalid") {
 		httputil.RespondError(w, http.StatusUnauthorized, "invalid_credentials")
 		return
 	}
@@ -127,10 +139,15 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	// suspended, so the answer cannot be used to probe usernames. A
 	// correct password is not a failure and does not count.
 	if user.Status != models.StatusActive {
+		if err := h.redis.ReleaseLoginAttempt(r.Context(), ip, req.Username); err != nil {
+			slog.WarnContext(r.Context(), "auth: release login attempt", "error", err)
+		}
 		httputil.RespondError(w, http.StatusForbidden, "account_suspended")
 		return
 	}
-	_ = h.redis.ResetLoginFailures(r.Context(), ip)
+	if err := h.redis.ResetLoginFailures(r.Context(), ip, req.Username); err != nil {
+		slog.WarnContext(r.Context(), "auth: reset login failures", "error", err)
+	}
 
 	// If 2FA is enabled, return a challenge token instead of full tokens
 	if user.TOTPEnabled {
@@ -187,7 +204,7 @@ func (h *AuthHandler) HandleVerify2FA(w http.ResponseWriter, r *http.Request) {
 		httputil.RespondError(w, http.StatusUnauthorized, "invalid_challenge_token")
 		return
 	}
-	// A correct password resets the per-IP login counter, so the code
+	// A correct password clears the user's login failures, so the code
 	// guesses it unlocks are counted per user instead.
 	if !reserveTwoFactorAttempt(w, r, h.redis, user.ID) {
 		return
@@ -224,17 +241,17 @@ func (h *AuthHandler) HandleVerify2FA(w http.ResponseWriter, r *http.Request) {
 }
 
 // sessionTokens mints an access and refresh token pair for browser
-// session sessionID.
-func (h *AuthHandler) sessionTokens(user *models.User, sessionID string) (access, refresh string, at redis_store.AccessToken, err error) {
-	access, err = auth.GenerateAccessToken(
+// session sessionID. actor is who opened it by impersonation, or nil.
+func (h *AuthHandler) sessionTokens(user *models.User, sessionID string, actor *auth.Actor) (access, refresh string, at redis_store.AccessToken, err error) {
+	access, err = auth.GenerateActorAccessToken(
 		h.config.JWTSecret, h.config.JWTAccessTTL,
-		user.ID, user.Email, user.Username, user.Role, user.SessionVersion,
+		user.ID, user.Email, user.Username, user.Role, user.SessionVersion, actor,
 	)
 	if err != nil {
 		return "", "", at, err
 	}
-	refresh, err = auth.GenerateRefreshToken(
-		h.config.JWTSecret, h.config.JWTRefreshTTL, user.ID, user.SessionVersion, sessionID,
+	refresh, err = auth.GenerateActorRefreshToken(
+		h.config.JWTSecret, h.config.JWTRefreshTTL, user.ID, user.SessionVersion, sessionID, actor,
 	)
 	if err != nil {
 		return "", "", at, err
@@ -266,7 +283,7 @@ func (h *AuthHandler) sessionSeen(r *http.Request, sessionID string) redis_store
 // failure fails the sign-in.
 func (h *AuthHandler) issueTokens(w http.ResponseWriter, r *http.Request, user *models.User) {
 	sessionID := uuid.NewString()
-	accessToken, refreshToken, access, err := h.sessionTokens(user, sessionID)
+	accessToken, refreshToken, access, err := h.sessionTokens(user, sessionID, nil)
 	if err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "token_generation_failed")
 		return
@@ -393,7 +410,8 @@ func (h *AuthHandler) HandleImpersonationHandoff(w http.ResponseWriter, r *http.
 	// login: it can refresh, shows up in the session list, and can be
 	// revoked there.
 	sessionID := uuid.NewString()
-	accessToken, refreshToken, access, err := h.sessionTokens(user, sessionID)
+	accessToken, refreshToken, access, err := h.sessionTokens(user, sessionID,
+		&auth.Actor{UserID: actor.ID, SessionVersion: actor.SessionVersion})
 	if err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "token_generation_failed")
 		return
@@ -493,10 +511,23 @@ func (h *AuthHandler) HandleRefresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if claims.Actor != nil {
+		may, err := h.mayImpersonate(r.Context(), *claims.Actor, user.ID)
+		if err != nil {
+			slog.ErrorContext(r.Context(), "auth: check impersonating user", "actor_id", claims.Actor.UserID, "error", err)
+			httputil.RespondError(w, http.StatusInternalServerError, "internal_error")
+			return
+		}
+		if !may {
+			httputil.RespondError(w, http.StatusUnauthorized, "refresh_token_revoked")
+			return
+		}
+	}
+
 	// Rotate within the same session, so the session list and a later
 	// revoke still cover the tokens issued here, and the list shows this
 	// refresh as the session's latest activity.
-	accessToken, newRefreshToken, access, err := h.sessionTokens(user, claims.SessionID)
+	accessToken, newRefreshToken, access, err := h.sessionTokens(user, claims.SessionID, claims.Actor)
 	if err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "token_generation_failed")
 		return
@@ -526,6 +557,23 @@ func (h *AuthHandler) HandleRefresh(w http.ResponseWriter, r *http.Request) {
 		RefreshToken: newRefreshToken,
 		User:         user,
 	})
+}
+
+// mayImpersonate reports whether actor may still hold a session of userID:
+// a reseller must also still own the account.
+func (h *AuthHandler) mayImpersonate(ctx context.Context, actor auth.Actor, userID uuid.UUID) (bool, error) {
+	actorUser, err := h.users.FindByID(ctx, actor.UserID)
+	if err != nil || !actor.Valid(actorUser) {
+		return false, err
+	}
+	if actorUser.Role == models.RoleOwner {
+		return true, nil
+	}
+	account, err := h.accounts.FindByUserID(ctx, userID)
+	if err != nil {
+		return false, err
+	}
+	return account != nil && account.ResellerID == actorUser.ID, nil
 }
 
 // HandleLogout ends the browser session of the refresh token in the body

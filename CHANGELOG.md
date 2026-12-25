@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Billing integrations can check Static plan limits, node availability and free storage before taking payment with `POST /api/service/v1/capacity`.
 
 
+### Security
+
+- The failed sign-in limit now also holds for parallel attempts and after a successful login to another username from the same address.
+- Signing in to a tenant as an operator now ends when that operator is suspended, deleted or changes password.
+
 ### Fixed
 
 - An app turned off for an account can no longer be opened from a direct link.

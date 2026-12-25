@@ -207,9 +207,9 @@ func (h *Handler) GetAppSession(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) panelToken(w http.ResponseWriter, r *http.Request) (string, bool) {
 	ctx := r.Context()
 	userID := mw.UserIDFromCtx(ctx)
-	token, err := auth.GenerateAccessToken(
+	token, err := auth.GenerateActorAccessToken(
 		h.config.JWTSecret, h.config.JWTAccessTTL,
-		userID, mw.EmailFromCtx(ctx), mw.UsernameFromCtx(ctx), mw.RoleFromCtx(ctx), mw.SessionVersionFromCtx(ctx),
+		userID, mw.EmailFromCtx(ctx), mw.UsernameFromCtx(ctx), mw.RoleFromCtx(ctx), mw.SessionVersionFromCtx(ctx), mw.ActorFromCtx(ctx),
 	)
 	if err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "token_generation_failed")
