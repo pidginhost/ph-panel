@@ -1,9 +1,9 @@
 package adapter
 
 import (
+	"encoding/base64"
 	"encoding/csv"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -18,9 +18,9 @@ func TestAgentPostgresExportsDelimitedText(t *testing.T) {
 		if sql == `SELECT * FROM "Orders" LIMIT 0` {
 			return runResp{Columns: columns}
 		}
-		require.Contains(t, sql, `encode(convert_to("note"::text, 'UTF8'), 'hex')`)
+		require.Contains(t, sql, `translate(encode(convert_to("note"::text, 'UTF8'), 'base64'), chr(10), '')`)
 		require.Contains(t, sql, `FROM "Orders"`)
-		return runResp{Columns: columns, Rows: [][]any{{fmt.Sprintf("x%x", value), "x", "n"}}}
+		return runResp{Columns: columns, Rows: [][]any{{"x" + base64.StdEncoding.EncodeToString([]byte(value)), "x", "n"}}}
 	})
 	t.Cleanup(cleanup)
 	a.dialects["app_db"] = sqlDialect{postgres: true}

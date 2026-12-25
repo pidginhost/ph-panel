@@ -13,8 +13,8 @@ package adapter
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/csv"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1028,7 +1028,8 @@ func (a *AgentAdapter) selectAll(ctx context.Context, database, table string) (*
 			return nil, err
 		}
 		for i, col := range cols {
-			cols[i] = "coalesce('x' || encode(convert_to(" + col + "::text, 'UTF8'), 'hex'), 'n') AS " + col
+			// PostgreSQL breaks base64 into lines, which the agent would read as rows.
+			cols[i] = "coalesce('x' || translate(encode(convert_to(" + col + "::text, 'UTF8'), 'base64'), chr(10), ''), 'n') AS " + col
 		}
 		query = "SELECT " + strings.Join(cols, ", ") + " FROM " + tableSQL
 	}
@@ -1053,7 +1054,7 @@ func (a *AgentAdapter) selectAll(ctx context.Context, database, table string) (*
 				if !ok {
 					return nil, fmt.Errorf("missing field marker in export row %d", n+1)
 				}
-				data, err := hex.DecodeString(encoded)
+				data, err := base64.StdEncoding.DecodeString(encoded)
 				if err != nil {
 					return nil, fmt.Errorf("decode export row %d: %w", n+1, err)
 				}
