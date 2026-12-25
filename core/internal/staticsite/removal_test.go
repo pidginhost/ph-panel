@@ -343,6 +343,24 @@ func TestFolderRemovalLeavesASuspendedAccountAlone(t *testing.T) {
 	assert.Nil(t, f.queued(t, site))
 }
 
+// A billing hold pauses the removal like a suspension, without counting
+// failed attempts, and a deleted account's hold keeps nothing queued.
+func TestFolderRemovalWaitsForABillingHold(t *testing.T) {
+	f := setupSites(t)
+	site, _, _ := f.served(t)
+	f.removeDomain(t, site, false)
+	f.node.takeCalls()
+	f.exec(t, `UPDATE accounts SET billing_hold=true WHERE id=$1`, f.account.ID)
+	require.NoError(t, f.removeFolders(t, f.svc))
+	assert.Empty(t, f.node.takeCalls())
+	require.NotNil(t, f.queued(t, site))
+	assert.Zero(t, f.queued(t, site).attempts)
+
+	f.exec(t, `UPDATE accounts SET status='deleted' WHERE id=$1`, f.account.ID)
+	require.NoError(t, f.removeFolders(t, f.svc))
+	assert.Nil(t, f.queued(t, site))
+}
+
 // A deploy at work may still put a version there.
 func TestFolderRemovalWaitsForARunner(t *testing.T) {
 	f := setupSites(t)

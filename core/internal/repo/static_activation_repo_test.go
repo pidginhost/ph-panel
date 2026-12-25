@@ -278,7 +278,13 @@ func TestStaticActivationLostOfASuspendedAccount(t *testing.T) {
 		return own
 	}
 	require.ElementsMatch(t, []uuid.UUID{site, gone}, lost())
-	_, err := f.db.ExecContext(t.Context(), `UPDATE accounts SET status='suspended' WHERE id=(SELECT account_id FROM domains WHERE id=$1)`, site)
+	_, err := f.db.ExecContext(t.Context(), `UPDATE accounts SET billing_hold=true WHERE id=(SELECT account_id FROM domains WHERE id=$1)`, site)
+	require.NoError(t, err)
+	require.Empty(t, lost(), "billing hold")
+	_, err = f.db.ExecContext(t.Context(), `UPDATE accounts SET status='deleted' WHERE id=(SELECT account_id FROM domains WHERE id=$1)`, site)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []uuid.UUID{site, gone}, lost(), "a deleted account does not wait for its hold to end")
+	_, err = f.db.ExecContext(t.Context(), `UPDATE accounts SET status='suspended' WHERE id=(SELECT account_id FROM domains WHERE id=$1)`, site)
 	require.NoError(t, err)
 	require.Empty(t, lost())
 	_, err = f.db.ExecContext(t.Context(), `UPDATE domains SET status='deleted' WHERE id=$1`, gone)

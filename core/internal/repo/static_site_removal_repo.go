@@ -42,7 +42,7 @@ func (r *StaticSiteRemovalRepo) Add(ctx context.Context, domainID uuid.UUID, del
 // LockDue returns the removal that is due longest, or nil when none is, and
 // keeps it from every other caller until the transaction ends. Those of a
 // suspended account wait: it may be in a restore or on its way to another
-// node. Skip locked accounts too: termination holds the account row and
+// node. So do those of an account on billing hold. Skip locked accounts too: termination holds the account row and
 // cascades into this queue.
 func (r *StaticSiteRemovalRepo) LockDue(ctx context.Context) (*StaticSiteRemoval, error) {
 	var x StaticSiteRemoval
@@ -51,7 +51,7 @@ func (r *StaticSiteRemovalRepo) LockDue(ctx context.Context) (*StaticSiteRemoval
 		  FROM static_site_removals r
 		  JOIN domains d ON d.id = r.domain_id
 		  JOIN accounts a ON a.id = d.account_id
-		 WHERE r.next_attempt_at <= NOW() AND a.status IN ('active', 'deleted')
+		 WHERE r.next_attempt_at <= NOW() AND (a.status = 'deleted' OR (a.status = 'active' AND NOT a.billing_hold))
 		 ORDER BY r.next_attempt_at
 		   FOR UPDATE OF a, r SKIP LOCKED
 		 LIMIT 1`).Scan(&x.DomainID, &x.AccountID, &x.Domain, &x.Attempts)

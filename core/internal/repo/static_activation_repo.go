@@ -127,12 +127,14 @@ func (r *StaticActivationRepo) GiveBack(ctx context.Context, domainID, holder uu
 }
 
 // ListLost returns the activations whose time passed before they ended, the
-// oldest first. Those of a suspended account wait for it, as its deploys do.
+// oldest first. Those of a suspended account, or one on billing hold, wait for
+// it, as its deploys do.
 func (r *StaticActivationRepo) ListLost(ctx context.Context) ([]models.StaticActivation, error) {
 	rows, err := r.db.QueryContext(ctx, `SELECT `+staticActivationColumns+` FROM static_activations
 		WHERE running_until <= clock_timestamp()
 		  AND NOT EXISTS (SELECT 1 FROM domains d JOIN accounts c ON c.id = d.account_id
-		                   WHERE d.id = domain_id AND d.status <> 'deleted' AND c.status NOT IN ('active', 'deleted'))
+		                   WHERE d.id = domain_id AND d.status <> 'deleted'
+		                     AND (c.status NOT IN ('active', 'deleted') OR (c.status = 'active' AND c.billing_hold)))
 		ORDER BY running_until`)
 	if err != nil {
 		return nil, fmt.Errorf("list lost static activations: %w", err)

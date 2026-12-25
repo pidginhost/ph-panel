@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Password protection now refuses folder names and sign-in messages the web server cannot use.
 - A folder saved earlier under such a name is now shown as not protected and no longer holds up the account's other web changes.
 - A redirect and a protected folder can no longer be set on the same path, which stopped the account's web changes.
+- Static site work left unfinished now waits quietly while the account is on billing hold and resumes when the hold ends.
 - A removed domain no longer keeps a DNS zone that blocks its next owner or changes to its node.
 
 - Builds from source keep the same versions of shared controls and virtual lists when refreshing dependencies.
