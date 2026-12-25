@@ -3,7 +3,9 @@ package cpanel
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -59,6 +61,44 @@ type hungStream[T any] struct {
 }
 
 func (s *hungStream[T]) Recv() (*T, error) { return hang[*T](s.ctx) }
+
+type stalledTransfer struct {
+	hungNode
+	stallUpload bool
+}
+
+func (s stalledTransfer) UploadArchive(ctx context.Context, _ ...grpc.CallOption) (grpc.ClientStreamingClient[agentv1.UploadArchiveRequest, agentv1.UploadArchiveResponse], error) {
+	if s.stallUpload {
+		return hang[*uploadStream](ctx)
+	}
+	time.Sleep(nodeWorkTimeout / 2)
+	return &uploadStream{}, nil
+}
+
+func TestTransferArchiveBoundsEachNodeCall(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		stallUpload bool
+		elapsed     time.Duration
+	}{
+		{"upload", true, nodeWorkTimeout},
+		{"apply after slow upload", false, nodeWorkTimeout + nodeWorkTimeout/2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 2*nodeWorkTimeout)
+				defer cancel()
+				start := time.Now()
+				_, err := TransferArchive(ctx, &stalledTransfer{stallUpload: tc.stallUpload}, TransferRequest{
+					TenantID: "tenant", Archive: strings.NewReader("data"), Size: 4, Plan: &MigrationPlan{},
+				})
+				require.ErrorContains(t, err, "did not finish")
+				require.Equal(t, tc.elapsed, time.Since(start))
+				require.NoError(t, ctx.Err())
+			})
+		})
+	}
+}
 
 // One runner works through every import, so a node that never answers must give
 // the job back. A quick question is asked again later; work that used up its

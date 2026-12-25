@@ -344,7 +344,9 @@ dropped and acknowledged. Agents deliver in order, so leaving it unacknowledged
 would hold back everything queued behind it. The panel removes NUL characters
 from stored text and metadata. It validates usage values against the original
 message so removing a character cannot change a counter or mailbox address.
-Unknown database errors and failed usage writes leave the event queued for retry.
+Database errors that the submitted fields do not explain and failed usage
+writes leave the event queued for retry. The panel uses receipt time for a
+missing or invalid event timestamp and omits invalid heartbeat send times.
 
 Side effects are bound to the reporting node. The node id in the request is
 already tied to the caller's mTLS leaf, but the tenant, domain, and mailbox an

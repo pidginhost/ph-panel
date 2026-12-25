@@ -324,7 +324,8 @@ After the account exists, upload the archive to its node for local extraction:
 phpanelctl import-cpanel --archive cpmove-USER.tar.gz --transfer-data
 ```
 
-The CLI uploads the whole archive once in bounded chunks. The node extracts the
+The CLI uploads the whole archive once in bounded chunks. The upload and
+the node's data import each have a separate 24-hour limit. The node extracts the
 plan's `homedir/<document-root>` trees under the tenant home; files outside the
 requested roots stay out of the website. Archive links are not recreated.
 Run it together with `--apply`, or on its own against an already-provisioned

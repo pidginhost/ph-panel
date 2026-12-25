@@ -273,31 +273,34 @@ func TransferArchive(ctx context.Context, client agentv1.MigrationServiceClient,
 	}
 	// A local read failure otherwise leaves the server waiting for another
 	// chunk, retaining its stream and staging lease until the caller exits.
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	uploadCtx, cancelUpload := context.WithTimeout(ctx, nodeWorkTimeout)
+	defer cancelUpload()
 
-	stream, err := client.UploadArchive(ctx)
+	stream, err := client.UploadArchive(uploadCtx)
 	if err != nil {
-		return nil, fmt.Errorf("cpanel migration: open the archive upload: %w", err)
+		return nil, fmt.Errorf("cpanel migration: open the archive upload: %w", nodeWorkError(ctx, uploadCtx, err))
 	}
-	stagingID, err := uploadArchive(ctx, stream, req.Archive, opts)
+	stagingID, err := uploadArchive(uploadCtx, stream, req.Archive, opts)
 	if err != nil {
-		return nil, err
+		return nil, nodeWorkError(ctx, uploadCtx, err)
 	}
+	cancelUpload()
 
 	applyReq.StagingId = stagingID
 	refused, err := leaveOutStaticSites(ctx, req.StaticSites, applyReq, req.Plan)
 	if err != nil {
 		return nil, err
 	}
-	progress, err := client.ApplyData(ctx, applyReq)
+	applyCtx, cancelApply := context.WithTimeout(ctx, nodeWorkTimeout)
+	defer cancelApply()
+	progress, err := client.ApplyData(applyCtx, applyReq)
 	if err != nil {
-		return nil, fmt.Errorf("cpanel migration: start the node-side apply: %w", err)
+		return nil, fmt.Errorf("cpanel migration: start the node-side apply: %w", nodeWorkError(ctx, applyCtx, err))
 	}
 	outcome, err := collectApplyProgress(progress)
 	outcome.prepend(refused)
 	if err != nil {
-		return outcome, err
+		return outcome, nodeWorkError(ctx, applyCtx, err)
 	}
 	if outcome.HasProblems {
 		return outcome, fmt.Errorf("cpanel migration: data transfer completed with %d problem(s)", len(outcome.Problems))

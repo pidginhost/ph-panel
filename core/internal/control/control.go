@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
@@ -278,8 +279,9 @@ func (s *Service) Heartbeat(ctx context.Context, req *panelv1.HeartbeatRequest) 
 		// optional features" — never as "unknown".
 		Capabilities: sanitizeCapabilities(req.GetCapabilities()),
 	}
-	if req.SentAt != nil {
-		snapshot.AgentSentAt = sql.NullTime{Time: req.SentAt.AsTime(), Valid: true}
+	snapshot.AgentSentAt = agentTimestamp(req.SentAt)
+	if req.SentAt != nil && !snapshot.AgentSentAt.Valid {
+		s.logger.Warn("ignored invalid heartbeat timestamp", "node_id", nodeID)
 	}
 	if req.Load != nil {
 		snapshot.Storage = storageSnapshot(req.Load.Storage)
@@ -322,6 +324,15 @@ func (s *Service) Heartbeat(ctx context.Context, req *panelv1.HeartbeatRequest) 
 	}
 
 	return &panelv1.HeartbeatResponse{ServerTime: timestamppb.New(s.now())}, nil
+}
+
+// PostgreSQL rounds to microseconds. Truncate first so the last valid
+// protobuf instant cannot round up to year 10000 and break JSON output.
+func agentTimestamp(ts *timestamppb.Timestamp) sql.NullTime {
+	if !ts.IsValid() {
+		return sql.NullTime{}
+	}
+	return sql.NullTime{Time: ts.AsTime().Truncate(time.Microsecond), Valid: true}
 }
 
 // loadPercent prepares one heartbeat percentage for storage. The proto
@@ -379,8 +390,10 @@ func (s *Service) ReportEvents(ctx context.Context, req *panelv1.ReportEventsReq
 		ev = storageEvent(ev)
 
 		occurredAt := s.now()
-		if ev.OccurredAt != nil {
-			occurredAt = ev.OccurredAt.AsTime()
+		if ts := agentTimestamp(ev.OccurredAt); ts.Valid {
+			occurredAt = ts.Time
+		} else if ev.OccurredAt != nil {
+			s.logger.Warn("ignored invalid event timestamp", "node_id", nodeID, "event_id", ev.EventId)
 		}
 
 		// Periodic host samples go to node_metrics instead: they are
@@ -400,7 +413,7 @@ func (s *Service) ReportEvents(ctx context.Context, req *panelv1.ReportEventsReq
 					sawFKViolation = true
 					break
 				}
-				if isDataError(err) {
+				if unstorableEvent(err, sample.EventID, sample.MetricType, "") {
 					s.logger.Warn("metric cannot be stored, dropped",
 						"node_id", nodeID, "event_id", ev.GetEventId(), "error", err)
 					accepted = append(accepted, ev.GetEventId())
@@ -435,7 +448,7 @@ func (s *Service) ReportEvents(ctx context.Context, req *panelv1.ReportEventsReq
 					sawFKViolation = true
 					break
 				}
-				if isDataError(err) {
+				if unstorableEvent(err, row.EventID, row.EventType, row.Severity) {
 					s.logger.Warn("event cannot be stored, dropped",
 						"node_id", nodeID, "event_id", ev.GetEventId(), "error", err)
 					accepted = append(accepted, ev.GetEventId())
@@ -858,18 +871,19 @@ func isFKViolation(err error) bool {
 	return false
 }
 
-// The event and metric inserts deduplicate on (node_id, event_id).
-// Other constraint failures and general server limits may clear on retry.
-// Usage updates validate their column bounds before writing and retry all
-// database failures, including errors from related account updates.
-func isDataError(err error) bool {
+// A SQLSTATE alone cannot tell whether the event caused the failure.
+// Only severity has a length limit, and only the ID and type retain NULs.
+// Metrics have no severity column.
+func unstorableEvent(err error, id, kind, severity string) bool {
 	var pg *pq.Error
 	if !errors.As(err, &pg) {
 		return false
 	}
 	switch pg.Code {
-	case "22001", "22021", "22008": // overlong severity, invalid text, timestamp overflow
-		return true
+	case "22001":
+		return utf8.RuneCountInString(severity) > 10
+	case "22021":
+		return strings.ContainsRune(id, '\x00') || strings.ContainsRune(kind, '\x00')
 	case "54000": // an indexed event field exceeds the btree tuple size
 		return pg.Routine == "_bt_check_third_page" || pg.Routine == "index_form_tuple" || pg.Routine == "index_form_tuple_context"
 	}

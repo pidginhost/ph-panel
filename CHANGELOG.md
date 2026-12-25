@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Servers can resend valid events and metrics after unrelated database errors.
+- Invalid server timestamps no longer hide fleet health or event listings.
+- Command-line cPanel imports now stop if the destination server never finishes the upload or import.
 - Panel and app upgrades respect incoming port restrictions set through ufw application profiles.
 - Retrying setup after a panel shutdown can reuse a server the provider just created.
 - Saving backup settings and testing the repository now time out if the server stops responding.
