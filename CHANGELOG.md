@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Cron jobs now refuse times the server cannot run, such as minute 99, which stopped every cron job of the account.
 - Password protection now refuses folder names and sign-in messages the web server cannot use.
 - Password protection now asks for the folder name as it appears in the file manager instead of accepting a web address code that protects another folder.
 - A folder saved earlier under such a name is now shown as not protected and no longer holds up the account's other web changes.

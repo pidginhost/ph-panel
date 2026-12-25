@@ -3880,7 +3880,7 @@
   "errors.invalid_job_id": "Această sarcină cron nu a putut fi identificată. Reîncărcați pagina și încercați din nou.",
   "errors.schedule_required": "Introduceți o programare sau alegeți una dintre variantele predefinite.",
   "errors.invalid_cron_field_count": "Programarea are nevoie de cinci câmpuri (minut oră zi lună zi-a-săptămânii) sau de o scurtătură precum @daily.",
-  "errors.invalid_cron_field": "Unul dintre câmpurile programării nu este valid. Folosiți doar cifre, nume și caracterele * / , -.",
+  "errors.invalid_cron_field": "Unul dintre câmpurile programării nu este valid. Verificați ca fiecare număr să fie în interval (de exemplu 0-59 pentru minute) și ca un pas precum /5 să urmeze după * sau un interval.",
   "errors.command_required": "Introduceți comanda de rulat.",
   "errors.command_too_long": "Comanda este prea lungă. Puneți-o într-un script și rulați scriptul.",
   "errors.invalid_control_chars": "Comanda și descrierea trebuie să fie fiecare pe un singur rând.",

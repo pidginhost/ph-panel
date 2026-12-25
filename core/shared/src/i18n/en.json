@@ -3849,7 +3849,7 @@
   "errors.invalid_job_id": "This cron job could not be identified. Reload the page and try again.",
   "errors.schedule_required": "Enter a schedule or pick one of the presets.",
   "errors.invalid_cron_field_count": "A schedule needs five fields (minute hour day month weekday) or a shortcut such as @daily.",
-  "errors.invalid_cron_field": "One of the schedule fields is not valid. Use numbers, names, and the characters * / , - only.",
+  "errors.invalid_cron_field": "One of the schedule fields is not valid. Check that each number is in range (such as 0-59 for minutes) and that a step such as /5 follows * or a range.",
   "errors.command_required": "Enter the command to run.",
   "errors.command_too_long": "The command is too long. Put it in a script and run the script instead.",
   "errors.invalid_control_chars": "The command and the description must each be a single line.",
