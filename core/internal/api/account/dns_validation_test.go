@@ -375,3 +375,31 @@ func TestConcurrentDNSImportsReplaceWholeZone(t *testing.T) {
 	require.Equal(t, f.zone.Serial+2, zone.Serial)
 	require.Equal(t, 2, f.pushCount())
 }
+
+// "@" is the zone itself only on its own. Spelled as a label it must not
+// become the domain's own NS record, which the panel manages.
+func TestDNSRecordNameCannotSpellTheApex(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newApexDNSFixture(t)
+	before := f.zoneRecords(t)
+	names := []string{"@." + f.domainName, "@." + f.domainName + ".", "@." + strings.ToUpper(f.domainName), "@.www"}
+	for _, name := range names {
+		code, body, _ := f.post(t, map[string]any{"type": "NS", "name": name, "content": "ns1.example.net."})
+		require.Equal(t, http.StatusUnprocessableEntity, code, "%s: %s", name, body)
+		requireErrorCode(t, body, "invalid_record_name")
+	}
+	require.Equal(t, before, f.zoneRecords(t))
+
+	shop := f.createRecord(t, "NS", "shop", "ns1.example.net.")
+	before = f.zoneRecords(t)
+	for _, name := range names {
+		body, err := json.Marshal(map[string]string{"name": name})
+		require.NoError(t, err)
+		rec := f.do(t, http.MethodPut, "/dns/records/"+shop, string(body))
+		requireStatus(t, rec, http.StatusUnprocessableEntity)
+		requireErrorCode(t, rec.Body.Bytes(), "invalid_record_name")
+	}
+	require.Equal(t, before, f.zoneRecords(t))
+}

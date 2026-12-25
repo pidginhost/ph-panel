@@ -56,16 +56,17 @@ func NormalizeDNSRecordName(rec *models.DnsRecord, zone string) error {
 	full := strings.TrimSuffix(name, ".")
 	switch {
 	case name == "@" || name == "" || full == zone:
-		name = "@"
+		rec.Name = "@"
+		return nil
 	case strings.HasSuffix(full, "."+zone):
 		name = strings.TrimSuffix(full, "."+zone)
 	case full != name:
 		return &DNSRecordError{"invalid_record_name", fmt.Sprintf("%s is outside the zone %s", name, zone)}
 	}
-	if name != "@" {
-		if err := checkDNSName(name + "." + zone + "."); err != nil {
-			return &DNSRecordError{"invalid_record_name", err.Error()}
-		}
+	// "@.example.com" is no name for the zone either: callers refuse apex
+	// records by the name they were given.
+	if err := checkDNSName(name + "." + zone + "."); err != nil {
+		return &DNSRecordError{"invalid_record_name", err.Error()}
 	}
 	rec.Name = name
 	return nil
