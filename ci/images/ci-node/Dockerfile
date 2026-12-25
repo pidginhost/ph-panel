@@ -4,11 +4,11 @@
 # "packageManager") so jobs start with it. Node 25+ no longer ships corepack,
 # so pnpm comes from npm. The pnpm store is rooted at /pnpm-store so pipelines
 # can cache it cleanly through GitLab cache.
-FROM node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33
 
 # pnpm version mirrors the "packageManager" field in the repo root
 # package.json; scripts/test-pnpm-pins.sh fails when they differ.
-ENV PNPM_VERSION=12.29.0
+ENV PNPM_VERSION=12.30.1
 
 RUN apk add --no-cache git && \
     npm install -g pnpm@${PNPM_VERSION} && \

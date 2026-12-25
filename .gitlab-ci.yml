@@ -161,7 +161,7 @@ appsdk-check:
 # Checks what the GitHub mirror would publish from a throwaway repository.
 mirror:test:
   stage: check
-  image: alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+  image: alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
   interruptible: true
   before_script: *mirror_tools
   script:
@@ -185,7 +185,7 @@ mirror:test:
 # the tracking issue and reason -- never silently widen --audit-level.
 audit:prod:
   stage: check
-  image: node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5
+  image: node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33
   interruptible: true
   tags:
     - kubernetes
@@ -199,7 +199,7 @@ audit:prod:
   script:
     # Keep the audit CLI independent of package.json's install version.
     # The audit reads the lockfile without installing workspace dependencies.
-    - npx --yes pnpm@12.29.0 audit --prod --audit-level moderate --pm-on-fail=ignore
+    - npx --yes pnpm@12.30.1 audit --prod --audit-level moderate --pm-on-fail=ignore
   rules:
     - *skip-feature-pushes
     # Advisory data changes independently of the lockfile, so this must gate
@@ -483,7 +483,7 @@ webmail:
 deploy:github:
   stage: github
   environment: {name: github, action: prepare}
-  image: alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+  image: alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
   resource_group: github-mirror
   dependencies: []
   before_script: *mirror_tools
@@ -527,7 +527,7 @@ deploy:github:
 release:github:
   stage: github
   environment: {name: github, action: prepare}
-  image: alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+  image: alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
   needs: ["deploy:github", deploy-bundle]
   resource_group: github-mirror
   before_script:

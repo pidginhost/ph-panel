@@ -13,7 +13,7 @@ means every pipeline starts from a hot toolchain.
 |-------|------|-------|
 | `ci-go` | `golang:1.27.5` | golangci-lint, gosec, govulncheck, staticcheck, golang-migrate |
 | `ci-node` | `node:26-alpine` | pnpm pinned to root `package.json` `packageManager` |
-| `ci-alpine-tools` | `alpine:3.24` | bash, coreutils, curl, git, jq, make, tar, mdbook |
+| `ci-alpine-tools` | `alpine:3.25` | bash, coreutils, curl, git, jq, make, tar, mdbook |
 | `ci-docker` | `docker:29.10.0-cli-alpine3.24` | bash, ca-certificates, git, jq for the webmail build-web job |
 
 main publishes all four to
