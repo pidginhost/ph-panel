@@ -99,7 +99,7 @@ func HTTPMiddleware(next http.Handler) http.Handler {
 		if rc := chi.RouteContext(r.Context()); rc != nil && rc.RoutePattern() != "" {
 			route = rc.RoutePattern()
 		}
-		method := r.Method
+		method := methodLabel(r.Method)
 		status := ww.Status()
 		if status == 0 {
 			status = http.StatusOK
@@ -107,4 +107,16 @@ func HTTPMiddleware(next http.Handler) http.Handler {
 		httpRequests.WithLabelValues(route, method, strconv.Itoa(status)).Inc()
 		httpDuration.WithLabelValues(route, method).Observe(time.Since(start).Seconds())
 	})
+}
+
+// methodLabel keeps a client from creating a series per made-up method. The
+// last four are the DAV verbs webmail routes.
+func methodLabel(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch,
+		http.MethodDelete, http.MethodConnect, http.MethodOptions, http.MethodTrace,
+		"PROPFIND", "REPORT", "MKCOL", "MKCALENDAR":
+		return method
+	}
+	return "other"
 }
