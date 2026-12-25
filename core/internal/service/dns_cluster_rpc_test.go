@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -284,6 +285,39 @@ func TestDNSClusterReadZoneInventory(t *testing.T) {
 			assert.Equal(t, uint64(4), gen)
 		})
 	}
+}
+
+func TestDNSClusterReadZoneInventoryIsBounded(t *testing.T) {
+	p, stub, node := inventoryPusher(t)
+	calls := 0
+	serve := func(detail int) {
+		stub.set(func(s *clusterStub) {
+			s.onHealth = func(*agentv1.ZoneHealthRequest) (*agentv1.ZoneHealthResponse, error) {
+				calls++
+				zone := &agentv1.ZoneHealthStatus{Zone: "z.example.com", Details: map[string]string{"x": strings.Repeat("x", detail)}}
+				resp := &agentv1.ZoneHealthResponse{Zones: []*agentv1.ZoneHealthStatus{zone}, InventoryGeneration: 1, NextCursor: fmt.Sprint("c", calls)}
+				if detail > 0 && calls > 40 {
+					resp.NextCursor = ""
+				}
+				return resp, nil
+			}
+		})
+	}
+	serve(3 << 20)
+	zones, _, err := p.ReadZoneInventory(t.Context(), node)
+	require.ErrorContains(t, err, "too large")
+	assert.Nil(t, zones, "a partial inventory never stands for absent zones")
+
+	serve(0)
+	old := zoneInventoryTimeout
+	zoneInventoryTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { zoneInventoryTimeout = old })
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	zones, _, err = p.ReadZoneInventory(ctx, node)
+	require.Error(t, err)
+	assert.Nil(t, zones)
+	require.NoError(t, ctx.Err(), "the read must end on its own deadline")
 }
 
 // A response past the 4 MiB gRPC receive limit fails the read; nothing is

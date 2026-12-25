@@ -1820,6 +1820,9 @@ keeps serving what it already has.
 
 Invalid conflict pages stop the current read. The panel retains valid
 diagnostics already read and retries the pending configuration later.
+The same applies when a node keeps sending pages past the size or time limit of
+one read. A zone health read past its limits fails instead, because a partial
+one would look like missing zones.
 
 A node whose agent stops sending heartbeats, or no longer reports DNS
 cluster support, gets nothing new until it reports again. A node that fails

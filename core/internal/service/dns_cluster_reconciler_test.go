@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -269,6 +270,52 @@ func TestDNSClusterConflictPagesValidateProgress(t *testing.T) {
 			assert.Equal(t, []repo.DNSClusterConflict{{Zone: "first.example.test"}}, st.Conflicts)
 			assert.Equal(t, repo.DNSClusterStateConflicts, st.LastState)
 			assert.Positive(t, st.Attempts)
+		})
+	}
+}
+
+// An agent that keeps sending new cursors must not hold the read, or the
+// panel's memory, for as long as it likes.
+func TestDNSClusterConflictPagesAreBounded(t *testing.T) {
+	for name, tc := range map[string]struct {
+		reason       string
+		applyTimeout time.Duration
+	}{
+		"large pages": {strings.Repeat("x", 3<<20), time.Minute},
+		"slow pages":  {"held elsewhere", 100 * time.Millisecond},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := clusterTestDB(t)
+			p1, p2, m := twoPublishers(t, db)
+			h := newClusterHarness(t, db, m, p1, p2)
+			h.r.applyTimeout = tc.applyTimeout
+			var calls atomic.Int64
+			page := func(gen uint64) *agentv1.ApplyDNSClusterResponse {
+				return &agentv1.ApplyDNSClusterResponse{Generation: gen,
+					State:         agentv1.DNSClusterApplyState_DNS_CLUSTER_APPLY_STATE_APPLIED_WITH_CONFLICTS,
+					ConflictCount: 9, NextCursor: fmt.Sprint("c", calls.Add(1)),
+					Conflicts: []*agentv1.DNSClusterConflict{{Zone: "a.example.test", Reason: tc.reason}}}
+			}
+			h.stubs[p1].set(func(s *clusterStub) {
+				s.onApply = func(req *agentv1.ApplyDNSClusterRequest) (*agentv1.ApplyDNSClusterResponse, error) {
+					return page(req.GetGeneration()), nil
+				}
+				s.onResult = func(gen uint64, _ string) (*agentv1.ApplyDNSClusterResponse, error) {
+					if calls.Load() > 20 && tc.applyTimeout == time.Minute {
+						return nil, status.Error(codes.Unavailable, "stop endless pagination")
+					}
+					time.Sleep(10 * time.Millisecond)
+					return page(gen), nil
+				}
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			require.NoError(t, h.r.ReconcileNode(ctx, p1))
+			assert.Less(t, calls.Load(), int64(100))
+			st := clusterState(t, db, p1)
+			assert.Equal(t, repo.DNSClusterStateConflicts, st.LastState)
+			assert.NotEmpty(t, st.Conflicts)
+			assert.LessOrEqual(t, len(st.Conflicts)*len(tc.reason), maxClusterConflictBytes)
 		})
 	}
 }

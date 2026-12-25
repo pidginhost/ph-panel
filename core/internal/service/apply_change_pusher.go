@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	agentv1 "github.com/pidginhost/ph-panel-agent/gen/proto/agent/v1"
 
@@ -507,7 +508,12 @@ const (
 	// zoneInventoryRestarts bounds how often a read starts over after the
 	// node's inventory changed under it.
 	zoneInventoryRestarts = 3
+	// maxZoneInventoryBytes is what one read may receive, restarts included.
+	maxZoneInventoryBytes = 64 << 20
 )
+
+// zoneInventoryTimeout bounds one whole inventory read; tests shorten it.
+var zoneInventoryTimeout = 2 * time.Minute
 
 // ReadZoneInventory reads the node's whole zone health inventory page by
 // page and returns it with its inventory generation. A read the node
@@ -515,13 +521,16 @@ const (
 // starts over, at most zoneInventoryRestarts times. Any error returns no
 // inventory: a partial read never stands for absent zones.
 func (p *ApplyChangePusher) ReadZoneInventory(ctx context.Context, nodeID uuid.UUID) ([]*agentv1.ZoneHealthStatus, uint64, error) {
+	ctx, cancel := context.WithTimeout(ctx, zoneInventoryTimeout)
+	defer cancel()
 	client, err := p.dialNode(ctx, nodeID)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer func() { _ = client.Close() }()
+	left := maxZoneInventoryBytes
 	for restart := 0; ; restart++ {
-		zones, gen, err := readZoneInventoryOnce(ctx, client.DNS())
+		zones, gen, err := readZoneInventoryOnce(ctx, client.DNS(), &left)
 		if !errors.Is(err, errInventoryChanged) {
 			return zones, gen, err
 		}
@@ -533,7 +542,7 @@ func (p *ApplyChangePusher) ReadZoneInventory(ctx context.Context, nodeID uuid.U
 
 var errInventoryChanged = errors.New("zone inventory changed during the read")
 
-func readZoneInventoryOnce(ctx context.Context, dns agentv1.DNSServiceClient) ([]*agentv1.ZoneHealthStatus, uint64, error) {
+func readZoneInventoryOnce(ctx context.Context, dns agentv1.DNSServiceClient, left *int) ([]*agentv1.ZoneHealthStatus, uint64, error) {
 	var (
 		zones  []*agentv1.ZoneHealthStatus
 		gen    uint64
@@ -549,6 +558,9 @@ func readZoneInventoryOnce(ctx context.Context, dns agentv1.DNSServiceClient) ([
 			return nil, 0, fmt.Errorf("read zone inventory: %w", err)
 		case page > 0 && resp.GetInventoryGeneration() != gen:
 			return nil, 0, errInventoryChanged
+		}
+		if *left -= proto.Size(resp); *left < 0 {
+			return nil, 0, errors.New("read zone inventory: agent inventory is too large")
 		}
 		gen = resp.GetInventoryGeneration()
 		zones = append(zones, resp.GetZones()...)
