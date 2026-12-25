@@ -22,6 +22,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -32,6 +33,9 @@ type AgentAdapter struct {
 	token    string
 	database string
 	httpc    *http.Client
+
+	mu       sync.Mutex
+	dialects map[string]sqlDialect // per database, guarded by mu
 }
 
 // NewAgentAdapter builds an adapter from the panel-issued bootstrap
@@ -48,6 +52,7 @@ func NewAgentAdapter(panelURL, token, database string) (*AgentAdapter, error) {
 		token:    token,
 		database: database,
 		httpc:    &http.Client{Timeout: 90 * time.Second},
+		dialects: make(map[string]sqlDialect),
 	}, nil
 }
 
@@ -185,9 +190,8 @@ func (a *AgentAdapter) ListColumns(ctx context.Context, database, table string) 
 	return out, nil
 }
 
-// ListIndexes introspects MySQL/MariaDB-style index metadata through
-// information_schema. PostgreSQL-specific typed index metadata can be
-// added once the agent reports engine type on ExecuteSQL responses.
+// ListIndexes reads index metadata through information_schema on MySQL and
+// MariaDB, and through the catalog on PostgreSQL.
 func (a *AgentAdapter) ListIndexes(ctx context.Context, database, table string) ([]IndexInfo, error) {
 	sql := strings.Join([]string{
 		"SELECT INDEX_NAME, COLUMN_NAME, NON_UNIQUE, IFNULL(INDEX_TYPE, 'BTREE')",
@@ -195,6 +199,21 @@ func (a *AgentAdapter) ListIndexes(ctx context.Context, database, table string) 
 		"WHERE TABLE_SCHEMA = " + sqlLiteral(database) + " AND TABLE_NAME = " + sqlLiteral(table),
 		"ORDER BY INDEX_NAME, SEQ_IN_INDEX",
 	}, " ")
+	d, err := a.dialect(ctx, database)
+	if err != nil {
+		return nil, err
+	}
+	if d.postgres {
+		sql = strings.Join([]string{
+			"SELECT i.relname, a.attname, CASE WHEN ix.indisunique THEN 0 ELSE 1 END, upper(am.amname)",
+			"FROM pg_index ix JOIN pg_class i ON i.oid = ix.indexrelid JOIN pg_class t ON t.oid = ix.indrelid",
+			"JOIN pg_am am ON am.oid = i.relam",
+			"JOIN LATERAL unnest(ix.indkey) WITH ORDINALITY AS k(attnum, n) ON k.n <= ix.indnkeyatts",
+			"JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum",
+			"WHERE t.relname = " + sqlLiteral(table) + " AND pg_table_is_visible(t.oid)",
+			"ORDER BY i.relname, k.n",
+		}, " ")
+	}
 	res, err := a.runQuery(ctx, database, sql)
 	if err != nil {
 		return nil, err
@@ -280,13 +299,17 @@ func (a *AgentAdapter) GetTableData(ctx context.Context, database, table string,
 		}, nil
 	}
 
-	sql := "SELECT * FROM `" + cleanIdent(table) + "`"
+	d, err := a.dialect(ctx, database)
+	if err != nil {
+		return nil, err
+	}
+	sql := "SELECT * FROM " + d.wrapIdent(table)
 	if opts.SortBy != "" {
 		dir := "ASC"
 		if strings.EqualFold(opts.SortDir, "desc") {
 			dir = "DESC"
 		}
-		sql += " ORDER BY `" + cleanIdent(opts.SortBy) + "` " + dir
+		sql += " ORDER BY " + d.wrapIdent(opts.SortBy) + " " + dir
 	}
 	limit := opts.Limit
 	if limit <= 0 {
@@ -313,7 +336,7 @@ func (a *AgentAdapter) GetTableData(ctx context.Context, database, table string,
 		rows = append(rows, m)
 	}
 	var total int64
-	cnt, err := a.runQuery(ctx, database, "SELECT COUNT(*) FROM `"+cleanIdent(table)+"`")
+	cnt, err := a.runQuery(ctx, database, "SELECT COUNT(*) FROM "+d.wrapIdent(table))
 	if errors.Is(err, ErrPanelUnauthorized) {
 		return nil, err
 	}
@@ -330,15 +353,19 @@ func (a *AgentAdapter) GetTableData(ctx context.Context, database, table string,
 }
 
 func (a *AgentAdapter) UpdateRow(ctx context.Context, database, table string, primaryKey map[string]any, changes map[string]any) error {
-	tableSQL, err := quoteIdent(table)
+	d, err := a.dialect(ctx, database)
 	if err != nil {
 		return err
 	}
-	setSQL, err := assignments(changes)
+	tableSQL, err := d.quoteIdent(table)
 	if err != nil {
 		return err
 	}
-	whereSQL, err := predicate(primaryKey)
+	setSQL, err := d.assignments(changes)
+	if err != nil {
+		return err
+	}
+	whereSQL, err := d.predicate(primaryKey)
 	if err != nil {
 		return err
 	}
@@ -347,7 +374,11 @@ func (a *AgentAdapter) UpdateRow(ctx context.Context, database, table string, pr
 }
 
 func (a *AgentAdapter) InsertRow(ctx context.Context, database, table string, values map[string]any) error {
-	tableSQL, err := quoteIdent(table)
+	d, err := a.dialect(ctx, database)
+	if err != nil {
+		return err
+	}
+	tableSQL, err := d.quoteIdent(table)
 	if err != nil {
 		return err
 	}
@@ -358,7 +389,7 @@ func (a *AgentAdapter) InsertRow(ctx context.Context, database, table string, va
 	cols := make([]string, 0, len(keys))
 	vals := make([]string, 0, len(keys))
 	for _, key := range keys {
-		col, err := quoteIdent(key)
+		col, err := d.quoteIdent(key)
 		if err != nil {
 			return err
 		}
@@ -370,7 +401,11 @@ func (a *AgentAdapter) InsertRow(ctx context.Context, database, table string, va
 }
 
 func (a *AgentAdapter) DeleteRows(ctx context.Context, database, table string, keys []map[string]any) error {
-	tableSQL, err := quoteIdent(table)
+	d, err := a.dialect(ctx, database)
+	if err != nil {
+		return err
+	}
+	tableSQL, err := d.quoteIdent(table)
 	if err != nil {
 		return err
 	}
@@ -379,7 +414,7 @@ func (a *AgentAdapter) DeleteRows(ctx context.Context, database, table string, k
 	}
 	parts := make([]string, 0, len(keys))
 	for _, key := range keys {
-		p, err := predicate(key)
+		p, err := d.predicate(key)
 		if err != nil {
 			return err
 		}
@@ -442,7 +477,11 @@ func (a *AgentAdapter) DropDatabase(_ context.Context, _ string) error {
 	return ErrAgentNotImplemented
 }
 func (a *AgentAdapter) CreateTable(ctx context.Context, database string, def TableDefinition) error {
-	tableSQL, err := quoteIdent(def.Name)
+	d, err := a.dialect(ctx, database)
+	if err != nil {
+		return err
+	}
+	tableSQL, err := d.quoteIdent(def.Name)
 	if err != nil {
 		return err
 	}
@@ -451,28 +490,37 @@ func (a *AgentAdapter) CreateTable(ctx context.Context, database string, def Tab
 	}
 	defs := make([]string, 0, len(def.Columns)+len(def.PrimaryKey)+len(def.Indexes)+len(def.ForeignKeys))
 	for _, col := range def.Columns {
-		colDef, err := buildAgentColumnDef(col)
+		colDef, err := d.buildAgentColumnDef(col)
 		if err != nil {
 			return err
 		}
 		defs = append(defs, "  "+colDef)
 	}
 	if len(def.PrimaryKey) > 0 {
-		cols, err := quoteIdentList(def.PrimaryKey)
+		cols, err := d.quoteIdentList(def.PrimaryKey)
 		if err != nil {
 			return err
 		}
 		defs = append(defs, "  PRIMARY KEY ("+strings.Join(cols, ", ")+")")
 	}
+	var after []string // PostgreSQL has no inline indexes or comments
 	for _, idx := range def.Indexes {
-		idxSQL, err := buildAgentInlineIndex(idx)
+		if d.postgres {
+			idxSQL, err := d.createIndex(tableSQL, idx)
+			if err != nil {
+				return err
+			}
+			after = append(after, idxSQL)
+			continue
+		}
+		idxSQL, err := d.buildAgentInlineIndex(idx)
 		if err != nil {
 			return err
 		}
 		defs = append(defs, "  "+idxSQL)
 	}
 	for _, fk := range def.ForeignKeys {
-		fkSQL, err := buildAgentForeignKey(fk)
+		fkSQL, err := d.buildAgentForeignKey(fk)
 		if err != nil {
 			return err
 		}
@@ -482,6 +530,21 @@ func (a *AgentAdapter) CreateTable(ctx context.Context, database string, def Tab
 	b.WriteString("CREATE TABLE " + tableSQL + " (\n")
 	b.WriteString(strings.Join(defs, ",\n"))
 	b.WriteString("\n)")
+	if d.postgres {
+		// Engine, charset and collation are MySQL table options.
+		if def.Comment != "" {
+			after = append(after, "COMMENT ON TABLE "+tableSQL+" IS "+sqlLiteral(def.Comment))
+		}
+		for _, col := range def.Columns {
+			comment, err := d.columnComment(tableSQL, col)
+			if err != nil {
+				return err
+			}
+			after = append(after, comment...)
+		}
+		_, err = a.runQuery(ctx, database, strings.Join(append([]string{b.String()}, after...), ";\n"))
+		return err
+	}
 	if def.Engine != "" {
 		token, err := safeSQLOption("engine", def.Engine)
 		if err != nil {
@@ -511,7 +574,11 @@ func (a *AgentAdapter) CreateTable(ctx context.Context, database string, def Tab
 }
 
 func (a *AgentAdapter) AlterTable(ctx context.Context, database, table string, changes []AlterChange) error {
-	tableSQL, err := quoteIdent(table)
+	d, err := a.dialect(ctx, database)
+	if err != nil {
+		return err
+	}
+	tableSQL, err := d.quoteIdent(table)
 	if err != nil {
 		return err
 	}
@@ -523,35 +590,56 @@ func (a *AgentAdapter) AlterTable(ctx context.Context, database, table string, c
 			if change.Column == nil {
 				return fmt.Errorf("alter table add_column: column definition is required")
 			}
-			colDef, err := buildAgentColumnDef(*change.Column)
+			colDef, err := d.buildAgentColumnDef(*change.Column)
 			if err != nil {
 				return err
 			}
-			query = prefix + " ADD COLUMN " + colDef
+			comment, err := d.columnComment(tableSQL, *change.Column)
+			if err != nil {
+				return err
+			}
+			query = strings.Join(append([]string{prefix + " ADD COLUMN " + colDef}, comment...), ";\n")
 		case "modify_column":
 			if change.Column == nil {
 				return fmt.Errorf("alter table modify_column: column definition is required")
 			}
-			colDef, err := buildAgentColumnDef(*change.Column)
+			if d.postgres {
+				if query, err = d.alterColumn(tableSQL, *change.Column); err != nil {
+					return err
+				}
+				break
+			}
+			colDef, err := d.buildAgentColumnDef(*change.Column)
 			if err != nil {
 				return err
 			}
 			query = prefix + " MODIFY COLUMN " + colDef
 		case "drop_column":
-			colSQL, err := quoteIdent(change.OldName)
+			colSQL, err := d.quoteIdent(change.OldName)
 			if err != nil {
 				return err
 			}
 			query = prefix + " DROP COLUMN " + colSQL
 		case "rename_column":
+			if d.postgres && change.NewName != "" {
+				names, err := d.quoteIdentList([]string{change.OldName, change.NewName})
+				if err != nil {
+					return err
+				}
+				query = prefix + " RENAME COLUMN " + names[0] + " TO " + names[1]
+				break
+			}
+			if d.postgres {
+				return fmt.Errorf("alter table rename_column: new name is required")
+			}
 			if change.Column == nil {
 				return fmt.Errorf("alter table rename_column: column definition is required")
 			}
-			oldSQL, err := quoteIdent(change.OldName)
+			oldSQL, err := d.quoteIdent(change.OldName)
 			if err != nil {
 				return err
 			}
-			colDef, err := buildAgentColumnDef(*change.Column)
+			colDef, err := d.buildAgentColumnDef(*change.Column)
 			if err != nil {
 				return err
 			}
@@ -560,32 +648,44 @@ func (a *AgentAdapter) AlterTable(ctx context.Context, database, table string, c
 			if change.Index == nil {
 				return fmt.Errorf("alter table add_index: index definition is required")
 			}
-			idxSQL, err := buildAgentInlineIndex(*change.Index)
+			if d.postgres {
+				if query, err = d.createIndex(tableSQL, *change.Index); err != nil {
+					return err
+				}
+				break
+			}
+			idxSQL, err := d.buildAgentInlineIndex(*change.Index)
 			if err != nil {
 				return err
 			}
 			query = prefix + " ADD " + idxSQL
 		case "drop_index":
-			idxSQL, err := quoteIdent(change.OldName)
+			idxSQL, err := d.quoteIdent(change.OldName)
 			if err != nil {
 				return err
 			}
 			query = prefix + " DROP INDEX " + idxSQL
+			if d.postgres {
+				query = "DROP INDEX " + idxSQL
+			}
 		case "add_fk":
 			if change.ForeignKey == nil {
 				return fmt.Errorf("alter table add_fk: foreign-key definition is required")
 			}
-			fkSQL, err := buildAgentForeignKey(*change.ForeignKey)
+			fkSQL, err := d.buildAgentForeignKey(*change.ForeignKey)
 			if err != nil {
 				return err
 			}
 			query = prefix + " ADD " + fkSQL
 		case "drop_fk":
-			fkSQL, err := quoteIdent(change.OldName)
+			fkSQL, err := d.quoteIdent(change.OldName)
 			if err != nil {
 				return err
 			}
 			query = prefix + " DROP FOREIGN KEY " + fkSQL
+			if d.postgres {
+				query = prefix + " DROP CONSTRAINT " + fkSQL
+			}
 		default:
 			return fmt.Errorf("unsupported alter table change %q", change.Type)
 		}
@@ -597,7 +697,11 @@ func (a *AgentAdapter) AlterTable(ctx context.Context, database, table string, c
 }
 
 func (a *AgentAdapter) DropTable(ctx context.Context, database, table string) error {
-	tableSQL, err := quoteIdent(table)
+	d, err := a.dialect(ctx, database)
+	if err != nil {
+		return err
+	}
+	tableSQL, err := d.quoteIdent(table)
 	if err != nil {
 		return err
 	}
@@ -605,54 +709,40 @@ func (a *AgentAdapter) DropTable(ctx context.Context, database, table string) er
 	return err
 }
 func (a *AgentAdapter) CreateIndex(ctx context.Context, database, table string, def IndexDefinition) error {
-	tableSQL, err := quoteIdent(table)
+	d, err := a.dialect(ctx, database)
 	if err != nil {
 		return err
 	}
-	nameSQL, err := quoteIdent(def.Name)
+	tableSQL, err := d.quoteIdent(table)
 	if err != nil {
 		return err
 	}
-	if len(def.Columns) == 0 {
-		return fmt.Errorf("create index: at least one column is required")
-	}
-	cols := make([]string, 0, len(def.Columns))
-	for _, column := range def.Columns {
-		colSQL, err := quoteIdent(column)
-		if err != nil {
-			return err
-		}
-		cols = append(cols, colSQL)
-	}
-	indexType, using, err := normalizeIndexType(def.Type)
+	query, err := d.createIndex(tableSQL, def)
 	if err != nil {
 		return err
 	}
-	parts := []string{"CREATE"}
-	if def.IsUnique {
-		parts = append(parts, "UNIQUE")
-	}
-	if indexType != "" {
-		parts = append(parts, indexType)
-	}
-	parts = append(parts, "INDEX", nameSQL, "ON", tableSQL, "("+strings.Join(cols, ", ")+")")
-	if using != "" {
-		parts = append(parts, "USING", using)
-	}
-	_, err = a.runQuery(ctx, database, strings.Join(parts, " "))
+	_, err = a.runQuery(ctx, database, query)
 	return err
 }
 
 func (a *AgentAdapter) DropIndex(ctx context.Context, database, table, indexName string) error {
-	tableSQL, err := quoteIdent(table)
+	d, err := a.dialect(ctx, database)
 	if err != nil {
 		return err
 	}
-	indexSQL, err := quoteIdent(indexName)
+	tableSQL, err := d.quoteIdent(table)
 	if err != nil {
 		return err
 	}
-	_, err = a.runQuery(ctx, database, "DROP INDEX "+indexSQL+" ON "+tableSQL)
+	indexSQL, err := d.quoteIdent(indexName)
+	if err != nil {
+		return err
+	}
+	query := "DROP INDEX " + indexSQL
+	if !d.postgres {
+		query += " ON " + tableSQL
+	}
+	_, err = a.runQuery(ctx, database, query)
 	return err
 }
 
@@ -681,17 +771,28 @@ func (a *AgentAdapter) ExportTableCSV(ctx context.Context, database, table strin
 }
 
 func (a *AgentAdapter) ExportTableSQL(ctx context.Context, database, table string, w io.Writer) error {
-	res, err := a.selectAll(ctx, database, table)
+	d, err := a.dialect(ctx, database)
 	if err != nil {
 		return err
 	}
-	tableSQL, err := quoteIdent(table)
+	tableSQL, err := d.quoteIdent(table)
+	if err != nil {
+		return err
+	}
+	var res *runResp
+	literal := sqlLiteral
+	if d.postgres {
+		res, err = a.selectPostgresLiterals(ctx, database, table, tableSQL)
+		literal = asString
+	} else {
+		res, err = a.selectAll(ctx, database, table)
+	}
 	if err != nil {
 		return err
 	}
 	cols := make([]string, 0, len(res.Columns))
 	for _, column := range res.Columns {
-		colSQL, err := quoteIdent(column)
+		colSQL, err := d.quoteIdent(column)
 		if err != nil {
 			return err
 		}
@@ -701,7 +802,7 @@ func (a *AgentAdapter) ExportTableSQL(ctx context.Context, database, table strin
 		values := make([]string, len(res.Columns))
 		for i := range res.Columns {
 			if i < len(row) {
-				values[i] = sqlLiteral(row[i])
+				values[i] = literal(row[i])
 			} else {
 				values[i] = "NULL"
 			}
@@ -713,8 +814,40 @@ func (a *AgentAdapter) ExportTableSQL(ctx context.Context, database, table strin
 	return nil
 }
 
+// selectPostgresLiterals reads every value as a SQL literal that the server
+// built. psql output cannot tell NULL from an empty string, and a line break or
+// a double quote inside a value breaks its columns, so the literal escapes both.
+func (a *AgentAdapter) selectPostgresLiterals(ctx context.Context, database, table, tableSQL string) (*runResp, error) {
+	columns, err := a.ListColumns(ctx, database, table)
+	if err != nil {
+		return nil, err
+	}
+	exprs := make([]string, len(columns))
+	for i, col := range columns {
+		name, err := sqlDialect{postgres: true}.quoteIdent(col.Name)
+		if err != nil {
+			return nil, err
+		}
+		expr := name + "::text"
+		for _, r := range [][2]string{
+			{`'\'`, `'\\'`}, {`''''`, `''''''`}, {`'"'`, `'\x22'`}, {`chr(9)`, `'\t'`}, {`chr(10)`, `'\n'`}, {`chr(13)`, `'\r'`},
+		} {
+			expr = "replace(" + expr + ", " + r[0] + ", " + r[1] + ")"
+		}
+		exprs[i] = "coalesce('E''' || " + expr + " || '''', 'NULL') AS " + name
+	}
+	return a.runQuery(ctx, database, "SELECT "+strings.Join(exprs, ", ")+" FROM "+tableSQL)
+}
+
 func (a *AgentAdapter) GetTableDDL(ctx context.Context, database, table string) (string, error) {
-	tableSQL, err := quoteIdent(table)
+	d, err := a.dialect(ctx, database)
+	if err != nil {
+		return "", err
+	}
+	if d.postgres {
+		return "", ErrAgentNotImplemented
+	}
+	tableSQL, err := d.quoteIdent(table)
 	if err != nil {
 		return "", err
 	}
@@ -880,7 +1013,11 @@ func (a *AgentAdapter) runQuery(ctx context.Context, database, sql string) (*run
 }
 
 func (a *AgentAdapter) selectAll(ctx context.Context, database, table string) (*runResp, error) {
-	tableSQL, err := quoteIdent(table)
+	d, err := a.dialect(ctx, database)
+	if err != nil {
+		return nil, err
+	}
+	tableSQL, err := d.quoteIdent(table)
 	if err != nil {
 		return nil, err
 	}
@@ -901,18 +1038,54 @@ var (
 	numericSQLRE   = regexp.MustCompile(`^-?[0-9]+(\.[0-9]+)?$`)
 )
 
-func quoteIdent(s string) (string, error) {
+// sqlDialect holds what differs between the engines an agent serves: MySQL and
+// MariaDB share one form, PostgreSQL has its own.
+type sqlDialect struct{ postgres bool }
+
+// dialect returns the dialect of database, as the agent reports its engine.
+func (a *AgentAdapter) dialect(ctx context.Context, database string) (sqlDialect, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if d, ok := a.dialects[database]; ok {
+		return d, nil
+	}
+	items, err := a.callList(ctx)
+	if isMissingAgentDBEndpoint(err) {
+		return sqlDialect{}, nil
+	}
+	if err != nil {
+		return sqlDialect{}, err
+	}
+	for _, item := range items {
+		if item.Name == database {
+			d := sqlDialect{postgres: strings.EqualFold(item.Engine, "postgresql")}
+			a.dialects[database] = d
+			return d, nil
+		}
+	}
+	// The execute call reports an unknown database itself.
+	return sqlDialect{}, nil
+}
+
+func (d sqlDialect) wrapIdent(s string) string {
+	if d.postgres {
+		return `"` + strings.ReplaceAll(cleanIdent(s), `"`, "") + `"`
+	}
+	return "`" + cleanIdent(s) + "`"
+}
+
+func (d sqlDialect) quoteIdent(s string) (string, error) {
 	s = strings.TrimSpace(cleanIdent(s))
 	if !safeIdentRE.MatchString(s) {
 		return "", fmt.Errorf("unsafe SQL identifier %q", s)
 	}
-	return "`" + s + "`", nil
+	return d.wrapIdent(s), nil
 }
 
-func quoteIdentList(items []string) ([]string, error) {
+func (d sqlDialect) quoteIdentList(items []string) ([]string, error) {
 	out := make([]string, 0, len(items))
 	for _, item := range items {
-		quoted, err := quoteIdent(item)
+		quoted, err := d.quoteIdent(item)
 		if err != nil {
 			return nil, err
 		}
@@ -921,8 +1094,8 @@ func quoteIdentList(items []string) ([]string, error) {
 	return out, nil
 }
 
-func buildAgentColumnDef(col ColumnDef) (string, error) {
-	nameSQL, err := quoteIdent(col.Name)
+func (d sqlDialect) buildAgentColumnDef(col ColumnDef) (string, error) {
+	nameSQL, err := d.quoteIdent(col.Name)
 	if err != nil {
 		return "", err
 	}
@@ -935,16 +1108,102 @@ func buildAgentColumnDef(col ColumnDef) (string, error) {
 	if !col.Nullable {
 		b.WriteString(" NOT NULL")
 	}
-	if col.AutoIncrement {
+	if col.AutoIncrement && d.postgres {
+		b.WriteString(" GENERATED BY DEFAULT AS IDENTITY")
+	} else if col.AutoIncrement {
 		b.WriteString(" AUTO_INCREMENT")
 	}
 	if col.DefaultValue != nil {
 		b.WriteString(" DEFAULT " + sqlDefaultLiteral(*col.DefaultValue))
 	}
-	if col.Comment != "" {
+	if col.Comment != "" && !d.postgres {
 		b.WriteString(" COMMENT " + sqlLiteral(col.Comment))
 	}
 	return b.String(), nil
+}
+
+// columnComment returns the statement PostgreSQL needs for a column comment,
+// if there is one. MySQL takes it in the column definition.
+func (d sqlDialect) columnComment(tableSQL string, col ColumnDef) ([]string, error) {
+	if !d.postgres || col.Comment == "" {
+		return nil, nil
+	}
+	nameSQL, err := d.quoteIdent(col.Name)
+	if err != nil {
+		return nil, err
+	}
+	return []string{"COMMENT ON COLUMN " + tableSQL + "." + nameSQL + " IS " + sqlLiteral(col.Comment)}, nil
+}
+
+// alterColumn is the PostgreSQL form of MODIFY COLUMN. Like MySQL, it replaces
+// the type, the default and whether NULL is allowed.
+func (d sqlDialect) alterColumn(tableSQL string, col ColumnDef) (string, error) {
+	if col.AutoIncrement {
+		return "", fmt.Errorf("alter table modify_column: auto increment cannot be set on an existing PostgreSQL column")
+	}
+	nameSQL, err := d.quoteIdent(col.Name)
+	if err != nil {
+		return "", err
+	}
+	dataType, err := formatAgentDataType(col)
+	if err != nil {
+		return "", err
+	}
+	comment, err := d.columnComment(tableSQL, col)
+	if err != nil {
+		return "", err
+	}
+	alter := "ALTER COLUMN " + nameSQL
+	// The old default goes first: it may not cast to the new type.
+	changes := []string{alter + " DROP DEFAULT", alter + " TYPE " + dataType}
+	if col.DefaultValue != nil {
+		changes = append(changes, alter+" SET DEFAULT "+sqlDefaultLiteral(*col.DefaultValue))
+	}
+	if col.Nullable {
+		changes = append(changes, alter+" DROP NOT NULL")
+	} else {
+		changes = append(changes, alter+" SET NOT NULL")
+	}
+	return strings.Join(append([]string{"ALTER TABLE " + tableSQL + " " + strings.Join(changes, ", ")}, comment...), ";\n"), nil
+}
+
+func (d sqlDialect) createIndex(tableSQL string, def IndexDefinition) (string, error) {
+	nameSQL, err := d.quoteIdent(def.Name)
+	if err != nil {
+		return "", err
+	}
+	if len(def.Columns) == 0 {
+		return "", fmt.Errorf("create index: at least one column is required")
+	}
+	cols, err := d.quoteIdentList(def.Columns)
+	if err != nil {
+		return "", err
+	}
+	indexType, using, err := normalizeIndexType(def.Type)
+	if err != nil {
+		return "", err
+	}
+	if d.postgres && indexType != "" {
+		return "", fmt.Errorf("unsupported PostgreSQL index type %q", indexType)
+	}
+	parts := []string{"CREATE"}
+	if def.IsUnique {
+		parts = append(parts, "UNIQUE")
+	}
+	if indexType != "" {
+		parts = append(parts, indexType)
+	}
+	parts = append(parts, "INDEX", nameSQL, "ON", tableSQL)
+	colSQL := "(" + strings.Join(cols, ", ") + ")"
+	switch {
+	case using == "":
+		parts = append(parts, colSQL)
+	case d.postgres:
+		parts = append(parts, "USING", using, colSQL)
+	default:
+		parts = append(parts, colSQL, "USING", using)
+	}
+	return strings.Join(parts, " "), nil
 }
 
 func formatAgentDataType(col ColumnDef) (string, error) {
@@ -964,15 +1223,15 @@ func formatAgentDataType(col ColumnDef) (string, error) {
 	return fmt.Sprintf("%s(%d)", dataType, *col.Length), nil
 }
 
-func buildAgentInlineIndex(def IndexDefinition) (string, error) {
-	nameSQL, err := quoteIdent(def.Name)
+func (d sqlDialect) buildAgentInlineIndex(def IndexDefinition) (string, error) {
+	nameSQL, err := d.quoteIdent(def.Name)
 	if err != nil {
 		return "", err
 	}
 	if len(def.Columns) == 0 {
 		return "", fmt.Errorf("index %q: at least one column is required", def.Name)
 	}
-	cols, err := quoteIdentList(def.Columns)
+	cols, err := d.quoteIdentList(def.Columns)
 	if err != nil {
 		return "", err
 	}
@@ -994,20 +1253,20 @@ func buildAgentInlineIndex(def IndexDefinition) (string, error) {
 	return out, nil
 }
 
-func buildAgentForeignKey(fk ForeignKeyDefinition) (string, error) {
-	nameSQL, err := quoteIdent(fk.Name)
+func (d sqlDialect) buildAgentForeignKey(fk ForeignKeyDefinition) (string, error) {
+	nameSQL, err := d.quoteIdent(fk.Name)
 	if err != nil {
 		return "", err
 	}
-	cols, err := quoteIdentList(fk.Columns)
+	cols, err := d.quoteIdentList(fk.Columns)
 	if err != nil {
 		return "", err
 	}
-	refTableSQL, err := quoteIdent(fk.RefTable)
+	refTableSQL, err := d.quoteIdent(fk.RefTable)
 	if err != nil {
 		return "", err
 	}
-	refCols, err := quoteIdentList(fk.RefColumns)
+	refCols, err := d.quoteIdentList(fk.RefColumns)
 	if err != nil {
 		return "", err
 	}
@@ -1046,14 +1305,14 @@ func sortedMapKeys(m map[string]any) []string {
 	return keys
 }
 
-func assignments(values map[string]any) ([]string, error) {
+func (d sqlDialect) assignments(values map[string]any) ([]string, error) {
 	if len(values) == 0 {
 		return nil, fmt.Errorf("update row: at least one changed value is required")
 	}
 	keys := sortedMapKeys(values)
 	out := make([]string, 0, len(keys))
 	for _, key := range keys {
-		col, err := quoteIdent(key)
+		col, err := d.quoteIdent(key)
 		if err != nil {
 			return nil, err
 		}
@@ -1062,14 +1321,14 @@ func assignments(values map[string]any) ([]string, error) {
 	return out, nil
 }
 
-func predicate(values map[string]any) (string, error) {
+func (d sqlDialect) predicate(values map[string]any) (string, error) {
 	if len(values) == 0 {
 		return "", fmt.Errorf("primary-key predicate is required")
 	}
 	keys := sortedMapKeys(values)
 	out := make([]string, 0, len(keys))
 	for _, key := range keys {
-		col, err := quoteIdent(key)
+		col, err := d.quoteIdent(key)
 		if err != nil {
 			return "", err
 		}

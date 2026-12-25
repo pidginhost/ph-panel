@@ -17,6 +17,10 @@ index list/create/drop, table DDL lookup, slow-query statement summaries, and
 CSV/SQL export. During rolling upgrades it falls back to the SQL tunnel for
 schema/data reads if the panel proxy has not exposed the typed endpoints yet.
 
+Statements are written for the engine that the agent reports for the database:
+MySQL and MariaDB share one form, PostgreSQL has its own. Table DDL lookup is
+available for MySQL and MariaDB only.
+
 ## Development
 
 ```bash
