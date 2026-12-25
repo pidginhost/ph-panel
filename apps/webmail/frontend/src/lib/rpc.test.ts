@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { call, ref, rpc, RpcError } from "./rpc";
+
+// The module remembers the session of its tab, so every test loads its own.
+let { call, ref, rpc, RpcError } = await import("./rpc");
 
 function mockFetchOnce(body: unknown, init: ResponseInit = { status: 200 }): void {
   vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
@@ -44,7 +46,8 @@ function captureJsdomNavigationErrors(): unknown[][] {
   return errors;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+  ({ call, ref, rpc, RpcError } = await freshRpcModule());
   document.cookie = "phpanel_webmail_csrf=tok; Path=/";
 });
 
@@ -117,6 +120,33 @@ describe("rpc batch", () => {
       status: 401,
     });
     expect(navigationErrors).toHaveLength(2);
+  });
+
+  it("reloads instead of calling once another login replaced the session", async () => {
+    window.history.pushState({}, "", "/compose/draft-1");
+    const errors = captureJsdomNavigationErrors();
+    const spy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () =>
+        new Response(JSON.stringify({ method_responses: [] })),
+      );
+    await rpc([["Session/me", {}, "0"]]);
+    document.cookie = "phpanel_webmail_csrf=other; Path=/";
+    await expect(rpc([["Draft/set", {}, "0"]])).rejects.toThrow(/session/i);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(errors).toHaveLength(1);
+  });
+
+  it("accepts the new session after a login in this tab", async () => {
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      document.cookie = "phpanel_webmail_csrf=mine; Path=/";
+      return new Response(JSON.stringify({ method_responses: [] }));
+    });
+    await rpc([["Session/me", {}, "0"]]);
+    document.cookie = "phpanel_webmail_csrf=other; Path=/";
+    await rpc([["Session/login", {}, "0"]]);
+    await rpc([["Mailbox/get", {}, "0"]]);
+    expect(spy).toHaveBeenCalledTimes(3);
   });
 
   it("primes csrf on cold load: empty header first, then the re-minted token", async () => {

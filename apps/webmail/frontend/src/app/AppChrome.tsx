@@ -15,14 +15,9 @@
 
 import type { ComponentType, SVGProps } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router";
-import { useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
-import { call } from "@/lib/rpc";
-import { clearThemeManifestQueries, invalidateThemeQueries } from "@/app/theme";
-import { invalidateDisplayDensityQuery } from "@/app/displayDensity";
 import { useAuth } from "@/features/auth/authStore";
 import { useBootstrapIdentity } from "@/features/auth/useBootstrapIdentity";
-import { clearCollapsedFoldersQuery } from "@/features/inbox/collapsedFolders";
 import {
   CalendarIcon,
   ContactsIcon,
@@ -70,30 +65,11 @@ function railInitials(email: string): string {
 
 export function AppChrome() {
   const nav = useNavigate();
-  const queryClient = useQueryClient();
   const ownerEmail = useAuth((s) => s.ownerEmail);
-  const setOwnerEmail = useAuth((s) => s.setOwnerEmail);
 
   // Seed a default sender identity on first authenticated load so compose
   // + inline quick-reply work on a freshly provisioned mailbox.
   useBootstrapIdentity();
-
-  function onLogout() {
-    setOwnerEmail(null);
-    void (async () => {
-      try {
-        await call("Session/logout");
-      } catch (err) {
-        console.warn("logout failed", err);
-      } finally {
-        clearCollapsedFoldersQuery(queryClient);
-        clearThemeManifestQueries(queryClient);
-        invalidateThemeQueries(queryClient);
-        invalidateDisplayDensityQuery(queryClient);
-        nav("/login");
-      }
-    })();
-  }
 
   return (
     <div className="flex h-screen bg-background text-foreground">
@@ -120,7 +96,7 @@ export function AppChrome() {
           )}
           <button
             type="button"
-            onClick={onLogout}
+            onClick={() => nav("/logout")}
             title="Sign out"
             aria-label="Sign out"
             className="flex size-11 items-center justify-center rounded-xl text-muted-foreground transition hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"

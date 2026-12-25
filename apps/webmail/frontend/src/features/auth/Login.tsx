@@ -18,11 +18,9 @@ import { call, RpcError } from "@/lib/rpc";
 import type { SessionLoginOut } from "@/lib/types";
 import { invalidateDisplayDensityQuery } from "@/app/displayDensity";
 import { invalidateThemeQueries } from "@/app/theme";
-import {
-  clearCollapsedFoldersQuery,
-  invalidateCollapsedFoldersQuery,
-} from "@/features/inbox/collapsedFolders";
+import { invalidateCollapsedFoldersQuery } from "@/features/inbox/collapsedFolders";
 import { useAuth } from "./authStore";
+import { clearAccountState } from "./clearAccountState";
 
 export default function Login() {
   const [email, setEmail] = useState("");
@@ -45,8 +43,9 @@ export default function Login() {
         password,
         remember,
       });
+      // The previous session may have expired without a sign-out.
+      clearAccountState(queryClient);
       setOwnerEmail(body.email);
-      clearCollapsedFoldersQuery(queryClient);
       invalidateCollapsedFoldersQuery(queryClient);
       invalidateThemeQueries(queryClient);
       invalidateDisplayDensityQuery(queryClient);

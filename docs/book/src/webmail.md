@@ -25,6 +25,11 @@ Resetting the mailbox password, or suspending or deleting the mailbox,
 revokes its sessions and cancels logins already checking credentials.
 Suspending its domain or hosting account refuses sessions until it is
 active again.
+
+A browser tab holds the data of one mailbox. Signing out or signing in
+drops it. When another tab signs in, the older tab loads the new mailbox
+on its next request.
+
 Cleanup interrupts active IMAP commands and reconnects without waiting
 for a LOGOUT response, so a stalled server cannot hold up other sessions.
 Deletion and liveness queries have separate time limits. A blocked deletion

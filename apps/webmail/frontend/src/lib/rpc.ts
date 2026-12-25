@@ -61,16 +61,31 @@ function redirectToLogin(): void {
   window.location.assign("/login");
 }
 
+// tabCsrfToken identifies the session this tab was loaded for. The cookies
+// are shared by all tabs, so a login in another tab replaces them here too.
+let tabCsrfToken = "";
+
 export async function rpc(calls: MethodCall[]): Promise<MethodResponse[]> {
+  const csrfToken = readCsrfToken();
+  const isLogin = calls.some(([name]) => name === "Session/login");
+  if (!isLogin) {
+    if (tabCsrfToken && csrfToken && tabCsrfToken !== csrfToken) {
+      // Do not mix the data of two mailboxes: load the new one.
+      window.location.assign("/inbox");
+      throw new RpcError("auth", "the session was replaced in another tab");
+    }
+    tabCsrfToken = csrfToken;
+  }
   const res = await fetch("/api/rpc", {
     method: "POST",
     credentials: "same-origin",
     headers: {
       "Content-Type": "application/json",
-      "X-CSRF-Token": readCsrfToken(),
+      "X-CSRF-Token": csrfToken,
     },
     body: JSON.stringify({ using: USING, method_calls: calls }),
   });
+  if (isLogin) tabCsrfToken = readCsrfToken();
   if (res.status === 401) {
     redirectToLogin();
     throw new RpcError("auth", "unauthorized", { status: 401 });
