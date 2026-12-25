@@ -588,7 +588,7 @@ func (h *AgentPushHooks) resendDomain(ctx context.Context, e Event) {
 
 // resendRemoval withdraws a domain its account no longer has. With moved, the
 // name belongs to another account, which must not keep the former owner's
-// copy on the node. A refusal means that there was nothing left to remove.
+// copy on the node. Finding nothing left to remove is no failure.
 func (h *AgentPushHooks) resendRemoval(ctx context.Context, gone Event, moved bool) {
 	removeCtx, result := backgroundAgentPushes(ctx)
 	switch {
@@ -600,7 +600,7 @@ func (h *AgentPushHooks) resendRemoval(ctx context.Context, gone Event, moved bo
 		h.resourceTurns.deliver(removeCtx, h.accounts, gone, 0, h.onDomainDeleted)
 	}
 	var refused *agentRejection
-	if err := result(); err != nil && !errors.As(err, &refused) {
+	if err := result(); err != nil && (!errors.As(err, &refused) || !alreadyDeleted(refused.message)) {
 		recordPushError(ctx, err)
 	}
 }

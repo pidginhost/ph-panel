@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - FTP archives stop if files grow beyond the archive limits.
 - Manager tabs no longer reuse cached account data after switching accounts.
 - Sites and DNS zones keep their latest settings when changes overlap, even during account setup or after a domain is removed and added again.
+- A domain that moves to another account during an earlier change no longer stays on the old account.
 - Cron jobs and database user grants keep the latest changes when updates arrive out of order.
 - The DNS tab and API now refuse records the nameserver cannot use, which stopped later DNS changes of the domain, and accept full names such as www.example.com.
 - DNS zone import now reads normal zone files, including repeated names, multi-line values and $ORIGIN, and lists every record it skips with the reason.

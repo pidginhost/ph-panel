@@ -460,12 +460,15 @@ func TestInitialDomainDeliveryAlongsideDNS(t *testing.T) {
 }
 
 // refusingPusher answers removals like a node that no longer has the domain.
-type refusingPusher struct{ heldPusher }
+type refusingPusher struct {
+	heldPusher
+	reason string
+}
 
 func (p *refusingPusher) PushWithRetry(ctx context.Context, node uuid.UUID, req *agentv1.ChangeRequest, policy RetryPolicy) (*agentv1.ChangeResult, error) {
 	result, err := p.heldPusher.PushWithRetry(ctx, node, req, policy)
 	if req.Type == agentv1.ChangeType_DELETE {
-		return &agentv1.ChangeResult{Message: "domain not found for delete"}, nil
+		return &agentv1.ChangeResult{Message: p.reason}, nil
 	}
 	return result, err
 }
@@ -480,7 +483,7 @@ func TestOvertakenPushOfMovedDomainLeavesOneOwner(t *testing.T) {
 			domains := repo.NewDomainRepo(db)
 			old, err := domains.FindByID(t.Context(), domainID)
 			require.NoError(t, err)
-			pusher := &refusingPusher{heldPusher{atNode: make(chan struct{}), released: make(chan struct{})}}
+			pusher := &refusingPusher{heldPusher{atNode: make(chan struct{}), released: make(chan struct{})}, "domain not found for delete: " + old.Name}
 			var workers sync.WaitGroup
 			hooks := NewAgentPushHooks(nil, db, nil, slog.Default())
 			hooks.pusher, hooks.pushTimeout = pusher, 5*time.Second
@@ -526,7 +529,7 @@ func TestOvertakenPushOfMovedDomainLeavesOneOwner(t *testing.T) {
 }
 
 // Sending a removal again finds nothing left to remove. That is no failure
-// for a caller that waits.
+// for a caller that waits; any other refusal is.
 func TestRepeatedRemovalAcceptsAnEmptyNode(t *testing.T) {
 	db, account, domainID := resourceEventFixture(t)
 	domains := repo.NewDomainRepo(db)
@@ -534,8 +537,14 @@ func TestRepeatedRemovalAcceptsAnEmptyNode(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, domains.Delete(t.Context(), d.ID))
 	hooks := NewAgentPushHooks(nil, db, nil, slog.Default())
-	hooks.pusher, hooks.pushTimeout = &refusingPusher{heldPusher{held: true}}, 5*time.Second
-	ctx, result := SynchronousAgentPushes(t.Context())
-	hooks.resendDomain(ctx, Event{Type: EventDomainDeleted, AccountID: account, Domain: d})
-	require.NoError(t, result())
+	for reason, failed := range map[string]bool{
+		"domain not found for delete: " + d.Name: false,
+		"tenant not found: " + account.String():  false,
+		"web: nginx did not reload":              true,
+	} {
+		hooks.pusher, hooks.pushTimeout = &refusingPusher{heldPusher{held: true}, reason}, 5*time.Second
+		ctx, result := SynchronousAgentPushes(t.Context())
+		hooks.resendDomain(ctx, Event{Type: EventDomainDeleted, AccountID: account, Domain: d})
+		require.Equal(t, failed, result() != nil, reason)
+	}
 }
