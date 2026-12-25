@@ -93,7 +93,9 @@ func (s *MigrationService) StagedArchiveOffset(ctx context.Context, job *models.
 	}
 	defer closeConn() //nolint:errcheck
 
-	status, err := client.GetStagingStatus(ctx, &agentv1.GetStagingStatusRequest{StagingId: job.StagingID})
+	callCtx, cancel := context.WithTimeout(ctx, nodeCallTimeout)
+	defer cancel()
+	status, err := client.GetStagingStatus(callCtx, &agentv1.GetStagingStatusRequest{StagingId: job.StagingID})
 	if err != nil {
 		return 0, fmt.Errorf("cpanel migration: read the staged archive size: %w", err)
 	}

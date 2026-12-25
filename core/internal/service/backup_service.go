@@ -43,6 +43,28 @@ var ErrBackupRepositoryMismatch = errors.New("backup repository settings are not
 // remove the snapshot a restore is reading. Retry once the job is done.
 var ErrBackupRepositoryBusy = repo.ErrBackupRepositoryBusy
 
+// ErrBackupNodeTimeout marks an agent call that ran out of its whole time
+// limit. The node accepted the call and never answered, so more calls to it in
+// the same pass would each wait as long.
+var ErrBackupNodeTimeout = errors.New("backup: the node did not finish in time")
+
+// Limits of one agent call, far above what a large tenant needs. They match
+// AccountMigrationJobTimeout and RestoreJobTimeout, which already bound the
+// same work elsewhere. Tests shorten them.
+var (
+	backupCallTimeout = 12 * time.Hour
+	forgetCallTimeout = 6 * time.Hour
+)
+
+// nodeCallError adds ErrBackupNodeTimeout to err when callCtx ended on its own
+// limit rather than with its parent.
+func nodeCallError(parent, callCtx context.Context, err error) error {
+	if errors.Is(callCtx.Err(), context.DeadlineExceeded) && parent.Err() == nil {
+		return fmt.Errorf("%w: %w", ErrBackupNodeTimeout, err)
+	}
+	return err
+}
+
 // BackupService orchestrates per-tenant backup, restore, and
 // forget calls against the agent. Catalog rows are panel-owned;
 // agent reports back the snapshot id + bytes + sha256 that the
@@ -204,13 +226,16 @@ func (s *BackupService) RunBackupForAccount(ctx context.Context, accountID uuid.
 	if err != nil {
 		return fail("username lookup: "+err.Error(), fmt.Errorf("backup: username lookup: %w", err))
 	}
-	res, err := cli.BackupTenant(runCtx, &agentv1.BackupTenantRequest{
+	callCtx, cancelCall := context.WithTimeout(runCtx, backupCallTimeout)
+	defer cancelCall()
+	res, err := cli.BackupTenant(callCtx, &agentv1.BackupTenantRequest{
 		TenantId:       acct.ID.String(),
 		Username:       username,
 		RetentionClass: retentionClass,
 		CatalogId:      pending.ID.String(),
 	})
 	if err != nil {
+		err = nodeCallError(runCtx, callCtx, err)
 		return fail(err.Error(), fmt.Errorf("backup: agent rpc: %w", err))
 	}
 	if !res.Success {
@@ -597,9 +622,11 @@ func (s *BackupService) forgetSnapshot(ctx context.Context, node *models.Node, s
 		return fmt.Errorf("backup: dial agent: %w", err)
 	}
 	defer cli.Close() //nolint:errcheck
-	res, err := cli.ForgetBackup(ctx, &agentv1.ForgetBackupRequest{SnapshotId: snapshotID})
+	callCtx, cancel := context.WithTimeout(ctx, forgetCallTimeout)
+	defer cancel()
+	res, err := cli.ForgetBackup(callCtx, &agentv1.ForgetBackupRequest{SnapshotId: snapshotID})
 	if err != nil {
-		return fmt.Errorf("backup: forget rpc: %w", err)
+		return fmt.Errorf("backup: forget rpc: %w", nodeCallError(ctx, callCtx, err))
 	}
 	if !res.Success {
 		return fmt.Errorf("backup: forget failed: %s", res.Message)

@@ -163,6 +163,11 @@ its staging slot. A refused release is retried by the worker every five minutes
 until the node reports the slot gone. The panel retains the slot id and refuses
 job deletion until release is confirmed. Each release attempt has a 30-second
 deadline so an unresponsive node does not stall the worker.
+
+The same 30 seconds apply to every short question the worker asks a node, and
+the job asks again later. Fetching, reading or applying the archive may take up
+to 24 hours each. A step that reaches that limit fails the job.
+
 A node whose agent predates the release
 call keeps the archive until its 48-hour expiry, and the panel logs a warning
 naming the job and slot.

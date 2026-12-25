@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
@@ -117,6 +118,26 @@ type MigrationService struct {
 	nodes               NodeFinder
 	staticSites         StaticSiteReader
 	deny                netguard.DenyFunc
+}
+
+// Limits for calls to a node. One runner works through every job, so a node
+// that never answers would stop them all. Tests shorten both.
+var (
+	// nodeCallTimeout is for questions a node answers at once.
+	nodeCallTimeout = 30 * time.Second
+	// nodeWorkTimeout is for fetching, reading and applying a whole archive.
+	// It ends well before the staging slot expires after 48 hours.
+	nodeWorkTimeout = 24 * time.Hour
+)
+
+// nodeWorkError names the limit once node work has used all of it. The raw
+// deadline error means "try again", and another try would hold the runner for
+// just as long, so the job fails and the operator decides.
+func nodeWorkError(ctx, callCtx context.Context, err error) error {
+	if err != nil && ctx.Err() == nil && errors.Is(callCtx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("cpanel migration: the node did not finish within %s", nodeWorkTimeout)
+	}
+	return err
 }
 
 func NewMigrationService(deps MigrationDeps) *MigrationService {
@@ -449,7 +470,9 @@ func runStaging(
 		return nil, fmt.Errorf("cpanel migration: mint the fetch credential: %w", err)
 	}
 
-	resp, err = agent.StageArchive(ctx, &agentv1.StageArchiveRequest{
+	callCtx, cancel := context.WithTimeout(ctx, nodeWorkTimeout)
+	defer cancel()
+	resp, err = agent.StageArchive(callCtx, &agentv1.StageArchiveRequest{
 		TenantId:           TenantIDForJob(job.ID).String(),
 		SourceHost:         job.SourceHost,
 		SourcePort:         21, // The stored source port addresses UAPI, not FTP.
@@ -463,7 +486,7 @@ func runStaging(
 		// the node's own egress policy, not the source being down, and the
 		// raw dial error sends an operator looking in the wrong place.
 		return nil, fmt.Errorf("cpanel migration: the node could not fetch the archive: %w",
-			explainStagingFetch(err))
+			nodeWorkError(ctx, callCtx, explainStagingFetch(err)))
 	}
 	return resp, nil
 }

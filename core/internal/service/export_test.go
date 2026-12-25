@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"net/netip"
+	"testing"
 	"time"
 
 	"github.com/google/uuid"
@@ -91,4 +92,12 @@ func (r *AccountRepairer) RunAtOnce() {
 // PushNow runs one repair of accountID and returns its result.
 func (r *AccountRepairer) PushNow(ctx context.Context, accountID uuid.UUID) error {
 	return r.push(ctx, accountID)
+}
+
+// ShortenBackupCalls lowers the agent call limits of backups and forgets.
+func ShortenBackupCalls(t *testing.T, limit time.Duration) {
+	t.Helper()
+	backup, forget := backupCallTimeout, forgetCallTimeout
+	backupCallTimeout, forgetCallTimeout = limit, limit
+	t.Cleanup(func() { backupCallTimeout, forgetCallTimeout = backup, forget })
 }

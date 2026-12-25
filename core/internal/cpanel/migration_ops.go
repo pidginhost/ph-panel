@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -388,7 +387,7 @@ func (s *MigrationService) releaseStaging(ctx context.Context, job *models.Cpane
 		return errors.New("cpanel migration: no node dialer is configured")
 	}
 	// Cleanup must yield to other jobs even if the node never answers.
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, nodeCallTimeout)
 	defer cancel()
 	client, closeConn, err := s.agent(ctx, *job.NodeID)
 	if err != nil {

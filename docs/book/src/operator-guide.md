@@ -331,6 +331,11 @@ even in a long pass. A running row with a lapsed heartbeat does not count, so a
 crash does not cost the tenant that day's backup. A backup whose caller goes
 away still records its outcome.
 
+The pass visits nodes one after another. One tenant's backup may take up to 12
+hours and one forget up to 6. A node that reaches a limit is marked as failed
+for that tenant and left until the next pass, so it cannot stop the backups of
+the other nodes.
+
 The hourly retention sweep forgets expired snapshots, which prunes the whole
 restic repository under an exclusive lock. It does not run during a backup
 pass. It leaves a snapshot for the next sweep while a backup, full restore, or
