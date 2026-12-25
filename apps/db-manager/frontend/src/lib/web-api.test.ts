@@ -46,6 +46,16 @@ describe("cookie-scoped database API", () => {
     expect(new Headers(init.headers).get("X-CSRF-Token")).toBe("token+value");
   });
 
+  it("reads exports as text", async () => {
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(new Response("id,name\n1,Ada\n"))
+      .mockResolvedValueOnce(new Response("INSERT INTO `users` VALUES (1);\n")));
+    const api = createWebDatabaseAPI();
+
+    expect(await api.exportTableCSV("shop", "users")).toBe("id,name\n1,Ada\n");
+    expect(await api.exportTableSQL("shop", "users")).toBe("INSERT INTO `users` VALUES (1);\n");
+  });
+
   it("retains the return URL after session expiry", () => {
     const removeItem = vi.fn();
     vi.stubGlobal("sessionStorage", {

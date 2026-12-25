@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - SQL exports from a direct database connection keep quotes, backslashes, line breaks, binary data and dates intact, and importing one never runs stored text as a command.
 - Editing or deleting a row with a very large numeric key over a direct database connection changes that row and not its neighbour.
 - PostgreSQL databases can be changed from the web database manager: edit rows, create, alter and drop tables and indexes, and export a table.
+- Table exports download again in the web database manager, and one that fails partway shows an error and never saves an incomplete file as finished.
 
 ## [1.8.0] - 2026-12-21
 

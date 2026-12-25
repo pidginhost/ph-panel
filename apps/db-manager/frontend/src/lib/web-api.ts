@@ -20,14 +20,22 @@ function createApiClient() {
     }
   }
 
-  async function get<T>(path: string): Promise<T> {
+  async function getResponse(path: string): Promise<Response> {
     const res = await fetch(`${base}${path}`, sessionRequest("GET"));
     rejectExpiredSession(res);
     if (!res.ok) {
       const body = await res.json().catch(() => ({ error: res.statusText }));
       throw new Error(body.error || res.statusText);
     }
-    return res.json();
+    return res;
+  }
+
+  async function get<T>(path: string): Promise<T> {
+    return (await getResponse(path)).json();
+  }
+
+  async function getText(path: string): Promise<string> {
+    return (await getResponse(path)).text();
   }
 
   async function post<T>(path: string, body?: unknown): Promise<T> {
@@ -72,7 +80,7 @@ function createApiClient() {
     return text ? JSON.parse(text) : ({} as T);
   }
 
-  return { get, post, del, put };
+  return { get, getText, post, del, put };
 }
 
 export function createWebDatabaseAPI(): DatabaseManagerAPI {
@@ -123,8 +131,8 @@ export function createWebDatabaseAPI(): DatabaseManagerAPI {
     dropIndex: (db, table, indexName) =>
       api.del(`/databases/${encodeURIComponent(db)}/tables/${encodeURIComponent(table)}/indexes/${encodeURIComponent(indexName)}`),
 
-    exportTableCSV: (db, table) => api.get(`/databases/${encodeURIComponent(db)}/tables/${encodeURIComponent(table)}/export/csv`),
-    exportTableSQL: (db, table) => api.get(`/databases/${encodeURIComponent(db)}/tables/${encodeURIComponent(table)}/export/sql`),
+    exportTableCSV: (db, table) => api.getText(`/databases/${encodeURIComponent(db)}/tables/${encodeURIComponent(table)}/export/csv`),
+    exportTableSQL: (db, table) => api.getText(`/databases/${encodeURIComponent(db)}/tables/${encodeURIComponent(table)}/export/sql`),
     getTableDDL: (db, table) => api.get(`/databases/${encodeURIComponent(db)}/tables/${encodeURIComponent(table)}/ddl`),
     getServerInfo: () => api.get("/server-info"),
 

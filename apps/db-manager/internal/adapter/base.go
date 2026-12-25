@@ -213,7 +213,6 @@ func exportCSV(ctx context.Context, db *sql.DB, query string, w io.Writer) error
 	}
 
 	cw := csv.NewWriter(w)
-	defer cw.Flush()
 
 	if err := cw.Write(cols); err != nil {
 		return fmt.Errorf("write header: %w", err)
@@ -241,7 +240,11 @@ func exportCSV(ctx context.Context, db *sql.DB, query string, w io.Writer) error
 			return fmt.Errorf("write row: %w", err)
 		}
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	cw.Flush()
+	return cw.Error()
 }
 
 // exportInsertStatements writes table data as INSERT statements. literal turns
