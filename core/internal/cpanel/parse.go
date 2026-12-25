@@ -12,6 +12,8 @@ import (
 	"strings"
 
 	yaml "go.yaml.in/yaml/v4"
+
+	"github.com/pidginhost/ph-panel/core/internal/service"
 )
 
 // maxConfigBytes caps how much of any single text-config entry we read
@@ -764,7 +766,7 @@ func ParseZoneFile(zone string, lines []string) []ParsedZoneRecord {
 		case open:
 			rec.Problem = "a parenthesis is not closed"
 		case rec.Type == "MX" || rec.Type == "SRV":
-			pr, rest, ok := splitPriority(rec.Content)
+			pr, rest, ok := splitPriority(fields)
 			if !ok {
 				rec.Problem = "no priority"
 				break
@@ -792,7 +794,7 @@ func quoteBareStrings(fields []string) {
 
 // absoluteTarget resolves a host name in record data against $ORIGIN.
 func absoluteTarget(target, origin string) string {
-	if strings.HasSuffix(target, ".") {
+	if service.DNSNameIsAbsolute(target) {
 		return target
 	}
 	if target == "@" {
@@ -822,12 +824,11 @@ func resolveZoneOrigin(value, currentOrigin, zone string) string {
 	return strings.ToLower(v + "." + currentOrigin)
 }
 
-func ownerToFQDN(owner, zone, origin string) string {
-	o := strings.TrimSpace(owner)
+func ownerToFQDN(o, zone, origin string) string {
 	if o == "@" || o == "" {
 		return firstNonEmpty(origin, zone)
 	}
-	if strings.HasSuffix(o, ".") {
+	if service.DNSNameIsAbsolute(o) {
 		return strings.TrimSuffix(o, ".")
 	}
 	if strings.EqualFold(o, zone) {
@@ -861,8 +862,7 @@ func zoneRelativeName(fqdn, zone string) (string, bool) {
 
 // splitPriority splits a leading integer priority from rdata, returning
 // the priority and the remaining data (MX target, SRV weight/port/target).
-func splitPriority(rdata string) (int, string, bool) {
-	f := strings.Fields(rdata)
+func splitPriority(f []string) (int, string, bool) {
 	if len(f) < 2 {
 		return 0, "", false
 	}
@@ -910,30 +910,18 @@ func zoneFields(line string) []string {
 	}
 	for i := 0; i < len(line); i++ {
 		ch := line[i]
-		if inQuote {
-			b.WriteByte(ch)
-			if escaped {
-				escaped = false
-				continue
-			}
-			switch ch {
-			case '\\':
-				escaped = true
-			case '"':
-				inQuote = false
-			}
+		if !escaped && !inQuote && (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') {
+			flush()
 			continue
 		}
-		switch ch {
-		case ' ', '\t', '\r', '\n':
-			flush()
-		case '"':
-			inField = true
-			inQuote = true
-			b.WriteByte(ch)
-		default:
-			inField = true
-			b.WriteByte(ch)
+		inField = true
+		b.WriteByte(ch)
+		if escaped {
+			escaped = false
+		} else if ch == '\\' {
+			escaped = true
+		} else if ch == '"' {
+			inQuote = !inQuote
 		}
 	}
 	flush()

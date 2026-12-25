@@ -1,6 +1,9 @@
 package account
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestValidateCronSchedule(t *testing.T) {
 	cases := []struct {
@@ -45,6 +48,7 @@ func TestValidateCronScheduleMatchesTheDaemons(t *testing.T) {
 		"60 * * * *", "* 24 * * *", "* * 0 * *", "* * 32 * *", "* * * 0 *", "* * * 13 *", "* * * * 8",
 		"99 * * * *", "5-60 * * * *", "0,60 * * * *", "foo * * * *", "1a * * * *", "jan * * * *",
 		"* mon * * *", "* * * january *", "* * * mon *", "* * * * jan", "* * * * monday",
+		"*/4294967296 * * * *", strings.Repeat("1,", 128) + "1 * * * *",
 		"*/0 * * * *", "0-30/0 * * * *", "5/10 * * * *", "* * * * mon/2", "* * * * */mon", "*/ * * * *", "1/2/3 * * * *",
 		"1,,2 * * * *", ",1 * * * *", "1, * * * *", "1- * * * *", "/5 * * * *",
 		// Refused by some of the daemons.

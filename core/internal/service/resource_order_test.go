@@ -173,3 +173,97 @@ func TestDomainPushesDoNotUseLockedDeliverySlots(t *testing.T) {
 	require.NoError(t, result())
 	require.Len(t, pusher.requests, 2)
 }
+
+func TestDomainPublicationRefusesRemovedDomain(t *testing.T) {
+	db, _, domainID := resourceEventFixture(t)
+	domains := repo.NewDomainRepo(db)
+	d, err := domains.FindByID(t.Context(), domainID)
+	require.NoError(t, err)
+	require.NoError(t, domains.Delete(t.Context(), domainID))
+	pusher := &statusPushRecorder{}
+	hooks := NewAgentPushHooks(nil, db, nil, slog.Default())
+	hooks.pusher = pusher
+	require.ErrorIs(t, hooks.PushDomainDNS(t.Context(), d), ErrAgentPush)
+	require.Empty(t, pusher.requests)
+}
+
+func TestQueuedDomainWithAccountUsesStoredSettings(t *testing.T) {
+	db, account, domainID := resourceEventFixture(t)
+	domains := repo.NewDomainRepo(db)
+	d, err := domains.FindByID(t.Context(), domainID)
+	require.NoError(t, err)
+	acct, err := repo.NewAccountRepo(db).FindByID(t.Context(), account)
+	require.NoError(t, err)
+	pusher := &statusPushRecorder{}
+	var jobs []func()
+	hooks := NewAgentPushHooks(nil, db, nil, slog.Default())
+	hooks.pusher = pusher
+	hooks.WithSpawn(func(fn func()) { jobs = append(jobs, fn) })
+	events := NewEventDispatcher()
+	RegisterAgentPushHooks(events, hooks)
+	events.Emit(t.Context(), Event{Type: EventDomainUpdated, AccountID: account, Account: acct, Domain: d})
+	require.NoError(t, domains.SetDirectoryIndexMode(t.Context(), domainID, "disabled"))
+	for _, job := range jobs {
+		job()
+	}
+	require.Len(t, pusher.requests, 1)
+	require.Equal(t, "disabled", pusher.requests[0].GetDomain().GetDirectoryIndexMode())
+}
+
+func TestDomainWorkerRecoversAndReleasesTurn(t *testing.T) {
+	db, account, domainID := resourceEventFixture(t)
+	hooks := NewAgentPushHooks(nil, db, nil, slog.Default())
+	var worker func()
+	hooks.WithSpawn(func(fn func()) { worker = fn })
+	ran := false
+	hooks.domainHandler(func(context.Context, Event) {
+		ran = true
+		panic("delivery failed")
+	})(t.Context(), Event{Type: EventDomainUpdated, AccountID: account, Domain: &models.Domain{ID: domainID}})
+	require.NotNil(t, worker)
+	require.NotPanics(t, worker)
+	require.True(t, ran)
+	require.Empty(t, hooks.resourceTurns.turns)
+}
+
+func TestDNSPublisherInsideAccountTurn(t *testing.T) {
+	db, account, domainID := resourceEventFixture(t)
+	hooks := NewAgentPushHooks(nil, db, nil, slog.Default())
+	pusher := &statusPushRecorder{}
+	hooks.pusher = pusher
+	d := &models.Domain{ID: domainID, AccountID: account}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	hooks.resourceTurns.inTurn(ctx, hooks.resourceTurns.turn, Event{AccountID: account}, 0, func(ctx context.Context) {
+		require.NoError(t, hooks.PushDomainDNS(ctx, d))
+	})
+	require.Len(t, pusher.requests, 1)
+}
+
+func TestQueuedAccountCreationReloadsInitialDomain(t *testing.T) {
+	db, account, domainID := resourceEventFixture(t)
+	domains := repo.NewDomainRepo(db)
+	d, err := domains.FindByID(t.Context(), domainID)
+	require.NoError(t, err)
+	acct, err := repo.NewAccountRepo(db).FindByID(t.Context(), account)
+	require.NoError(t, err)
+	user, err := repo.NewUserRepo(db).FindByID(t.Context(), acct.UserID)
+	require.NoError(t, err)
+	pusher := &statusPushRecorder{}
+	var jobs []func()
+	hooks := NewAgentPushHooks(nil, db, nil, slog.Default())
+	hooks.pusher = pusher
+	hooks.WithSpawn(func(fn func()) { jobs = append(jobs, fn) })
+	events := NewEventDispatcher()
+	RegisterAgentPushHooks(events, hooks)
+	events.Emit(t.Context(), Event{Type: EventAccountCreated, AccountID: account, Account: acct,
+		User: user, NodeID: acct.NodeID, Domain: d})
+	require.NoError(t, domains.SetDirectoryIndexMode(t.Context(), domainID, "disabled"))
+	for _, job := range jobs {
+		job()
+	}
+	require.Len(t, pusher.requests, 1)
+	created := pusher.requests[0].GetTenant().GetDomains()
+	require.Len(t, created, 1)
+	require.Equal(t, "disabled", created[0].GetDirectoryIndexMode())
+}

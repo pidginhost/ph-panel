@@ -71,3 +71,13 @@ func TestLeftoverZoneOfARemovedDomainDoesNotPinItsNode(t *testing.T) {
 	defer tx.Rollback() //nolint:errcheck
 	require.NoError(t, (&DNSClusterGuard{}).CheckAccountMove(t.Context(), tx, account))
 }
+
+func TestEnsureZoneRefusesLeftoverZone(t *testing.T) {
+	h := newDeletionHarness(t)
+	h.deleteDomain(t)
+	_, err := h.db.Exec(`INSERT INTO dns_zones (domain_id) VALUES ($1)`, h.domain.ID)
+	require.NoError(t, err)
+	zone, err := NewZoneCreator(h.db).EnsureZone(t.Context(), h.domain)
+	require.ErrorIs(t, err, ErrDomainRemoved)
+	require.Nil(t, zone)
+}

@@ -40,6 +40,14 @@ func (c *ZoneCreator) EnsureZone(ctx context.Context, domain *models.Domain) (*m
 		return nil, fmt.Errorf("find DNS zone for %s: %w", domain.Name, err)
 	}
 	if zone != nil {
+		// Older installations can still have a zone for a removed domain.
+		current, err := repo.NewDomainRepo(c.db).FindByID(ctx, domain.ID)
+		if err != nil {
+			return nil, fmt.Errorf("read the zone's domain: %w", err)
+		}
+		if current == nil || current.Status == models.DomainStatusDeleted {
+			return nil, ErrDomainRemoved
+		}
 		return zone, nil
 	}
 	// The capacity check and the insert share one transaction under the
@@ -61,10 +69,6 @@ func (c *ZoneCreator) EnsureZone(ctx context.Context, domain *models.Domain) (*m
 // ensureZoneTx shares the caller's domain transaction. The caller must
 // hold the fleet lock so capacity is reserved by the inserted zone.
 func (c *ZoneCreator) ensureZoneTx(ctx context.Context, tx *sql.Tx, domain *models.Domain) (*models.DnsZone, error) {
-	zone, err := c.zones.FindByDomainIDTx(ctx, tx, domain.ID)
-	if err != nil || zone != nil {
-		return zone, err
-	}
 	// The caller may have read the domain before its removal committed. The
 	// row lock holds off a removal until this transaction ends.
 	current, err := repo.NewDomainRepo(tx).FindByIDForUpdate(ctx, domain.ID)
@@ -73,6 +77,10 @@ func (c *ZoneCreator) ensureZoneTx(ctx context.Context, tx *sql.Tx, domain *mode
 	}
 	if current == nil || current.Status == models.DomainStatusDeleted {
 		return nil, ErrDomainRemoved
+	}
+	zone, err := c.zones.FindByDomainIDTx(ctx, tx, domain.ID)
+	if err != nil || zone != nil {
+		return zone, err
 	}
 	var dedicated bool
 	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM accounts WHERE id=$1 AND kind='static')", domain.AccountID).Scan(&dedicated); err != nil {

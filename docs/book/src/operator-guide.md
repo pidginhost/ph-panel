@@ -1039,9 +1039,11 @@ the panel, keep the files" after either answer.
 Files that were kept must be deleted before the app is installed there again:
 the node installs nothing where it finds an earlier install, and the record is
 marked `wrote_nothing`. An install that got its own new database then ends as
-failed, and that database is removed. Releases before this one stored an
-install over existing files as a normal one, without the mark, so uninstalling
-such an entry still deletes those files.
+failed. Cleanup removes only the database created for that install. If another
+app now uses it, the account keeps it as an ordinary database. If the node
+cannot confirm removal, retry by uninstalling the failed entry.
+Earlier releases stored an install over existing files without the mark.
+Uninstalling such an entry still deletes those files.
 
 `GET` on the same address answers with the status of an install: `installing`,
 or one of the final `ready`, `failed` and `unconfirmed`. Only a failure that the
@@ -1654,13 +1656,15 @@ whole zone update over one record it cannot read:
 - `422 invalid_record_content`: the value does not fit the type.
 - `422 invalid_record_ttl`: the TTL is above 2147483647 seconds.
 
-An edit is checked only in the parts it changes. A CNAME next to other records
-of the same name is still accepted and the nameserver refuses it.
+An edit is checked only in the parts it changes. Omitting the comment or
+priority keeps it. Send an empty comment to clear it. Changing the TTL leaves
+relative targets as written. A CNAME next to other records of the same name
+is still accepted and the nameserver refuses it.
 
-A zone import takes a zone file as BIND reads it: `$TTL`, `$ORIGIN`, lines that
-repeat the last name, values in parentheses and several quoted strings. It
-replaces the records of the domain and lists each record it skipped with a
-reason. A zone export can be imported again.
+Zone import accepts `$TTL`, `$ORIGIN`, lines that repeat the last name, values
+in parentheses, escaped spaces and several quoted strings. It replaces the
+domain's records and lists each skipped record with a reason. A zone export
+can be imported again.
 
 ### Extra CAA issuers
 

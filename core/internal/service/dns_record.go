@@ -23,6 +23,16 @@ type DNSRecordError struct {
 
 func (e *DNSRecordError) Error() string { return e.Detail }
 
+// DNSNameIsAbsolute distinguishes a root dot from an escaped label byte.
+func DNSNameIsAbsolute(name string) bool {
+	before, dot := strings.CutSuffix(name, ".")
+	return dot && !endsWithEscape(before)
+}
+
+func endsWithEscape(s string) bool {
+	return (len(s)-len(strings.TrimRight(s, "\\")))%2 != 0
+}
+
 // DNSOwnerName maps the labels of a record owner to the form DNS uses. Owner
 // labels may contain underscores or wildcards, so each label is mapped on its
 // own, without hosted-domain syntax for the whole name. IDNA separators are
@@ -30,7 +40,15 @@ func (e *DNSRecordError) Error() string { return e.Detail }
 // label still tells absolute from relative owners.
 func DNSOwnerName(name string) string {
 	name = strings.NewReplacer("。", ".", "．", ".", "｡", ".").Replace(name)
-	return strings.Join(domainname.LookupNames(strings.Split(strings.TrimSpace(name), ".")), ".")
+	labels := strings.Split(name, ".")
+	mapped := domainname.LookupNames(labels)
+	for i, label := range labels {
+		// LookupNames trims each label. A final escaped blank is data.
+		if strings.HasSuffix(label, " ") && endsWithEscape(label[:len(label)-1]) {
+			mapped[i] = strings.ToLower(label)
+		}
+	}
+	return strings.Join(mapped, ".")
 }
 
 // NormalizeDNSRecord checks a new record as a whole and brings its name and
@@ -42,7 +60,7 @@ func NormalizeDNSRecord(rec *models.DnsRecord, zone string) error {
 	if err := ValidateDNSRecordTTL(rec.TTL); err != nil {
 		return err
 	}
-	return ValidateDNSRecordData(rec, zone)
+	return ValidateDNSRecordEdit(&models.DnsRecord{}, rec, zone)
 }
 
 // NormalizeDNSRecordName makes rec's owner relative to zone, "@" for the zone
@@ -53,12 +71,18 @@ func NormalizeDNSRecord(rec *models.DnsRecord, zone string) error {
 func NormalizeDNSRecordName(rec *models.DnsRecord, zone string) error {
 	name := DNSOwnerName(rec.Name)
 	zone = strings.TrimSuffix(DNSOwnerName(zone), ".")
-	full := strings.TrimSuffix(name, ".")
+	full := name
+	if DNSNameIsAbsolute(name) {
+		full = strings.TrimSuffix(name, ".")
+	}
 	switch {
 	case name == "@" || name == "" || full == zone:
 		name = "@"
-	case strings.HasSuffix(full, "."+zone):
+	case strings.HasSuffix(full, "."+zone) && DNSNameIsAbsolute(strings.TrimSuffix(full, zone)):
 		name = strings.TrimSuffix(full, "."+zone)
+		if name == "@" {
+			return &DNSRecordError{"invalid_record_name", "use @ alone for the zone apex"}
+		}
 	case full != name:
 		return &DNSRecordError{"invalid_record_name", fmt.Sprintf("%s is outside the zone %s", name, zone)}
 	}
@@ -71,19 +95,25 @@ func NormalizeDNSRecordName(rec *models.DnsRecord, zone string) error {
 	return nil
 }
 
-// ValidateDNSRecordData checks rec's type, content and priority the way the
-// node's nameserver reads them, and trims the content of blanks around it. The
-// checks were compared with knotc zone-set of Knot 3.4.
-func ValidateDNSRecordData(rec *models.DnsRecord, zone string) error {
-	err := validateDNSRecordData(rec, zone)
-	if err != nil {
-		return &DNSRecordError{"invalid_record_content", err.Error()}
-	}
-	if rec.Type == "CNAME" && rec.Name == "@" {
+// ValidateDNSRecordEdit checks only the parts that changed. A zero old
+// record requests validation of all data on creation.
+func ValidateDNSRecordEdit(old, rec *models.DnsRecord, zone string) error {
+	if rec.Type == "CNAME" && rec.Name == "@" && (old.Name != rec.Name || old.Type != rec.Type) {
 		return &DNSRecordError{"invalid_record_name", "the domain itself cannot be a CNAME; use A and AAAA records"}
 	}
-	if rec.Type != "TXT" {
-		rec.Content = strings.TrimSpace(rec.Content)
+	if rec.Type == old.Type && (rec.Content == old.Content || rec.Content == DNSContentWithoutPriority(old)) {
+		if rec.Priority != old.Priority && (rec.Type == "MX" || rec.Type == "SRV") &&
+			(rec.Priority < 0 || rec.Priority > math.MaxUint16) {
+			return &DNSRecordError{"invalid_record_content", "the priority must be from 0 to 65535"}
+		}
+		return nil
+	}
+	if err := validateDNSRecordData(rec, zone); err != nil {
+		return &DNSRecordError{"invalid_record_content", err.Error()}
+	}
+	// The last blank in a bare CAA value can be escaped.
+	if rec.Type != "TXT" && rec.Type != "CAA" {
+		rec.Content = strings.Join(DNSDataFields(rec.Content), " ")
 	}
 	return nil
 }
@@ -99,7 +129,7 @@ func validateDNSRecordData(rec *models.DnsRecord, zone string) error {
 	if strings.ContainsAny(rec.Content, "\r\n") {
 		return errors.New("line break in record data")
 	}
-	fields := strings.Fields(dnsRecordData(rec))
+	fields := DNSDataFields(dnsRecordData(rec))
 	numbers := 0
 	form := "one host name"
 	switch rec.Type {
@@ -127,7 +157,7 @@ func validateDNSRecordData(rec *models.DnsRecord, zone string) error {
 	switch {
 	case target == "@" || target == ".":
 		return nil
-	case !strings.HasSuffix(target, "."):
+	case !DNSNameIsAbsolute(target):
 		target += "." + strings.TrimSuffix(zone, ".") + "."
 	}
 	return checkDNSName(target)
@@ -175,16 +205,60 @@ func checkDNSName(name string) error {
 	return nil
 }
 
+// DNSDataFields splits unquoted record data at zone file blanks and
+// comments. Escapes stay intact for the nameserver.
+func DNSDataFields(s string) []string {
+	var fields []string
+	for s != "" {
+		s = strings.TrimLeft(s, " \t")
+		i := 0
+		for i < len(s) && s[i] != ' ' && s[i] != '\t' && s[i] != ';' {
+			if s[i] == '\\' && i+1 < len(s) {
+				i++
+			}
+			i++
+		}
+		if i == 0 {
+			break
+		}
+		fields = append(fields, s[:i])
+		s = s[i:]
+	}
+	return fields
+}
+
+// DNSContentWithoutPriority separates an inline priority in a legacy record
+// so a priority-only edit can leave the rest of the value alone.
+func DNSContentWithoutPriority(rec *models.DnsRecord) string {
+	if rec.Priority == 0 && (rec.Type == "MX" || rec.Type == "SRV") {
+		fields := DNSDataFields(rec.Content)
+		if isCompleteDNSData(fields, priorityFields(rec.Type)) {
+			return strings.TrimLeft(strings.TrimPrefix(strings.TrimLeft(rec.Content, " \t"), fields[0]), " \t")
+		}
+	}
+	return rec.Content
+}
+
+func priorityFields(typ string) int {
+	switch typ {
+	case "MX":
+		return 1
+	case "SRV":
+		return 3
+	}
+	return 0
+}
+
 // dnsRecordData is the data the node gets for rec. MX and SRV rows keep their
 // first field in Priority; a row with priority zero may hold it in the content
 // instead.
 func dnsRecordData(rec *models.DnsRecord) string {
-	numbers := map[string]int{"MX": 1, "SRV": 3}[rec.Type]
+	numbers := priorityFields(rec.Type)
 	if numbers == 0 {
 		return rec.Content
 	}
-	content := strings.TrimSpace(rec.Content)
-	if rec.Priority == 0 && isCompleteDNSData(strings.Fields(content), numbers) {
+	content := strings.TrimLeft(rec.Content, " \t")
+	if rec.Priority == 0 && isCompleteDNSData(DNSDataFields(content), numbers) {
 		return content
 	}
 	return fmt.Sprintf("%d %s", rec.Priority, content)
