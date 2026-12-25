@@ -29,6 +29,7 @@ import (
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
+	"github.com/emersion/go-message/charset"
 
 	"github.com/pidginhost/ph-panel/apps/webmail/internal/mailaddr"
 	"github.com/pidginhost/ph-panel/apps/webmail/internal/tlsutil"
@@ -1126,8 +1127,8 @@ type SendOptions struct {
 	HTML       string
 	InReplyTo  string
 	References []string
-	// Attachments are uploaded as multipart parts. Filename and
-	// ContentType are taken at face value -- the SPA already shows
+	// Attachments are uploaded as multipart parts. The media type in
+	// ContentType is taken at face value -- the SPA already shows
 	// the user what they're attaching, and a misclassified
 	// content-type rejection at the receiver is not a security
 	// risk we need to defend against here.
@@ -1592,7 +1593,7 @@ func decodeHeader(s string) string {
 	if s == "" {
 		return s
 	}
-	dec := mime.WordDecoder{}
+	dec := mime.WordDecoder{CharsetReader: charset.Reader}
 	out, err := dec.DecodeHeader(s)
 	if err != nil {
 		return s
@@ -1715,12 +1716,19 @@ func buildBody(opts SendOptions) builtBody {
 	mixed.WriteString("\r\n")
 	for _, a := range opts.Attachments {
 		fmt.Fprintf(&mixed, "--%s\r\n", mixedBoundary)
-		ct := a.ContentType
-		if ct == "" {
-			ct = "application/octet-stream"
+		// FormatMediaType quotes and encodes the filename. It returns an
+		// empty string for a type it cannot write.
+		mediaType, params, err := mime.ParseMediaType(a.ContentType)
+		if err != nil {
+			mediaType, params = "application/octet-stream", map[string]string{}
 		}
-		fmt.Fprintf(&mixed, "Content-Type: %s; name=\"%s\"\r\n", ct, mime.QEncoding.Encode("utf-8", a.Filename))
-		fmt.Fprintf(&mixed, "Content-Disposition: attachment; filename=\"%s\"\r\n", mime.QEncoding.Encode("utf-8", a.Filename))
+		params["name"] = a.Filename
+		ct := mime.FormatMediaType(mediaType, params)
+		if ct == "" {
+			ct = mime.FormatMediaType("application/octet-stream", map[string]string{"name": a.Filename})
+		}
+		fmt.Fprintf(&mixed, "Content-Type: %s\r\n", ct)
+		fmt.Fprintf(&mixed, "Content-Disposition: %s\r\n", mime.FormatMediaType("attachment", map[string]string{"filename": a.Filename}))
 		mixed.WriteString("Content-Transfer-Encoding: base64\r\n\r\n")
 		mixed.WriteString(base64Wrap(a.Body))
 		mixed.WriteString("\r\n")
