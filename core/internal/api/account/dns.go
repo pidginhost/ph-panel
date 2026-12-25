@@ -633,7 +633,7 @@ func (h *Handler) loadDomainForDNS(w http.ResponseWriter, r *http.Request, write
 	}
 
 	domain, err := h.domains.FindByID(r.Context(), domainID)
-	if err != nil || domain == nil {
+	if err != nil || domain == nil || domain.Status == models.DomainStatusDeleted {
 		httputil.RespondError(w, http.StatusNotFound, "domain_not_found")
 		return nil, false
 	}
@@ -663,6 +663,10 @@ func (h *Handler) getOrCreateZone(w http.ResponseWriter, r *http.Request, domain
 	zone, err := h.zoneCreator.EnsureZone(r.Context(), domain)
 	if errors.Is(err, service.ErrFleetNameserversUnset) {
 		httputil.RespondError(w, http.StatusServiceUnavailable, "dns_setup_required")
+		return nil, false
+	}
+	if errors.Is(err, service.ErrDomainRemoved) {
+		httputil.RespondError(w, http.StatusNotFound, "domain_not_found")
 		return nil, false
 	}
 	if errors.Is(err, service.ErrDomainNameTooLong) {

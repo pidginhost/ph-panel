@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A removed domain no longer keeps a DNS zone that blocks its next owner or changes to its node.
+
 - Builds from source keep the same versions of shared controls and virtual lists when refreshing dependencies.
 - Webmail refreshes sidebar counts even when you open a folder just as new mail arrives.
 - Webmail no longer shows an empty message list now and then when you switch to a folder that has mail.

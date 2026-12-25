@@ -307,3 +307,19 @@ func TestImportDNSZoneSkipsUnsupportedTypes(t *testing.T) {
 		"NS @ ns2.fleet.test.",
 	}, f.zoneRecords(t))
 }
+
+// The former owner of a removed domain has no DNS page for it, and opening
+// one leaves no zone behind.
+func TestDNSRecordsRefuseARemovedDomain(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newApexDNSFixture(t)
+	require.NoError(t, repo.NewDomainRepo(f.db).Delete(t.Context(), uuid.MustParse(f.domainID)))
+
+	requireStatus(t, f.do(t, "GET", "/dns/records", ""), http.StatusNotFound)
+	requireStatus(t, f.do(t, "POST", "/dns/records", `{"type":"A","name":"www","content":"192.0.2.1"}`), http.StatusNotFound)
+	zone, err := repo.NewDnsZoneRepo(f.db).FindByDomainID(t.Context(), uuid.MustParse(f.domainID))
+	require.NoError(t, err)
+	require.Nil(t, zone)
+}

@@ -90,7 +90,7 @@ func (g *DNSClusterGuard) CheckAccountMove(ctx context.Context, tx *sql.Tx, acco
 	}
 	var confirmed bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM dns_zones z JOIN domains d ON d.id = z.domain_id
-		WHERE d.account_id = $1 AND z.primary_confirmed_node_id IS NOT NULL)`, accountID).Scan(&confirmed); err != nil {
+		WHERE d.account_id = $1 AND d.status <> 'deleted' AND z.primary_confirmed_node_id IS NOT NULL)`, accountID).Scan(&confirmed); err != nil {
 		return fmt.Errorf("check published zones of account %s: %w", accountID, err)
 	}
 	if confirmed {
@@ -130,8 +130,9 @@ func (g *DNSClusterGuard) CheckNodeChange(ctx context.Context, tx *sql.Tx, befor
 	var primary, confirmed, pending bool
 	if err := tx.QueryRowContext(ctx, `SELECT
 		EXISTS (SELECT 1 FROM dns_zones z JOIN domains d ON d.id = z.domain_id
-			JOIN accounts a ON a.id = d.account_id WHERE a.node_id = $1),
-		EXISTS (SELECT 1 FROM dns_zones WHERE primary_confirmed_node_id = $1),
+			JOIN accounts a ON a.id = d.account_id WHERE a.node_id = $1 AND d.status <> 'deleted'),
+		EXISTS (SELECT 1 FROM dns_zones z JOIN domains d ON d.id = z.domain_id
+			WHERE z.primary_confirmed_node_id = $1 AND d.status <> 'deleted'),
 		EXISTS (SELECT 1 FROM dns_cluster_tombstones WHERE node_id = $1 AND acked_at IS NULL)`, before.ID).Scan(&primary, &confirmed, &pending); err != nil {
 		return fmt.Errorf("check DNS cluster roles of node %s: %w", before.ID, err)
 	}
@@ -157,7 +158,7 @@ type DNSSECStatusReader interface {
 func CheckSignedZones(ctx context.Context, db repo.DBTX, reader DNSSECStatusReader, accountID, nodeID uuid.UUID) error {
 	rows, err := db.QueryContext(ctx, `SELECT d.name FROM dns_zones z JOIN domains d ON d.id = z.domain_id
 		JOIN nodes n ON n.id = $2 AND n.dns_enabled
-		WHERE d.account_id = $1 ORDER BY d.name`, accountID, nodeID)
+		WHERE d.account_id = $1 AND d.status <> 'deleted' ORDER BY d.name`, accountID, nodeID)
 	if err != nil {
 		return fmt.Errorf("list zones to move: %w", err)
 	}
