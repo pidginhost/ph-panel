@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Webmail no longer shows an empty message list now and then when you switch to a folder that has mail.
 - Webmail always opens, moves and deletes the message shown in the row, also when new mail arrives just after another message is removed.
 - Webmail calendars stay fast when an event repeats too often. An hourly or more frequent series shows only its first date.
+- Webmail shows invitations and calendar events sent from Outlook and Exchange at the right time.
 
 ## [1.8.0] - 2026-12-21
 

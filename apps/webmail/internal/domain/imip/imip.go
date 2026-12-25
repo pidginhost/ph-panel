@@ -23,6 +23,8 @@ import (
 
 	ical "github.com/emersion/go-ical"
 	"github.com/emersion/go-message/mail"
+
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/icaltz"
 )
 
 var (
@@ -83,6 +85,7 @@ func ParseInvite(raw []byte) (Invite, error) {
 	if err != nil {
 		return Invite{}, fmt.Errorf("%w: %v", ErrMalformedInvite, err)
 	}
+	icaltz.Normalize(cal)
 	method, _ := cal.Props.Text(ical.PropMethod)
 	method = strings.ToUpper(strings.TrimSpace(method))
 	if method != "REQUEST" {

@@ -308,6 +308,26 @@ func TestBuildRecurringEventEncodesRawRRuleAndExpandsAfterDecode(t *testing.T) {
 	}
 }
 
+func TestExpandReadsOutlookTimezone(t *testing.T) {
+	obj := objWith("")
+	obj.Data = decodeICS(t, ics(
+		"BEGIN:VEVENT\r\nUID:e1\r\nDTSTAMP:20260101T000000Z\r\n"+
+			"DTSTART;TZID=W. Europe Standard Time:20260327T100000\r\n"+
+			"DTEND;TZID=W. Europe Standard Time:20260327T110000\r\nSUMMARY:Standup\r\n"+
+			"RRULE:FREQ=DAILY;COUNT=4\r\n"+
+			"EXDATE;TZID=W. Europe Standard Time:20260328T100000\r\nEND:VEVENT\r\n"))
+	ws, we := win(t, "2026-03-01T00:00:00Z", "2026-04-01T00:00:00Z")
+	var starts []string
+	for _, inst := range expandObject(obj, "default", ws, we) {
+		starts = append(starts, inst.StartsAt)
+	}
+	// Summer time starts on March 29.
+	want := "2026-03-27T09:00:00Z 2026-03-29T08:00:00Z 2026-03-30T08:00:00Z"
+	if got := strings.Join(starts, " "); got != want {
+		t.Fatalf("starts = %s, want %s", got, want)
+	}
+}
+
 func TestExpandDropsOutsideWindow(t *testing.T) {
 	obj := objWith("")
 	obj.Data = decodeICS(t, ics(

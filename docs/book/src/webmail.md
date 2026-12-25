@@ -148,6 +148,9 @@ series that repeats every hour, minute or second, or more than 24 times a
 day, shows only its first date. CalDAV clients still receive the complete
 event with its rule.
 
+Invitations and events that use a Windows time zone name, as Outlook and
+Exchange write them, are read with the matching IANA zone.
+
 ## Encryption (S/MIME and OpenPGP)
 
 S/MIME signing uses a user-uploaded PKCS#12 certificate; the server

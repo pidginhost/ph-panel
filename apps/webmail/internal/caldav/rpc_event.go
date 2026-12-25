@@ -31,6 +31,7 @@ import (
 
 	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/session"
 	wmhttp "github.com/pidginhost/ph-panel/apps/webmail/internal/http"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/icaltz"
 )
 
 // EventInstanceWire is one expanded occurrence the SPA grid renders. Field
@@ -507,6 +508,7 @@ func expandObject(obj *wcaldav.CalendarObject, calendarID string, winStart, winE
 	if eventID == "" {
 		return nil
 	}
+	icaltz.Normalize(obj.Data)
 	// Preserve the etag verbatim (quotes included) so the SPA can round it
 	// back as a byte-exact If-Match on update.
 	etag := obj.ETag
