@@ -140,6 +140,14 @@ streams it holds the session's
 IMAP connection: other mail requests from the same session wait for it,
 and a client that stops reading for 30 seconds is dropped.
 
+## Calendar limits
+
+A calendar view can cover up to 400 days. It shows at most 2,000
+occurrences of one event and stops when the response reaches 16 MiB. A
+series that repeats every hour, minute or second, or more than 24 times a
+day, shows only its first date. CalDAV clients still receive the complete
+event with its rule.
+
 ## Encryption (S/MIME and OpenPGP)
 
 S/MIME signing uses a user-uploaded PKCS#12 certificate; the server
