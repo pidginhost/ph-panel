@@ -14,6 +14,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { call } from "@/lib/rpc";
 import { useAuth } from "@/features/auth/authStore";
 import { useCompose } from "./composeStore";
+import { textToHtml } from "./textToHtml";
 
 interface TemplateWire {
   id: string;
@@ -168,7 +169,7 @@ export function TemplatePicker() {
     }
     const store = useCompose.getState();
     store.setSubject(t.subject);
-    store.setBody(t.body_html ?? "", t.body_text);
+    store.setBody(t.body_html || textToHtml(t.body_text), t.body_text);
     setOpen(false);
   }
 

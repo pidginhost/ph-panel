@@ -37,6 +37,7 @@ import { useCompose, type Attachment, type ComposeState } from "./composeStore";
 import { useDraftSync } from "./useDraftSync";
 import { hashBlob } from "./hashAttachment";
 import { parseDraftMimeString } from "./draftMime";
+import { textToHtml } from "./textToHtml";
 import { Editor } from "./Editor";
 import { RecipientField } from "./RecipientField";
 import { AttachmentDropZone } from "./AttachmentDropZone";
@@ -188,7 +189,7 @@ export default function Compose() {
             cc: draft.cc_addrs ?? [],
             bcc: draft.bcc_addrs ?? [],
             subject: draft.subject ?? "",
-            bodyHtml: draft.body_html ?? "",
+            bodyHtml: draft.body_html || textToHtml(draft.body_text ?? ""),
             bodyText: draft.body_text ?? "",
             attachments: draft.attachments ?? [],
             contentVersion: draft.content_version ?? 1,
@@ -270,7 +271,7 @@ export default function Compose() {
       cc: parsed.cc,
       bcc: parsed.bcc,
       subject: parsed.subject,
-      bodyHtml: parsed.bodyHtml,
+      bodyHtml: parsed.bodyHtml || textToHtml(parsed.bodyText),
       bodyText: parsed.bodyText,
       attachments,
       contentVersion: 0,

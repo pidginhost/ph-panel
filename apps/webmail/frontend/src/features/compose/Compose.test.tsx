@@ -287,6 +287,10 @@ describe("Compose", () => {
     const state = useCompose.getState();
     expect(callMock).toHaveBeenCalledWith("Draft/get", { draft_id: draftID });
     expect(state.revision).toBe("9:2");
+    await waitFor(() =>
+      expect(document.querySelector(".ProseMirror")).toHaveTextContent("body"),
+    );
+    expect(state.dirty).toBe(false);
     expect(state.attachments).toEqual([
       {
         blob_id: "",
