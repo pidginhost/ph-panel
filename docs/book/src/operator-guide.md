@@ -135,6 +135,11 @@ Provider provisioning (`POST /api/admin/providers/<id>/nodes`) and its retry
 If `PHPANEL_PUBLIC_URL` is unset all three answer `503 public_url_not_configured`
 and mint no token, and provisioning creates no node; the installers in
 `deploy/` set it.
+A retry is accepted only after provisioning has failed. While it is running, or
+once the node is ready, the retry answers `409 provision_not_retryable` and the
+current install command stays valid. A run that ended without recording its
+result, for example in a database outage, can be retried about 41 minutes after
+its last change.
 
 The node preflight panel checks public DNS, reverse DNS, agent reachability, and
 provider VM state. For mail-enabled nodes it also queries the configured DNSBL

@@ -8893,7 +8893,7 @@
             "BearerJWT": []
           }
         ],
-        "summary": "Re-mints the bootstrap token and re-runs the state machine for a node stuck in `error` or for a node where the panel restarted mid-provision.",
+        "summary": "Re-mints the bootstrap token and re-runs the state machine for a node stuck in `error`, where a panel restart mid-provision also leaves it.",
         "tags": [
           "Owner"
         ],

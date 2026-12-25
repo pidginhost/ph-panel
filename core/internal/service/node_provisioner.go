@@ -27,6 +27,10 @@ import (
 // start without one.
 var ErrPanelURLNotConfigured = errors.New("provisioner: PHPANEL_PUBLIC_URL is not configured")
 
+// ErrProvisionNotRetryable reports a retry of a node that is still being set
+// up or is already ready.
+var ErrProvisionNotRetryable = errors.New("provisioner: the node is not waiting for a retry")
+
 // NodeProvisioner drives a node's auto-provisioning lifecycle —
 // from "the operator clicked Add Node from Provider" through
 // "the agent has registered and is ready to accept tenants".
@@ -224,6 +228,7 @@ func (p *NodeProvisioner) Start(ctx context.Context, name string, spec Provision
 	// re-mint via the node detail page.
 	token, _, err := p.tokens.Issue(ctx, node.ID, 1*time.Hour)
 	if err != nil {
+		p.fail(ctx, node.ID, "issue bootstrap token: "+err.Error())
 		return nil, fmt.Errorf("provisioner: issue bootstrap token: %w", err)
 	}
 	p.rememberToken(node.ID, token)
@@ -246,11 +251,9 @@ func (p *NodeProvisioner) Start(ctx context.Context, name string, spec Provision
 // install script writes the token into agent.yaml at install
 // time, so a stale token would fail the bootstrap dance.
 //
-// VM-aware resume: when the node already has a provider_vm_id
-// we MUST NOT replay stageCreate (it would create a duplicate
-// VM). Instead we transition to whichever later stage the node
-// can reasonably resume from — typically cloud_init since the
-// agent isn't bootstrapped yet but the VM exists.
+// Only a node whose last run has ended is accepted; any other gets
+// ErrProvisionNotRetryable. A node with a provider_vm_id resumes after
+// stageCreate, which would otherwise create a duplicate VM.
 func (p *NodeProvisioner) Resume(ctx context.Context, nodeID uuid.UUID) (*StartResult, error) {
 	if p.panelURL == "" {
 		return nil, ErrPanelURLNotConfigured
@@ -259,27 +262,21 @@ func (p *NodeProvisioner) Resume(ctx context.Context, nodeID uuid.UUID) (*StartR
 	if err != nil || node == nil {
 		return nil, fmt.Errorf("node not found")
 	}
+	// Claim the node before minting: a new token would replace the one a
+	// live run is waiting for, and a second run would create a second VM.
+	claimed, err := p.nodes.ClaimProvisionRetry(ctx, nodeID, p.runTimeout())
+	if err != nil {
+		return nil, fmt.Errorf("claim node: %w", err)
+	}
+	if !claimed {
+		return nil, ErrProvisionNotRetryable
+	}
 	token, _, err := p.tokens.Issue(ctx, nodeID, 1*time.Hour)
 	if err != nil {
+		p.fail(ctx, nodeID, "issue bootstrap token: "+err.Error())
 		return nil, fmt.Errorf("issue token: %w", err)
 	}
 	p.rememberToken(nodeID, token)
-
-	// Pick a resume state that reflects what's already been
-	// done. We can't tell from outside whether the agent is
-	// already running on the VM, but we know the VM exists if
-	// provider_vm_id is set; the bootstrap retry loop tolerates
-	// "agent not yet listening" and waits for the operator's
-	// re-pasted install command.
-	resumeState := models.ProvisionStatePending
-	if node.ProviderVMID != nil && *node.ProviderVMID != "" {
-		// Skip stageCreate. stagePollUntilRunning is a no-op
-		// when the VM is already Running, so the cheapest entry
-		// point that still re-runs poll-then-bootstrap is
-		// `creating`.
-		resumeState = models.ProvisionStateCreating
-	}
-	_ = p.nodes.SetProvisionState(ctx, nodeID, resumeState, "")
 
 	installURL := p.panelURL + "/api/install/agent.sh?token=" + token
 	go p.run(nodeID)
@@ -347,19 +344,23 @@ func (p *NodeProvisioner) Shutdown() {
 	}
 }
 
+// runTimeout is the longest one run can take.
+func (p *NodeProvisioner) runTimeout() time.Duration {
+	return p.createPollTimeout + p.bootstrapTimeout + 1*time.Minute
+}
+
 // run is the state-machine loop. Always runs in a goroutine.
 // Per-stage timeouts derive from the process-wide shutdown ctx
 // so a panel SIGTERM cancels every in-flight provisioning.
 // Every transition is committed via SetProvisionState so a
 // panel crash mid-stage leaves a recoverable trail.
 func (p *NodeProvisioner) run(nodeID uuid.UUID) {
-	ctx, cancel := context.WithTimeout(p.shutdownCtx,
-		p.createPollTimeout+p.bootstrapTimeout+1*time.Minute)
+	ctx, cancel := context.WithTimeout(p.shutdownCtx, p.runTimeout())
 	defer cancel()
 
 	node, err := p.nodes.FindByID(ctx, nodeID)
 	if err != nil || node == nil {
-		p.logger.Error("provisioner: node lookup failed", "node_id", nodeID, "error", err)
+		p.fail(ctx, nodeID, fmt.Sprintf("node lookup failed: %v", err))
 		return
 	}
 	if node.ProviderID == nil {
@@ -581,7 +582,13 @@ func (p *NodeProvisioner) stageFinalize(ctx context.Context, node *models.Node, 
 // -> DestroyNodeVM below) so a transient API blip doesn't lose the VM.
 func (p *NodeProvisioner) fail(ctx context.Context, nodeID uuid.UUID, msg string) {
 	p.logger.Error("provisioner: failed", "node_id", nodeID, "error", msg)
-	_ = p.nodes.SetProvisionState(ctx, nodeID, models.ProvisionStateError, msg)
+	// Only a recorded failure can be retried at once, so it is written even
+	// when ctx has ended.
+	ctx, cancel := finalizeContext(ctx)
+	defer cancel()
+	if err := p.nodes.SetProvisionState(ctx, nodeID, models.ProvisionStateError, msg); err != nil {
+		p.logger.Error("provisioner: record failure", "node_id", nodeID, "error", err)
+	}
 }
 
 // DestroyNodeVM removes the provider VM while the caller holds the node's

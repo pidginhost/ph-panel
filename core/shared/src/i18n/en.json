@@ -3316,6 +3316,7 @@
   "errors.provider_not_found": "This provider no longer exists. Reload the page to see the current list.",
   "errors.open_adapter": "The panel could not set up access to the provider. Check its type and credentials",
   "errors.provisioner_not_configured": "Creating servers at a provider is not available on this panel.",
+  "errors.provision_not_retryable": "Setup of this node is still running or already finished, so there is nothing to retry. Reload the page to see its state.",
   "errors.node has no provider; PTR must be set manually at the IaaS": "This node was not created through a provider. Set its reverse DNS (PTR) record at the hosting company.",
   "errors.node missing ip_address or hostname": "The node needs both an IP address and a hostname before reverse DNS can be set.",
   "errors.provider does not support rDNS": "This provider cannot set reverse DNS. Set the PTR record in the provider's own console.",

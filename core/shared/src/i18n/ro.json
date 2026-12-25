@@ -3116,6 +3116,7 @@
   "errors.provider_not_found": "Acest furnizor nu mai există. Reîncărcați pagina pentru a vedea lista actuală.",
   "errors.open_adapter": "Panoul nu a putut configura accesul la furnizor. Verificați tipul și datele de acces ale acestuia",
   "errors.provisioner_not_configured": "Crearea de servere la un furnizor nu este disponibilă pe acest panou.",
+  "errors.provision_not_retryable": "Configurarea acestui nod este în curs sau s-a încheiat deja, deci nu este nimic de reîncercat. Reîncărcați pagina pentru a-i vedea starea.",
   "errors.node has no provider; PTR must be set manually at the IaaS": "Acest nod nu a fost creat printr-un furnizor. Setați înregistrarea reverse DNS (PTR) la compania de găzduire.",
   "errors.node missing ip_address or hostname": "Nodul are nevoie atât de o adresă IP, cât și de un hostname înainte de setarea reverse DNS.",
   "errors.provider does not support rDNS": "Acest furnizor nu poate seta reverse DNS. Setați înregistrarea PTR în consola furnizorului.",

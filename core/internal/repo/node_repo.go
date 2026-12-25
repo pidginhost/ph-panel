@@ -169,6 +169,30 @@ func (r *NodeRepo) SetProvisionState(ctx context.Context, id uuid.UUID, state, e
 	return err
 }
 
+// ClaimProvisionRetry moves a node whose provisioning run has ended back into
+// the state machine and reports whether it did, so of several retries only one
+// starts a run. A run ends in the error state. One that could not record its
+// end, after a crash or a database outage, is taken over once the row has not
+// changed for runTimeout, the longest a run can take.
+//
+// A node that has a VM resumes at creating: that stage only polls the VM, while
+// pending would create another one.
+func (r *NodeRepo) ClaimProvisionRetry(ctx context.Context, id uuid.UUID, runTimeout time.Duration) (bool, error) {
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE nodes SET provision_state = CASE WHEN COALESCE(provider_vm_id, '') = '' THEN $2 ELSE $3 END,
+		 provision_error = NULL, updated_at = NOW()
+		 WHERE id = $1 AND (provision_state = $4
+		   OR (provision_state <> $5 AND updated_at < NOW() - $6 * INTERVAL '1 second'))`,
+		id, models.ProvisionStatePending, models.ProvisionStateCreating, models.ProvisionStateError,
+		models.ProvisionStateReady, runTimeout.Seconds(),
+	)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
 // SetProviderVMID records the provider-side VM identifier and
 // updates ip/agent_url once the VM has booted enough that we know
 // where to dial it.
