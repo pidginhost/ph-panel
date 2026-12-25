@@ -248,4 +248,24 @@ describe("useSearch / buildFilter", () => {
       },
     ]);
   });
+
+  it("keeps each hit on its own thread when one id is gone", async () => {
+    useSearch.getState().setText("invoice");
+    rpcMock.mockResolvedValueOnce([
+      [
+        "Email/query",
+        { ids: ["m3", "m2"], thread_ids: ["t3", "t2"], total: 2 },
+        "0",
+      ],
+      ["Email/get", { list: [{ id: "m2", thread_id: "" }] }, "1"],
+    ]);
+    const { result } = renderHook(() => useSearchResults(25), {
+      wrapper: queryWrapper(),
+    });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(result.current.data?.pages[0]).toMatchObject({
+      rows: [{ thread_id: "t2", email_id: "m2" }],
+      next: 2,
+    });
+  });
 });

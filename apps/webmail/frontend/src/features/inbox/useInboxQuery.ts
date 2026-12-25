@@ -49,6 +49,7 @@ interface EmailQueryBody {
 }
 
 interface EmailGetRow {
+  id: string;
   from?: { email?: string } | string;
   subject?: string;
   preview?: string;
@@ -116,9 +117,10 @@ export function useThreadList({ mailboxId, pageSize = 50 }: QueryArgs) {
       const list = get?.list ?? [];
       const ids = query?.ids ?? [];
       const threadIds = query?.thread_ids ?? [];
-      const rows: ThreadRowData[] = list.map((row, i) => ({
-        thread_id: threadIds[i] ?? "",
-        email_id: ids[i] ?? "",
+      // Email/get leaves out ids that are gone, so positions can differ.
+      const rows: ThreadRowData[] = list.map((row) => ({
+        thread_id: threadIds[ids.indexOf(row.id)] ?? "",
+        email_id: row.id,
         from: fromAddress(row.from),
         subject: row.subject ?? "",
         preview: row.preview ?? "",
@@ -128,7 +130,7 @@ export function useThreadList({ mailboxId, pageSize = 50 }: QueryArgs) {
       return {
         rows,
         total: query?.total ?? rows.length,
-        next: pageParam + rows.length,
+        next: pageParam + ids.length,
       };
     },
     getNextPageParam: (last) =>

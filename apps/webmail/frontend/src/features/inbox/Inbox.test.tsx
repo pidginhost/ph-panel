@@ -52,6 +52,7 @@ vi.mock("@/lib/rpc", () => ({
         {
           list: [
             {
+              id: "m:mbox-inbox:1:1",
               from: "a@x",
               subject: "hi",
               preview: "hello",

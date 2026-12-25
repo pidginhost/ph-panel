@@ -333,6 +333,7 @@ type Folder struct {
 	SpecialUse string `json:"special_use,omitempty"`
 	Messages   uint32 `json:"messages"`
 	Unseen     uint32 `json:"unseen"`
+	UIDNext    uint32 `json:"-"`
 	NoSelect   bool   `json:"no_select,omitempty"`
 }
 
@@ -375,6 +376,7 @@ func (m *MailClient) ListFolders(ctx context.Context) ([]Folder, error) {
 		listOpts.ReturnStatus = &imap.StatusOptions{
 			NumMessages: true,
 			NumUnseen:   true,
+			UIDNext:     true,
 		}
 	}
 	mailboxes, err := m.imap.List("", "*", listOpts).Collect()
@@ -432,6 +434,7 @@ func (m *MailClient) ListFolders(ctx context.Context) ([]Folder, error) {
 			if mb.Status.NumUnseen != nil {
 				f.Unseen = *mb.Status.NumUnseen
 			}
+			f.UIDNext = uint32(mb.Status.UIDNext)
 		} else if !f.NoSelect {
 			// Server didn't honour LIST-STATUS -- issue a STATUS for
 			// the folder. Best-effort: failures are logged but don't
@@ -439,6 +442,7 @@ func (m *MailClient) ListFolders(ctx context.Context) ([]Folder, error) {
 			if st, sErr := m.imap.Status(mb.Mailbox, &imap.StatusOptions{
 				NumMessages: true,
 				NumUnseen:   true,
+				UIDNext:     true,
 			}).Wait(); sErr == nil && st != nil {
 				if st.NumMessages != nil {
 					f.Messages = *st.NumMessages
@@ -446,6 +450,7 @@ func (m *MailClient) ListFolders(ctx context.Context) ([]Folder, error) {
 				if st.NumUnseen != nil {
 					f.Unseen = *st.NumUnseen
 				}
+				f.UIDNext = uint32(st.UIDNext)
 			}
 		}
 		out = append(out, f)

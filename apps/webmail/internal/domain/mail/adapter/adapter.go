@@ -443,15 +443,9 @@ func (q *Querier) MailboxUIDValidity(ctx context.Context, accountID uuid.UUID, m
 
 // StateToken implements methods.EmailQuerier.StateToken and
 // methods.EmailFetcher.StateToken. The token format is
-// "state:<sha256-hex[0:12]>" of "slug|uidvalidity|count". Mailbox
-// mutations bump count (mailclient's STATUS-based Messages counter)
-// or, on rebuild, uidvalidity; either change flips the token so the
-// SPA invalidates its cache.
-//
-// uidnext from the task spec is not exposed by mailclient and a wider
-// IMAP STATUS round-trip is not justified for the Phase-1 SPA, so the
-// token is derived from (uidvalidity, count). The two together still
-// monotonically advance on any mailbox mutation we care about.
+// "state:<sha256-hex[0:12]>" of "slug|uidvalidity|uidnext|count". An
+// arrival bumps uidnext, a removal lowers count and a rebuild changes
+// uidvalidity. Count alone misses one removal plus one arrival.
 func (q *Querier) StateToken(ctx context.Context, accountID uuid.UUID, mailboxID string) (string, error) {
 	if err := validateAccountID(accountID); err != nil {
 		return "", err
@@ -468,10 +462,10 @@ func (q *Querier) StateToken(ctx context.Context, accountID uuid.UUID, mailboxID
 	if err != nil {
 		return "", fmt.Errorf("mail/adapter: list folders: %w", err)
 	}
-	var count uint32
+	var current mailclient.Folder
 	for _, f := range folders {
 		if f.Name == folder {
-			count = f.Messages
+			current = f
 			break
 		}
 	}
@@ -479,13 +473,13 @@ func (q *Querier) StateToken(ctx context.Context, accountID uuid.UUID, mailboxID
 	if err != nil {
 		return "", err
 	}
-	return buildStateToken(mailboxID, uidvalidity, count), nil
+	return buildStateToken(mailboxID, uidvalidity, current), nil
 }
 
 // buildStateToken is the format used by Querier.StateToken and
 // Fetcher.StateToken so both signatures agree on the wire shape.
-func buildStateToken(slug string, uidvalidity, count uint32) string {
-	raw := slug + "|" + strconv.FormatUint(uint64(uidvalidity), 10) + "|" + strconv.FormatUint(uint64(count), 10)
+func buildStateToken(slug string, uidvalidity uint32, folder mailclient.Folder) string {
+	raw := fmt.Sprintf("%s|%d|%d|%d", slug, uidvalidity, folder.UIDNext, folder.Messages)
 	sum := sha256.Sum256([]byte(raw))
 	return "state:" + hex.EncodeToString(sum[:])[:12]
 }
@@ -633,10 +627,10 @@ func (f *Fetcher) StateToken(ctx context.Context, accountID uuid.UUID, mailboxID
 	if err != nil {
 		return "", fmt.Errorf("mail/adapter: list folders: %w", err)
 	}
-	var count uint32
+	var current mailclient.Folder
 	for _, fld := range folders {
 		if fld.Name == folder {
-			count = fld.Messages
+			current = fld
 			break
 		}
 	}
@@ -647,7 +641,7 @@ func (f *Fetcher) StateToken(ctx context.Context, accountID uuid.UUID, mailboxID
 	if !hasFolder || name != folder || uidvalidity == 0 {
 		return "", fmt.Errorf("mail/adapter: uidvalidity unavailable for %q", folder)
 	}
-	return buildStateToken(mailboxID, uidvalidity, count), nil
+	return buildStateToken(mailboxID, uidvalidity, current), nil
 }
 
 // Flagger is the EmailFlagger adapter. Each method resolves the slug,

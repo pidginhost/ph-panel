@@ -722,6 +722,34 @@ func TestQuerierStateTokenDependsOnCount(t *testing.T) {
 	}
 }
 
+// One message leaves and another arrives, so the count stays the same. The
+// thread cache is keyed by the token and would serve ids that are gone.
+func TestStateTokenChangesWhenArrivalReplacesDeletedMessage(t *testing.T) {
+	mc := newFakeMailClient()
+	inboxSlug := mc.seedInbox(t)
+	slugs := buildSlugMap(t, "INBOX")
+	for name, token := range map[string]func(context.Context, uuid.UUID, string) (string, error){
+		"querier": newQuerierWithClient(mc, slugs).StateToken,
+		"fetcher": newFetcherWithClient(mc, slugs).StateToken,
+	} {
+		t.Run(name, func(t *testing.T) {
+			mc.folders[0].UIDNext = 12
+			before, err := token(context.Background(), uuid.New(), inboxSlug)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mc.folders[0].UIDNext = 13
+			after, err := token(context.Background(), uuid.New(), inboxSlug)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if before == after {
+				t.Fatalf("state token did not change after an arrival: %q", before)
+			}
+		})
+	}
+}
+
 func TestQuerierQueryAppliesStructuredFiltersBeforePaging(t *testing.T) {
 	mc := newFakeMailClient()
 	inboxSlug := mc.seedInbox(t)
