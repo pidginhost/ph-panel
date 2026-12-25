@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -417,18 +417,30 @@ func liveWebNameExists(ctx context.Context, db repo.DBTX, name string, deletingA
 		return false, err
 	}
 	for _, d := range domains {
-		if d.AccountID != deletingAccount || d.Type != models.DomainTypeParked {
+		if d.AccountID != deletingAccount {
 			return true, nil
 		}
-		account, err := repo.NewAccountRepo(db).FindByID(ctx, deletingAccount)
+		alias, err := dedicatedAlias(ctx, repo.NewAccountRepo(db), d)
 		if err != nil {
 			return false, err
 		}
-		if account == nil || account.Kind != models.KindStatic {
+		if !alias {
 			return true, nil
 		}
 	}
 	return repo.NewSubdomainRepo(db).ActiveFQDNExists(ctx, name)
+}
+
+// A dedicated alias is sent on its target, never as a standalone vhost.
+func dedicatedAlias(ctx context.Context, accounts *repo.AccountRepo, d models.Domain) (bool, error) {
+	if d.Type != models.DomainTypeParked {
+		return false, nil
+	}
+	account, err := accounts.FindByID(ctx, d.AccountID)
+	if err != nil {
+		return false, fmt.Errorf("load alias account: %w", err)
+	}
+	return account != nil && account.Kind == models.KindStatic, nil
 }
 
 // A site push replaces the entire vhost, including its aliases and release.
@@ -473,7 +485,6 @@ type heldTurnKey struct{}
 // DNS maintenance waits for while it holds the DNS fleet lock.
 func (h *AgentPushHooks) domainHandler(handle EventHandler) EventHandler {
 	send := h.trackDomain(func(ctx context.Context, e Event) {
-		defer recoverResourceEvent(ctx, e)
 		domain, err := h.domains.FindByID(ctx, e.Domain.ID)
 		if err != nil {
 			recordPushError(ctx, fmt.Errorf("load event domain: %w", err))
@@ -534,75 +545,163 @@ func (h *AgentPushHooks) trackDomain(handle EventHandler) EventHandler {
 			name = d.Name
 		}
 		name = domainname.LookupNames([]string{name})[0]
-		if events := h.resourceTurns.pushDomain(name, []Event{e}, func() { handle(ctx, e) }); events != nil {
+		// A waiting caller can reuse its model as soon as its own push returns.
+		owners := h.resourceTurns.pushDomain(name, domainOwners{e.AccountID: e.Domain.ID}, func() {
+			defer recoverResourceEvent(ctx, e)
+			handle(ctx, e)
+		})
+		if len(owners) != 0 {
 			runAfterResourceLock(ctx, func() {
-				// A fresh edit can overtake a correction too. Keep only
-				// one frame even when edits arrive continuously.
-				for events != nil {
-					events = h.resourceTurns.pushDomain(name, events, func() {
-						for _, overlapping := range events {
-							h.resendDomain(ctx, overlapping)
-						}
-					})
-				}
+				h.correctDomain(ctx, name, owners)
 			})
 		}
 	}
 }
 
-// resendDomain leaves the node with the stored state of e's domain, or of the
-// one that has its name now. The push before it may have used up its time.
-func (h *AgentPushHooks) resendDomain(ctx context.Context, e Event) {
-	defer recoverResourceEvent(ctx, e)
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), h.pushTimeout)
+// A continuous stream of edits must not hold a caller or an account turn
+// indefinitely. Give the first correction its own attempt even if the
+// original timed out, then hand any unfinished work to a detached worker.
+func (h *AgentPushHooks) correctDomain(ctx context.Context, name string, owners domainOwners) {
+	wait, cancel := context.WithTimeout(ctx, h.pushTimeout)
 	defer cancel()
-	domain, err := h.domains.FindByID(ctx, e.Domain.ID)
-	if err != nil || domain == nil {
-		if err != nil {
-			recordPushError(ctx, fmt.Errorf("load domain to send again: %w", err))
-		}
-		return
+	correct := func(ctx context.Context) {
+		owners = h.resourceTurns.pushDomain(name, owners, func() {
+			h.resendDomain(ctx, name, owners)
+		})
 	}
-	if domain.AccountID != e.AccountID {
-		return
-	}
-	if domain.Status == models.DomainStatusDeleted {
-		named, err := h.domains.FindActiveByNames(ctx, []string{domain.Name})
-		if err != nil {
-			recordPushError(ctx, fmt.Errorf("load domain to send again: %w", err))
+	for len(owners) != 0 {
+		correct(ctx)
+		if len(owners) != 0 && wait.Err() != nil {
+			recordPushError(ctx, wait.Err())
+			h.spawn(func() {
+				for len(owners) != 0 {
+					bg, result := backgroundAgentPushes(context.Background())
+					correct(bg)
+					if err := result(); err != nil {
+						h.logger.WarnContext(bg, "domain correction failed", "domain", name, "error", err)
+					}
+				}
+			})
 			return
 		}
-		again := slices.IndexFunc(named, func(d models.Domain) bool { return d.AccountID == e.AccountID })
-		if again < 0 {
-			h.resendRemoval(ctx, Event{Type: EventDomainDeleted, AccountID: e.AccountID, Domain: domain}, len(named) > 0)
-			if len(named) == 0 {
-				return
-			}
-			// The removal may have taken the site of the new owner along.
-			again = 0
-		}
-		domain = &named[again]
 	}
-	h.onDomainSSLChanged(ctx, Event{Type: EventDomainUpdated, AccountID: domain.AccountID, Domain: domain})
 }
 
-// resendRemoval withdraws a domain its account no longer has. With moved, the
-// name belongs to another account, which must not keep the former owner's
-// copy on the node. Finding nothing left to remove is no failure.
-func (h *AgentPushHooks) resendRemoval(ctx context.Context, gone Event, moved bool) {
-	removeCtx, result := backgroundAgentPushes(ctx)
-	switch {
-	case moved:
-		h.onDomainDeleted(removeCtx, gone)
-	case ctx.Value(heldTurnKey{}) != nil:
-		guardResourceEvent(removeCtx, h.accounts, gone, h.onDomainDeleted)
-	default:
-		h.resourceTurns.deliver(removeCtx, h.accounts, gone, 0, h.onDomainDeleted)
+// Withdraw stale copies before reading the live site. A removal can be
+// slow, and the owner and its settings can both change during that call.
+func (h *AgentPushHooks) resendDomain(ctx context.Context, name string, owners domainOwners) {
+	defer recoverResourceEvent(ctx, Event{Type: EventDomainUpdated})
+	ctx = context.WithoutCancel(ctx)
+	multiple := len(owners) > 1
+	var previous uuid.UUID
+	for account, id := range owners {
+		read, cancel := context.WithTimeout(ctx, h.pushTimeout)
+		d, err := h.domains.FindByID(read, id)
+		cancel()
+		if err != nil {
+			recordPushError(ctx, fmt.Errorf("load domain to send again: %w", err))
+			continue
+		}
+		if d == nil || d.AccountID != account || domainname.LookupNames([]string{d.Name})[0] != name {
+			continue
+		}
+		previous = account
+		if d.Status == models.DomainStatusDeleted {
+			gone := Event{Type: EventDomainDeleted, AccountID: account, Domain: d}
+			if err := h.resendRemoval(ctx, gone); err != nil {
+				recordPushError(ctx, fmt.Errorf("remove former domain: %w", err))
+			} else {
+				// Later edits need not repeat a completed removal.
+				delete(owners, account)
+			}
+		}
 	}
-	var refused *agentRejection
-	if err := result(); err != nil && (!errors.As(err, &refused) || !alreadyDeleted(refused.message)) {
+	if previous == uuid.Nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, h.pushTimeout)
+	defer cancel()
+	named, err := h.domains.FindActiveByNames(ctx, []string{name})
+	if err != nil {
+		recordPushError(ctx, fmt.Errorf("load current domain owner: %w", err))
+		return
+	}
+	if len(named) == 0 {
+		return
+	}
+	d := &named[0]
+	alias, err := dedicatedAlias(ctx, h.accounts, *d)
+	if err != nil {
 		recordPushError(ctx, err)
+		return
 	}
+	if alias {
+		if d.AliasTargetDomainID != nil {
+			target := Event{Type: EventDomainUpdated, AccountID: d.AccountID, Domain: &models.Domain{ID: *d.AliasTargetDomainID}}
+			if ctx.Value(heldTurnKey{}) != nil {
+				guardResourceEvent(ctx, h.accounts, target, h.onDomainSSLChanged)
+			} else {
+				h.resourceTurns.deliver(ctx, h.accounts, target, 0, h.onDomainSSLChanged)
+			}
+		}
+		return
+	}
+	// Include a newly discovered owner if this correction is overtaken.
+	owners[d.AccountID] = d.ID
+	if multiple || previous != d.AccountID {
+		// The old copy may have prevented the new owner's CREATE.
+		// CREATE replaces an existing copy too, whereas UPDATE needs one.
+		h.onDomainCreated(ctx, Event{Type: EventDomainCreated, AccountID: d.AccountID, Domain: d})
+	} else {
+		h.onDomainSSLChanged(ctx, Event{Type: EventDomainUpdated, AccountID: d.AccountID, Domain: d})
+	}
+}
+
+// Unlike an ordinary delayed deletion, a correction restores the new
+// owner's site afterwards. Only reuse by the former owner or a subdomain
+// blocks this removal. Keep the account lock through the agent call so
+// the former owner cannot reclaim the name between the check and DELETE.
+func (h *AgentPushHooks) resendRemoval(ctx context.Context, gone Event) error {
+	ctx, cancel := context.WithTimeout(ctx, h.pushTimeout)
+	defer cancel()
+	// After the transaction ends we still hold the delivery slot. Never
+	// wait for a second turn here, even when correcting a different owner.
+	if ctx.Value(heldTurnKey{}) == nil {
+		release, err := h.resourceTurns.enter(ctx, gone.AccountID)
+		if err != nil {
+			return fmt.Errorf("wait for domain removal: %w", err)
+		}
+		defer release()
+	}
+	return h.accounts.WithResourceLock(ctx, gone.AccountID, func(db repo.DBTX) error {
+		named, err := repo.NewDomainRepo(db).FindActiveByNames(ctx, []string{gone.Domain.Name})
+		if err != nil {
+			return fmt.Errorf("check reclaimed domain: %w", err)
+		}
+		for _, d := range named {
+			if d.AccountID == gone.AccountID {
+				alias, err := dedicatedAlias(ctx, repo.NewAccountRepo(db), d)
+				if err != nil || !alias {
+					return err
+				}
+			}
+		}
+		if len(named) == 0 {
+			replaced, err := repo.NewSubdomainRepo(db).ActiveFQDNExists(ctx, gone.Domain.Name)
+			if err != nil || replaced {
+				return err
+			}
+		}
+		removeCtx, result := backgroundAgentPushes(ctx)
+		h.onDomainDeleted(removeCtx, gone)
+		err = result()
+		var refused *agentRejection
+		if errors.As(err, &refused) && (refused.message == "domain not found for delete: "+gone.Domain.Name ||
+			refused.message == "tenant not found: "+gone.AccountID.String()) {
+			return nil
+		}
+		return err
+	})
 }
 
 func (h *AgentPushHooks) resourceHandler(handle EventHandler) EventHandler {
@@ -714,11 +813,13 @@ type resourceTurn struct {
 	users int
 }
 
+// domainOwners maps each account to a domain row for the tracked name.
+type domainOwners map[uuid.UUID]uuid.UUID
+
 type domainPush struct {
 	running    int
 	overlapped bool
-	// events has one per account: the name can move between them meanwhile.
-	events []Event
+	owners     domainOwners
 }
 
 func newResourceGate() *resourceGate {
@@ -797,9 +898,9 @@ func (g *resourceGate) deliver(ctx context.Context, accounts *repo.AccountRepo, 
 	guardResourceEvent(context.WithValue(ctx, heldTurnKey{}, e.AccountID), accounts, e, handle)
 }
 
-// pushDomain runs send and returns the events to correct when it was the last
-// of several pushes of name that were under way together.
-func (g *resourceGate) pushDomain(name string, events []Event, send func()) (resend []Event) {
+// Merge on completion so a correction can add a newly discovered owner.
+// Only the last overlapping push receives the collected identities.
+func (g *resourceGate) pushDomain(name string, owners domainOwners, send func()) (resend domainOwners) {
 	g.mu.Lock()
 	push := g.domains[name]
 	if push == nil {
@@ -808,21 +909,22 @@ func (g *resourceGate) pushDomain(name string, events []Event, send func()) (res
 	}
 	push.running++
 	push.overlapped = push.overlapped || push.running > 1
-	for _, e := range events {
-		push.events = slices.DeleteFunc(push.events, func(other Event) bool { return other.AccountID == e.AccountID })
-		push.events = append(push.events, e)
-	}
 	g.mu.Unlock()
 
 	defer func() {
 		g.mu.Lock()
 		defer g.mu.Unlock()
+		if push.overlapped {
+			if push.owners == nil {
+				push.owners = owners
+			} else {
+				maps.Copy(push.owners, owners)
+			}
+		}
 		push.running--
 		if push.running == 0 {
 			delete(g.domains, name)
-			if push.overlapped {
-				resend = push.events
-			}
+			resend = push.owners
 		}
 	}()
 	send()

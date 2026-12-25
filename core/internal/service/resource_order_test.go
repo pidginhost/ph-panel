@@ -538,13 +538,249 @@ func TestRepeatedRemovalAcceptsAnEmptyNode(t *testing.T) {
 	require.NoError(t, domains.Delete(t.Context(), d.ID))
 	hooks := NewAgentPushHooks(nil, db, nil, slog.Default())
 	for reason, failed := range map[string]bool{
-		"domain not found for delete: " + d.Name: false,
-		"tenant not found: " + account.String():  false,
-		"web: nginx did not reload":              true,
+		"domain not found for delete: " + d.Name:         false,
+		"tenant not found: " + account.String():          false,
+		"web: nginx did not reload":                      true,
+		"tenant not found in routing table":              true,
+		"domain not found for delete: other.example.com": true,
 	} {
 		hooks.pusher, hooks.pushTimeout = &refusingPusher{heldPusher{held: true}, reason}, 5*time.Second
 		ctx, result := SynchronousAgentPushes(t.Context())
-		hooks.resendDomain(ctx, Event{Type: EventDomainDeleted, AccountID: account, Domain: d})
+		hooks.resendDomain(ctx, d.Name, domainOwners{account: d.ID})
 		require.Equal(t, failed, result() != nil, reason)
 	}
+}
+
+func TestMovedDomainCorrectionProtectsBothOwners(t *testing.T) {
+	db, former, id := resourceEventFixture(t)
+	_, owner, _ := resourceEventFixture(t)
+	hooks := NewAgentPushHooks(nil, db, nil, slog.Default())
+	ctx, result := SynchronousAgentPushes(t.Context())
+	old, err := hooks.domains.FindByID(ctx, id)
+	require.NoError(t, err)
+	require.NoError(t, hooks.domains.Delete(ctx, id))
+	moved := &models.Domain{AccountID: owner, Name: old.Name, Type: old.Type, DocumentRoot: "/home/test/moved", Status: models.DomainStatusActive}
+	require.NoError(t, hooks.domains.Create(ctx, moved))
+
+	var sent []*agentv1.ChangeRequest
+	hooks.pusher = resourcePushFunc(func(ctx context.Context, _ uuid.UUID, req *agentv1.ChangeRequest, _ RetryPolicy) (*agentv1.ChangeResult, error) {
+		sent = append(sent, req)
+		if req.Type == agentv1.ChangeType_DELETE {
+			// A create takes this lock before admitting the name.
+			_, err := db.ExecContext(ctx, "SELECT id FROM accounts WHERE id=$1 FOR NO KEY UPDATE NOWAIT", former)
+			var lockErr interface{ SQLState() string }
+			require.ErrorAs(t, err, &lockErr)
+			require.Equal(t, "55P03", lockErr.SQLState())
+			require.NoError(t, hooks.domains.SetDirectoryIndexMode(ctx, moved.ID, "disabled"))
+		}
+		return &agentv1.ChangeResult{Success: true}, nil
+	})
+	gone := Event{Type: EventDomainDeleted, AccountID: former, Domain: old}
+	hooks.resendDomain(ctx, old.Name, domainOwners{former: id})
+	require.NoError(t, result())
+	require.Len(t, sent, 2)
+	require.Equal(t, agentv1.ChangeType_DELETE, sent[0].Type)
+	require.Equal(t, former.String(), sent[0].TenantId)
+	// The node may have refused the original CREATE while the old copy existed.
+	require.Equal(t, agentv1.ChangeType_CREATE, sent[1].Type)
+	require.Equal(t, owner.String(), sent[1].TenantId)
+	require.Equal(t, "disabled", sent[1].GetDomain().GetDirectoryIndexMode())
+
+	// A correction inside another account's turn cannot queue for a
+	// second turn. A refusal must still reach the waiting caller.
+	release, err := hooks.resourceTurns.enter(ctx, former)
+	require.NoError(t, err)
+	hooks.pushTimeout = 2 * time.Second
+	hooks.pusher = &refusingPusher{heldPusher{held: true}, "web: reload failed"}
+	other, failure := SynchronousAgentPushes(t.Context())
+	hooks.resourceHandler(func(ctx context.Context, _ Event) {
+		runAfterResourceLock(ctx, func() {
+			hooks.resendDomain(ctx, old.Name, domainOwners{former: id})
+		})
+	})(other, Event{Type: EventDomainUpdated, AccountID: owner, Domain: moved})
+	release()
+	require.ErrorIs(t, failure(), errAgentPushRejected)
+
+	require.NoError(t, hooks.domains.Delete(ctx, moved.ID))
+	back := &models.Domain{AccountID: former, Name: old.Name, Type: old.Type, Status: models.DomainStatusActive}
+	require.NoError(t, hooks.domains.Create(ctx, back))
+	recorder := &statusPushRecorder{}
+	hooks.pusher = recorder
+	require.NoError(t, hooks.resendRemoval(ctx, gone))
+	require.NoError(t, result())
+	require.Empty(t, recorder.requests, "a stale move must not remove a reclaimed site")
+}
+
+func TestCorrectionTracksOwnerDiscoveredDuringResend(t *testing.T) {
+	db, former, id := resourceEventFixture(t)
+	_, middle, _ := resourceEventFixture(t)
+	_, owner, _ := resourceEventFixture(t)
+	hooks := NewAgentPushHooks(nil, db, nil, slog.Default())
+	ctx, result := SynchronousAgentPushes(t.Context())
+	old, err := hooks.domains.FindByID(ctx, id)
+	require.NoError(t, err)
+	move := func(from *models.Domain, to uuid.UUID) *models.Domain {
+		require.NoError(t, hooks.domains.Delete(ctx, from.ID))
+		d := &models.Domain{AccountID: to, Name: old.Name, Type: old.Type, Status: models.DomainStatusActive}
+		require.NoError(t, hooks.domains.Create(ctx, d))
+		return d
+	}
+	var moved *models.Domain
+	var sent []*agentv1.ChangeRequest
+	hooks.pusher = resourcePushFunc(func(ctx context.Context, _ uuid.UUID, req *agentv1.ChangeRequest, _ RetryPolicy) (*agentv1.ChangeResult, error) {
+		if req.TenantId == middle.String() && req.Type != agentv1.ChangeType_DELETE {
+			require.NoError(t, hooks.PushDomainDNS(ctx, move(moved, owner)))
+		}
+		sent = append(sent, req)
+		return &agentv1.ChangeResult{Success: true}, nil
+	})
+	hooks.domainHandler(func(ctx context.Context, _ Event) {
+		require.NoError(t, hooks.PushDomainDNS(ctx, old))
+		moved = move(old, middle)
+	})(ctx, Event{Type: EventDomainUpdated, AccountID: former, Domain: old})
+	require.NoError(t, result())
+	var middleChanges []agentv1.ChangeType
+	removed := 0
+	for _, req := range sent {
+		if req.TenantId == former.String() && req.Type == agentv1.ChangeType_DELETE {
+			removed++
+		}
+		if req.TenantId == middle.String() {
+			middleChanges = append(middleChanges, req.Type)
+		}
+	}
+	require.Equal(t, 1, removed, "later edits should not keep removing a retired owner")
+	require.Equal(t, []agentv1.ChangeType{agentv1.ChangeType_CREATE, agentv1.ChangeType_DELETE}, middleChanges)
+	require.Equal(t, owner.String(), sent[len(sent)-1].TenantId)
+	require.Empty(t, hooks.resourceTurns.domains)
+}
+
+func TestDomainOverlapSnapshotsWaitingCallerIdentity(t *testing.T) {
+	db, former, id := resourceEventFixture(t)
+	_, owner, _ := resourceEventFixture(t)
+	hooks := NewAgentPushHooks(nil, db, nil, slog.Default())
+	pusher := &statusPushRecorder{}
+	hooks.pusher = pusher
+	ctx, result := SynchronousAgentPushes(t.Context())
+	old, err := hooks.domains.FindByID(ctx, id)
+	require.NoError(t, err)
+	require.NoError(t, hooks.domains.Delete(ctx, id))
+	moved := &models.Domain{AccountID: owner, Name: old.Name, Type: old.Type, Status: models.DomainStatusActive}
+	require.NoError(t, hooks.domains.Create(ctx, moved))
+	hooks.domainHandler(func(ctx context.Context, _ Event) {
+		hooks.domainHandler(hooks.onDomainCreated)(ctx, Event{Type: EventDomainCreated, AccountID: former, Domain: old})
+		// Once the nested call returns its caller can reuse the model.
+		old.ID = uuid.New()
+	})(ctx, Event{Type: EventDomainCreated, AccountID: owner, Domain: moved})
+	require.NoError(t, result())
+	require.Len(t, pusher.requests, 2)
+	require.Equal(t, former.String(), pusher.requests[0].TenantId)
+	require.Equal(t, agentv1.ChangeType_DELETE, pusher.requests[0].Type)
+	require.Equal(t, owner.String(), pusher.requests[1].TenantId)
+}
+
+func TestOvertakenCorrectionReleasesCanceledCaller(t *testing.T) {
+	db, _, id := resourceEventFixture(t)
+	hooks := NewAgentPushHooks(nil, db, nil, slog.Default())
+	d, err := hooks.domains.FindByID(t.Context(), id)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var pending []func()
+	hooks.WithSpawn(func(fn func()) { pending = append(pending, fn) })
+	var calls int
+	var last string
+	hooks.pusher = resourcePushFunc(func(push context.Context, _ uuid.UUID, req *agentv1.ChangeRequest, _ RetryPolicy) (*agentv1.ChangeResult, error) {
+		calls++
+		switch calls {
+		case 1:
+			require.NoError(t, hooks.PushDomainDNS(push, d))
+		case 3:
+			require.NoError(t, hooks.domains.SetDirectoryIndexMode(push, id, "disabled"))
+			require.NoError(t, hooks.PushDomainDNS(push, d))
+			cancel()
+		}
+		last = req.GetDomain().GetDirectoryIndexMode()
+		return &agentv1.ChangeResult{Success: true}, nil
+	})
+	require.ErrorIs(t, hooks.PushDomainDNS(ctx, d), context.Canceled)
+	require.Len(t, pending, 1)
+	require.NotEqual(t, "disabled", last)
+	pending[0]()
+	require.Equal(t, "disabled", last)
+	require.Empty(t, hooks.resourceTurns.domains)
+}
+
+func TestMovedDomainBecomesDedicatedAlias(t *testing.T) {
+	db, former, id := resourceEventFixture(t)
+	hooks := NewAgentPushHooks(nil, db, nil, slog.Default())
+	ctx, result := SynchronousAgentPushes(t.Context())
+	old, err := hooks.domains.FindByID(ctx, id)
+	require.NoError(t, err)
+	require.NoError(t, hooks.domains.Delete(ctx, id))
+
+	node, user, owner := uuid.New(), uuid.New(), uuid.New()
+	_, err = db.ExecContext(ctx, `INSERT INTO nodes (id, name, hostname, ip_address, node_type)
+		VALUES ($1, $2, $2, '192.0.2.11', 'static')`, node, node.String())
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		for _, q := range []struct {
+			sql string
+			id  uuid.UUID
+		}{
+			{"DELETE FROM accounts WHERE id=$1", owner},
+			{"DELETE FROM users WHERE id=$1", user},
+			{"DELETE FROM nodes WHERE id=$1", node},
+		} {
+			_, err := db.Exec(q.sql, q.id)
+			require.NoError(t, err)
+		}
+	})
+	_, err = db.ExecContext(ctx, `INSERT INTO users (id, username, email, password_hash, role)
+		VALUES ($1, $2, $2, 'x', 'account')`, user, user.String())
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO accounts (id, user_id, reseller_id, node_id, main_domain, home_dir, kind, runtime_name, runtime_version)
+		VALUES ($1, $2, $2, $3, $4, '/home/test', 'static', 'static', '')`, owner, user, node, owner.String()+".example.com")
+	require.NoError(t, err)
+	site := &models.Domain{AccountID: owner, Name: owner.String() + ".example.com", Type: models.DomainTypeMain, Status: models.DomainStatusActive}
+	require.NoError(t, NewLimitChecker(db).AddDomain(ctx, site))
+	require.NoError(t, hooks.domains.Create(ctx, &models.Domain{
+		AccountID: owner, Name: old.Name, Type: models.DomainTypeParked, Status: models.DomainStatusActive,
+		AliasTargetDomainID: &site.ID, DocumentRoot: site.DocumentRoot,
+	}))
+
+	pusher := &statusPushRecorder{}
+	hooks.pusher = pusher
+	hooks.resendDomain(ctx, old.Name, domainOwners{former: id})
+	require.NoError(t, result())
+	require.Len(t, pusher.requests, 2)
+	require.Equal(t, agentv1.ChangeType_DELETE, pusher.requests[0].Type)
+	require.Equal(t, owner.String(), pusher.requests[1].TenantId)
+	require.Equal(t, site.Name, pusher.requests[1].GetDomain().GetName())
+	require.Equal(t, []string{old.Name}, pusher.requests[1].GetDomain().GetAliases())
+}
+
+// A correction can finish before another push. The last caller must
+// inherit the account discovered by that correction as well as its own.
+func TestDomainPushHandsOffUnfinishedCorrections(t *testing.T) {
+	gate := newResourceGate()
+	a, b, c := uuid.New(), uuid.New(), uuid.New()
+	first, second, third := uuid.New(), uuid.New(), uuid.New()
+	const name = "site.example.com"
+	done := make(chan domainOwners, 1)
+	started, release := make(chan struct{}), make(chan struct{})
+	go func() {
+		done <- gate.pushDomain(name, domainOwners{a: first}, func() {
+			close(started)
+			<-release
+		})
+	}()
+	<-started
+	owners := domainOwners{b: second}
+	next := gate.pushDomain(name, owners, func() { owners[c] = third })
+	close(release)
+	require.Empty(t, next)
+	require.Equal(t, domainOwners{a: first, b: second, c: third}, <-done)
+	require.Empty(t, gate.pushDomain(name, domainOwners{a: first}, func() {}))
+	require.Empty(t, gate.domains)
 }

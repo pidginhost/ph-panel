@@ -121,8 +121,15 @@ Today the hook covers:
 Ordinary site edits and DNS publications do not wait for other pushes on
 the account. When pushes for the same name overlap in one panel process,
 the last to finish sends the stored state again after any account
-transaction ends. A removed domain stays removed, and a replacement on
-the account gets its own settings.
+transaction ends. The panel locks each former account while checking
+for reuse and removing its copy. Only a missing domain or tenant counts
+as a successful repeat removal. The panel then reloads the current site.
+After a move it sends an idempotent CREATE because the old copy may have
+blocked the first one. A dedicated alias travels on its target site.
+
+An edit that overtakes this correction starts another pass. If the
+caller runs out of time while more work is pending, it receives an
+error and a background worker finishes the corrections.
 
 Each domain keeps its own `site_rules` on every push. The agent ignores them while serving a static site. On hosting plans the domain's preferred name still sets `canonical_name` and adds the www alias. On dedicated static plans the site's names and canonical name take precedence, even when no preferred name is set.
 
