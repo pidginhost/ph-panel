@@ -19,7 +19,7 @@ import {
   AlertDialogTitle,
 } from "@phpanel/ui/components/alert-dialog";
 import { toast } from "sonner";
-import { useTableStore } from "../../stores/table.store";
+import { rowKey, useTableStore } from "../../stores/table.store";
 import { cn } from "@phpanel/ui/lib/utils";
 
 export function DataGrid() {
@@ -49,6 +49,14 @@ export function DataGrid() {
   const parentRef = useRef<HTMLDivElement>(null);
   const [editCell, setEditCell] = useState<{ row: number; col: string } | null>(null);
   const [deleteRowIndex, setDeleteRowIndex] = useState<number | null>(null);
+
+  // Both hold an index into rows, which means another row once rows change.
+  const [indexedRows, setIndexedRows] = useState(rows);
+  if (indexedRows !== rows) {
+    setIndexedRows(rows);
+    setEditCell(null);
+    setDeleteRowIndex(null);
+  }
 
   const rowVirtualizer = useVirtualizer({
     count: rows.length,
@@ -188,7 +196,7 @@ export function DataGrid() {
           {rowVirtualizer.getVirtualItems().map((virtualRow) => {
             const row = rows[virtualRow.index];
             const isSelected = selectedRows.has(virtualRow.index);
-            const rowEdits = pendingEdits[virtualRow.index];
+            const rowEdits = row && pendingEdits[rowKey(row, primaryKeyColumns)]?.changes;
 
             return (
               <ContextMenu key={virtualRow.index}>

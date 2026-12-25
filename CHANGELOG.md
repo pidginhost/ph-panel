@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Editing or deleting a row with a very large numeric key over a direct database connection changes that row and not its neighbour.
 - PostgreSQL databases can be changed from the web database manager: edit rows, create, alter and drop tables and indexes, and export a table.
 - Table exports download again in the web database manager, and one that fails partway shows an error and never saves an incomplete file as finished.
+- The database manager applies edits and deletions to the rows you chose, even after you sort, filter, change page or switch tables.
 
 ## [1.8.0] - 2026-12-21
 
