@@ -1662,11 +1662,11 @@ func buildMIME(from string, opts SendOptions) []byte {
 		}
 		fmt.Fprintf(&hdr, "Disposition-Notification-To: %s\r\n", receiptTo)
 	}
-	if opts.InReplyTo != "" {
-		fmt.Fprintf(&hdr, "In-Reply-To: %s\r\n", opts.InReplyTo)
+	if ids := bracketMessageIDs([]string{opts.InReplyTo}); ids != "" {
+		fmt.Fprintf(&hdr, "In-Reply-To: %s\r\n", ids)
 	}
-	if len(opts.References) > 0 {
-		fmt.Fprintf(&hdr, "References: %s\r\n", strings.Join(opts.References, " "))
+	if ids := bracketMessageIDs(opts.References); ids != "" {
+		fmt.Fprintf(&hdr, "References: %s\r\n", ids)
 	}
 
 	body := buildBody(opts)
@@ -2077,6 +2077,17 @@ func stripMessageIDBracketsList(ids []string) []string {
 		}
 	}
 	return out
+}
+
+// bracketMessageIDs writes ids in header form. Clients send them back as
+// they got them, without brackets. One id per line keeps a long thread
+// under the line length limit.
+func bracketMessageIDs(ids []string) string {
+	out := stripMessageIDBracketsList(ids)
+	for i, id := range out {
+		out[i] = "<" + id + ">"
+	}
+	return strings.Join(out, "\r\n ")
 }
 
 // AppendDraft appends RFC 822 mail data to the discovered Drafts

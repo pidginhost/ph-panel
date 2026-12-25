@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Signing in to webmail with another mailbox no longer shows or saves mail from the previous one, and a failed sign-out is reported.
 - The webmail composer keeps text and attachments that you add while a draft is being saved.
 - The webmail composer shows the text of saved drafts and chosen templates.
+- Replies sent from webmail stay in the same conversation for the people who receive them.
 
 ## [1.8.0] - 2026-12-21
 

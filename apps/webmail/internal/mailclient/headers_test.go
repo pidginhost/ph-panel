@@ -91,3 +91,16 @@ func TestSendRejectsUnsafeReplyTo(t *testing.T) {
 		assert.ErrorContains(t, err, "reply-to", replyTo)
 	}
 }
+
+// Message ids reach the browser without angle brackets, so replies send them
+// back that way.
+func TestBuildMIMEWritesThreadingIDsInBrackets(t *testing.T) {
+	raw := string(buildMIME("a@example.net", SendOptions{
+		InReplyTo:  "m2@example.org",
+		References: []string{"<m0@example.org>", "m1@example.org m2@example.org"},
+	}))
+	msg, err := mail.ReadMessage(strings.NewReader(raw))
+	require.NoError(t, err)
+	assert.Equal(t, "<m2@example.org>", msg.Header.Get("In-Reply-To"))
+	assert.Equal(t, "<m0@example.org> <m1@example.org> <m2@example.org>", msg.Header.Get("References"))
+}
