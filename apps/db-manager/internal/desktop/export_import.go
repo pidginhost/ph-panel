@@ -249,6 +249,7 @@ func (s *DBService) importDatabaseFromBytes(database string, zipData []byte, dro
 
 	// Execute schema files
 	isPostgres := s.adapter.DriverName() == "postgresql"
+	isMySQL := s.adapter.DriverName() == "mysql"
 	for i, name := range tableOrder {
 		s.emitProgress("import-schema", i+1, total, name)
 		f, ok := schemaFiles[name]
@@ -270,7 +271,7 @@ func (s *DBService) importDatabaseFromBytes(database string, zipData []byte, dro
 			sqlStr = pgFixSerialColumns(sqlStr)
 		}
 		tableFailed := false
-		for _, stmt := range splitStatements(sqlStr) {
+		for _, stmt := range splitStatements(sqlStr, isMySQL) {
 			stmt = strings.TrimSpace(stmt)
 			if stmt == "" {
 				continue
@@ -307,7 +308,7 @@ func (s *DBService) importDatabaseFromBytes(database string, zipData []byte, dro
 			continue
 		}
 		dataFailed := false
-		for _, stmt := range splitStatements(sqlData) {
+		for _, stmt := range splitStatements(sqlData, isMySQL) {
 			stmt = strings.TrimSpace(stmt)
 			if stmt == "" {
 				continue
@@ -373,35 +374,31 @@ func pgFixSerialColumns(sql string) string {
 	})
 }
 
-// splitStatements splits SQL text on semicolons, respecting quoted strings.
-func splitStatements(sql string) []string {
+// splitStatements splits SQL text on semicolons outside quoted strings.
+// backslashEscapes is true for engines that read a backslash inside a string as
+// an escape. Getting it wrong ends a string early and runs stored text as SQL.
+func splitStatements(sql string, backslashEscapes bool) []string {
 	var stmts []string
-	var current strings.Builder
-	inSingle := false
-	inDouble := false
-	prev := rune(0)
-
-	for _, ch := range sql {
-		switch {
-		case ch == '\'' && !inDouble && prev != '\\':
-			inSingle = !inSingle
-			current.WriteRune(ch)
-		case ch == '"' && !inSingle && prev != '\\':
-			inDouble = !inDouble
-			current.WriteRune(ch)
-		case ch == ';' && !inSingle && !inDouble:
-			s := strings.TrimSpace(current.String())
-			if s != "" {
-				stmts = append(stmts, s)
-			}
-			current.Reset()
-		default:
-			current.WriteRune(ch)
+	add := func(s string) {
+		if s = strings.TrimSpace(s); s != "" {
+			stmts = append(stmts, s)
 		}
-		prev = ch
 	}
-	if s := strings.TrimSpace(current.String()); s != "" {
-		stmts = append(stmts, s)
+	start := 0
+	quote := byte(0)
+	for i := 0; i < len(sql); i++ {
+		switch ch := sql[i]; {
+		case ch == '\\' && quote != 0 && backslashEscapes:
+			i++
+		case ch == quote:
+			quote = 0
+		case quote == 0 && (ch == '\'' || ch == '"'):
+			quote = ch
+		case quote == 0 && ch == ';':
+			add(sql[start:i])
+			start = i + 1
+		}
 	}
+	add(sql[start:])
 	return stmts
 }

@@ -532,8 +532,19 @@ func (a *SQLiteAdapter) ExportTableCSV(ctx context.Context, database, table stri
 }
 
 func (a *SQLiteAdapter) ExportTableSQL(ctx context.Context, database, table string, w io.Writer) error {
-	query := fmt.Sprintf("SELECT * FROM %s", a.quoteIdent(table))
-	return exportInsertStatements(ctx, a.db, query, table, a.quoteIdent, w)
+	cols, err := a.ListColumns(ctx, database, table)
+	if err != nil {
+		return err
+	}
+	// SQLite writes its own literals: the driver would reformat date columns
+	// and hide whether a value is stored as text or as a blob.
+	quoted := make([]string, len(cols))
+	for i, c := range cols {
+		quoted[i] = fmt.Sprintf("quote(%s) AS %[1]s", a.quoteIdent(c.Name))
+	}
+	query := fmt.Sprintf("SELECT %s FROM %s", strings.Join(quoted, ", "), a.quoteIdent(table))
+	literal := func(v any, _ string) string { return fmt.Sprint(v) }
+	return exportInsertStatements(ctx, a.db, query, table, a.quoteIdent, literal, w)
 }
 
 func (a *SQLiteAdapter) GetTableDDL(ctx context.Context, database, table string) (string, error) {

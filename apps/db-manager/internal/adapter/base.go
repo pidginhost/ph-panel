@@ -238,22 +238,24 @@ func exportCSV(ctx context.Context, db *sql.DB, query string, w io.Writer) error
 	return rows.Err()
 }
 
-// exportInsertStatements writes table data as INSERT statements.
-func exportInsertStatements(ctx context.Context, db *sql.DB, query, tableName string, quoteIdent func(string) string, w io.Writer) error {
+// exportInsertStatements writes table data as INSERT statements. literal turns
+// one non-NULL driver value of the named column type into SQL the same engine
+// reads back unchanged.
+func exportInsertStatements(ctx context.Context, db *sql.DB, query, tableName string, quoteIdent func(string) string, literal func(v any, dbType string) string, w io.Writer) error {
 	rows, err := db.QueryContext(ctx, query)
 	if err != nil {
 		return fmt.Errorf("query: %w", err)
 	}
 	defer rows.Close() //nolint:errcheck
 
-	cols, err := rows.Columns()
+	cols, err := rows.ColumnTypes()
 	if err != nil {
 		return fmt.Errorf("columns: %w", err)
 	}
 
 	quotedCols := make([]string, len(cols))
 	for i, c := range cols {
-		quotedCols[i] = quoteIdent(c)
+		quotedCols[i] = quoteIdent(c.Name())
 	}
 	colList := strings.Join(quotedCols, ", ")
 
@@ -273,7 +275,7 @@ func exportInsertStatements(ctx context.Context, db *sql.DB, query, tableName st
 			if v == nil {
 				vals[i] = "NULL"
 			} else {
-				vals[i] = quoteStringValue(normalizeValue(v))
+				vals[i] = literal(v, cols[i].DatabaseTypeName())
 			}
 		}
 
@@ -286,11 +288,9 @@ func exportInsertStatements(ctx context.Context, db *sql.DB, query, tableName st
 	return rows.Err()
 }
 
-// quoteStringValue escapes and quotes a value for use in a SQL INSERT statement.
+// quoteStringValue writes a value as a standard SQL literal, in which only the
+// single quote is special.
 func quoteStringValue(v any) string {
-	if v == nil {
-		return "NULL"
-	}
 	switch val := v.(type) {
 	case int64:
 		return fmt.Sprintf("%d", val)
@@ -302,9 +302,7 @@ func quoteStringValue(v any) string {
 		}
 		return "false"
 	default:
-		s := fmt.Sprintf("%v", val)
-		s = strings.ReplaceAll(s, "'", "''")
-		return "'" + s + "'"
+		return "'" + strings.ReplaceAll(fmt.Sprintf("%v", val), "'", "''") + "'"
 	}
 }
 

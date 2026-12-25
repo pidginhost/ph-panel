@@ -908,7 +908,43 @@ func (a *MySQLAdapter) ExportTableCSV(ctx context.Context, database, table strin
 
 func (a *MySQLAdapter) ExportTableSQL(ctx context.Context, database, table string, w io.Writer) error {
 	query := fmt.Sprintf("SELECT * FROM %s.%s", a.quoteIdent(database), a.quoteIdent(table))
-	return exportInsertStatements(ctx, a.db, query, table, a.quoteIdent, w)
+	return exportInsertStatements(ctx, a.db, query, table, a.quoteIdent, mysqlLiteral, w)
+}
+
+// shortcut: a server running with NO_BACKSLASH_ESCAPES reads these escapes as
+// text, so write a sql_mode header into the export if one must be supported.
+var mysqlEscaper = strings.NewReplacer(
+	`\`, `\\`, `'`, `''`, "\x00", `\0`, "\n", `\n`, "\r", `\r`, "\x1a", `\Z`,
+)
+
+// mysqlLiteral writes a value the way MySQL and MariaDB read it back. Both
+// treat a backslash as an escape, and neither accepts arbitrary bytes in a
+// quoted string.
+func mysqlLiteral(v any, dbType string) string {
+	switch val := v.(type) {
+	case time.Time:
+		switch {
+		case val.IsZero() && dbType == "DATE":
+			return "'0000-00-00'"
+		case val.IsZero():
+			return "'0000-00-00 00:00:00'"
+		case dbType == "DATE":
+			return val.Format("'2006-01-02'")
+		default:
+			return val.Format("'2006-01-02 15:04:05.999999'")
+		}
+	case []byte:
+		switch dbType {
+		case "BINARY", "VARBINARY", "TINYBLOB", "BLOB", "MEDIUMBLOB", "LONGBLOB", "BIT", "GEOMETRY", "VECTOR":
+			if len(val) == 0 {
+				return "''"
+			}
+			return fmt.Sprintf("0x%x", val)
+		}
+		return "'" + mysqlEscaper.Replace(string(val)) + "'"
+	default:
+		return quoteStringValue(v)
+	}
 }
 
 func (a *MySQLAdapter) GetTableDDL(ctx context.Context, database, table string) (string, error) {
