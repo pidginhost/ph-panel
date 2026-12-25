@@ -666,7 +666,11 @@ export function DomainDetailPage() {
     if (!id) return;
     setWpUpdatingPath(path);
     try {
-      await apps_installer.updateWordPress(id, { path });
+      let res = await apps_installer.updateWordPress(id, { path, background: true });
+      while (res.data?.pending) {
+        await new Promise((resolve) => setTimeout(resolve, 5000));
+        res = await apps_installer.updateWordPress(id, { path, backup_id: res.data.backup_id });
+      }
       toast.success(t("wpInstall.updated"));
       setWpUpdateTarget(null);
       // The update is done; a failed read of the list must not look like a failed update.

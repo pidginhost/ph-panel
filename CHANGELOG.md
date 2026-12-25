@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Updating WordPress from the panel now works on large accounts whose backup takes longer than five minutes.
 - Webmail no longer reports a delivered message as failed when only its copy in Sent could not be saved.
 
 ## [1.9.0] - 2026-12-25

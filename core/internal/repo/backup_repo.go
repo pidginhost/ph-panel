@@ -342,6 +342,40 @@ func (r *BackupRepo) Insert(ctx context.Context, b *models.Backup) error {
 	return nil
 }
 
+// FindRunning returns the tenant's newest backup that runs with a heartbeat at
+// or after liveAfter, or nil.
+func (r *BackupRepo) FindRunning(ctx context.Context, tenantID uuid.UUID, liveAfter time.Time) (*models.Backup, error) {
+	var id uuid.UUID
+	err := r.db.QueryRowContext(ctx, `
+		SELECT id FROM backups
+		 WHERE tenant_id = $1 AND status IN ('pending', 'running') AND heartbeat_at >= $2
+		 ORDER BY taken_at DESC LIMIT 1`, tenantID, liveAfter).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("find running backup: %w", err)
+	}
+	return r.FindByID(ctx, id)
+}
+
+// InsertUnlessRunning inserts b, or returns the tenant's running backup as
+// FindRunning does. Callers that come at the same time wait for each other.
+func (r *BackupRepo) InsertUnlessRunning(ctx context.Context, b *models.Backup, liveAfter time.Time) (running *models.Backup, err error) {
+	err = inTx(ctx, r.db, func(tx DBTX) error {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+			"tenant_backup:"+b.TenantID.String()); err != nil {
+			return fmt.Errorf("lock tenant backups: %w", err)
+		}
+		locked := NewBackupRepo(tx)
+		if running, err = locked.FindRunning(ctx, b.TenantID, liveAfter); err != nil || running != nil {
+			return err
+		}
+		return locked.Insert(ctx, b)
+	})
+	return running, err
+}
+
 func (r *BackupRepo) FindByID(ctx context.Context, id uuid.UUID) (*models.Backup, error) {
 	row := r.db.QueryRowContext(ctx, `
 		SELECT id, tenant_id, node_id, restic_snapshot_id, bytes, sha256,

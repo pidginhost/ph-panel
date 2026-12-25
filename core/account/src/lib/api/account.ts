@@ -836,6 +836,7 @@ export interface UninstallWordPressResult {
 }
 export interface UpdateWordPressResult {
   success: boolean;
+  pending?: boolean;
   path: string;
   backup_id: string;
   backup_snapshot_id: string;
@@ -844,7 +845,9 @@ export interface UpdateWordPressResult {
 export const apps_installer = {
   installWordPress: (domainID: string, body: InstallWordPressInput) =>
     apiPost<InstallWordPressResult>(`/api/account/domains/${domainID}/install/wordpress`, body),
-  updateWordPress: (domainID: string, body: { path?: string }) =>
+  // With background the server answers pending and a backup_id. Repeat the call
+  // with that id until pending is gone.
+  updateWordPress: (domainID: string, body: { path?: string; background?: boolean; backup_id?: string }) =>
     apiPost<UpdateWordPressResult>(`/api/account/domains/${domainID}/install/wordpress/update`, body),
   // keepFiles removes only the database and the entry in the panel. The server
   // accepts it only for an uninstall it refuses with app_folder_unknown,

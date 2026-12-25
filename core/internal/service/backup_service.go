@@ -136,6 +136,18 @@ func (s *BackupService) WithEvents(events *EventDispatcher) *BackupService {
 // and a cancelled ctx also mark the row failed, and surface the error
 // so callers can retry on a higher level.
 func (s *BackupService) RunBackupForAccount(ctx context.Context, accountID uuid.UUID, retentionClass string) (*models.Backup, error) {
+	return s.runBackup(ctx, accountID, retentionClass, nil)
+}
+
+// RunTrackedBackup is RunBackupForAccount for a caller that follows the
+// backup by its catalog row. started gets the row's id once the row exists.
+// While a backup of the account runs, it starts no other: started gets the id
+// of that one, and its row is returned.
+func (s *BackupService) RunTrackedBackup(ctx context.Context, accountID uuid.UUID, retentionClass string, started func(uuid.UUID)) (*models.Backup, error) {
+	return s.runBackup(ctx, accountID, retentionClass, started)
+}
+
+func (s *BackupService) runBackup(ctx context.Context, accountID uuid.UUID, retentionClass string, started func(uuid.UUID)) (*models.Backup, error) {
 	if retentionClass == "" {
 		retentionClass = models.BackupRetentionDaily
 	}
@@ -174,8 +186,21 @@ func (s *BackupService) RunBackupForAccount(ctx context.Context, accountID uuid.
 		RetentionClass: retentionClass,
 		Status:         models.BackupStatusRunning,
 	}
-	if err := s.catalog.Insert(ctx, pending); err != nil {
+	if started == nil {
+		err = s.catalog.Insert(ctx, pending)
+	} else {
+		var running *models.Backup
+		running, err = s.catalog.InsertUnlessRunning(ctx, pending, time.Now().Add(-JobStaleAfter))
+		if running != nil {
+			started(running.ID)
+			return running, nil
+		}
+	}
+	if err != nil {
 		return nil, fmt.Errorf("backup: insert catalog row: %w", err)
+	}
+	if started != nil {
+		started(pending.ID)
 	}
 
 	// From here on the row must be finished even when ctx is cancelled

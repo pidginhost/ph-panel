@@ -22,3 +22,10 @@ func SetInstallCallTimeout(d time.Duration) func() {
 	installCallTimeout = d
 	return func() { installCallTimeout = old }
 }
+
+// FillWordPressBackups takes every slot for a backup before an update.
+func (h *Handler) FillWordPressBackups() {
+	for range cap(h.wpBackups) {
+		h.wpBackups <- struct{}{}
+	}
+}

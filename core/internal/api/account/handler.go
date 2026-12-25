@@ -79,6 +79,7 @@ type Handler struct {
 	accountSvc    *service.AccountService
 	backupSvc     *service.BackupService
 	jobs          *service.BackgroundJobs
+	wpBackups     chan struct{} // a slot per background backup before a WordPress update
 	audit         *service.AuditLogger
 	events        *service.EventDispatcher
 	applyPusher   *service.ApplyChangePusher
@@ -161,6 +162,7 @@ func NewHandler(db *sql.DB, cfg *config.Config, audit *service.AuditLogger, even
 		config:        cfg,
 		encKeyring:    encKeyring,
 		dnsResolver:   net.DefaultResolver,
+		wpBackups:     make(chan struct{}, maxWordPressBackups),
 	}
 }
 

@@ -1162,6 +1162,15 @@ only after that backup succeeds does it call the agent's WordPress update RPC.
 If the pre-update backup fails or backups are disabled for the node, the update
 is refused.
 
+The page sends `{"path": "", "background": true}` and gets 202 with a
+`backup_id` while the backup runs, for up to 12 hours. It repeats the request
+with that `backup_id` until the answer is 200. If the page is closed before
+that, the backup finishes and WordPress is not updated. A finished backup can
+be used for one hour. An account has one such backup at a time: a second start
+gets the id of the one that runs. A panel runs four of them at once and answers
+503 `wordpress_update_busy` to more. Without `background` the backup must finish within the
+request, in five minutes.
+
 The same list shows the current plugin and theme inventory reported by the
 agent through wp-cli, including available update versions. Inventory failures
 are shown per install so one broken WordPress tree does not hide other installs

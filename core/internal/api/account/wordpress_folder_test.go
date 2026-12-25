@@ -11,6 +11,7 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -52,6 +53,7 @@ type wpNode struct {
 	onInstall    func(req *agentv1.InstallWordPressRequest) (*agentv1.InstallWordPressResponse, error)
 	configs      map[string]string // content of wp-config.php, when not the usual
 	readErr      error
+	onBackup     func() error
 }
 
 func (n *wpNode) folder(docroot string) string {
@@ -167,6 +169,14 @@ func (n *wpNode) WordPressInventory(_ context.Context, req *agentv1.WordPressInv
 }
 
 func (n *wpNode) BackupTenant(context.Context, *agentv1.BackupTenantRequest) (*agentv1.BackupTenantResult, error) {
+	n.wpMu.Lock()
+	hook := n.onBackup
+	n.wpMu.Unlock()
+	if hook != nil {
+		if err := hook(); err != nil {
+			return nil, err
+		}
+	}
 	return &agentv1.BackupTenantResult{Success: true, SnapshotId: "snap-" + uuid.NewString()[:8]}, nil
 }
 
@@ -219,7 +229,8 @@ func (f *wpFiles) Read(req *agentv1.FileReadRequest, stream agentv1.FileService_
 
 type wpFixture struct {
 	*folderFixture
-	node *wpNode
+	node    *wpNode
+	handler *account.Handler
 }
 
 func setupWPFixture(t *testing.T) *wpFixture {
@@ -843,22 +854,7 @@ func TestWordPressStatusAndUpdateAfterTheDomainFolderChanged(t *testing.T) {
 	for _, installPath := range []string{"", "/blog"} {
 		t.Run("path="+installPath, func(t *testing.T) {
 			f := setupWPFixture(t)
-			nodeID := accountNodeID(t, f.db, f.accountID)
-			f.exec(t, `INSERT INTO backup_configs (node_id, enabled, repo_url) VALUES ($1, true, 's3:test/' || gen_random_uuid())`, nodeID)
-			// Other tests list backups and their events fleet-wide.
-			t.Cleanup(func() {
-				for _, table := range []string{"backups", "node_events", "backup_configs"} {
-					_, err := f.db.ExecContext(context.Background(), `DELETE FROM `+table+` WHERE node_id = $1`, nodeID)
-					assert.NoError(t, err)
-				}
-			})
-			keyring, err := crypto.NewKeyring(strings.Repeat("0123456789abcdef", 4), "")
-			require.NoError(t, err)
-			backups := service.NewBackupService(f.db, nil, nil, repo.NewBackupConfigRepo(f.db, keyring))
-			backups.WithDialer(f.dialer)
-			f.router = accountRouterWithInstallDialerOpts(t, f.db, f.dialer, func(h *account.Handler) {
-				h.WithBackups(repo.NewBackupRepo(f.db), backups)
-			})
+			f.enableBackups(t)
 			db := f.installWP(t, installPath)
 			want := f.node.installs[0].GetDocumentRoot()
 			f.setRoot(t, "sites/new")
@@ -901,6 +897,180 @@ func TestWordPressStatusAndUpdateAfterTheDomainFolderChanged(t *testing.T) {
 			require.Equal(t, http.StatusOK, f.update(t, installPath).Code)
 		})
 	}
+}
+
+func (f *wpFixture) enableBackups(t *testing.T) {
+	t.Helper()
+	nodeID := accountNodeID(t, f.db, f.accountID)
+	f.exec(t, `INSERT INTO backup_configs (node_id, enabled, repo_url) VALUES ($1, true, 's3:test/' || gen_random_uuid())`, nodeID)
+	// Other tests list backups and their events fleet-wide.
+	t.Cleanup(func() {
+		for _, table := range []string{"backups", "node_events", "backup_configs"} {
+			_, err := f.db.ExecContext(context.Background(), `DELETE FROM `+table+` WHERE node_id = $1`, nodeID)
+			assert.NoError(t, err)
+		}
+	})
+	keyring, err := crypto.NewKeyring(strings.Repeat("0123456789abcdef", 4), "")
+	require.NoError(t, err)
+	backups := service.NewBackupService(f.db, nil, nil, repo.NewBackupConfigRepo(f.db, keyring))
+	backups.WithDialer(f.dialer)
+	jobs := service.NewBackgroundJobs(nil)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		assert.NoError(t, jobs.Shutdown(ctx))
+	})
+	f.router = accountRouterWithInstallDialerOpts(t, f.db, f.dialer, func(h *account.Handler) {
+		h.WithBackups(repo.NewBackupRepo(f.db), backups).WithJobs(jobs)
+		f.handler = h
+	})
+}
+
+// A backup can take hours, and a proxy ends a request long before. The page
+// starts the backup, then repeats the update with its id until it is done.
+func TestUpdateWordPressWithABackupInTheBackground(t *testing.T) {
+	type answer struct {
+		Success  bool   `json:"success"`
+		Pending  bool   `json:"pending"`
+		BackupID string `json:"backup_id"`
+	}
+	post := func(t *testing.T, f *wpFixture, body string) (int, answer, []byte) {
+		t.Helper()
+		rec := doJSON(t, f.router, f.token, http.MethodPost, f.wpPath()+"/update", body)
+		var out answer
+		if rec.Code < 300 {
+			decodeData(t, rec.Body.Bytes(), &out)
+		}
+		return rec.Code, out, rec.Body.Bytes()
+	}
+	resume := func(id string) string { return `{"path":"","backup_id":"` + id + `"}` }
+	updates := func(f *wpFixture) int {
+		f.node.wpMu.Lock()
+		defer f.node.wpMu.Unlock()
+		return len(f.node.updates)
+	}
+	setup := func(t *testing.T, onBackup func() error) *wpFixture {
+		f := setupWPFixture(t)
+		f.enableBackups(t)
+		f.installWP(t, "")
+		f.node.wpMu.Lock()
+		f.node.onBackup = onBackup
+		f.node.wpMu.Unlock()
+		return f
+	}
+
+	t.Run("updates once the backup is done", func(t *testing.T) {
+		release := make(chan struct{})
+		f := setup(t, func() error {
+			select {
+			case <-release:
+				return nil
+			case <-time.After(5 * time.Second):
+				return errors.New("the request waited for the backup")
+			}
+		})
+		code, started, body := post(t, f, `{"path":"","background":true}`)
+		require.Equal(t, http.StatusAccepted, code, string(body))
+		require.True(t, started.Pending)
+		require.NotEmpty(t, started.BackupID)
+
+		code, again, body := post(t, f, resume(started.BackupID))
+		require.Equal(t, http.StatusAccepted, code, string(body))
+		require.Equal(t, started, again)
+		require.Zero(t, updates(f), "nothing changes before the backup exists")
+
+		close(release)
+		require.Eventually(t, func() bool {
+			code, again, body = post(t, f, resume(started.BackupID))
+			return code != http.StatusAccepted
+		}, 10*time.Second, 20*time.Millisecond)
+		require.Equal(t, http.StatusOK, code, string(body))
+		require.Equal(t, answer{Success: true, BackupID: started.BackupID}, again)
+		require.Equal(t, 1, updates(f))
+
+		// A backup from long ago does not protect today's site.
+		f.exec(t, `UPDATE backups SET finished_at = now() - interval '2 hours' WHERE id = $1`, started.BackupID)
+		code, _, body = post(t, f, resume(started.BackupID))
+		require.Equal(t, http.StatusConflict, code)
+		requireErrorCode(t, body, "wordpress_update_backup_failed")
+		require.Equal(t, 1, updates(f))
+	})
+
+	t.Run("repeated requests share one backup", func(t *testing.T) {
+		release := make(chan struct{})
+		var runs atomic.Int32
+		f := setup(t, func() error {
+			runs.Add(1)
+			select {
+			case <-release:
+			case <-time.After(20 * time.Second):
+			}
+			return nil
+		})
+		ids := make(chan string, 4) // no more than the panel runs at once
+		for range cap(ids) {
+			go func() {
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, f.wpPath()+"/update",
+					strings.NewReader(`{"path":"","background":true}`))
+				req.Header.Set("Authorization", "Bearer "+f.token)
+				rec := httptest.NewRecorder()
+				f.router.ServeHTTP(rec, req)
+				var out struct {
+					Data answer `json:"data"`
+				}
+				_ = json.Unmarshal(rec.Body.Bytes(), &out)
+				ids <- out.Data.BackupID
+			}()
+		}
+		first := <-ids
+		require.NotEmpty(t, first)
+		for range cap(ids) - 1 {
+			require.Equal(t, first, <-ids)
+		}
+		require.Eventually(t, func() bool { return runs.Load() > 0 }, 5*time.Second, 10*time.Millisecond)
+		require.EqualValues(t, 1, runs.Load())
+		close(release)
+	})
+
+	t.Run("a panel at its limit starts no more", func(t *testing.T) {
+		f := setup(t, nil)
+		f.handler.FillWordPressBackups()
+		code, _, body := post(t, f, `{"path":"","background":true}`)
+		require.Equal(t, http.StatusServiceUnavailable, code, string(body))
+		requireErrorCode(t, body, "wordpress_update_busy")
+		require.Zero(t, updates(f))
+	})
+
+	t.Run("a failed backup stops the update", func(t *testing.T) {
+		f := setup(t, func() error { return errors.New("repository locked") })
+		code, started, body := post(t, f, `{"path":"","background":true}`)
+		if code == http.StatusAccepted {
+			require.Eventually(t, func() bool {
+				code, _, body = post(t, f, resume(started.BackupID))
+				return code != http.StatusAccepted
+			}, 10*time.Second, 20*time.Millisecond)
+		}
+		require.Equal(t, http.StatusConflict, code, string(body))
+		requireErrorCode(t, body, "wordpress_update_backup_failed")
+		require.Zero(t, updates(f))
+	})
+
+	t.Run("only the account's own backup counts", func(t *testing.T) {
+		f := setup(t, nil)
+		_, other, otherAccount := func() (http.Handler, uuid.UUID, uuid.UUID) {
+			_, db, _, id := setupAccountRouter(t)
+			t.Cleanup(func() { _ = db.Close() })
+			return nil, accountNodeID(t, db, id), id
+		}()
+		foreign := seedBackupRow(t, f.db, otherAccount, other, models.BackupStatusSuccess, "snap-foreign")
+		t.Cleanup(func() { _, _ = f.db.ExecContext(context.Background(), `DELETE FROM backups WHERE id = $1`, foreign.ID) })
+		for _, id := range []string{foreign.ID.String(), uuid.NewString()} {
+			code, _, body := post(t, f, resume(id))
+			require.Equal(t, http.StatusNotFound, code, string(body))
+			requireErrorCode(t, body, "backup_not_found")
+		}
+		require.Zero(t, updates(f))
+	})
 }
 
 func (f *wpFixture) update(t *testing.T, installPath string) *httptest.ResponseRecorder {
