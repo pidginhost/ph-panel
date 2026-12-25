@@ -104,3 +104,49 @@ func TestQuietBackupSurvivesDefaultServer(t *testing.T) {
 		t.Error("backup did not report success")
 	}
 }
+
+func TestClientClosePreservesBorrowedConnection(t *testing.T) {
+	client := dialQuietAgent(t, &quietAgent{})
+	borrowed := NewClientFromConn(client.Conn())
+	if err := borrowed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.BackupTenant(t.Context(), &agentv1.BackupTenantRequest{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestClientCloseConcurrent(t *testing.T) {
+	client := dialQuietAgent(t, &quietAgent{})
+	var wg sync.WaitGroup
+	for range 10 {
+		wg.Go(func() {
+			if err := client.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func TestBulkCallsUseLongConnection(t *testing.T) {
+	var calls []*grpc.ClientConn
+	record := grpc.WithUnaryInterceptor(func(_ context.Context, _ string, _, _ any, conn *grpc.ClientConn, _ grpc.UnaryInvoker, _ ...grpc.CallOption) error {
+		calls = append(calls, conn)
+		return nil
+	})
+	client, err := Dial("localhost:9090", DialOptions{Insecure: true, Extra: []grpc.DialOption{record}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	if _, err := client.SyncState(t.Context(), &agentv1.DesiredState{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.WebmailImport().PutContact(t.Context(), &agentv1.PutContactRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 2 || calls[0] != client.longConn || calls[1] != client.longConn {
+		t.Error("bulk sync and Webmail imports must both use the long connection")
+	}
+}

@@ -138,8 +138,9 @@ and mint no token, and provisioning creates no node; the installers in
 A retry is accepted only after provisioning has failed. While it is running, or
 once the node is ready, the retry answers `409 provision_not_retryable` and the
 current install command stays valid. A run that ended without recording its
-result, for example in a database outage, can be retried about 41 minutes after
-its last change.
+result, for example in a database outage, can be retried 43 minutes after
+its last change. The panel checks for abandoned runs at startup and every
+minute. Starting another replica leaves active runs alone.
 
 The node preflight panel checks public DNS, reverse DNS, agent reachability, and
 provider VM state. For mail-enabled nodes it also queries the configured DNSBL
@@ -429,6 +430,9 @@ and interrupted jobs that have no agent progress event. The tenant sees the outc
 the last restore on their Backups page when they sign back in. One restore runs
 per tenant at a time, and a restore and a node migration of the same tenant
 refuse each other with `409`.
+
+Listing, browsing and restoring selected paths each have a 6 hour limit.
+A restore during a node migration shares the migration's 12 hour limit.
 
 The restore keeps its account claim through resumption and outcome recording,
 including after cancellation. A worker whose claim was released cannot resume

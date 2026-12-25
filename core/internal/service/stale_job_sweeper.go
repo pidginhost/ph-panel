@@ -21,6 +21,7 @@ import (
 // row's phase is what the operator needs to decide what to do. A swept
 // database cluster migration is resumed by the next request for it.
 type StaleJobSweeper struct {
+	provisions *NodeProvisioner
 	backups    *repo.BackupRepo
 	migrations *repo.AccountMigrationRepo
 	restores   *repo.BackupRestoreRepo
@@ -34,6 +35,7 @@ func NewStaleJobSweeper(db *sql.DB, logger *slog.Logger) *StaleJobSweeper {
 		logger = slog.Default()
 	}
 	return &StaleJobSweeper{
+		provisions: NewNodeProvisioner(NodeProvisionerConfig{Nodes: repo.NewNodeRepo(db)}),
 		backups:    repo.NewBackupRepo(db),
 		migrations: repo.NewAccountMigrationRepo(db),
 		restores:   repo.NewBackupRestoreRepo(db),
@@ -46,6 +48,9 @@ func NewStaleJobSweeper(db *sql.DB, logger *slog.Logger) *StaleJobSweeper {
 // SweepNow fails every running row that has not heartbeated for
 // JobStaleAfter. Failures are logged; the next sweep retries.
 func (s *StaleJobSweeper) SweepNow(ctx context.Context) {
+	if err := s.provisions.SweepInFlight(ctx); err != nil {
+		s.logger.WarnContext(ctx, "stale job sweep failed", "kind", "node provisioning", "error", err)
+	}
 	staleBefore := s.now().Add(-JobStaleAfter)
 	sweeps := []struct {
 		kind string

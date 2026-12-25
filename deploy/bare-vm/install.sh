@@ -428,8 +428,11 @@ fi
 # The overlay sets the proxies the panel takes client addresses from. Keep
 # the line as it is, an empty value too. Installers before this one dropped
 # it, so behind the overlay a missing line comes back with its default.
-TRUSTED_PROXIES_LINE="$(grep -m1 '^PHPANEL_TRUSTED_PROXIES=' "$PANEL_ENV" 2>/dev/null || true)"
-if [[ -z "$TRUSTED_PROXIES_LINE" && -e "$OVERLAY_VHOST" ]]; then
+TRUSTED_PROXIES_LINE=""
+if [[ -f "$PANEL_ENV" ]] && grep -qE '^[[:space:]]*PHPANEL_TRUSTED_PROXIES[[:space:]]*=' "$PANEL_ENV"; then
+    trusted_proxies="$(read_panel_value PHPANEL_TRUSTED_PROXIES "$PANEL_ENV")"
+    TRUSTED_PROXIES_LINE="PHPANEL_TRUSTED_PROXIES=$(encode_panel_value "$trusted_proxies")"
+elif [[ -e "$OVERLAY_VHOST" ]]; then
     TRUSTED_PROXIES_LINE="PHPANEL_TRUSTED_PROXIES=127.0.0.1/32"
 fi
 
@@ -606,7 +609,7 @@ if [[ "$CSM_FIREWALL" -eq 1 ]]; then
         echo "TLS backends must stay private; close tcp 7979 7980 5177 8081 8082 8083 in CSM"
     fi
 else
-    ufw --force enable >/dev/null 2>&1 || true
+    ufw --force enable >/dev/null
     open_ufw_ports ufw "${ufw_ports[@]}"
 fi
 

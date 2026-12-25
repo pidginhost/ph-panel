@@ -22,7 +22,6 @@ import (
 	"github.com/pidginhost/ph-panel/core/appinit"
 	"github.com/pidginhost/ph-panel/core/internal/alerts"
 	"github.com/pidginhost/ph-panel/core/internal/api"
-	"github.com/pidginhost/ph-panel/core/internal/bootstrap"
 	"github.com/pidginhost/ph-panel/core/internal/ca"
 	"github.com/pidginhost/ph-panel/core/internal/config"
 	"github.com/pidginhost/ph-panel/core/internal/control"
@@ -456,31 +455,6 @@ func main() {
 		WakeStaticDeploys:     wakeStaticDeploys,
 		WakeServiceAccounts:   wakeServiceAccounts,
 		ServiceAuth:           mw.ServiceClientAuth(repo.NewServiceClientRepo(database), redis),
-	}
-
-	// Sweep nodes that were mid-bootstrapping when the panel
-	// went down. Their in-memory tokens are gone and we can't
-	// safely auto-resume (would risk re-issuing a cloud Create);
-	// flip them to error with a clear message so the operator
-	// sees the Retry button on next page load.
-	if caMgr != nil {
-		nodes := repo.NewNodeRepo(database)
-		providers := repo.NewProviderRepo(database)
-		tokens := repo.NewBootstrapTokenRepo(database)
-		tokenSvc := bootstrap.NewTokenService(tokens, caMgr)
-		bootstrapr := bootstrap.NewBootstrapper(nodes, tokens, caMgr, nil)
-		sweeper := service.NewNodeProvisioner(service.NodeProvisionerConfig{
-			Nodes:             nodes,
-			Providers:         providers,
-			Tokens:            tokenSvc,
-			Bootstrapper:      bootstrapr,
-			Registry:          provReg,
-			EncryptionKeyring: encKeyring,
-			PanelURL:          cfg.PublicURL,
-		})
-		if err := sweeper.SweepInFlight(context.Background()); err != nil {
-			slog.Warn("provisioner: in-flight sweep failed", "error", err)
-		}
 	}
 
 	// httpServer builds an *http.Server with a conservative

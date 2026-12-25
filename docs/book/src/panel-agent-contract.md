@@ -39,8 +39,9 @@ A live standalone replacement keeps its vhost.
 
 The panel opens up to two connections per agent client. Short calls use one
 that sends an HTTP/2 ping every 30 seconds. Calls that can stay quiet for
-minutes, such as backups, restores, installs and copies, use one that pings
-every six minutes and relies on TCP keepalive in between. Agents without a ping
+minutes use one that pings every six minutes and relies on TCP keepalive in
+between. These include backups, restores, installs, copies, bulk state syncs
+and Webmail imports. Agents without a ping
 policy close a connection that pings more often than every five minutes, which
 used to cut those calls after about two minutes.
 
@@ -340,8 +341,10 @@ agent retries it; these writes are absolute values and are safe to repeat.
 
 An event the database can never store, such as an over-long severity, is logged,
 dropped and acknowledged. Agents deliver in order, so leaving it unacknowledged
-would hold back everything queued behind it. NUL characters are removed from the
-text fields and metadata first. Every other database error is retried.
+would hold back everything queued behind it. The panel removes NUL characters
+from stored text and metadata. It validates usage values against the original
+message so removing a character cannot change a counter or mailbox address.
+Unknown database errors and failed usage writes leave the event queued for retry.
 
 Side effects are bound to the reporting node. The node id in the request is
 already tied to the caller's mTLS leaf, but the tenant, domain, and mailbox an

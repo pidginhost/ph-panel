@@ -110,6 +110,22 @@ func TestAHungNodeReleasesTheRunner(t *testing.T) {
 	}
 }
 
+// Model a deadline whose timer callback has not run yet.
+type delayedTimer struct {
+	context.Context
+	deadline time.Time
+}
+
+func (c delayedTimer) Deadline() (time.Time, bool) { return c.deadline, true }
+
+func TestNodeWorkDeadlineBeforeTimerCallback(t *testing.T) {
+	cause := status.Error(codes.DeadlineExceeded, "deadline")
+	call := delayedTimer{t.Context(), time.Now().Add(time.Hour)}
+	require.ErrorIs(t, nodeWorkError(t.Context(), call, cause), cause)
+	call.deadline = time.Now().Add(-time.Second)
+	require.True(t, classifyAgentError(nodeWorkError(t.Context(), call, cause)).Fatal)
+}
+
 // A run stopped by the panel keeps its own cause.
 func TestNodeWorkErrorOnlyRenamesItsOwnLimit(t *testing.T) {
 	parent, stop := context.WithCancel(t.Context())

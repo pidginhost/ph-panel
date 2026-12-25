@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"google.golang.org/grpc"
@@ -90,6 +91,7 @@ type DialOptions struct {
 // Client is safe for concurrent use — a grpc.ClientConn multiplexes RPCs
 // over a single connection.
 type Client struct {
+	closeOnce     sync.Once
 	conn          *grpc.ClientConn
 	longConn      *grpc.ClientConn
 	provisioning  agentv1.ProvisioningServiceClient
@@ -172,7 +174,7 @@ func newClient(conn, longConn *grpc.ClientConn) *Client {
 		mail:          agentv1.NewMailServiceClient(longConn),
 		dns:           agentv1.NewDNSServiceClient(conn),
 		logs:          agentv1.NewLogServiceClient(longConn),
-		webmailImport: agentv1.NewAgentWebmailImportServiceClient(conn),
+		webmailImport: agentv1.NewAgentWebmailImportServiceClient(longConn),
 		migration:     agentv1.NewMigrationServiceClient(longConn),
 		csm:           agentv1.NewCSMServiceClient(conn),
 		sites:         agentv1.NewSiteServiceClient(longConn),
@@ -236,14 +238,14 @@ func NewClientFromConn(conn *grpc.ClientConn) *Client {
 // created via NewClientFromConn — the external owner is responsible
 // for those.
 func (c *Client) Close() error {
-	if c.conn == nil {
+	if c.conn == c.longConn {
+		// NewClientFromConn borrows a single connection for both roles.
 		return nil
 	}
-	err := c.conn.Close()
-	if c.longConn != c.conn {
-		err = errors.Join(err, c.longConn.Close())
-	}
-	c.conn, c.longConn = nil, nil
+	var err error
+	c.closeOnce.Do(func() {
+		err = errors.Join(c.conn.Close(), c.longConn.Close())
+	})
 	return err
 }
 
@@ -283,7 +285,7 @@ func (c *Client) Provisioning() agentv1.ProvisioningServiceClient { return c.lon
 // SyncState pushes a full desired state to the agent. Used for bulk
 // reconciliation (for example on node onboarding).
 func (c *Client) SyncState(ctx context.Context, state *agentv1.DesiredState) (*agentv1.SyncResult, error) {
-	return c.provisioning.SyncState(ctx, state)
+	return c.longWork.SyncState(ctx, state)
 }
 
 // SetFleetConfig pushes panel-owned, fleet-scoped settings (today

@@ -107,7 +107,7 @@ existing_db=0
 owner_query_fail=0
 owner_result='owner "admin" created (admin@192.0.2.10)'
 owner_exit=0
-ufw_status=inactive
+ufw_status=active
 ufw_status_exit=0
 csm_status='{"status":"running","automation":{"firewall_enabled":true,"firewall_managed":true}}'
 csm_status_exit=0
@@ -282,6 +282,10 @@ for own in 192.0.2.0/24,127.0.0.1/32 ""; do
   [ "$(grep '^PHPANEL_TRUSTED_PROXIES=' "$panel_env")" = "PHPANEL_TRUSTED_PROXIES=$own" ] || \
     fail "rerun behind the TLS overlay replaced the trusted proxies '$own'"
 done
+# EnvironmentFile accepts whitespace and the last assignment wins.
+printf '%s\n' 'PHPANEL_TRUSTED_PROXIES=192.0.2.0/24' '  PHPANEL_TRUSTED_PROXIES = "198.51.100.0/24"' >>"$panel_env"
+run_install http://192.0.2.10:7980
+grep -qxF 'PHPANEL_TRUSTED_PROXIES=198.51.100.0/24' "$panel_env" || fail "effective trusted proxy changed on upgrade"
 rm -f "$root/etc/nginx/sites-enabled/phpanel"
 
 # The owner exists now: a rerun leaves it alone and prints no password,
@@ -593,6 +597,24 @@ for rules in \
   PHPANEL_TEST_UFW_RULES="$rules" run_install http://192.0.2.10:7980
   grep -qx 'ufw allow 9090/tcp' "$log" || fail "9090 stays closed although no rule covers it: $rules"
 done
+
+# A failed or unrecognized probe must not look like an empty ruleset.
+for probe in failure unknown inactive; do
+  ufw_status="$probe"
+  ufw_status_exit=0
+  if [[ "$probe" == failure ]]; then
+    ufw_status=active
+    ufw_status_exit=1
+  fi
+  if run_install http://192.0.2.10:7980; then
+    fail "installer accepted ufw probe $probe"
+  fi
+  if grep -q '^ufw allow ' "$log"; then
+    fail "installer changed rules with ufw probe $probe"
+  fi
+done
+ufw_status=inactive
+ufw_status_exit=0
 
 # CSM must be managing its firewall before the installer can leave ufw
 # inactive. No package step may install or upgrade the competing manager.

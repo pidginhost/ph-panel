@@ -1,6 +1,7 @@
 package control_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -25,6 +26,10 @@ func TestReportEventsUnstorableDataDoesNotBlockTheQueue(t *testing.T) {
 	tenant := seedHomedTenant(t, db, nodeID, 0)
 	svc := newProductionShapedControlService(db).WithMetricWriter(repo.NewNodeMetricRepo(db))
 
+	var longID strings.Builder
+	for range 200 {
+		longID.WriteString(uuid.NewString())
+	}
 	events := []*panelv1.Event{
 		{EventId: "nul-text", EventType: "service_down", Message: "log line \x00 tail", ResourceId: "a\x00b",
 			Metadata: map[string]string{"li\x00ne": "x\x00y"}},
@@ -33,9 +38,10 @@ func TestReportEventsUnstorableDataDoesNotBlockTheQueue(t *testing.T) {
 		{EventId: "bad\x00id", EventType: "service_down"},
 		{EventId: "long-severity", EventType: "service_down", Severity: "longer-than-ten"},
 		{EventId: "range", EventType: "tenant_usage", Metadata: map[string]string{
-			"tenant_id": tenant.accountID.String(), "concurrent_procs": "4294967296", "disk_used_mb": "7"}},
+			"tenant_id": tenant.accountID.String(), "concurrent_procs": "4294967296", "cpu_pct_5min": "12.5", "disk_used_mb": "7"}},
 		{EventId: "mailbox-range", EventType: "mailbox_usage", Metadata: map[string]string{
 			"address": tenant.mailbox, "used_mb": "4294967296"}},
+		{EventId: "large-index", EventType: "service_down", ResourceType: "log", ResourceId: longID.String()},
 		{EventId: "last", EventType: "service_down", Message: "fine"},
 	}
 	want := make([]string, 0, len(events))
@@ -59,6 +65,9 @@ func TestReportEventsUnstorableDataDoesNotBlockTheQueue(t *testing.T) {
 		`SELECT metric_key FROM node_metrics WHERE node_id = $1`, nodeID).Scan(&key))
 	assert.Equal(t, "4bQabc", key)
 	assert.Equal(t, int64(7), snapshotTenant(t, db, tenant).diskUsedMB)
+	var cpu float64
+	require.NoError(t, db.QueryRowContext(t.Context(), "SELECT cpu_pct_5min FROM accounts WHERE id = $1", tenant.accountID).Scan(&cpu))
+	assert.Equal(t, 12.5, cpu)
 	var kept int
 	require.NoError(t, db.QueryRowContext(t.Context(),
 		`SELECT count(*) FROM node_events WHERE node_id = $1`, nodeID).Scan(&kept))

@@ -41,10 +41,8 @@ var ErrProvisionNotRetryable = errors.New("provisioner: the node is not waiting 
 // node row in `pending` and the operator polls /api/admin/nodes/
 // {id}/provision-state for progress.
 //
-// All transitions are idempotent — Run() can be re-invoked on any
-// node row and will resume from whatever state it's in. That lets
-// the panel restart mid-provision without losing the world: a
-// startup sweep finds nodes in non-terminal states and re-runs.
+// A stale run becomes retryable after its deadline. Never automatically
+// repeat provider.Create when the previous outcome is unknown.
 type NodeProvisioner struct {
 	nodes      *repo.NodeRepo
 	providers  *repo.ProviderRepo
@@ -217,31 +215,12 @@ func (p *NodeProvisioner) Start(ctx context.Context, name string, spec Provision
 		ProvisionState: models.ProvisionStatePending,
 		ProvisionSpec:  specJSON,
 	}
+	deadline := time.Now().Add(p.runTimeout())
 	if err := p.nodes.Create(ctx, node); err != nil {
 		return nil, fmt.Errorf("provisioner: create node row: %w", err)
 	}
 
-	// Mint the bootstrap token up front so the wizard can return
-	// the install command immediately. The state machine reads it
-	// from p.pending; if the panel restarts before bootstrap
-	// completes the operator gets a clear "retry" state and can
-	// re-mint via the node detail page.
-	token, _, err := p.tokens.Issue(ctx, node.ID, 1*time.Hour)
-	if err != nil {
-		p.fail(ctx, node.ID, "issue bootstrap token: "+err.Error())
-		return nil, fmt.Errorf("provisioner: issue bootstrap token: %w", err)
-	}
-	p.rememberToken(node.ID, token)
-
-	installURL := p.panelURL + "/api/install/agent.sh?token=" + token
-	installCmd := "curl -fsSL '" + installURL + "' | sudo bash"
-
-	go p.run(node.ID)
-	return &StartResult{
-		NodeID:         node.ID,
-		InstallURL:     installURL,
-		InstallCommand: installCmd,
-	}, nil
+	return p.launch(ctx, node.ID, deadline)
 }
 
 // Resume re-runs the state machine for an existing node. Called
@@ -264,14 +243,23 @@ func (p *NodeProvisioner) Resume(ctx context.Context, nodeID uuid.UUID) (*StartR
 	}
 	// Claim the node before minting: a new token would replace the one a
 	// live run is waiting for, and a second run would create a second VM.
-	claimed, err := p.nodes.ClaimProvisionRetry(ctx, nodeID, p.runTimeout())
+	deadline := time.Now().Add(p.runTimeout())
+	claimed, err := p.nodes.ClaimProvisionRetry(ctx, nodeID, p.staleAfter())
 	if err != nil {
 		return nil, fmt.Errorf("claim node: %w", err)
 	}
 	if !claimed {
 		return nil, ErrProvisionNotRetryable
 	}
-	token, _, err := p.tokens.Issue(ctx, nodeID, 1*time.Hour)
+	return p.launch(ctx, nodeID, deadline)
+}
+
+// Token issuance and the background run share the clock that began before
+// the claim. A slow token store must not extend a run past its takeover time.
+func (p *NodeProvisioner) launch(ctx context.Context, nodeID uuid.UUID, deadline time.Time) (*StartResult, error) {
+	ctx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	token, _, err := p.tokens.Issue(ctx, nodeID, time.Hour)
 	if err != nil {
 		p.fail(ctx, nodeID, "issue bootstrap token: "+err.Error())
 		return nil, fmt.Errorf("issue token: %w", err)
@@ -279,7 +267,7 @@ func (p *NodeProvisioner) Resume(ctx context.Context, nodeID uuid.UUID) (*StartR
 	p.rememberToken(nodeID, token)
 
 	installURL := p.panelURL + "/api/install/agent.sh?token=" + token
-	go p.run(nodeID)
+	go p.run(nodeID, deadline)
 	return &StartResult{
 		NodeID:         nodeID,
 		InstallURL:     installURL,
@@ -304,34 +292,14 @@ func (p *NodeProvisioner) CurrentInstallCommand(nodeID uuid.UUID) *StartResult {
 	}
 }
 
-// SweepInFlight is called from cmd/phpanel/main.go on startup.
-// Any node whose provision_state is non-terminal at boot is
-// flipped to "error" with a clear message so the operator's
-// next visit to the node detail page surfaces the Retry button.
-// We deliberately do NOT auto-resume — auto-resume after a panel
-// restart could re-issue cloud-provider Create calls (because
-// the in-memory pending-token map is empty and Resume would re-
-// issue), and a stuck node is a much better failure mode than a
-// duplicated VM bill.
+// SweepInFlight leaves other replicas' live runs alone. Repeating the
+// sweep makes Retry visible even if the panel restarted before expiry.
 func (p *NodeProvisioner) SweepInFlight(ctx context.Context) error {
-	rows, _, err := p.nodes.List(ctx, 1000, 0)
-	if err != nil {
-		return err
-	}
-	for _, n := range rows {
-		switch n.ProvisionState {
-		case models.ProvisionStatePending,
-			models.ProvisionStateCreating,
-			models.ProvisionStateCloudInit,
-			models.ProvisionStateRegistering:
-			_ = p.nodes.SetProvisionState(ctx, n.ID,
-				models.ProvisionStateError,
-				"panel restarted while bootstrapping; click Retry to issue a fresh install command")
-			p.logger.Info("provisioner: in-flight node parked at error",
-				"node_id", n.ID, "previous_state", n.ProvisionState)
-		}
-	}
-	return nil
+	return p.nodes.FailStaleProvisions(ctx, p.staleAfter())
+}
+
+func (p *NodeProvisioner) staleAfter() time.Duration {
+	return p.runTimeout() + finalizeTimeout
 }
 
 // Shutdown signals every in-flight run() goroutine to bail out
@@ -354,8 +322,8 @@ func (p *NodeProvisioner) runTimeout() time.Duration {
 // so a panel SIGTERM cancels every in-flight provisioning.
 // Every transition is committed via SetProvisionState so a
 // panel crash mid-stage leaves a recoverable trail.
-func (p *NodeProvisioner) run(nodeID uuid.UUID) {
-	ctx, cancel := context.WithTimeout(p.shutdownCtx, p.runTimeout())
+func (p *NodeProvisioner) run(nodeID uuid.UUID, deadline time.Time) {
+	ctx, cancel := context.WithDeadline(p.shutdownCtx, deadline)
 	defer cancel()
 
 	node, err := p.nodes.FindByID(ctx, nodeID)
@@ -385,7 +353,7 @@ func (p *NodeProvisioner) run(nodeID uuid.UUID) {
 	}
 
 	switch node.ProvisionState {
-	case models.ProvisionStatePending, models.ProvisionStateError:
+	case models.ProvisionStatePending:
 		if err := p.stageCreate(ctx, node, spec, adapter); err != nil {
 			p.fail(ctx, nodeID, err.Error())
 			return
@@ -422,7 +390,9 @@ func (p *NodeProvisioner) run(nodeID uuid.UUID) {
 // cloud-init shipping necessary, which is good because not every
 // provider supports it.
 func (p *NodeProvisioner) stageCreate(ctx context.Context, node *models.Node, spec ProvisionSpec, adapter provider.Adapter) error {
-	_ = p.nodes.SetProvisionState(ctx, node.ID, models.ProvisionStateCreating, "")
+	if err := p.nodes.SetProvisionState(ctx, node.ID, models.ProvisionStateCreating, ""); err != nil {
+		return fmt.Errorf("record provisioning state: %w", err)
+	}
 
 	res, err := adapter.Create(ctx, provider.CreateRequest{
 		Hostname: spec.Hostname,
@@ -476,7 +446,9 @@ func (p *NodeProvisioner) stagePollUntilRunning(ctx context.Context, node *model
 		}
 		switch st.State {
 		case provider.StateRunning:
-			_ = p.nodes.SetProvisionState(ctx, node.ID, models.ProvisionStateCloudInit, "")
+			if err := p.nodes.SetProvisionState(ctx, node.ID, models.ProvisionStateCloudInit, ""); err != nil {
+				return fmt.Errorf("record provisioning state: %w", err)
+			}
 			return nil
 		case provider.StateError:
 			return fmt.Errorf("provider reports error: %s", st.Message)
@@ -502,7 +474,9 @@ func (p *NodeProvisioner) stagePollUntilRunning(ctx context.Context, node *model
 // systemd unit may take a few seconds to start serving after
 // cloud-init finishes.
 func (p *NodeProvisioner) stageBootstrap(ctx context.Context, node *models.Node) error {
-	_ = p.nodes.SetProvisionState(ctx, node.ID, models.ProvisionStateRegistering, "")
+	if err := p.nodes.SetProvisionState(ctx, node.ID, models.ProvisionStateRegistering, ""); err != nil {
+		return fmt.Errorf("record provisioning state: %w", err)
+	}
 
 	bootstrapCtx, cancel := context.WithTimeout(ctx, p.bootstrapTimeout)
 	defer cancel()
@@ -530,8 +504,15 @@ func (p *NodeProvisioner) stageBootstrap(ctx context.Context, node *models.Node)
 		if err != nil {
 			return fmt.Errorf("node lookup: %w", err)
 		}
+		if fresh == nil {
+			return errors.New("node deleted during bootstrap")
+		}
 		if fresh.AgentURL == "" {
-			time.Sleep(5 * time.Second)
+			select {
+			case <-bootstrapCtx.Done():
+				return bootstrapCtx.Err()
+			case <-time.After(5 * time.Second):
+			}
 			continue
 		}
 		err = p.bootstrapr.Bootstrap(bootstrapCtx, fresh.ID, token)
@@ -544,7 +525,11 @@ func (p *NodeProvisioner) stageBootstrap(ctx context.Context, node *models.Node)
 		// to avoid flooding warn during normal operation.
 		p.logger.Debug("provisioner: bootstrap attempt pending",
 			"node_id", node.ID, "attempt", i+1, "error", err)
-		time.Sleep(15 * time.Second)
+		select {
+		case <-bootstrapCtx.Done():
+			return bootstrapCtx.Err()
+		case <-time.After(15 * time.Second):
+		}
 	}
 	return fmt.Errorf("bootstrap retries exhausted; operator may not have run install command")
 }
@@ -581,6 +566,7 @@ func (p *NodeProvisioner) stageFinalize(ctx context.Context, node *models.Node, 
 // Cleanup is a separate explicit operation (admin "Destroy" button
 // -> DestroyNodeVM below) so a transient API blip doesn't lose the VM.
 func (p *NodeProvisioner) fail(ctx context.Context, nodeID uuid.UUID, msg string) {
+	p.forgetToken(nodeID)
 	p.logger.Error("provisioner: failed", "node_id", nodeID, "error", msg)
 	// Only a recorded failure can be retried at once, so it is written even
 	// when ctx has ended.

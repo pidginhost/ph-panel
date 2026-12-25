@@ -134,7 +134,11 @@ var (
 // deadline error means "try again", and another try would hold the runner for
 // just as long, so the job fails and the operator decides.
 func nodeWorkError(ctx, callCtx context.Context, err error) error {
-	if err != nil && ctx.Err() == nil && errors.Is(callCtx.Err(), context.DeadlineExceeded) {
+	// gRPC can report expiry before the context timer runs. An earlier
+	// deadline from the caller still belongs to the caller.
+	deadline, limited := callCtx.Deadline()
+	parentDeadline, parentLimited := ctx.Deadline()
+	if err != nil && ctx.Err() == nil && limited && (!parentLimited || deadline.Before(parentDeadline)) && !time.Now().Before(deadline) {
 		return fmt.Errorf("cpanel migration: the node did not finish within %s", nodeWorkTimeout)
 	}
 	return err

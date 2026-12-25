@@ -108,7 +108,8 @@ secret before rerunning. URL-encoded database passwords are preserved.
 
 Everything under `/opt/phpanel` belongs to root. The `phpanel` service user can
 read and run it but not change it. A rerun corrects the owner on hosts installed
-by an earlier release.
+by an earlier release. The app installer also resets the owner and permissions
+of the parent directory when run on its own.
 
 Every run rewrites `/etc/phpanel/env`. Put your own panel settings, such
 as `PHPANEL_CSM_AUTO_RESPONSE` or `PHPANEL_CSM_INFRA_IPS`, in
@@ -236,7 +237,8 @@ install time, so it is open to any address; replace it with per-node
 `ufw allow from <node-ip> to any port <grpc-port> proto tcp` rules using
 the saved port if you want it scoped. Reruns and upgrades leave a port alone
 once ufw has any rule for it. They open a port that has none, so close one with
-`ufw deny` instead of only deleting its rule.
+`ufw deny` instead of only deleting its rule. The installers stop if they
+cannot read the active rules. The app installer skips ufw on CSM hosts.
 
 With CSM, allow TCP 80 and 443 before running the HTTPS installer. Once
 HTTPS works, close public access to TCP 7979, 7980, 5177 and 8081-8083 in
@@ -248,7 +250,8 @@ when the HTTPS overlay is enabled.
 Reruns of `install.sh` and `install-apps.sh` behind the overlay also keep
 the https origins and `APP_URLS` it wrote to `/etc/phpanel/env`, and the
 `PHPANEL_TRUSTED_PROXIES` line. If that line is missing behind the overlay,
-`install.sh` adds it with `127.0.0.1/32`.
+`install.sh` adds it with `127.0.0.1/32`. The last assignment wins, including
+an empty value. Webmail also keeps an explicitly empty `TRUSTED_PROXY_CIDRS`.
 
 ## Upgrades
 

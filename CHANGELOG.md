@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Starting another panel replica leaves active server setups alone and abandoned setups become retryable without a restart.
+- Servers can resend events and usage updates after a temporary database failure.
+- A silent server no longer holds a restore open indefinitely.
+- Upgrades keep explicitly empty lists of trusted proxies for the panel and Webmail.
 - Requests with made-up HTTP methods no longer make the panel and Webmail use more and more memory.
 - One server that reports broken usage figures no longer empties the fleet and account lists or zeroes the dashboard totals.
 - One event the panel cannot store no longer stops all later events and usage figures from that server.

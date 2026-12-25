@@ -130,12 +130,15 @@ ufw_has_rule() {
 open_ufw_ports() {
     local ufw="$1" status port
     shift
-    status="$(LC_ALL=C "$ufw" status 2>/dev/null || true)"
+    if ! status="$(LC_ALL=C "$ufw" status)" || ! grep -qx 'Status: active' <<<"$status"; then
+        echo "cannot verify active ufw rules; refusing to open ports" >&2
+        return 1
+    fi
     for port in "$@"; do
         if ufw_has_rule "$port" <<<"$status"; then
             continue
         fi
-        "$ufw" allow "${port}/tcp" >/dev/null 2>&1 || true
+        "$ufw" allow "${port}/tcp" >/dev/null
     done
 }
 
@@ -386,9 +389,11 @@ chmod 0640 "$APPS_ENV_TMP"
 mv "$APPS_ENV_TMP" "$APPS_ENV"
 APPS_ENV_TMP=""
 
+# The parent was service-owned on older installations. A standalone app
+# upgrade must also protect the directory entry for apps itself.
 mkdir -p "$INSTALL_BASE"
-chown_path "root:$SERVICE_GROUP" "$INSTALL_BASE"
-chmod 0755 "$INSTALL_BASE"
+chown_path "root:$SERVICE_GROUP" "${INSTALL_BASE%/*}" "$INSTALL_BASE"
+chmod 0755 "${INSTALL_BASE%/*}" "$INSTALL_BASE"
 
 for app in file-manager db-manager dns-manager webmail; do
     if [[ ! -x "$APPS_SRC/$app/$app" || ! -d "$APPS_SRC/$app/dist" ]]; then
@@ -401,7 +406,7 @@ for app in file-manager db-manager dns-manager webmail; do
     # is the running service's text, so `install` over it fails with
     # "Text file busy" (ETXTBSY). The unit is (re)started later below.
     # `|| true` covers the first install where the unit does not exist.
-    systemctl stop "phpanel-${app}.service" 2>/dev/null || true
+    "$SYSTEMCTL_BIN" stop "phpanel-${app}.service" 2>/dev/null || true
     install -m 0755 "$APPS_SRC/$app/$app" "$INSTALL_BASE/$app/$app"
     rm -rf "$INSTALL_BASE/$app/dist"
     cp -r "$APPS_SRC/$app/dist" "$INSTALL_BASE/$app/dist"
@@ -430,8 +435,6 @@ for app in file-manager db-manager dns-manager webmail; do
         fi
         WM_PANEL_ORIGIN="$(read_env_value "$WM_ENV" PANEL_ORIGIN)"
         WM_PANEL_ORIGIN="${WM_PANEL_ORIGIN:-http://${HOST}:7980}"
-        WM_TRUSTED_PROXY_CIDRS="$(read_env_value "$WM_ENV" TRUSTED_PROXY_CIDRS)"
-        WM_TRUSTED_PROXY_CIDRS="${WM_TRUSTED_PROXY_CIDRS:-127.0.0.1/32}"
         WM_AGENT_DAV_URL="$(read_env_value "$WM_ENV" WEBMAIL_AGENT_DAV_URL)"
         WM_AGENT_DAV_TLS_SERVER_NAME="$(read_env_value "$WM_ENV" WEBMAIL_AGENT_DAV_TLS_SERVER_NAME)"
         WM_AGENT_DAV_DEFAULT_URL="https://${MAIL_URL_HOST}:8843"
@@ -455,7 +458,9 @@ for app in file-manager db-manager dns-manager webmail; do
         set_env_value "$WM_ENV" CORE_SERVICE_TOKEN "$(encode_panel_value "$CORE_SERVICE_TOKEN")"
         set_env_value "$WM_ENV" WEBMAIL_DATA_DIR "$WM_DATA"
         set_env_value "$WM_ENV" PANEL_ORIGIN "$WM_PANEL_ORIGIN"
-        set_env_value "$WM_ENV" TRUSTED_PROXY_CIDRS "$WM_TRUSTED_PROXY_CIDRS"
+        if ! grep -qE '^[[:space:]]*TRUSTED_PROXY_CIDRS[[:space:]]*=' "$WM_ENV"; then
+            set_env_value "$WM_ENV" TRUSTED_PROXY_CIDRS "127.0.0.1/32"
+        fi
         set_env_value "$WM_ENV" WEBMAIL_AGENT_DAV_URL "$WM_AGENT_DAV_URL"
         set_env_value "$WM_ENV" WEBMAIL_AGENT_DAV_INSECURE_TLS "$WM_AGENT_DAV_INSECURE_TLS"
         set_env_value "$WM_ENV" WEBMAIL_AGENT_DAV_ROOT_CA_FILE "$PHPANEL_MAIL_CA_FILE"
@@ -568,7 +573,11 @@ done
 # and APP_URLS stay as the overlay left them: plain-HTTP app URLs would
 # point the https SPAs at ports it closed.
 if [[ ! -e "$OVERLAY_VHOST" ]]; then
-    open_ufw_ports "$UFW_BIN" 8081 8082 8083 5177
+    # CSM hosts either lack ufw or leave it inactive. Its saved rules
+    # belong to the operator even while another firewall is active.
+    if [[ ! -x "$(prefix_path /opt/csm/csm)" ]]; then
+        open_ufw_ports "$UFW_BIN" 8081 8082 8083 5177
+    fi
     URLS="file-manager=http://${HOST}:8081,db-manager=http://${HOST}:8082,dns-manager=http://${HOST}:8083,webmail=http://${HOST}:5177"
     set_env_value "$PHPANEL_ENV" APP_URLS "$URLS"
 fi

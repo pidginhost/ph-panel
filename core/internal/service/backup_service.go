@@ -43,23 +43,21 @@ var ErrBackupRepositoryMismatch = errors.New("backup repository settings are not
 // remove the snapshot a restore is reading. Retry once the job is done.
 var ErrBackupRepositoryBusy = repo.ErrBackupRepositoryBusy
 
-// ErrBackupNodeTimeout marks an agent call that ran out of its whole time
-// limit. The node accepted the call and never answered, so more calls to it in
-// the same pass would each wait as long.
+// ErrBackupNodeTimeout marks an agent deadline. Avoid spending the same
+// time on every other account on an unresponsive node in this pass.
 var ErrBackupNodeTimeout = errors.New("backup: the node did not finish in time")
 
 // Limits of one agent call, far above what a large tenant needs. They match
 // AccountMigrationJobTimeout and RestoreJobTimeout, which already bound the
 // same work elsewhere. Tests shorten them.
 var (
-	backupCallTimeout = 12 * time.Hour
-	forgetCallTimeout = 6 * time.Hour
+	backupCallTimeout = AccountMigrationJobTimeout
+	forgetCallTimeout = RestoreJobTimeout
 )
 
-// nodeCallError adds ErrBackupNodeTimeout to err when callCtx ended on its own
-// limit rather than with its parent.
+// The agent can report the RPC deadline before the local timer fires.
 func nodeCallError(parent, callCtx context.Context, err error) error {
-	if errors.Is(callCtx.Err(), context.DeadlineExceeded) && parent.Err() == nil {
+	if parent.Err() == nil && (errors.Is(callCtx.Err(), context.DeadlineExceeded) || status.Code(err) == codes.DeadlineExceeded) {
 		return fmt.Errorf("%w: %w", ErrBackupNodeTimeout, err)
 	}
 	return err
@@ -380,12 +378,17 @@ func (s *BackupService) runRestore(ctx context.Context, catalogID, targetNodeID 
 		emitRestoreFailed("username lookup: " + err.Error())
 		return untouched(fmt.Errorf("backup: username lookup: %w", err))
 	}
-	res, err := cli.RestoreTenant(ctx, &agentv1.RestoreTenantRequest{
+	// A migration can spend its remaining job budget here. Bound direct
+	// calls too, without shortening an existing migration deadline.
+	callCtx, cancelCall := context.WithTimeout(ctx, backupCallTimeout)
+	defer cancelCall()
+	res, err := cli.RestoreTenant(callCtx, &agentv1.RestoreTenantRequest{
 		TenantId:   acct.ID.String(),
 		Username:   username,
 		SnapshotId: row.ResticSnapshotID,
 	})
 	if err != nil {
+		err = nodeCallError(ctx, callCtx, err)
 		emitRestoreFailed(err.Error())
 		wrapped := fmt.Errorf("backup: restore rpc: %w", err)
 		if restoreRejectedBeforeStart(err) {

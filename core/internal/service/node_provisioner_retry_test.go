@@ -82,10 +82,16 @@ func TestNodeProvisionerRetryStartsOneRun(t *testing.T) {
 	require.Eventually(t, func() bool { return cloud.creates.Load() > 0 }, 5*time.Second, 10*time.Millisecond)
 	require.Equal(t, started, p.CurrentInstallCommand(node.ID), "a refused retry must not replace the command in use")
 
+	other := NewNodeProvisioner(NodeProvisionerConfig{Nodes: nodes})
+	t.Cleanup(other.Shutdown)
+	require.NoError(t, other.SweepInFlight(t.Context()))
+	require.Equal(t, models.ProvisionStateCreating, state(), "another replica started during Create")
+
 	// The run ends, so the next retry is accepted.
 	close(cloud.release)
 	require.Eventually(t, func() bool { return state() == models.ProvisionStateError }, 5*time.Second, 10*time.Millisecond)
 	require.Equal(t, int32(1), cloud.creates.Load())
+	require.Nil(t, p.CurrentInstallCommand(node.ID))
 	_, err := p.Resume(t.Context(), node.ID)
 	require.NoError(t, err)
 	require.Eventually(t, func() bool { return state() == models.ProvisionStateError }, 5*time.Second, 10*time.Millisecond)
@@ -123,6 +129,20 @@ func TestNodeProvisionerRecordsFailureAfterItsContextEnded(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	p.fail(ctx, node.ID, "timed out")
+	stored, err := nodes.FindByID(t.Context(), node.ID)
+	require.NoError(t, err)
+	require.Equal(t, models.ProvisionStateError, stored.ProvisionState)
+}
+
+func TestProvisionSweepRecoversAbandonedRuns(t *testing.T) {
+	db := clusterTestDB(t)
+	nodes := repo.NewNodeRepo(db)
+	node := &models.Node{Name: uuid.NewString(), Hostname: "sweep.example.test", Mode: models.NodeModeAllInOne, Status: models.NodeStatusProvisioning, ProvisionState: models.ProvisionStateCreating}
+	require.NoError(t, nodes.Create(t.Context(), node))
+	t.Cleanup(func() { _, err := db.Exec("DELETE FROM nodes WHERE id=$1", node.ID); require.NoError(t, err) })
+	_, err := db.Exec("UPDATE nodes SET updated_at=NOW()-INTERVAL '2 hours' WHERE id=$1", node.ID)
+	require.NoError(t, err)
+	NewStaleJobSweeper(db, nil).SweepNow(t.Context())
 	stored, err := nodes.FindByID(t.Context(), node.ID)
 	require.NoError(t, err)
 	require.Equal(t, models.ProvisionStateError, stored.ProvisionState)

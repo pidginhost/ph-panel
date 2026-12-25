@@ -84,6 +84,7 @@ for arg in "$@"; do
 done
 printf '\n' >>"$PHPANEL_TEST_INSTALL_APPS_LOG"
 if [[ "$*" == status ]]; then
+  if [[ -n "${PHPANEL_TEST_UFW_INACTIVE:-}" ]]; then echo "Status: inactive"; exit 0; fi
   printf 'Status: active\n\n8081/tcp                   ALLOW       192.0.2.20\n'
 fi
 SH
@@ -113,6 +114,9 @@ PHPANEL_MAIL_FQDN=$'mail.example.test"\nEnvironment="INSECURE_TLS=true' \
 fi
 grep -q "PHPANEL_MAIL_FQDN must be a DNS hostname" "$tmp/err-invalid-fqdn"
 
+mkdir -p "$install_root/opt/phpanel"
+chmod 0775 "$install_root/opt/phpanel"
+
 # Units written by earlier installers carried the signing key inline. A
 # rerun must replace them with units that hold no secret.
 mkdir -p "$install_root/etc/systemd/system"
@@ -136,6 +140,7 @@ file_mode() {
 
 # The service user runs the apps but must not be able to replace them.
 apps_dir="$install_root/opt/phpanel/apps"
+[[ "$(file_mode "$install_root/opt/phpanel")" == 755 ]] || { echo "service can replace apps directory" >&2; exit 1; }
 if [[ -n "$(find "$apps_dir" -perm /022)" || -n "$(find "$apps_dir" ! -perm -044)" ]]; then
   echo "staged apps have the wrong mode" >&2
   find "$apps_dir" -printf '%m %p\n' >&2
@@ -480,6 +485,23 @@ grep -qxF "ENCRYPTION_KEY_PREVIOUS=$panel_key" "$fresh_env" || {
 }
 grep -qxF 'CORE_SERVICE_TOKEN=operator token' "$fresh_env"
 cmp -s "$fresh_root/etc/phpanel/operator.env" "$tmp/operator-before"
+
+: >"$log_file"
+if PHPANEL_TEST_UFW_INACTIVE=1 run_fresh 2>"$tmp/inactive-error"; then
+  echo "install-apps accepted an unreadable ruleset" >&2
+  exit 1
+fi
+grep -q 'ufw' "$tmp/inactive-error"
+mkdir -p "$fresh_root/opt/csm"
+touch "$fresh_root/opt/csm/csm"
+chmod +x "$fresh_root/opt/csm/csm"
+printf 'TRUSTED_PROXY_CIDRS=\n' >>"$fresh_env"
+PHPANEL_TEST_UFW_INACTIVE=1 run_fresh
+grep -qx 'TRUSTED_PROXY_CIDRS=' "$fresh_env"
+if grep -q '^ufw allow ' "$log_file"; then
+  echo "install-apps added rules to an inactive firewall" >&2
+  exit 1
+fi
 
 # An explicit empty token still overrides the base file in systemd.
 # Generating a replacement only in the base file would leave it unused.

@@ -17,8 +17,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -371,7 +373,10 @@ func (s *Service) ReportEvents(ctx context.Context, req *panelv1.ReportEventsReq
 			continue
 		}
 
-		stripNUL(ev)
+		// Clean text for storage only. Removing bytes from identifiers or
+		// numbers can turn malformed usage into a valid update.
+		rawMetadata := ev.GetMetadata()
+		ev = storageEvent(ev)
 
 		occurredAt := s.now()
 		if ev.OccurredAt != nil {
@@ -446,7 +451,7 @@ func (s *Service) ReportEvents(ctx context.Context, req *panelv1.ReportEventsReq
 		// account's usage fields. These samples have no durable event
 		// row, so a failed write must remain unacked for retry.
 		if ev.GetEventType() == "tenant_usage" {
-			if err := s.applyTenantUsage(ctx, nodeID, ev.GetMetadata()); err != nil {
+			if err := s.applyTenantUsage(ctx, nodeID, rawMetadata); err != nil {
 				continue
 			}
 		}
@@ -454,13 +459,13 @@ func (s *Service) ReportEvents(ctx context.Context, req *panelv1.ReportEventsReq
 		// domain's ssl_expires_at / issuer / fingerprint. Best effort:
 		// the event row above is the durable record.
 		if ev.GetEventType() == "cert_renewed" {
-			s.applyCertRenewed(ctx, nodeID, ev.GetMetadata())
+			s.applyCertRenewed(ctx, nodeID, rawMetadata)
 		}
 		// Side-effect for mailbox_usage events: roll forward the
 		// per-mailbox used_mb column. It follows the same retry rule as
 		// tenant usage because it has no durable event row.
 		if ev.GetEventType() == "mailbox_usage" {
-			if err := s.applyMailboxUsage(ctx, nodeID, ev.GetMetadata()); err != nil {
+			if err := s.applyMailboxUsage(ctx, nodeID, rawMetadata); err != nil {
 				continue
 			}
 		}
@@ -551,7 +556,7 @@ func (s *Service) applyTenantUsage(ctx context.Context, nodeID uuid.UUID, md map
 		} else if err := s.usage.UpdateDiskUsed(ctx, nodeID, tid, mb); err != nil {
 			s.logger.Warn("tenant_usage event: write disk_used_mb failed",
 				"tenant_id", tid, "mb", mb, "error", err)
-			writeErr = errors.Join(writeErr, retryable(fmt.Errorf("write disk_used_mb: %w", err)))
+			writeErr = errors.Join(writeErr, fmt.Errorf("write disk_used_mb: %w", err))
 		}
 	}
 	if _, exact := md["bandwidth_used_bytes"]; exact {
@@ -560,7 +565,7 @@ func (s *Service) applyTenantUsage(ctx context.Context, nodeID uuid.UUID, md map
 			s.logger.Warn("tenant_usage event: invalid traffic snapshot", "tenant_id", tid)
 		} else if writer, ok := s.usage.(exactUsageWriter); ok {
 			if err := writer.UpdateTraffic(ctx, nodeID, tid, snapshot); err != nil {
-				writeErr = errors.Join(writeErr, retryable(fmt.Errorf("write traffic: %w", err)))
+				writeErr = errors.Join(writeErr, fmt.Errorf("write traffic: %w", err))
 			}
 		} else {
 			writeErr = errors.Join(writeErr, errors.New("exact traffic writer unavailable"))
@@ -572,7 +577,7 @@ func (s *Service) applyTenantUsage(ctx context.Context, nodeID uuid.UUID, md map
 		} else if err := s.usage.UpdateBandwidthUsed(ctx, nodeID, tid, mb); err != nil {
 			s.logger.Warn("tenant_usage event: write bandwidth_used_mb failed",
 				"tenant_id", tid, "mb", mb, "error", err)
-			writeErr = errors.Join(writeErr, retryable(fmt.Errorf("write bandwidth_used_mb: %w", err)))
+			writeErr = errors.Join(writeErr, fmt.Errorf("write bandwidth_used_mb: %w", err))
 		}
 	}
 	if v, ok := md["redis_used_mb"]; ok && v != "" {
@@ -582,7 +587,7 @@ func (s *Service) applyTenantUsage(ctx context.Context, nodeID uuid.UUID, md map
 		} else if err := s.usage.UpdateRedisUsed(ctx, nodeID, tid, mb); err != nil {
 			s.logger.Warn("tenant_usage event: write redis_used_mb failed",
 				"tenant_id", tid, "mb", mb, "error", err)
-			writeErr = errors.Join(writeErr, retryable(fmt.Errorf("write redis_used_mb: %w", err)))
+			writeErr = errors.Join(writeErr, fmt.Errorf("write redis_used_mb: %w", err))
 		}
 	}
 
@@ -605,17 +610,17 @@ func (s *Service) applyTenantUsage(ctx context.Context, nodeID uuid.UUID, md map
 			}
 		}
 		if v := md["concurrent_procs"]; v != "" {
-			if parsed, err := parseInt64(v); err != nil {
+			if parsed, valid := parseUsageInt(v); !valid {
 				s.logger.Warn("tenant_usage event: bad concurrent_procs", "value", v)
 			} else {
-				procs = int(parsed)
+				procs = parsed
 			}
 		}
 		if v := md["error_count_5min"]; v != "" {
-			if parsed, err := parseInt64(v); err != nil {
+			if parsed, valid := parseUsageInt(v); !valid {
 				s.logger.Warn("tenant_usage event: bad error_count_5min", "value", v)
 			} else {
-				errs = int(parsed)
+				errs = parsed
 			}
 		}
 		// Only call if at least one field parsed successfully —
@@ -626,7 +631,7 @@ func (s *Service) applyTenantUsage(ctx context.Context, nodeID uuid.UUID, md map
 			if err := s.usage.UpdateRuntimeUsage(ctx, nodeID, tid, cpuPct, procs, errs); err != nil {
 				s.logger.Warn("tenant_usage event: write runtime usage failed",
 					"tenant_id", tid, "cpu", cpuPct, "procs", procs, "errors", errs, "error", err)
-				writeErr = errors.Join(writeErr, retryable(fmt.Errorf("write runtime usage: %w", err)))
+				writeErr = errors.Join(writeErr, fmt.Errorf("write runtime usage: %w", err))
 			}
 		}
 	}
@@ -656,7 +661,7 @@ func (s *Service) applyTenantUsage(ctx context.Context, nodeID uuid.UUID, md map
 			if err := s.usage.UpdateMemoryUsage(ctx, nodeID, tid, usedMB, limitMB); err != nil {
 				s.logger.Warn("tenant_usage event: write memory usage failed",
 					"tenant_id", tid, "used_mb", usedMB, "limit_mb", limitMB, "error", err)
-				writeErr = errors.Join(writeErr, retryable(fmt.Errorf("write memory usage: %w", err)))
+				writeErr = errors.Join(writeErr, fmt.Errorf("write memory usage: %w", err))
 			}
 		}
 	}
@@ -737,7 +742,7 @@ func (s *Service) applyMailboxUsage(ctx context.Context, nodeID uuid.UUID, md ma
 		return nil
 	}
 	addr := md["address"]
-	if addr == "" {
+	if addr == "" || strings.ContainsRune(addr, '\x00') {
 		return nil
 	}
 	usedStr := md["used_mb"]
@@ -759,10 +764,10 @@ func (s *Service) applyMailboxUsage(ctx context.Context, nodeID uuid.UUID, md ma
 		s.dropUnplaced("mailbox_usage", nodeID, home, "address", addr)
 		return nil
 	}
-	if err := s.mailbox.UpdateUsageOnNode(ctx, nodeID, addr, int(used)); err != nil {
+	if err := s.mailbox.UpdateUsageOnNode(ctx, nodeID, addr, used); err != nil {
 		s.logger.Warn("mailbox_usage event: write used_mb failed",
 			"node_id", nodeID, "address", addr, "used_mb", used, "error", err)
-		return retryable(fmt.Errorf("write mailbox used_mb: %w", err))
+		return fmt.Errorf("write mailbox used_mb: %w", err)
 	}
 	return nil
 }
@@ -787,9 +792,10 @@ func parseUsageTenantID(value string) (uuid.UUID, bool) {
 	return id, err == nil
 }
 
-func parseUsageInt(value string) (int64, bool) {
-	n, err := parseInt64(value)
-	return n, err == nil
+// parseUsageInt fits the mailbox and runtime counters stored as SQL INTEGER.
+func parseUsageInt(value string) (int, bool) {
+	n, err := strconv.ParseUint(value, 10, 31)
+	return int(n), err == nil
 }
 
 // parseInt64 accepts unsigned decimal usage that fits a signed BIGINT.
@@ -852,44 +858,42 @@ func isFKViolation(err error) bool {
 	return false
 }
 
-// isDataError reports whether Postgres refused the values themselves: a data
-// exception, a constraint or a size limit. The same event fails again on
-// every retry, and the agent holds everything queued behind it. A missing
-// node (isFKViolation) is not one of these.
+// The event and metric inserts deduplicate on (node_id, event_id).
+// Other constraint failures and general server limits may clear on retry.
+// Usage updates validate their column bounds before writing and retry all
+// database failures, including errors from related account updates.
 func isDataError(err error) bool {
-	var pqErr *pq.Error
-	if !errors.As(err, &pqErr) || isFKViolation(err) {
+	var pg *pq.Error
+	if !errors.As(err, &pg) {
 		return false
 	}
-	switch pqErr.Code.Class() {
-	case "22", "23", "54":
+	switch pg.Code {
+	case "22001", "22021", "22008": // overlong severity, invalid text, timestamp overflow
 		return true
+	case "54000": // an indexed event field exceeds the btree tuple size
+		return pg.Routine == "_bt_check_third_page" || pg.Routine == "index_form_tuple" || pg.Routine == "index_form_tuple_context"
 	}
 	return false
 }
 
-// retryable keeps only the errors a later delivery of the event can clear.
-func retryable(err error) error {
-	if isDataError(err) {
-		return nil
-	}
-	return err
-}
-
-// stripNUL removes the one valid UTF-8 character Postgres text and jsonb
-// cannot hold. Agents forward raw log lines, which may contain it. The event
-// id stays as sent because the agent matches the acknowledgement on it.
-func stripNUL(ev *panelv1.Event) {
+// PostgreSQL text and jsonb cannot store NULs in forwarded log lines.
+// Keep the original ID for acknowledgements and never merge distinct IDs.
+func storageEvent(ev *panelv1.Event) *panelv1.Event {
 	clean := func(v string) string { return strings.ReplaceAll(v, "\x00", "") }
-	ev.Severity = clean(ev.Severity)
-	ev.ResourceType = clean(ev.ResourceType)
-	ev.ResourceId = clean(ev.ResourceId)
-	ev.Message = clean(ev.Message)
 	metadata := make(map[string]string, len(ev.Metadata))
-	for k, v := range ev.Metadata {
-		metadata[clean(k)] = clean(v)
+	// Prefer the original spelling on collision, then a stable ordering
+	// among malformed keys so redelivery always stores the same sample.
+	for _, k := range slices.Sorted(maps.Keys(ev.Metadata)) {
+		key := clean(k)
+		if _, exists := metadata[key]; !exists || key == k {
+			metadata[key] = clean(ev.Metadata[k])
+		}
 	}
-	ev.Metadata = metadata
+	return &panelv1.Event{
+		EventId: ev.EventId, EventType: ev.EventType, OccurredAt: ev.OccurredAt,
+		Severity: clean(ev.Severity), ResourceType: clean(ev.ResourceType),
+		ResourceId: clean(ev.ResourceId), Message: clean(ev.Message), Metadata: metadata,
+	}
 }
 
 // encodeMetadata marshals the wire-format map into the JSONB form
