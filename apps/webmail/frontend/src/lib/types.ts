@@ -118,7 +118,9 @@ export type InviteSource = any;
 export type CalendarReplySender = any;
 /**
  * CalendarInviteWriter stores the accepted event in the recipient's own
- * calendar. Declines do not call it.
+ * calendar. A decline removes the event an earlier acceptance stored. Both
+ * take the invitation's event and leave a stored event alone when the
+ * invitation does not come from its organizer.
  */
 export type CalendarInviteWriter = any;
 /**
