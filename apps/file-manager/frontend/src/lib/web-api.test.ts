@@ -42,6 +42,21 @@ describe("cookie-scoped file API", () => {
     expect(window.location.href).toBe("https://panel.example");
   });
 
+  it("creates a file only under a free name, and saves over the open one", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response('{"error":"already_exists"}', { status: 409 }))
+      .mockResolvedValueOnce(new Response("{}", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const api = createWebFileAPI();
+
+    // The translation mock returns the key, which web-api shows as the code.
+    await expect(api.createFile("/index.php")).rejects.toThrow("already_exists");
+    await api.writeFile("/index.php", "saved");
+
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({ path: "/index.php", create: true });
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).not.toHaveProperty("create");
+  });
+
   it("keeps session IDs out of URLs and authenticates mutations with CSRF", async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(new Response("[]", { status: 200 }))

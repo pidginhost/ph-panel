@@ -243,6 +243,9 @@ func (s *FileService) CreateFile(path string) error {
 	if err := s.ensureConnected(); err != nil {
 		return err
 	}
+	if err := adapter.RequireFree(s.ctx, s.adapter, path); err != nil {
+		return err
+	}
 	return s.adapter.Write(s.ctx, path, strings.NewReader(""), 0o644)
 }
 
@@ -272,7 +275,7 @@ func (s *FileService) Move(src, dst string) error {
 	if err := s.ensureConnected(); err != nil {
 		return err
 	}
-	return s.adapter.Move(s.ctx, src, dst)
+	return adapter.MoveToFree(s.ctx, s.adapter, src, dst)
 }
 
 // MoveFiles moves multiple files or directories into a destination directory.
@@ -283,7 +286,7 @@ func (s *FileService) MoveFiles(srcPaths []string, destDir string) error {
 	for _, src := range srcPaths {
 		name := filepath.Base(src)
 		dst := destDir + "/" + name
-		if err := s.adapter.Move(s.ctx, src, dst); err != nil {
+		if err := adapter.MoveToFree(s.ctx, s.adapter, src, dst); err != nil {
 			return fmt.Errorf("move %s: %w", name, err)
 		}
 	}
@@ -295,12 +298,18 @@ func (s *FileService) Copy(src, dst string) error {
 	if err := s.ensureConnected(); err != nil {
 		return err
 	}
+	if err := adapter.RequireFree(s.ctx, s.adapter, dst); err != nil {
+		return err
+	}
 	return s.adapter.Copy(s.ctx, src, dst)
 }
 
 // Rename renames a file or directory.
 func (s *FileService) Rename(path, newName string) error {
 	if err := s.ensureConnected(); err != nil {
+		return err
+	}
+	if err := adapter.RequireFree(s.ctx, s.adapter, filepath.Join(filepath.Dir(path), newName)); err != nil {
 		return err
 	}
 	return s.adapter.Rename(s.ctx, path, newName)

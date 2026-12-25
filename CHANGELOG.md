@@ -33,6 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The database manager applies edits and deletions to the rows you chose, even after you sort, filter, change page or switch tables.
 - The file manager no longer opens text files in older encodings for editing, so saving can no longer replace their accented letters.
 - Compressing files over FTP reports an error when a file cannot be read, and no longer leaves it out of the archive without a message.
+- Creating, renaming, moving or pasting an item in the file manager no longer replaces another one with the same name.
+- New files and folders can be created in the top folder of the web file manager.
 
 ## [1.8.0] - 2026-12-21
 

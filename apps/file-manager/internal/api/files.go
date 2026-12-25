@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -23,6 +24,10 @@ import (
 func writeAdapterError(w http.ResponseWriter, err error) {
 	if errors.Is(err, adapter.ErrPanelUnauthorized) {
 		appsdk.WriteError(w, http.StatusUnauthorized, "session_expired")
+		return
+	}
+	if errors.Is(err, adapter.ErrExists) {
+		appsdk.WriteError(w, http.StatusConflict, "already_exists")
 		return
 	}
 	appsdk.WriteError(w, http.StatusInternalServerError, err.Error())
@@ -185,7 +190,8 @@ func HandleSearch(w http.ResponseWriter, r *http.Request) {
 // ---- POST handlers ----
 
 // HandleWrite handles POST /api/files/write
-// Body: { "path": "...", "content": "..." }
+// Body: { "path": "...", "content": "...", "create": false }
+// With create set, a path that is already in use answers 409 already_exists.
 func HandleWrite(w http.ResponseWriter, r *http.Request) {
 	a := appsdk.AdapterFromCtx[adapter.StorageAdapter](r.Context())
 	if a == nil {
@@ -197,6 +203,7 @@ func HandleWrite(w http.ResponseWriter, r *http.Request) {
 		Path     string `json:"path"`
 		Content  string `json:"content"`
 		Encoding string `json:"encoding"`
+		Create   bool   `json:"create"`
 	}
 	if !appsdk.DecodeJSON(w, r, &req, "invalid_request_body") {
 		return
@@ -222,7 +229,14 @@ func HandleWrite(w http.ResponseWriter, r *http.Request) {
 		appsdk.WriteError(w, http.StatusBadRequest, "invalid_request_body")
 		return
 	}
-	if err := a.Write(r.Context(), normalizePath(req.Path), reader, 0o644); err != nil {
+	target := normalizePath(req.Path)
+	if req.Create {
+		if err := adapter.RequireFree(r.Context(), a, target); err != nil {
+			writeAdapterError(w, err)
+			return
+		}
+	}
+	if err := a.Write(r.Context(), target, reader, 0o644); err != nil {
 		writeAdapterError(w, err)
 		return
 	}
@@ -317,7 +331,7 @@ func HandleMove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := a.Move(r.Context(), normalizePath(req.From), normalizePath(req.To)); err != nil {
+	if err := adapter.MoveToFree(r.Context(), a, normalizePath(req.From), normalizePath(req.To)); err != nil {
 		writeAdapterError(w, err)
 		return
 	}
@@ -346,7 +360,12 @@ func HandleCopy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := a.Copy(r.Context(), normalizePath(req.From), normalizePath(req.To)); err != nil {
+	target := normalizePath(req.To)
+	if err := adapter.RequireFree(r.Context(), a, target); err != nil {
+		writeAdapterError(w, err)
+		return
+	}
+	if err := a.Copy(r.Context(), normalizePath(req.From), target); err != nil {
 		writeAdapterError(w, err)
 		return
 	}
@@ -375,7 +394,12 @@ func HandleRename(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := a.Rename(r.Context(), normalizePath(req.Path), req.Name); err != nil {
+	source := normalizePath(req.Path)
+	if err := adapter.RequireFree(r.Context(), a, path.Join(path.Dir(source), req.Name)); err != nil {
+		writeAdapterError(w, err)
+		return
+	}
+	if err := a.Rename(r.Context(), source, req.Name); err != nil {
 		writeAdapterError(w, err)
 		return
 	}
@@ -499,11 +523,11 @@ func HandleExtract(w http.ResponseWriter, r *http.Request) {
 // The frontend always sends "/" as root, but the LocalAdapter expects "." for
 // the root and relative paths for everything else.
 func normalizePath(p string) string {
-	if p == "" || p == "/" {
+	// The SPA joins the root folder "/" and a name into "//name".
+	if p = strings.TrimLeft(p, "/"); p == "" {
 		return "."
 	}
-	// Strip leading slash to make path relative
-	return strings.TrimPrefix(p, "/")
+	return p
 }
 
 // detectBinary checks whether data appears to be binary by looking for null

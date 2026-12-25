@@ -87,7 +87,7 @@ export function createWebFileAPI(): FileManagerAPI {
       fetchJSON(`${base}/write`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path, content: "" }),
+        body: JSON.stringify({ path, content: "", create: true }),
       }),
     createDirectory: (path) =>
       fetchJSON(`${base}/mkdir`, {

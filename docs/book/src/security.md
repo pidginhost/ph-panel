@@ -423,7 +423,9 @@ The file manager opens files of up to 16 MiB for preview or editing and answers
 `413 file_too_large` above that. Editor saves encode UTF-8 content as base64 so
 escaped characters still fit the request limit. `POST /api/files/write` accepts
 `encoding: "base64"` with encoded `content`, or plain text when `encoding` is
-omitted. Invalid encoding is rejected before writing the file.
+omitted. Invalid encoding is rejected before writing the file. With
+`create: true` it answers `409 already_exists` when the path is in use. Rename,
+move and copy requests always do.
 
 A direct database query result is limited to 10,000 rows and 32 MiB of encoded
 columns and rows, including column names and JSON escapes. A larger result
