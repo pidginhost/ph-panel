@@ -355,3 +355,144 @@ describe("useDraftSync — panel locality fallback", () => {
     expect(args).not.toHaveProperty("attachment_hashes");
   });
 });
+
+describe("useDraftSync — changes during a save", () => {
+  function deferred() {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    return { gate, release: () => release() };
+  }
+
+  function pending(name: string): Attachment {
+    return {
+      blob_id: "",
+      filename: name,
+      mime: "text/plain",
+      size: name.length,
+      pendingBytes: new Blob([name]),
+    };
+  }
+
+  // startSave runs flushNow up to its first Draft/set, which waits.
+  async function startSave(reply: Record<string, unknown>) {
+    const { gate, release } = deferred();
+    callMock.mockImplementationOnce(async () => {
+      await gate;
+      return reply;
+    });
+    const { result, unmount } = renderHook(() => useDraftSync());
+    act(() => useCompose.getState().setBody("<p>one</p>", "one"));
+    let saving: Promise<void> = Promise.resolve();
+    act(() => {
+      saving = result.current.flushNow();
+    });
+    await waitFor(() => expect(callMock).toHaveBeenCalledTimes(1));
+    return {
+      unmount,
+      finish: () =>
+        act(async () => {
+          release();
+          await saving;
+        }),
+    };
+  }
+
+  it.each([
+    ["agent", { draft_id: draftId, revision: "1:2" }],
+    ["panel", { updated: { [draftId]: { content_version: 2 } } }],
+  ])("keeps the draft dirty under %s locality", async (locality, reply) => {
+    localityMock.mockResolvedValue(locality);
+    primeDraft();
+    const { finish, unmount } = await startSave(reply);
+    act(() => {
+      useCompose.getState().setBody("<p>one two</p>", "one two");
+      useCompose.getState().setAttachments([pending("late")]);
+    });
+    await finish();
+    const s = useCompose.getState();
+    expect(s.dirty).toBe(true);
+    expect(s.attachments[0]?.pendingBytes).toBeInstanceOf(Blob);
+    expect([s.revision, s.contentVersion]).toEqual(
+      locality === "agent" ? ["1:2", 1] : ["1:1", 2],
+    );
+    unmount();
+  });
+
+  it("does not touch another draft opened meanwhile", async () => {
+    primeDraft();
+    const { finish, unmount } = await startSave({
+      draft_id: draftId,
+      revision: "1:2",
+    });
+    act(() =>
+      useCompose.setState({ draftId: "other", revision: "9:9", dirty: true }),
+    );
+    await finish();
+    expect(useCompose.getState()).toMatchObject({
+      draftId: "other",
+      revision: "9:9",
+      dirty: true,
+    });
+    unmount();
+  });
+
+  it("does not save another draft's content under the old id", async () => {
+    primeDraft();
+    const { gate, release } = deferred();
+    localityMock.mockImplementation(async () => {
+      await gate;
+      return "agent";
+    });
+    const { result, unmount } = renderHook(() => useDraftSync());
+    act(() => useCompose.getState().setSubject("mine"));
+    const saving = result.current.flushNow();
+    act(() => useCompose.getState().reset());
+    await act(async () => {
+      release();
+      await saving;
+    });
+    expect(callMock).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it("keeps an attachment added while another one is hashed", async () => {
+    primeDraft();
+    const { gate, release } = deferred();
+    const first = pending("first");
+    const bytes = first.pendingBytes!;
+    const read = bytes.arrayBuffer.bind(bytes);
+    bytes.arrayBuffer = async () => {
+      await gate;
+      return read();
+    };
+    callMock.mockResolvedValue({ draft_id: draftId, revision: "1:2" });
+    const { result, unmount } = renderHook(() => useDraftSync());
+    act(() => useCompose.getState().setAttachments([first]));
+    const saving = result.current.flushNow();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    act(() =>
+      useCompose
+        .getState()
+        .setAttachments([
+          ...useCompose.getState().attachments,
+          pending("second"),
+        ]),
+    );
+    await act(async () => {
+      release();
+      await saving;
+    });
+    expect(useCompose.getState().attachments.map((a) => a.filename)).toEqual([
+      "first",
+      "second",
+    ]);
+    const args = callMock.mock.calls[0]?.[1] as { attachment_hashes: string[] };
+    expect(args.attachment_hashes).toHaveLength(2);
+    unmount();
+  });
+});

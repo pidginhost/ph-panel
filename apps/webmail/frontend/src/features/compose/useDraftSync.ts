@@ -26,7 +26,7 @@ import { useEffect, useRef, useState } from "react";
 import { call, RpcError } from "@/lib/rpc";
 import { readCsrfToken } from "@/lib/csrf";
 import { attachmentBlobBase, loadDAVLocality } from "@/lib/dav";
-import { useCompose, type Attachment } from "./composeStore";
+import { useCompose, type Attachment, type ComposeState } from "./composeStore";
 import { hashBlob } from "./hashAttachment";
 import {
   buildDraftMime,
@@ -177,8 +177,29 @@ async function saveDraft(): Promise<void> {
   }
 }
 
+// markSaved records a finished save. Edits made while it ran keep the draft
+// dirty, and a draft opened meanwhile is left alone.
+function markSaved(saved: ComposeState, patch: Partial<ComposeState>): void {
+  const now = useCompose.getState();
+  if (now.draftId !== saved.draftId) return;
+  const unchanged = (
+    [
+      "identityId",
+      "to",
+      "cc",
+      "bcc",
+      "subject",
+      "bodyHtml",
+      "bodyText",
+      "attachments",
+    ] as const
+  ).every((field) => now[field] === saved[field]);
+  useCompose.setState({ ...patch, dirty: !unchanged });
+}
+
 async function saveDraftPanel(draftId: string): Promise<void> {
   const state = useCompose.getState();
+  if (state.draftId !== draftId) return;
   const result = await call<DraftSetUpdatedResponse>("Draft/set", {
     update: {
       [draftId]: {
@@ -196,10 +217,7 @@ async function saveDraftPanel(draftId: string): Promise<void> {
   });
   const updated = result?.updated?.[draftId];
   if (updated && typeof updated.content_version === "number") {
-    useCompose.setState({
-      contentVersion: updated.content_version,
-      dirty: false,
-    });
+    markSaved(state, { contentVersion: updated.content_version });
   } else {
     const failed = result?.not_updated?.[draftId];
     if (failed) {
@@ -208,7 +226,7 @@ async function saveDraftPanel(draftId: string): Promise<void> {
         failed.detail ?? failed.type ?? "draft update failed",
       );
     }
-    useCompose.setState({ dirty: false });
+    markSaved(state, {});
   }
 }
 
@@ -221,6 +239,7 @@ async function saveDraftAgent(draftId: string): Promise<void> {
   // Refresh the snapshot after potentially-async hashing so we
   // serialise the freshest values.
   const state = useCompose.getState();
+  if (state.draftId !== draftId) return;
   const canonicalHashes = canonicaliseHashes(
     state.attachments.map((a) => a.sha256 ?? ""),
   );
@@ -266,10 +285,10 @@ async function saveDraftAgent(draftId: string): Promise<void> {
   });
   const missing = first?.missing_attachment_hashes ?? [];
   if (missing.length === 0) {
-    applyAgentSaveResult(first);
+    applyAgentSaveResult(state, first);
     return;
   }
-  await uploadMissingBlobs(missing);
+  await uploadMissingBlobs(state.attachments, missing);
   const second = await call<DraftAgentSetResponse>("Draft/set", {
     draft_id: draftId,
     if_match: ifMatch,
@@ -282,51 +301,54 @@ async function saveDraftAgent(draftId: string): Promise<void> {
       "agent still reports missing attachment blobs after upload",
     );
   }
-  applyAgentSaveResult(second);
+  applyAgentSaveResult(state, second);
 }
 
-function applyAgentSaveResult(res: DraftAgentSetResponse): void {
+function applyAgentSaveResult(
+  saved: ComposeState,
+  res: DraftAgentSetResponse,
+): void {
   if (!res || typeof res.revision !== "string" || res.revision === "") {
     throw new RpcError("Draft/set", "draft save response omitted revision");
   }
-  useCompose.setState({
+  const stored = new Set(saved.attachments.map((a) => a.sha256));
+  markSaved(saved, {
     revision: res.revision,
-    dirty: false,
     // Once the blob is on the agent we can drop the in-memory
     // Blob; the next save just sends the same hash. We do not
     // clear `sha256` -- the SHA is the agent-side identity.
     attachments: useCompose
       .getState()
-      .attachments.map((a) => ({ ...a, pendingBytes: undefined })),
+      .attachments.map((a) =>
+        a.sha256 && stored.has(a.sha256)
+          ? { ...a, pendingBytes: undefined }
+          : a,
+      ),
   });
 }
 
+// An attachment without bytes and without a sha is a legacy panel-locality
+// one from /api/upload. The agent flow cannot address it, so it is skipped.
 async function ensureHashes(): Promise<void> {
-  const state = useCompose.getState();
-  let mutated = false;
-  const next: Attachment[] = [];
-  for (const a of state.attachments) {
-    if (a.sha256 && a.sha256 !== "") {
-      next.push(a);
-      continue;
-    }
-    if (!a.pendingBytes) {
-      // No bytes and no sha: this is a legacy panel-locality
-      // attachment that came back from /api/upload. Skip it; the
-      // agent-locality flow cannot address it.
-      next.push(a);
-      continue;
-    }
-    const sha = await hashBlob(a.pendingBytes);
-    next.push({ ...a, sha256: sha });
-    mutated = true;
-  }
-  if (mutated) {
-    useCompose.setState({ attachments: next });
+  for (;;) {
+    const bytes = useCompose
+      .getState()
+      .attachments.find((a) => !a.sha256 && a.pendingBytes)?.pendingBytes;
+    if (!bytes) return;
+    const sha256 = await hashBlob(bytes);
+    // Read the list again: it may have changed while hashing.
+    useCompose.setState((s) => ({
+      attachments: s.attachments.map((a) =>
+        !a.sha256 && a.pendingBytes === bytes ? { ...a, sha256 } : a,
+      ),
+    }));
   }
 }
 
-async function uploadMissingBlobs(missing: string[]): Promise<void> {
+async function uploadMissingBlobs(
+  attachments: Attachment[],
+  missing: string[],
+): Promise<void> {
   const base = await attachmentBlobBase();
   if (!base) {
     throw new RpcError(
@@ -334,9 +356,8 @@ async function uploadMissingBlobs(missing: string[]): Promise<void> {
       "panel reported missing blobs but blob proxy is not mounted",
     );
   }
-  const state = useCompose.getState();
   const byHash = new Map<string, Attachment>();
-  for (const a of state.attachments) {
+  for (const a of attachments) {
     if (a.sha256) byHash.set(a.sha256, a);
   }
   for (const sha of missing) {

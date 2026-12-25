@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Webmail shows subjects and names written in older character sets, and sends attachments whose names contain quotes or accents correctly.
 - Messages sent from webmail carry the display name and reply-to address of the chosen identity.
 - Signing in to webmail with another mailbox no longer shows or saves mail from the previous one, and a failed sign-out is reported.
+- The webmail composer keeps text and attachments that you add while a draft is being saved.
 
 ## [1.8.0] - 2026-12-21
 
