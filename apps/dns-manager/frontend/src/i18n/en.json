@@ -64,6 +64,8 @@
   "import": "Import",
   "importing": "Importing...",
   "importSuccess": "{{count}} records imported",
+  "importNothingUsable": "No record in this text can be imported. Your DNS records were not changed.",
+  "importZeroRecords": "No records were imported. Check your DNS records before trying again.",
 
   "exportZone": "Export Zone",
   "export": "Export",

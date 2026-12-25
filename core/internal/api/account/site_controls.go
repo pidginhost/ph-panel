@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -529,4 +530,15 @@ func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) bool {
 func isUniqueViolation(err error) bool {
 	var pqErr *pq.Error
 	return errors.As(err, &pqErr) && pqErr.Code == "23505"
+}
+
+// respondCreateError answers a failed insert: duplicate when the row exists
+// already, failed for anything else, which is not the caller's doing.
+func respondCreateError(w http.ResponseWriter, err error, duplicate, failed string) {
+	if isUniqueViolation(err) {
+		httputil.RespondError(w, http.StatusConflict, duplicate)
+		return
+	}
+	slog.Error("create failed", "code", failed, "error", err)
+	httputil.RespondError(w, http.StatusInternalServerError, failed)
 }

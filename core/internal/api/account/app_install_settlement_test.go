@@ -2,9 +2,11 @@ package account_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -261,4 +263,50 @@ func TestInstallStatusMissingNodePreservesInstall(t *testing.T) {
 	got := f.stored(t, row.ID)
 	require.Equal(t, "unconfirmed", got.Status)
 	require.Equal(t, row.DatabaseID, got.DatabaseID)
+}
+
+// An install that ends before the node is asked to install must leave no
+// database behind: it would use up the plan and block the path.
+func TestInstallAppGivesBackItsDatabaseWhenItCannotStart(t *testing.T) {
+	databases := func(t *testing.T, f *folderFixture) int {
+		t.Helper()
+		rows, err := repo.NewDatabaseRepo(f.db).ListByAccount(t.Context(), f.accountID)
+		require.NoError(t, err)
+		return len(rows)
+	}
+	for _, tt := range []struct {
+		name, code string
+		fail       func(*testing.T, *folderFixture)
+	}{
+		{"node refuses the database", "db_provision_rejected", func(_ *testing.T, f *folderFixture) {
+			f.stub.createDatabaseResult = &agentv1.ChangeResult{Success: false, Message: "no space"}
+		}},
+		{"node unreachable for the install", "install_failed", func(t *testing.T, f *folderFixture) {
+			var failNext atomic.Bool
+			f.stub.createDatabaseHook = func() { failNext.Store(true) }
+			f.router = accountRouterWithInstallDialer(t, f.db, func(id uuid.UUID, addr string) (*agentclient.Client, error) {
+				if failNext.CompareAndSwap(true, false) {
+					return nil, errors.New("connection refused")
+				}
+				return f.dialer(id, addr)
+			})
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := setupFolderFixture(t)
+			before := databases(t, f)
+			slug := f.seedApp(t, makeDBManifest(folderSlug("nostart")))
+			router := f.router
+			tt.fail(t, f)
+			rec := doInstall(t, f.router, f.token, f.domainID, slug,
+				installBody(map[string]string{"site_title": "Blog"}, "/blog", "small"))
+			require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
+			requireErrorCode(t, rec.Body.Bytes(), tt.code)
+			require.Equal(t, before, databases(t, f))
+
+			f.stub.createDatabaseResult, f.stub.createDatabaseHook = nil, nil
+			f.router = router
+			f.install(t, slug, "/blog")
+		})
+	}
 }

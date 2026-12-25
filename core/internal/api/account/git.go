@@ -2,6 +2,8 @@ package account
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -16,6 +18,7 @@ import (
 	"github.com/pidginhost/ph-panel/core/internal/httputil"
 	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
 	"github.com/pidginhost/ph-panel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
 )
 
 const (
@@ -88,16 +91,6 @@ func (h *Handler) CreateGitRepository(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	count, err := h.gitRepos.CountByAccount(r.Context(), accountID)
-	if err != nil {
-		httputil.RespondError(w, http.StatusInternalServerError, "git_count_failed")
-		return
-	}
-	if count >= models.GitMaxPerAccount {
-		httputil.RespondError(w, http.StatusUnprocessableEntity, "git_limit_reached")
-		return
-	}
-
 	nodeID, ok := h.gitNodeID(w, r, accountID)
 	if !ok {
 		return
@@ -110,12 +103,25 @@ func (h *Handler) CreateGitRepository(w http.ResponseWriter, r *http.Request) {
 		CloneURL:   req.CloneURL,
 		DeployPath: req.DeployPath,
 	}
-	if err := h.gitRepos.Create(r.Context(), g); err != nil {
-		if isUniqueViolation(err) {
-			httputil.RespondError(w, http.StatusConflict, "git_repo_path_in_use")
-			return
+	failureStatus, failureCode := http.StatusInternalServerError, "git_save_failed"
+	err = h.limits.WithAccountLock(r.Context(), accountID, func(tx *sql.Tx, _ *models.Account) error {
+		gitRepos := repo.NewGitRepositoryRepo(tx)
+		count, err := gitRepos.CountByAccount(r.Context(), accountID)
+		if err != nil {
+			failureCode = "git_count_failed"
+			return err
 		}
-		httputil.RespondError(w, http.StatusInternalServerError, "git_save_failed")
+		if count >= models.GitMaxPerAccount {
+			failureStatus, failureCode = http.StatusUnprocessableEntity, "git_limit_reached"
+			return errors.New("git repository limit reached")
+		}
+		return gitRepos.Create(r.Context(), g)
+	})
+	if err != nil {
+		if isUniqueViolation(err) {
+			failureStatus, failureCode = http.StatusConflict, "git_repo_path_in_use"
+		}
+		httputil.RespondError(w, failureStatus, failureCode)
 		return
 	}
 

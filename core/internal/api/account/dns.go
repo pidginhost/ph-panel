@@ -7,12 +7,12 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/pidginhost/ph-panel/core/internal/cpanel"
 	"github.com/pidginhost/ph-panel/core/internal/httputil"
 	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
 	"github.com/pidginhost/ph-panel/core/internal/models"
@@ -36,7 +36,7 @@ var nameValuedRecordTypes = map[string]bool{
 // isApexOwner reports whether a record owner names the zone apex: "@",
 // the empty name, or the zone name with or without its trailing dot.
 func isApexOwner(name, zone string) bool {
-	n := strings.TrimSpace(name)
+	n := service.DNSOwnerName(name)
 	return n == "" || n == "@" || strings.EqualFold(strings.TrimSuffix(n, "."), strings.TrimSuffix(zone, "."))
 }
 
@@ -53,12 +53,22 @@ func respondApexManaged(w http.ResponseWriter) {
 		"apex NS and SOA records are managed by the panel")
 }
 
+// respondDNSRecordError answers a record the nameserver would refuse.
+func respondDNSRecordError(w http.ResponseWriter, err error) {
+	code := "invalid_record_content"
+	var refused *service.DNSRecordError
+	if errors.As(err, &refused) {
+		code = refused.Code
+	}
+	httputil.RespondErrorDetail(w, http.StatusUnprocessableEntity, code, err.Error())
+}
+
 type dnsRecordRequest struct {
 	Type     string `json:"type"`
 	Name     string `json:"name"`
 	Content  string `json:"content"`
 	TTL      int    `json:"ttl"`
-	Priority int    `json:"priority"`
+	Priority *int   `json:"priority"`
 	Comment  string `json:"comment"`
 }
 
@@ -110,11 +120,37 @@ func applyDNSRecordUpdate(rec *models.DnsRecord, req dnsRecordRequest) {
 	if req.TTL > 0 {
 		rec.TTL = req.TTL
 	}
-	rec.Priority = req.Priority
+	switch {
+	case req.Priority != nil:
+		rec.Priority = *req.Priority
+	case rec.Type != "MX" && rec.Type != "SRV":
+		rec.Priority = 0
+	}
 	rec.Comment = req.Comment
 	// An edit hands the record to the tenant for good: the mail DNS
 	// automation only rewrites rows it still owns.
 	rec.Managed = false
+}
+
+// checkDNSRecordUpdate checks the parts of old that next changes. A row from
+// before the checks stays editable in its other parts, as it is spelled.
+func checkDNSRecordUpdate(old, next *models.DnsRecord, zone string) error {
+	renamed := next.Name != old.Name
+	if renamed {
+		if err := service.NormalizeDNSRecordName(next, zone); err != nil {
+			return err
+		}
+	}
+	if next.TTL != old.TTL {
+		if err := service.ValidateDNSRecordTTL(next.TTL); err != nil {
+			return err
+		}
+	}
+	if next.Type != old.Type || next.Content != old.Content || next.Priority != old.Priority ||
+		(renamed && next.Type == "CNAME") {
+		return service.ValidateDNSRecordData(next, zone)
+	}
+	return nil
 }
 
 // ---------------------------------------------------------------------------
@@ -294,21 +330,26 @@ func (h *Handler) CreateDNSRecord(w http.ResponseWriter, r *http.Request) {
 		req.TTL = 3600
 	}
 
+	rec := &models.DnsRecord{
+		Type:    req.Type,
+		Name:    req.Name,
+		Content: normalizeRecordContent(req.Type, req.Content),
+		TTL:     req.TTL,
+		Comment: req.Comment,
+	}
+	if req.Priority != nil {
+		rec.Priority = *req.Priority
+	}
+	err := service.NormalizeDNSRecord(rec, domain.Name)
+	if err != nil {
+		respondDNSRecordError(w, err)
+		return
+	}
 	zone, ok := h.getOrCreateZone(w, r, domain)
 	if !ok {
 		return
 	}
-
-	rec := &models.DnsRecord{
-		ZoneID:   zone.ID,
-		Type:     req.Type,
-		Name:     req.Name,
-		Content:  normalizeRecordContent(req.Type, req.Content),
-		TTL:      req.TTL,
-		Priority: req.Priority,
-		Comment:  req.Comment,
-	}
-	var err error
+	rec.ZoneID = zone.ID
 	if rec.Type == "CAA" {
 		err = h.caa.CreateTenantRecord(r.Context(), rec)
 	} else {
@@ -377,6 +418,10 @@ func (h *Handler) UpdateDNSRecord(w http.ResponseWriter, r *http.Request) {
 	if !validateCAARecord(w, next.Type, next.Content) {
 		return
 	}
+	if err := checkDNSRecordUpdate(rec, &next, domain.Name); err != nil {
+		respondDNSRecordError(w, err)
+		return
+	}
 	wasCAA := strings.EqualFold(rec.Type, "CAA")
 	rec = &next
 
@@ -391,6 +436,10 @@ func (h *Handler) UpdateDNSRecord(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
+		if isUniqueViolation(err) {
+			httputil.RespondError(w, http.StatusConflict, "record_already_exists")
+			return
+		}
 		httputil.RespondError(w, http.StatusInternalServerError, "record_update_failed")
 		return
 	}
@@ -500,17 +549,6 @@ func (h *Handler) ImportDNSZone(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	zone, ok := h.getOrCreateZone(w, r, domain)
-	if !ok {
-		return
-	}
-
-	parsed, err := parseBINDRecords(req.BindData)
-	if err != nil {
-		httputil.RespondError(w, http.StatusBadRequest, "bind_parse_failed")
-		return
-	}
-
 	type skippedRecord struct {
 		Type    string `json:"type"`
 		Name    string `json:"name"`
@@ -518,40 +556,31 @@ func (h *Handler) ImportDNSZone(w http.ResponseWriter, r *http.Request) {
 		Reason  string `json:"reason"`
 	}
 	skipped := []skippedRecord{}
-	toImport := make([]parsedRecord, 0, len(parsed))
-	for _, p := range parsed {
-		if isPanelManagedRecord(p.Type, p.Name, domain.Name) {
-			skipped = append(skipped, skippedRecord{
-				Type: p.Type, Name: p.Name, Content: p.Content,
-				Reason: "apex NS/SOA managed by the panel",
-			})
+	var toImport []models.DnsRecord
+	for _, p := range cpanel.ParseZoneFile(domain.Name, strings.Split(req.BindData, "\n")) {
+		rec, reason := importableDNSRecord(p, domain.Name)
+		if reason != "" {
+			skipped = append(skipped, skippedRecord{Type: p.Type, Name: p.Name, Content: p.Content, Reason: reason})
 			continue
 		}
-		// The line parser takes any word as a type, so the continuation
-		// lines of a multi-line SOA land here too.
-		if !supportedRecordTypes[p.Type] {
-			skipped = append(skipped, skippedRecord{
-				Type: p.Type, Name: p.Name, Content: p.Content,
-				Reason: "unsupported record type",
-			})
-			continue
-		}
-		if p.Type == "CAA" {
-			if err := service.ValidateCAA(p.Content); err != nil {
-				skipped = append(skipped, skippedRecord{
-					Type: p.Type, Name: p.Name, Content: p.Content,
-					Reason: "invalid CAA record: " + err.Error(),
-				})
-				continue
-			}
-		}
-		toImport = append(toImport, p)
+		toImport = append(toImport, rec)
+	}
+	// Replacing everything with nothing would only delete the zone's records.
+	if len(toImport) == 0 {
+		httputil.RespondErrorData(w, http.StatusUnprocessableEntity, "no_importable_records",
+			map[string]any{"skipped": skipped})
+		return
+	}
+
+	zone, ok := h.getOrCreateZone(w, r, domain)
+	if !ok {
+		return
 	}
 
 	// The import replaces every customer record in one transaction; the
 	// panel-managed apex NS and SOA rows stay as they are.
 	var imported []models.DnsRecord
-	err = h.caa.Mutate(r.Context(), zone.ID, func(records *repo.DnsRecordRepo) error {
+	err := h.caa.Mutate(r.Context(), zone.ID, func(records *repo.DnsRecordRepo) error {
 		existing, err := records.ListByZone(r.Context(), zone.ID)
 		if err != nil {
 			return fmt.Errorf("listing records: %w", err)
@@ -564,19 +593,12 @@ func (h *Handler) ImportDNSZone(w http.ResponseWriter, r *http.Request) {
 				return fmt.Errorf("deleting record %s: %w", rec.ID, err)
 			}
 		}
-		for _, p := range toImport {
-			rec := &models.DnsRecord{
-				ZoneID:   zone.ID,
-				Type:     p.Type,
-				Name:     p.Name,
-				Content:  p.Content,
-				TTL:      p.TTL,
-				Priority: p.Priority,
+		for _, rec := range toImport {
+			rec.ZoneID = zone.ID
+			if err := records.Create(r.Context(), &rec); err != nil {
+				return fmt.Errorf("creating %s record %s: %w", rec.Type, rec.Name, err)
 			}
-			if err := records.Create(r.Context(), rec); err != nil {
-				return fmt.Errorf("creating %s record %s: %w", p.Type, p.Name, err)
-			}
-			imported = append(imported, *rec)
+			imported = append(imported, rec)
 		}
 		return nil
 	})
@@ -593,6 +615,31 @@ func (h *Handler) ImportDNSZone(w http.ResponseWriter, r *http.Request) {
 		"records":  imported,
 		"skipped":  skipped,
 	})
+}
+
+// importableDNSRecord turns a zone file record into a row, or says why it
+// cannot be imported.
+func importableDNSRecord(p cpanel.ParsedZoneRecord, zone string) (rec models.DnsRecord, reason string) {
+	switch {
+	case isPanelManagedRecord(p.Type, p.Name, zone):
+		return rec, "apex NS/SOA managed by the panel"
+	case p.Problem != "":
+		return rec, p.Problem
+	case !supportedRecordTypes[p.Type]:
+		return rec, "unsupported record type"
+	}
+	rec = models.DnsRecord{Type: p.Type, Name: "@", Content: p.Content, TTL: p.TTL, Priority: p.Priority}
+	if p.Name != "@" {
+		// The parser's names are relative even if they end in the zone's name.
+		rec.Name = p.Name + "." + zone + "."
+	}
+	if rec.TTL == 0 {
+		rec.TTL = 3600
+	}
+	if err := service.NormalizeDNSRecord(&rec, zone); err != nil {
+		return rec, "invalid " + p.Type + " record: " + err.Error()
+	}
+	return rec, ""
 }
 
 // emitDnsChanged fires EventDomainDnsChanged so AgentPushHooks.
@@ -633,7 +680,7 @@ func (h *Handler) loadDomainForDNS(w http.ResponseWriter, r *http.Request, write
 	}
 
 	domain, err := h.domains.FindByID(r.Context(), domainID)
-	if err != nil || domain == nil {
+	if err != nil || domain == nil || domain.Status == models.DomainStatusDeleted {
 		httputil.RespondError(w, http.StatusNotFound, "domain_not_found")
 		return nil, false
 	}
@@ -665,6 +712,10 @@ func (h *Handler) getOrCreateZone(w http.ResponseWriter, r *http.Request, domain
 		httputil.RespondError(w, http.StatusServiceUnavailable, "dns_setup_required")
 		return nil, false
 	}
+	if errors.Is(err, service.ErrDomainRemoved) {
+		httputil.RespondError(w, http.StatusNotFound, "domain_not_found")
+		return nil, false
+	}
 	if errors.Is(err, service.ErrDomainNameTooLong) {
 		respondDomainNameError(w, err)
 		return nil, false
@@ -692,7 +743,7 @@ func (h *Handler) getOrCreateZone(w http.ResponseWriter, r *http.Request, domain
 }
 
 // ---------------------------------------------------------------------------
-// BIND format helpers (minimal inline implementation)
+// BIND format
 // ---------------------------------------------------------------------------
 
 func exportRecordsToBIND(zoneName string, records []models.DnsRecord) string {
@@ -703,132 +754,10 @@ func exportRecordsToBIND(zoneName string, records []models.DnsRecord) string {
 
 	for _, r := range records {
 		name := r.Name
-		if name == "" || name == "@" {
+		if name == "" {
 			name = "@"
 		}
-		switch r.Type {
-		case "MX", "SRV":
-			fmt.Fprintf(&sb, "%-24s %d IN %-6s %d %s\n", name, r.TTL, r.Type, r.Priority, r.Content)
-		case "TXT":
-			content := r.Content
-			if !strings.HasPrefix(content, "\"") {
-				content = fmt.Sprintf("%q", content)
-			}
-			fmt.Fprintf(&sb, "%-24s %d IN %-6s %s\n", name, r.TTL, r.Type, content)
-		default:
-			fmt.Fprintf(&sb, "%-24s %d IN %-6s %s\n", name, r.TTL, r.Type, r.Content)
-		}
+		fmt.Fprintf(&sb, "%-24s %d IN %-6s %s\n", name, r.TTL, r.Type, service.ZoneFileData(&r))
 	}
 	return sb.String()
-}
-
-type parsedRecord struct {
-	Type     string
-	Name     string
-	Content  string
-	TTL      int
-	Priority int
-}
-
-func parseBINDRecords(bindData string) ([]parsedRecord, error) {
-	var records []parsedRecord
-	for _, line := range strings.Split(bindData, "\n") {
-		line = strings.TrimLeft(strings.TrimSuffix(line, "\r"), " \t")
-		if line == "" || strings.HasPrefix(line, ";") || strings.HasPrefix(line, "$") {
-			continue
-		}
-		rec, err := parseBINDLine(line)
-		if err != nil {
-			continue // skip unparseable
-		}
-		records = append(records, rec)
-	}
-	return records, nil
-}
-
-func parseBINDLine(line string) (parsedRecord, error) {
-	line = stripBINDComment(line)
-	fields := strings.Fields(line)
-	if len(fields) < 3 {
-		return parsedRecord{}, fmt.Errorf("too few fields")
-	}
-
-	var (
-		name    string
-		ttl     int
-		recType string
-		idx     int
-	)
-
-	name = fields[0]
-	idx = 1
-
-	if idx < len(fields) {
-		if v, err := strconv.Atoi(fields[idx]); err == nil {
-			ttl = v
-			idx++
-		}
-	}
-	if idx < len(fields) && strings.EqualFold(fields[idx], "IN") {
-		idx++
-	}
-	if idx >= len(fields) {
-		return parsedRecord{}, fmt.Errorf("no record type")
-	}
-
-	recType = strings.ToUpper(fields[idx])
-	idx++
-	if idx >= len(fields) {
-		return parsedRecord{}, fmt.Errorf("no content")
-	}
-
-	var priority int
-	if recType == "MX" || recType == "SRV" {
-		if v, err := strconv.Atoi(fields[idx]); err == nil {
-			priority = v
-			idx++
-		}
-	}
-
-	content := strings.Join(fields[idx:], " ")
-	switch recType {
-	case "CAA":
-		// Only split the header. Spaces and tabs in CAA values are data.
-		for _, field := range fields[:idx] {
-			_, line, _ = strings.Cut(line, field)
-		}
-		content = strings.TrimLeft(line, " \t")
-	case "TXT":
-		content = strings.Trim(content, "\"")
-	}
-	if ttl == 0 {
-		ttl = 3600
-	}
-
-	return parsedRecord{
-		Type:     recType,
-		Name:     name,
-		Content:  content,
-		TTL:      ttl,
-		Priority: priority,
-	}, nil
-}
-
-// A comment starts outside quotes after a blank. Keep adjacent unquoted
-// semicolons in the data so CAA validation reports ambiguous input.
-func stripBINDComment(line string) string {
-	quoted := false
-	for i := 0; i < len(line); i++ {
-		switch line[i] {
-		case '\\':
-			i++
-		case '"':
-			quoted = !quoted
-		case ';':
-			if !quoted && i > 0 && (line[i-1] == ' ' || line[i-1] == '\t') {
-				return line[:i-1]
-			}
-		}
-	}
-	return line
 }

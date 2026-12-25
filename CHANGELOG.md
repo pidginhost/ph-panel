@@ -36,6 +36,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The file manager detects more name conflicts and can create files in writable local and WebDAV folders that hide their contents.
 - FTP archives stop if files grow beyond the archive limits.
 - Manager tabs no longer reuse cached account data after switching accounts.
+- Two quick changes to a domain, DNS zone, cron job or database user no longer end with the older one in effect on the server.
+- The DNS tab and API now refuse records the nameserver cannot use, which stopped later DNS changes of the domain, and accept full names such as www.example.com.
+- DNS zone import now reads normal zone files, including repeated names, multi-line values and $ORIGIN, and lists every record it skips with the reason.
+- Importing a zone file without any usable record now says so and leaves the DNS records of the domain unchanged.
+- DNS Manager keeps refused imports open for correction, and a refused import no longer creates a DNS zone.
+- An exported DNS zone can be imported again without damaging long TXT records such as DKIM keys.
+- Creating a subdomain, mailbox or forwarder now says that it already exists only when that is the reason it failed.
+- Changing a DNS record without giving a priority keeps the priority it has, and a change that repeats another record says so.
+- A failed app installation no longer leaves an unused database that counts against the plan and blocks a new try.
+- The limit on Git repositories now also holds when several are created at the same moment.
+- A download of a file, access log or mailbox that breaks off now fails in the browser instead of leaving a damaged file, and large transfers get more time.
+- Cron jobs now refuse times the server cannot run, such as minute 99, which stopped every cron job of the account.
+- Password protection now refuses folder names and sign-in messages the web server cannot use.
+- Password protection now asks for the folder name as it appears in the file manager instead of accepting a web address code that protects another folder.
+- A folder saved earlier under such a name is now shown as not protected and no longer holds up the account's other web changes.
+- A redirect and a protected folder can no longer be set on the same path, which stopped the account's web changes.
+- Static site work left unfinished now waits quietly while the account is on billing hold and resumes when the hold ends.
+- A removed domain no longer keeps a DNS zone that blocks its next owner or changes to its node.
+
 - Builds from source keep the same versions of shared controls and virtual lists when refreshing dependencies.
 - Webmail refreshes sidebar counts even when you open a folder just as new mail arrives.
 - Webmail no longer shows an empty message list now and then when you switch to a folder that has mail.

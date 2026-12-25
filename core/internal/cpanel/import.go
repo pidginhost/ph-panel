@@ -847,7 +847,7 @@ func (im *Importer) importDNS(ctx context.Context, plan *MigrationPlan, accountI
 		if _, seen := byZone[key]; !seen {
 			order = append(order, key)
 		}
-		rec.Name = importedDNSOwnerName(rec.Name)
+		rec.Name = service.DNSOwnerName(rec.Name)
 		rec.Zone = key
 		byZone[key] = append(byZone[key], rec)
 	}
@@ -954,11 +954,6 @@ func skipImportedDNSRecord(rec DNSRecordEntry) (string, bool) {
 		if name == "mail" {
 			return "mail host is panel-managed", true
 		}
-	case "CAA":
-		// The node refuses a zone with a CAA record it cannot read.
-		if err := service.ValidateCAA(rec.Content); err != nil {
-			return "invalid CAA record: " + err.Error(), true
-		}
 	case "TXT":
 		if name == "_dmarc" || strings.HasSuffix(name, "._domainkey") {
 			return "mail policy record is panel-managed", true
@@ -967,20 +962,19 @@ func skipImportedDNSRecord(rec DNSRecordEntry) (string, bool) {
 			return "SPF is panel-managed", true
 		}
 	}
+	// The node refuses a whole zone over one record it cannot read.
+	row := models.DnsRecord{Type: rec.Type, Name: "@", Content: rec.Content, TTL: rec.TTL, Priority: rec.Priority}
+	if name != "@" {
+		row.Name = name + "." + rec.Zone + "."
+	}
+	if err := service.NormalizeDNSRecord(&row, rec.Zone); err != nil {
+		return "invalid " + rec.Type + " record: " + err.Error(), true
+	}
 	return "", false
 }
 
-func importedDNSOwnerName(name string) string {
-	// DNS owner labels may contain underscores or wildcards, so map labels
-	// individually without applying hosted-domain syntax to the whole owner.
-	// Split IDNA separators first so service labels do not prevent mapping
-	// and the root label still distinguishes absolute from relative owners.
-	name = strings.NewReplacer("。", ".", "．", ".", "｡", ".").Replace(name)
-	return strings.Join(domainname.LookupNames(strings.Split(strings.TrimSpace(name), ".")), ".")
-}
-
 func importedDNSRecordName(name, zone string) string {
-	name = importedDNSOwnerName(name)
+	name = service.DNSOwnerName(name)
 	if !strings.HasSuffix(name, ".") {
 		return name
 	}

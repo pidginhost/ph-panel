@@ -3,6 +3,7 @@ package account
 import (
 	"testing"
 
+	"github.com/pidginhost/ph-panel/core/internal/cpanel"
 	"github.com/pidginhost/ph-panel/core/internal/models"
 )
 
@@ -92,37 +93,42 @@ func TestApplyDNSRecordUpdateNormalizesPostUpdateType(t *testing.T) {
 	}
 }
 
-func TestParseBINDLinePreservesRecordContentQualification(t *testing.T) {
+func TestImportableDNSRecordPreservesContentQualification(t *testing.T) {
 	tests := []struct {
 		line string
-		want parsedRecord
+		want models.DnsRecord
 	}{
 		{
-			line: "@ 3600 IN NS ns1.example.net.",
-			want: parsedRecord{Type: "NS", Name: "@", Content: "ns1.example.net.", TTL: 3600},
+			line: "sub 3600 IN NS ns1.example.net.",
+			want: models.DnsRecord{Type: "NS", Name: "sub", Content: "ns1.example.net.", TTL: 3600},
 		},
 		{
 			line: "_sip._tcp 300 IN SRV 10 5 443 sip.example.net.",
-			want: parsedRecord{Type: "SRV", Name: "_sip._tcp", Content: "5 443 sip.example.net.", TTL: 300, Priority: 10},
+			want: models.DnsRecord{Type: "SRV", Name: "_sip._tcp", Content: "5 443 sip.example.net.", TTL: 300, Priority: 10},
 		},
 		{
 			line: "relative 300 IN CNAME target.example.net",
-			want: parsedRecord{Type: "CNAME", Name: "relative", Content: "target.example.net", TTL: 300},
+			want: models.DnsRecord{Type: "CNAME", Name: "relative", Content: "target.example.net", TTL: 300},
 		},
 		{
 			line: "_relative._tcp 300 IN SRV 10 5 443 service.example.net",
-			want: parsedRecord{Type: "SRV", Name: "_relative._tcp", Content: "5 443 service.example.net", TTL: 300, Priority: 10},
+			want: models.DnsRecord{Type: "SRV", Name: "_relative._tcp", Content: "5 443 service.example.net", TTL: 300, Priority: 10},
+		},
+		{
+			line: "www.example.com 300 IN A 192.0.2.1",
+			want: models.DnsRecord{Type: "A", Name: "www.example.com", Content: "192.0.2.1", TTL: 300},
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.line, func(t *testing.T) {
-			got, err := parseBINDLine(tc.line)
-			if err != nil {
-				t.Fatalf("parseBINDLine: %v", err)
+			parsed := cpanel.ParseZoneFile("example.com", []string{tc.line})
+			if len(parsed) != 1 {
+				t.Fatalf("ParseZoneFile() = %+v, want one record", parsed)
 			}
-			if got != tc.want {
-				t.Fatalf("parseBINDLine() = %+v, want %+v", got, tc.want)
+			got, reason := importableDNSRecord(parsed[0], "example.com")
+			if reason != "" || got != tc.want {
+				t.Fatalf("importableDNSRecord() = %+v, %q, want %+v", got, reason, tc.want)
 			}
 		})
 	}

@@ -25,11 +25,15 @@ func NewZoneCreator(db *sql.DB) *ZoneCreator {
 	return &ZoneCreator{db: db, zones: repo.NewDnsZoneRepo(db), snapshots: NewClusterSnapshotBuilder(nil)}
 }
 
+// ErrDomainRemoved refuses a zone for a domain that was removed meanwhile.
+var ErrDomainRemoved = errors.New("the domain was removed")
+
 // EnsureZone returns the domain's zone, creating it when there is none.
 // An existing zone is returned unchanged. Without configured fleet
 // nameservers it returns ErrFleetNameserversUnset and creates nothing.
 // A new zone must fit in every DNS cluster snapshot; otherwise it returns
-// ErrDNSClusterCapacity and creates nothing.
+// ErrDNSClusterCapacity and creates nothing. A removed domain gets no zone
+// (ErrDomainRemoved).
 func (c *ZoneCreator) EnsureZone(ctx context.Context, domain *models.Domain) (*models.DnsZone, error) {
 	zone, err := c.zones.FindByDomainID(ctx, domain.ID)
 	if err != nil {
@@ -44,7 +48,8 @@ func (c *ZoneCreator) EnsureZone(ctx context.Context, domain *models.Domain) (*m
 		zone, err = c.ensureZoneTx(ctx, tx, domain)
 		return err
 	})
-	if errors.Is(err, ErrFleetNameserversUnset) || errors.Is(err, ErrDNSClusterCapacity) || errors.Is(err, ErrZoneDeletionPending) {
+	if errors.Is(err, ErrFleetNameserversUnset) || errors.Is(err, ErrDNSClusterCapacity) ||
+		errors.Is(err, ErrZoneDeletionPending) || errors.Is(err, ErrDomainRemoved) {
 		return nil, err
 	}
 	if err != nil {
@@ -59,6 +64,15 @@ func (c *ZoneCreator) ensureZoneTx(ctx context.Context, tx *sql.Tx, domain *mode
 	zone, err := c.zones.FindByDomainIDTx(ctx, tx, domain.ID)
 	if err != nil || zone != nil {
 		return zone, err
+	}
+	// The caller may have read the domain before its removal committed. The
+	// row lock holds off a removal until this transaction ends.
+	current, err := repo.NewDomainRepo(tx).FindByIDForUpdate(ctx, domain.ID)
+	if err != nil {
+		return nil, fmt.Errorf("read the zone's domain: %w", err)
+	}
+	if current == nil || current.Status == models.DomainStatusDeleted {
+		return nil, ErrDomainRemoved
 	}
 	var dedicated bool
 	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM accounts WHERE id=$1 AND kind='static')", domain.AccountID).Scan(&dedicated); err != nil {

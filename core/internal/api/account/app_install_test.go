@@ -145,6 +145,10 @@ type installAgentStub struct {
 	// It lets uninstall tests exercise an agent business rejection, which is a
 	// response with Success=false and no transport error.
 	deleteDatabaseResult *agentv1.ChangeResult
+	// createDatabaseResult overrides the response to Database CREATE requests.
+	createDatabaseResult *agentv1.ChangeResult
+	// createDatabaseHook, when non-nil, runs while the node handles a Database CREATE.
+	createDatabaseHook func()
 	// deleteDatabaseHook, when non-nil, runs while the node handles a Database DELETE.
 	deleteDatabaseHook func()
 	// agentDatabases mirrors the real agent's desired-state database list so
@@ -184,6 +188,12 @@ func (s *installAgentStub) ApplyChange(_ context.Context, req *agentv1.ChangeReq
 	}
 	switch req.GetType() {
 	case agentv1.ChangeType_CREATE:
+		if s.createDatabaseHook != nil {
+			s.createDatabaseHook()
+		}
+		if s.createDatabaseResult != nil {
+			return s.createDatabaseResult, nil
+		}
 		s.agentDatabases[database.GetName()] = database
 	case agentv1.ChangeType_DELETE:
 		if s.deleteDatabaseHook != nil {

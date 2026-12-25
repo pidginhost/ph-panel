@@ -388,7 +388,7 @@ Caller: Account user. Authentication: Session JWT, or an API token with one of t
 | POST | `/api/account/domains/{domainID}/ownership/check` | `*`, `dns:write`, `dns:domain:{domainID}` | Checks a domain's delegation and TXT record now. |
 | GET | `/api/account/domains/{domainID}/php-version` | `*`, `account:read` | Returns the domain's PHP version override plus the context the SPA needs to render the selector (account default and catalog choices). |
 | PUT | `/api/account/domains/{domainID}/php-version` | `*` | Sets or clears the domain's PHP version override (MultiPHP). |
-| GET | `/api/account/domains/{domainID}/protected-directories` | `*`, `account:read` | - |
+| GET | `/api/account/domains/{domainID}/protected-directories` | `*`, `account:read` | Returns the domain's protected folders. |
 | POST | `/api/account/domains/{domainID}/protected-directories` | `*` | - |
 | GET | `/api/account/domains/{domainID}/redirects` | `*`, `account:read` | - |
 | POST | `/api/account/domains/{domainID}/redirects` | `*` | - |

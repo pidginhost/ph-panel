@@ -680,7 +680,7 @@ func (h *Handler) UninstallWordPress(w http.ResponseWriter, r *http.Request) {
 
 	// The row stays until the node confirms the drop, so a retry can finish
 	// the uninstall.
-	if err := h.dropWordPressDatabase(ctx, *account.NodeID, dbRow); err != nil {
+	if err := h.dropDatabaseOnNode(ctx, *account.NodeID, dbRow); err != nil {
 		slog.Warn("wp uninstall: agent db delete not confirmed; retaining record for retry", "account_id", accountID, "db_name", dbRow.Name, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
 		httputil.RespondError(w, http.StatusBadGateway, "uninstall_incomplete_retry")
 		return
@@ -1101,12 +1101,12 @@ func withoutPHPComments(code string) string {
 	return out.String()
 }
 
-// dropWordPressDatabase drops the database on the node and returns nil only
+// dropDatabaseOnNode drops the database on the node and returns nil only
 // when it is gone. The node rejects the delete of a database it does not
 // have, which is what a retry meets after an earlier drop, so its absence is
 // then confirmed by a read; a missing tenant answers that read the same way
 // and proves nothing.
-func (h *Handler) dropWordPressDatabase(ctx context.Context, nodeID uuid.UUID, db *models.Database) error {
+func (h *Handler) dropDatabaseOnNode(ctx context.Context, nodeID uuid.UUID, db *models.Database) error {
 	tenantID := db.AccountID.String()
 	dropCtx, cancelDrop := context.WithTimeout(ctx, 30*time.Second)
 	defer cancelDrop()

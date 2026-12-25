@@ -37,12 +37,16 @@ func (h *Handler) ExportMailbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.withMailClient(w, r, 5*time.Minute, func(ctx context.Context, mail agentv1.MailServiceClient, _ string) error {
+	h.withMailClient(w, r, fileTransferTimeout, func(ctx context.Context, mail agentv1.MailServiceClient, _ string) error {
 		stream, err := mail.ExportMailbox(ctx, &agentv1.ExportMailboxRequest{Address: address})
 		if err != nil {
 			return err
 		}
-		first, err := stream.Recv()
+		recv := func() ([]byte, error) {
+			chunk, err := stream.Recv()
+			return chunk.GetData(), err
+		}
+		first, err := recv()
 		if err != nil {
 			return err
 		}
@@ -52,26 +56,8 @@ func (h *Handler) ExportMailbox(w http.ResponseWriter, r *http.Request) {
 			"filename": mailboxArchiveFilename(address),
 		}))
 		w.WriteHeader(http.StatusOK)
-		if len(first.GetData()) > 0 {
-			if _, err := w.Write(first.GetData()); err != nil {
-				return err
-			}
-		}
-		for {
-			chunk, err := stream.Recv()
-			if errors.Is(err, io.EOF) {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			if len(chunk.GetData()) == 0 {
-				continue
-			}
-			if _, err := w.Write(chunk.GetData()); err != nil {
-				return err
-			}
-		}
+		sendDownload(w, r, first, nil, recv)
+		return nil
 	})
 }
 

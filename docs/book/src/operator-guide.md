@@ -1087,6 +1087,13 @@ unless the target supplies one. Exact redirects take priority over folders.
 Turn off preserve-path for folders and same-site targets. The panel refuses
 `:splat` without a `/*` source and path targets that lead back into the source.
 
+A protected folder may not contain spaces, quotes, `..` or any of `?#;${}`, and
+may not have the same path as a redirect. A new path is typed as the folder is
+named, without percent codes such as `%20`. A folder stored by an older version
+that breaks the first rule is left out of the web server configuration, so it
+does not hold up the account's other changes. The Protected folders tab shows it
+as not protected.
+
 The Site rules tab holds the domain's own rules, stored as rows in
 `domain_site_rules` and sent on every domain push:
 
@@ -1637,6 +1644,24 @@ single word. Use `\DDD` for a decimal byte or a backslash before a printable
 non-digit. Quoted values may contain tabs and spaces. Quote or escape
 semicolons and parentheses. Line breaks are invalid. A zone import and a cPanel
 migration skip such records and list them. Records stored before this check are left as they are.
+
+The same holds for every other record type, because the nameserver refuses a
+whole zone update over one record it cannot read:
+
+- `422 invalid_record_name`: the name is outside the domain, is not a DNS name,
+  or is the domain itself for a CNAME. A name that ends in the domain's own
+  name is taken as a full name, so `www.example.com` becomes `www`.
+- `422 invalid_record_content`: the value does not fit the type.
+- `422 invalid_record_ttl`: the TTL is above 2147483647 seconds.
+
+An edit is checked only in the parts it changes. A CNAME next to other records
+of the same name is still accepted and the nameserver refuses it.
+
+A zone import takes a zone file as BIND reads it: `$TTL`, `$ORIGIN`, lines that
+repeat the last name, values in parentheses and several quoted strings. It
+replaces the records of the domain and lists each record it skipped with a
+reason. A zone export can be imported again. A file with no usable record is
+refused with `422 no_importable_records` and changes nothing.
 
 ### Extra CAA issuers
 

@@ -65,7 +65,7 @@ func (h *Handler) DownloadDomainAccessLog(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	h.withLogClient(w, r, 2*time.Minute, func(ctx context.Context, logs agentv1.LogServiceClient, tenantID string) error {
+	h.withLogClient(w, r, fileTransferTimeout, func(ctx context.Context, logs agentv1.LogServiceClient, tenantID string) error {
 		stream, err := logs.ReadLog(ctx, &agentv1.ReadLogRequest{
 			TenantId: tenantID,
 			LogType:  "access",
@@ -74,26 +74,21 @@ func (h *Handler) DownloadDomainAccessLog(w http.ResponseWriter, r *http.Request
 		if err != nil {
 			return err
 		}
+		recv := func() ([]byte, error) {
+			chunk, err := stream.Recv()
+			return chunk.GetData(), err
+		}
+		first, err := recv()
+		if err != nil && !errors.Is(err, io.EOF) {
+			return err
+		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{
 			"filename": fmt.Sprintf("%s-access.log", domain.Name),
 		}))
 		w.WriteHeader(http.StatusOK)
-		for {
-			chunk, err := stream.Recv()
-			if errors.Is(err, io.EOF) {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			if len(chunk.GetData()) == 0 {
-				continue
-			}
-			if _, err := w.Write(chunk.GetData()); err != nil {
-				return err
-			}
-		}
+		sendDownload(w, r, first, err, recv)
+		return nil
 	})
 }
 
