@@ -18,7 +18,8 @@ empty name, or the zone name) or any SOA record is refused with
 `422 apex_managed`. NS records for a subdomain, and other record types at the
 apex, stay editable. A BIND import replaces every other record, keeps the
 existing apex NS and SOA records, and lists the apex NS and SOA lines it
-dropped under `skipped`.
+dropped under `skipped`. The import dialog shows a preview and asks before it
+replaces the records.
 
 Cloudflare record lists include every page. Provider failures show API messages
 or an HTTP status when no message is supplied.

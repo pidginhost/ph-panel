@@ -77,6 +77,7 @@ func TestDNSHandlersMapPanelUnauthorizedToSessionExpired(t *testing.T) {
 		{http.MethodDelete, "/api/zones/zone-1/records/rec-1", ""},
 		{http.MethodGet, "/api/zones/zone-1/export", ""},
 		{http.MethodPost, "/api/zones/zone-1/import", `{"bind_data":"www 300 IN A 192.0.2.10"}`},
+		{http.MethodPost, "/api/zones/zone-1/import/preview", `{"bind_data":"www 300 IN A 192.0.2.10"}`},
 	} {
 		t.Run(tc.method+" "+tc.target, func(t *testing.T) {
 			req := httptest.NewRequest(tc.method, tc.target, strings.NewReader(tc.body))

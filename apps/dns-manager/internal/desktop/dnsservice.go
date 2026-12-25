@@ -196,6 +196,13 @@ func (s *DNSService) DeleteRecord(zoneID, recordID string) error {
 
 // --- Import / Export ---
 
+func (s *DNSService) PreviewImport(zoneID, bindData string) (*adapter.ImportPreview, error) {
+	if err := s.ensureConnected(); err != nil {
+		return nil, err
+	}
+	return adapter.PreviewImport(s.ctx, s.adapter, zoneID, bindData)
+}
+
 func (s *DNSService) ImportZone(zoneID, bindData string) ([]adapter.Record, error) {
 	if err := s.ensureConnected(); err != nil {
 		return nil, err

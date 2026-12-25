@@ -111,22 +111,45 @@ func HandleExportZone(w http.ResponseWriter, r *http.Request) {
 	appsdk.WriteJSON(w, http.StatusOK, map[string]string{"bind_data": data})
 }
 
-func HandleImportZone(w http.ResponseWriter, r *http.Request) {
+// HandlePreviewImport tells what HandleImportZone would do with the same body.
+func HandlePreviewImport(w http.ResponseWriter, r *http.Request) {
 	a := appsdk.AdapterFromCtx[adapter.DNSAdapter](r.Context())
-	zoneID := chi.URLParam(r, "zoneId")
+	bindData, ok := readBindData(w, r)
+	if !ok {
+		return
+	}
+	preview, err := adapter.PreviewImport(r.Context(), a, chi.URLParam(r, "zoneId"), bindData)
+	if err != nil {
+		writeAdapterError(w, err)
+		return
+	}
+	appsdk.WriteJSON(w, http.StatusOK, preview)
+}
 
+func readBindData(w http.ResponseWriter, r *http.Request) (string, bool) {
 	var body struct {
 		BindData string `json:"bind_data"`
 	}
 	if !appsdk.DecodeJSON(w, r, &body, "invalid request body") {
-		return
+		return "", false
 	}
 	if body.BindData == "" {
 		appsdk.WriteError(w, http.StatusBadRequest, "bind_data is required")
+		return "", false
+	}
+	return body.BindData, true
+}
+
+func HandleImportZone(w http.ResponseWriter, r *http.Request) {
+	a := appsdk.AdapterFromCtx[adapter.DNSAdapter](r.Context())
+	zoneID := chi.URLParam(r, "zoneId")
+
+	bindData, ok := readBindData(w, r)
+	if !ok {
 		return
 	}
 
-	records, err := a.ImportZone(r.Context(), zoneID, body.BindData)
+	records, err := a.ImportZone(r.Context(), zoneID, bindData)
 	if errors.Is(err, adapter.ErrNoImportableRecords) {
 		appsdk.WriteError(w, http.StatusUnprocessableEntity, adapter.ErrNoImportableRecords.Error())
 		return

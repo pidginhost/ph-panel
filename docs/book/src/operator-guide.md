@@ -1691,6 +1691,12 @@ target must not end with an unfinished escape.
 A file with no usable record is refused with
 `422 no_importable_records` and changes nothing.
 
+DNS Manager first asks `POST .../dns/import/preview` with the same body. The
+answer tells how many records the import adds and deletes and which it skips,
+and nothing changes. DNS Manager shows this and asks before it replaces the
+records. With an older panel it asks without the numbers. Other DNS providers
+only add records, so there is nothing to confirm.
+
 ### Extra CAA issuers
 
 Nodes on `ssl.acme.provider: custom` order from a CA the panel does not know.

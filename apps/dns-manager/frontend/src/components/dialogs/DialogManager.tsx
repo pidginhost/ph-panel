@@ -76,6 +76,8 @@ export function DialogManager() {
           key={selectedZone.id}
           open
           onOpenChange={(open) => !open && closeDialog()}
+          zoneName={selectedZone.name}
+          onPreview={(bindData) => getDNSAPI().previewImport(selectedZone.id, bindData)}
           onImport={handleImport}
         />
       )}

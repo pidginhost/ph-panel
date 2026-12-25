@@ -1,7 +1,7 @@
 import { toast } from "sonner";
 import i18n from "../i18n";
 import type { DNSManagerAPI, PreferencesAPI, ConnectionsAPI } from "./api";
-import type { Zone, DNSRecord } from "./types";
+import type { ImportPreview, Zone, DNSRecord } from "./types";
 import { redirectToPanel } from "./web-session";
 import { sessionRequest } from "./csrf";
 import { apiPath } from "./api-path";
@@ -72,6 +72,8 @@ export function createWebDNSAPI(): DNSManagerAPI {
     updateRecord: (zoneId, recordId, input) =>
       api.put<DNSRecord>(`/zones/${zoneId}/records/${recordId}`, input),
     deleteRecord: (zoneId, recordId) => api.del(`/zones/${zoneId}/records/${recordId}`),
+    previewImport: (zoneId, bindData) =>
+      api.post<ImportPreview>(`/zones/${zoneId}/import/preview`, { bind_data: bindData }),
     importZone: async (zoneId, bindData) => {
       const res = await api.post<{ records: DNSRecord[] }>(`/zones/${zoneId}/import`, { bind_data: bindData });
       return res.records;

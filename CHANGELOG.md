@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- DNS Manager lists the records an import would skip and asks before it replaces a PH Panel zone.
 - Forwarding a message in webmail now includes its attachments.
 - Webmail says when an invitation could not change your calendar.
 - Owners and resellers signed in as a customer can no longer create or rotate that customer's API tokens.

@@ -358,6 +358,7 @@ Caller: Account user. Authentication: Session JWT, or an API token with one of t
 | GET | `/api/account/domains/{domainID}/dns/` | `*`, `dns:read`, `dns:write`, `dns:domain:{domainID}` | Returns or auto-creates the zone for a domain. |
 | GET | `/api/account/domains/{domainID}/dns/export` | `*`, `dns:read`, `dns:write`, `dns:domain:{domainID}` | Exports all records in BIND zone file format. |
 | POST | `/api/account/domains/{domainID}/dns/import` | `*`, `dns:write`, `dns:domain:{domainID}` | Imports records from BIND zone file format. |
+| POST | `/api/account/domains/{domainID}/dns/import/preview` | `*`, `dns:write`, `dns:domain:{domainID}` | Tells what an import would add, delete and skip, and changes nothing. |
 | GET | `/api/account/domains/{domainID}/dns/records` | `*`, `dns:read`, `dns:write`, `dns:domain:{domainID}` | Returns all records in a domain's zone. |
 | POST | `/api/account/domains/{domainID}/dns/records` | `*`, `dns:write`, `dns:domain:{domainID}` | Adds a new record to a domain's zone. |
 | PUT | `/api/account/domains/{domainID}/dns/records/{recordID}` | `*`, `dns:write`, `dns:domain:{domainID}` | Modifies an existing record. |
