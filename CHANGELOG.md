@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Webmail always opens, moves and deletes the message shown in the row, also when new mail arrives just after another message is removed.
 - Webmail calendars show short hourly series and extra dates, and warn when they cannot show every occurrence.
 - CalDAV clients receive events that start at the beginning of a sync window or continue into it.
+- CalDAV clients that ask webmail for a date range now receive birthdays saved without a year.
 - Answering an invitation for one occurrence in webmail leaves the rest of the series intact.
 - Webmail shows invitations and calendar events sent from Outlook and Exchange at the right time.
 - Declining an invitation you accepted before in webmail now removes the event from your calendar.

@@ -134,6 +134,9 @@ const (
 	// maxTimeRangeValues caps the dates one object makes a CalDAV time-range
 	// filter parse.
 	maxTimeRangeValues = 1000
+	// maxSeriesAge is just below the 290 years after which rrule-go ends
+	// every series. Some clients store a birthday without a year as 1604.
+	maxSeriesAge = 290 * 365 * 24 * time.Hour
 )
 
 // EventQuery returns the Event/query RPC handler.
@@ -853,6 +856,10 @@ func canMatchTimeRange(filter wcaldav.CompFilter, comp *goical.Component, recurr
 			}
 			// wcaldav.Match finds no occurrence in a range without an end.
 			if filter.End.IsZero() || filter.End.Sub(filter.Start) > maxEventWindow {
+				return false
+			}
+			start, err := comp.Props.DateTime(goical.PropDateTimeStart, filter.Start.Location())
+			if err != nil || filter.End.Sub(start) > maxSeriesAge {
 				return false
 			}
 		}

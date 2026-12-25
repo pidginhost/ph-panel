@@ -196,6 +196,7 @@ func TestMatchCalendarObjectTimeRange(t *testing.T) {
 		{"costly series goes to the client", "20260101T080000Z", "FREQ=SECONDLY", filter(ws, we), true},
 		{"open-ended range", "20260101T080000Z", "FREQ=DAILY", filter(ws, time.Time{}), true},
 		{"unreadable rule goes to the client", "20260101T080000Z", "FREQ=NEVER", filter(ws, we), true},
+		{"birthday saved without a year", "16040315T000000Z", "FREQ=YEARLY", filter(ws, we), true},
 		{"other component", "20260101T080000Z", "FREQ=SECONDLY", wcaldav.CompFilter{
 			Name: "VCALENDAR", Comps: []wcaldav.CompFilter{{Name: "VTODO", Start: ws, End: we}},
 		}, false},
