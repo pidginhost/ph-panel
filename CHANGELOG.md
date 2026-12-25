@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A failed app installation no longer leaves an unused database that counts against the plan and blocks a new try.
 - A download of a file, access log or mailbox that breaks off now fails in the browser instead of leaving a damaged file, and large transfers get more time.
 - Cron jobs now refuse times the server cannot run, such as minute 99, which stopped every cron job of the account.
 - Password protection now refuses folder names and sign-in messages the web server cannot use.

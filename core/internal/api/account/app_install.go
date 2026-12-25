@@ -401,11 +401,13 @@ func (h *Handler) runAppInstall(
 			dbResult, err := h.applyPusher.PushWithRetry(dbCtx, *account.NodeID, dbChangeReq, service.DefaultRetryPolicy())
 			if err != nil {
 				slog.Error("app install: db push failed", "account_id", accountID, "site_domain", t.SiteDomain, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
+				h.rollbackInstallDatabase(context.WithoutCancel(r.Context()), *account.NodeID, dbRow.ID)
 				httputil.RespondError(w, http.StatusBadGateway, "db_provision_failed")
 				return
 			}
 			if dbResult != nil && !dbResult.Success {
 				slog.Error("app install: db push rejected", "account_id", accountID, "agent_message", dbResult.Message) // #nosec G706 -- slog JSON handler escapes structured values
+				h.rollbackInstallDatabase(context.WithoutCancel(r.Context()), *account.NodeID, dbRow.ID)
 				httputil.RespondError(w, http.StatusBadGateway, "db_provision_rejected")
 				return
 			}
@@ -434,6 +436,9 @@ func (h *Handler) runAppInstall(
 	client, err := h.applyPusher.ProvisioningClient(r.Context(), *account.NodeID)
 	if err != nil {
 		slog.Error("app install: agent dial failed", "account_id", accountID, "error", err)
+		if dbOwned {
+			h.rollbackInstallDatabase(context.WithoutCancel(r.Context()), *account.NodeID, *dbID)
+		}
 		httputil.RespondError(w, http.StatusBadGateway, "install_failed")
 		return
 	}
@@ -1127,37 +1132,23 @@ func (h *Handler) dropInstallDatabase(ctx context.Context, row *models.Installed
 		slog.Warn("app install: drop install database: account lookup failed", "account_id", row.AccountID, "error", err)
 		return
 	}
-	h.rollbackInstallDatabase(ctx, row.AccountID, *account.NodeID, *row.DatabaseID, row.ID)
+	h.rollbackInstallDatabase(ctx, *account.NodeID, *row.DatabaseID)
 }
 
 // rollbackInstallDatabase drops the database dbID on the node and its
 // panel row. Best effort: failures are logged.
-func (h *Handler) rollbackInstallDatabase(ctx context.Context, accountID, nodeID, dbID, installID uuid.UUID) {
+func (h *Handler) rollbackInstallDatabase(ctx context.Context, nodeID, dbID uuid.UUID) {
 	dbRow, err := h.databases.FindByID(ctx, dbID)
 	if err != nil || dbRow == nil {
 		return
 	}
-	// Push a Database DELETE to the agent to drop the physical database that
-	// was provisioned during install. Best-effort: log on error.
-	dbDelCtx, dbDelCancel := context.WithTimeout(ctx, 30*time.Second)
-	defer dbDelCancel()
-	dbDelReq := &agentv1.ChangeRequest{
-		TenantId: accountID.String(),
-		Type:     agentv1.ChangeType_DELETE,
-		Change: &agentv1.ChangeRequest_Database{Database: &agentv1.Database{
-			Name:     dbRow.Name,
-			Engine:   dbRow.Engine,
-			Username: dbRow.Username,
-		}},
-	}
-	result, pushErr := h.applyPusher.PushWithRetry(dbDelCtx, nodeID, dbDelReq, service.DefaultRetryPolicy())
-	if pushErr != nil || !result.GetSuccess() {
-		slog.Warn("install status: rollback not confirmed, retaining database for retry",
-			"install_id", installID, "db_id", dbID, "db_name", dbRow.Name, "error", pushErr) // #nosec G706 -- slog JSON handler escapes structured values
+	if err := h.dropDatabaseOnNode(ctx, nodeID, dbRow); err != nil {
+		slog.Warn("app install: rollback not confirmed, retaining database for retry",
+			"db_id", dbID, "db_name", dbRow.Name, "error", err) // #nosec G706 -- slog JSON handler escapes structured values
 		return
 	}
 	if delErr := h.databases.Delete(ctx, dbID); delErr != nil {
-		slog.Warn("install status: rollback db row failed", "install_id", installID, "db_id", dbID, "error", delErr) // #nosec G706 -- slog JSON handler escapes structured values
+		slog.Warn("app install: rollback db row failed", "db_id", dbID, "error", delErr) // #nosec G706 -- slog JSON handler escapes structured values
 	}
 }
 
