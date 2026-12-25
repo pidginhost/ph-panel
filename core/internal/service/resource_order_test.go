@@ -458,3 +458,84 @@ func TestInitialDomainDeliveryAlongsideDNS(t *testing.T) {
 	require.NotNil(t, sent)
 	require.Equal(t, domainID, sent.ID)
 }
+
+// refusingPusher answers removals like a node that no longer has the domain.
+type refusingPusher struct{ heldPusher }
+
+func (p *refusingPusher) PushWithRetry(ctx context.Context, node uuid.UUID, req *agentv1.ChangeRequest, policy RetryPolicy) (*agentv1.ChangeResult, error) {
+	result, err := p.heldPusher.PushWithRetry(ctx, node, req, policy)
+	if req.Type == agentv1.ChangeType_DELETE {
+		return &agentv1.ChangeResult{Message: "domain not found for delete"}, nil
+	}
+	return result, err
+}
+
+// A name can move to another account while a push of the first is under way.
+// Whoever finishes last, the first account must not keep a copy on the node.
+func TestOvertakenPushOfMovedDomainLeavesOneOwner(t *testing.T) {
+	for _, late := range []string{"former owner", "new owner"} {
+		t.Run(late, func(t *testing.T) {
+			db, former, domainID := resourceEventFixture(t)
+			_, owner, _ := resourceEventFixture(t)
+			domains := repo.NewDomainRepo(db)
+			old, err := domains.FindByID(t.Context(), domainID)
+			require.NoError(t, err)
+			pusher := &refusingPusher{heldPusher{atNode: make(chan struct{}), released: make(chan struct{})}}
+			var workers sync.WaitGroup
+			hooks := NewAgentPushHooks(nil, db, nil, slog.Default())
+			hooks.pusher, hooks.pushTimeout = pusher, 5*time.Second
+			hooks.WithSpawn(func(fn func()) { workers.Go(fn) })
+			events := NewEventDispatcher()
+			RegisterAgentPushHooks(events, hooks)
+			move := func() Event {
+				require.NoError(t, domains.Delete(t.Context(), old.ID))
+				moved := &models.Domain{AccountID: owner, Name: old.Name, Type: old.Type, DocumentRoot: "/home/test/moved", Status: models.DomainStatusActive}
+				require.NoError(t, domains.Create(t.Context(), moved))
+				return Event{Type: EventDomainCreated, AccountID: owner, Domain: moved}
+			}
+			first := Event{Type: EventDomainCreated, AccountID: former, Domain: old}
+			second := first
+			if late == "new owner" {
+				first = move()
+			}
+			events.Emit(t.Context(), first)
+			<-pusher.atNode
+			if late == "former owner" {
+				second = move()
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			ctx, result := SynchronousAgentPushes(ctx)
+			events.Emit(ctx, second)
+			require.NoError(t, result())
+			close(pusher.released)
+			workers.Wait()
+
+			removed := false
+			for _, req := range pusher.arrived {
+				if req.TenantId == former.String() {
+					removed = req.Type == agentv1.ChangeType_DELETE
+				}
+			}
+			require.True(t, removed, "the former owner's last change must be the removal")
+			last := pusher.arrived[len(pusher.arrived)-1]
+			require.Equal(t, owner.String(), last.TenantId)
+			require.Equal(t, "/home/test/moved", last.GetDomain().GetDocumentRoot())
+		})
+	}
+}
+
+// Sending a removal again finds nothing left to remove. That is no failure
+// for a caller that waits.
+func TestRepeatedRemovalAcceptsAnEmptyNode(t *testing.T) {
+	db, account, domainID := resourceEventFixture(t)
+	domains := repo.NewDomainRepo(db)
+	d, err := domains.FindByID(t.Context(), domainID)
+	require.NoError(t, err)
+	require.NoError(t, domains.Delete(t.Context(), d.ID))
+	hooks := NewAgentPushHooks(nil, db, nil, slog.Default())
+	hooks.pusher, hooks.pushTimeout = &refusingPusher{heldPusher{held: true}}, 5*time.Second
+	ctx, result := SynchronousAgentPushes(t.Context())
+	hooks.resendDomain(ctx, Event{Type: EventDomainDeleted, AccountID: account, Domain: d})
+	require.NoError(t, result())
+}

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -533,12 +534,16 @@ func (h *AgentPushHooks) trackDomain(handle EventHandler) EventHandler {
 			name = d.Name
 		}
 		name = domainname.LookupNames([]string{name})[0]
-		if h.resourceTurns.pushDomain(name, func() { handle(ctx, e) }) {
+		if events := h.resourceTurns.pushDomain(name, []Event{e}, func() { handle(ctx, e) }); events != nil {
 			runAfterResourceLock(ctx, func() {
 				// A fresh edit can overtake a correction too. Keep only
 				// one frame even when edits arrive continuously.
-				for resend := true; resend; {
-					resend = h.resourceTurns.pushDomain(name, func() { h.resendDomain(ctx, e) })
+				for events != nil {
+					events = h.resourceTurns.pushDomain(name, events, func() {
+						for _, overlapping := range events {
+							h.resendDomain(ctx, overlapping)
+						}
+					})
 				}
 			})
 		}
@@ -569,17 +574,35 @@ func (h *AgentPushHooks) resendDomain(ctx context.Context, e Event) {
 		}
 		again := slices.IndexFunc(named, func(d models.Domain) bool { return d.AccountID == e.AccountID })
 		if again < 0 {
-			gone := Event{Type: EventDomainDeleted, AccountID: e.AccountID, Domain: domain}
-			if held, ok := ctx.Value(heldTurnKey{}).(uuid.UUID); ok && held == e.AccountID {
-				guardResourceEvent(ctx, h.accounts, gone, h.onDomainDeleted)
-			} else {
-				h.resourceTurns.deliver(ctx, h.accounts, gone, 0, h.onDomainDeleted)
+			h.resendRemoval(ctx, Event{Type: EventDomainDeleted, AccountID: e.AccountID, Domain: domain}, len(named) > 0)
+			if len(named) == 0 {
+				return
 			}
-			return
+			// The removal may have taken the site of the new owner along.
+			again = 0
 		}
 		domain = &named[again]
 	}
-	h.onDomainSSLChanged(ctx, Event{Type: EventDomainUpdated, AccountID: e.AccountID, Domain: domain})
+	h.onDomainSSLChanged(ctx, Event{Type: EventDomainUpdated, AccountID: domain.AccountID, Domain: domain})
+}
+
+// resendRemoval withdraws a domain its account no longer has. With moved, the
+// name belongs to another account, which must not keep the former owner's
+// copy on the node. A refusal means that there was nothing left to remove.
+func (h *AgentPushHooks) resendRemoval(ctx context.Context, gone Event, moved bool) {
+	removeCtx, result := backgroundAgentPushes(ctx)
+	switch {
+	case moved:
+		h.onDomainDeleted(removeCtx, gone)
+	case ctx.Value(heldTurnKey{}) != nil:
+		guardResourceEvent(removeCtx, h.accounts, gone, h.onDomainDeleted)
+	default:
+		h.resourceTurns.deliver(removeCtx, h.accounts, gone, 0, h.onDomainDeleted)
+	}
+	var refused *agentRejection
+	if err := result(); err != nil && !errors.As(err, &refused) {
+		recordPushError(ctx, err)
+	}
 }
 
 func (h *AgentPushHooks) resourceHandler(handle EventHandler) EventHandler {
@@ -694,6 +717,8 @@ type resourceTurn struct {
 type domainPush struct {
 	running    int
 	overlapped bool
+	// events has one per account: the name can move between them meanwhile.
+	events []Event
 }
 
 func newResourceGate() *resourceGate {
@@ -772,7 +797,9 @@ func (g *resourceGate) deliver(ctx context.Context, accounts *repo.AccountRepo, 
 	guardResourceEvent(context.WithValue(ctx, heldTurnKey{}, e.AccountID), accounts, e, handle)
 }
 
-func (g *resourceGate) pushDomain(name string, send func()) (resend bool) {
+// pushDomain runs send and returns the events to correct when it was the last
+// of several pushes of name that were under way together.
+func (g *resourceGate) pushDomain(name string, events []Event, send func()) (resend []Event) {
 	g.mu.Lock()
 	push := g.domains[name]
 	if push == nil {
@@ -781,6 +808,10 @@ func (g *resourceGate) pushDomain(name string, send func()) (resend bool) {
 	}
 	push.running++
 	push.overlapped = push.overlapped || push.running > 1
+	for _, e := range events {
+		push.events = slices.DeleteFunc(push.events, func(other Event) bool { return other.AccountID == e.AccountID })
+		push.events = append(push.events, e)
+	}
 	g.mu.Unlock()
 
 	defer func() {
@@ -789,7 +820,9 @@ func (g *resourceGate) pushDomain(name string, send func()) (resend bool) {
 		push.running--
 		if push.running == 0 {
 			delete(g.domains, name)
-			resend = push.overlapped
+			if push.overlapped {
+				resend = push.events
+			}
 		}
 	}()
 	send()
