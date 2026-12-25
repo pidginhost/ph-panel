@@ -5,7 +5,7 @@
 # mdbook binary required by the GitLab Pages job. Net effect: those
 # jobs go from "apk add + curl tarball" on every run to a cold image
 # pull (which the runner caches) followed by zero disk churn.
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 
 ENV MDBOOK_VERSION=v0.5.4 \
     MDBOOK_SHA256=5222beabd3e37dc5be0d18ff99b79058469354db5c220153a1b92db5ba12be89
