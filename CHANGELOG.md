@@ -38,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The webmail composer keeps text and attachments that you add while a draft is being saved.
 - The webmail composer shows the text of saved drafts and chosen templates.
 - Replies sent from webmail stay in the same conversation for the people who receive them.
+- Links in webmail messages open in a new tab, and long messages get a taller frame that you can resize.
 
 ## [1.8.0] - 2026-12-21
 
