@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"path"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -477,22 +476,12 @@ func (h *AgentPushHooks) PushDomainDNS(ctx context.Context, d *models.Domain) er
 // shape. MX and SRV records embed their Priority inside Data — the
 // agent proto has no dedicated priority field and the Knot provisioner
 // expects the RFC "<priority> <target>" form in the rdata column.
-// SRV priority is folded because it is a mandatory leading field of
-// the rdata and zero is a legitimate value (RFC 2782); priority-zero
-// operator rows that already carry complete SRV rdata are preserved so
-// they do not get double-prefixed. MX folds only when non-zero so A/
-// AAAA/CNAME/TXT and bare MX targets don't acquire a spurious "0 "
-// prefix. Exported so unit tests can cover the conversion without a
-// full DB fixture.
+// A priority-zero row that already carries the complete rdata is sent as it
+// is, so it does not get a second priority. Exported so unit tests can
+// cover the conversion without a full DB fixture.
 func DnsRecordsToProto(records []models.DnsRecord) []*agentv1.DNSRecord {
 	out := make([]*agentv1.DNSRecord, 0, len(records))
 	for _, r := range records {
-		data := r.Content
-		if r.Type == "SRV" {
-			data = srvRecordData(r.Priority, r.Content)
-		} else if r.Type == "MX" && r.Priority > 0 {
-			data = fmt.Sprintf("%d %s", r.Priority, r.Content)
-		}
 		ttl := r.TTL
 		if ttl < 0 {
 			ttl = 0
@@ -500,32 +489,11 @@ func DnsRecordsToProto(records []models.DnsRecord) []*agentv1.DNSRecord {
 		out = append(out, &agentv1.DNSRecord{
 			Name: r.Name,
 			Type: r.Type,
-			Data: data,
+			Data: dnsRecordData(&r),
 			Ttl:  uint32(ttl),
 		})
 	}
 	return out
-}
-
-func srvRecordData(priority int, content string) string {
-	content = strings.TrimSpace(content)
-	if priority == 0 && srvRDataAlreadyComplete(content) {
-		return content
-	}
-	return fmt.Sprintf("%d %s", priority, content)
-}
-
-func srvRDataAlreadyComplete(content string) bool {
-	fields := strings.Fields(content)
-	if len(fields) != 4 {
-		return false
-	}
-	for i := 0; i < 3; i++ {
-		if _, err := strconv.ParseUint(fields[i], 10, 16); err != nil {
-			return false
-		}
-	}
-	return fields[3] != ""
 }
 
 // DefaultRuntime / DefaultRuntimeVersion are the fallback runtime

@@ -1645,6 +1645,23 @@ non-digit. Quoted values may contain tabs and spaces. Quote or escape
 semicolons and parentheses. Line breaks are invalid. A zone import and a cPanel
 migration skip such records and list them. Records stored before this check are left as they are.
 
+The same holds for every other record type, because the nameserver refuses a
+whole zone update over one record it cannot read:
+
+- `422 invalid_record_name`: the name is outside the domain, is not a DNS name,
+  or is the domain itself for a CNAME. A name that ends in the domain's own
+  name is taken as a full name, so `www.example.com` becomes `www`.
+- `422 invalid_record_content`: the value does not fit the type.
+- `422 invalid_record_ttl`: the TTL is above 2147483647 seconds.
+
+An edit is checked only in the parts it changes. A CNAME next to other records
+of the same name is still accepted and the nameserver refuses it.
+
+A zone import takes a zone file as BIND reads it: `$TTL`, `$ORIGIN`, lines that
+repeat the last name, values in parentheses and several quoted strings. It
+replaces the records of the domain and lists each record it skipped with a
+reason. A zone export can be imported again.
+
 ### Extra CAA issuers
 
 Nodes on `ssl.acme.provider: custom` order from a CA the panel does not know.

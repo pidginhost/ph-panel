@@ -294,10 +294,8 @@ func TestImportDNSZoneSkipsUnsupportedTypes(t *testing.T) {
 		skipped[s.Type] = s.Reason
 	}
 	require.Equal(t, map[string]string{
-		"SOA":                   "apex NS/SOA managed by the panel",
-		"HOSTMASTER.EVIL.TEST.": "unsupported record type",
-		"1209600":               "unsupported record type",
-		"HINFO":                 "unsupported record type",
+		"SOA":   "apex NS/SOA managed by the panel",
+		"HINFO": "unsupported record type",
 	}, skipped)
 
 	require.Equal(t, []string{

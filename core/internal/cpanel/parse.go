@@ -631,29 +631,51 @@ func (c *collector) readZone(zone string, size int64, r io.Reader) {
 	c.dnsRecords = append(c.dnsRecords, parseZoneFile(zone, lines)...)
 }
 
-// parseZoneFile turns a cPanel BIND master file into DNSRecordEntry
-// values relative to the zone. It handles $TTL, $ORIGIN, owner
-// inheritance from the previous line, parenthesised multi-line rdata, and
-// quote-aware comments. SOA and unsupported record types are dropped.
+// ParsedZoneRecord is one record of a zone file. Problem says why it cannot
+// be used as it stands, and is empty for the others. Its type can still be one
+// the panel does not store.
+type ParsedZoneRecord struct {
+	DNSRecordEntry
+	Problem string
+}
+
+// parseZoneFile returns the records of a cPanel zone file the importer can
+// recreate.
 func parseZoneFile(zone string, lines []string) []DNSRecordEntry {
+	var out []DNSRecordEntry
+	for _, rec := range ParseZoneFile(zone, lines) {
+		if rec.Problem != "" || !knownDNSTypes[rec.Type] {
+			continue
+		}
+		if rec.TTL <= 0 {
+			rec.TTL = 14400
+		}
+		out = append(out, rec.DNSRecordEntry)
+	}
+	return out
+}
+
+// ParseZoneFile reads a zone file in the form BIND takes. It returns every
+// record, those it cannot use with a Problem, so that a caller can list them.
+// Owners are relative to zone, "@" for the zone itself; one outside the zone
+// stays absolute. The TTL is 0 where the file sets none.
+func ParseZoneFile(zone string, lines []string) []ParsedZoneRecord {
 	zoneName := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(zone), "."))
 	origin := zoneName
 	defaultTTL := 0
 	lastOwnerFQDN := ""
-	var out []DNSRecordEntry
+	var out []ParsedZoneRecord
 	for i := 0; i < len(lines); i++ {
 		raw := lines[i]
 		leadingSpace := len(raw) > 0 && (raw[0] == ' ' || raw[0] == '\t')
 		line := stripZoneComment(raw)
+		gluedComment := line != "" && len(line) < len(raw) && !strings.ContainsRune(" \t\"", rune(line[len(line)-1]))
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" {
 			continue
 		}
 		if strings.HasPrefix(trimmed, "$") {
 			fields := zoneFields(line)
-			if len(fields) == 0 {
-				continue
-			}
 			switch {
 			case strings.EqualFold(fields[0], "$TTL") && len(fields) > 1:
 				if v, ok := parseTTL(fields[1]); ok {
@@ -661,16 +683,21 @@ func parseZoneFile(zone string, lines []string) []DNSRecordEntry {
 				}
 			case strings.EqualFold(fields[0], "$ORIGIN") && len(fields) > 1:
 				origin = resolveZoneOrigin(fields[1], origin, zoneName)
+			default:
+				out = append(out, ParsedZoneRecord{
+					DNSRecordEntry: DNSRecordEntry{Zone: zoneName, Type: strings.ToUpper(fields[0]), Content: strings.Join(fields[1:], " ")},
+					Problem:        "unsupported directive",
+				})
 			}
 			continue
 		}
 		// Accumulate parenthesised multi-line rdata (SOA, long TXT, etc.).
-		if openParens, hasParens := zoneParenState(line); hasParens {
-			for openParens > 0 && i+1 < len(lines) {
+		open, hasParens := zoneParenState(false, line)
+		if hasParens {
+			for open && i+1 < len(lines) {
 				i++
 				next := stripZoneComment(lines[i])
-				delta, _ := zoneParenState(next)
-				openParens += delta
+				open, _ = zoneParenState(open, next)
 				line += " " + next
 			}
 			line = stripZoneParens(line)
@@ -684,9 +711,6 @@ func parseZoneFile(zone string, lines []string) []DNSRecordEntry {
 		if !leadingSpace {
 			ownerFQDN = ownerToFQDN(fields[0], zoneName, origin)
 			idx = 1
-		}
-		if ownerFQDN == "" {
-			continue
 		}
 		lastOwnerFQDN = ownerFQDN
 
@@ -704,41 +728,77 @@ func parseZoneFile(zone string, lines []string) []DNSRecordEntry {
 			}
 			break
 		}
-		if idx >= len(fields) {
-			continue
+		rec := ParsedZoneRecord{DNSRecordEntry: DNSRecordEntry{Zone: zoneName, TTL: recTTL}}
+		name, inZone := zoneRelativeName(ownerFQDN, zoneName)
+		if rec.Name = name; !inZone && ownerFQDN != "" {
+			rec.Name = ownerFQDN + "."
 		}
-		rtype := strings.ToUpper(fields[idx])
-		idx++
-		if rtype == "SOA" || !knownDNSTypes[rtype] {
-			continue
+		if idx < len(fields) {
+			rec.Type = strings.ToUpper(fields[idx])
+			fields = fields[idx+1:]
+		} else {
+			fields = nil
 		}
-		rdata := strings.Join(fields[idx:], " ")
-		if strings.TrimSpace(rdata) == "" {
-			continue
-		}
-		ttl := recTTL
-		if ttl <= 0 {
-			ttl = 14400
-		}
-		name, ok := zoneRelativeName(ownerFQDN, zoneName)
-		if !ok {
-			continue
-		}
-		entry := DNSRecordEntry{Zone: zoneName, Name: name, Type: rtype, TTL: ttl}
-		switch rtype {
-		case "MX", "SRV":
-			pr, rest, ok := splitPriority(rdata)
-			if !ok {
-				continue
+		switch rec.Type {
+		case "TXT":
+			quoteBareStrings(fields)
+		case "CNAME", "NS", "MX", "SRV":
+			if origin != zoneName && len(fields) > 0 {
+				fields[len(fields)-1] = absoluteTarget(fields[len(fields)-1], origin)
 			}
-			entry.Priority = pr
-			entry.Content = rest
-		default:
-			entry.Content = strings.TrimSpace(rdata)
+		case "CAA":
+			if gluedComment && !hasParens {
+				// "ca.example;key=value" is most likely one value without its
+				// quotes. Keep the semicolon, so that the validation asks for them.
+				fields = append(fields, ";")
+			}
 		}
-		out = append(out, entry)
+		rec.Content = strings.Join(fields, " ")
+		switch {
+		case ownerFQDN == "":
+			rec.Problem = "no name on the first record"
+		case !inZone:
+			rec.Problem = "the name is outside the zone " + zoneName
+		case rec.Content == "":
+			rec.Problem = "no type or no value"
+		case open:
+			rec.Problem = "a parenthesis is not closed"
+		case rec.Type == "MX" || rec.Type == "SRV":
+			pr, rest, ok := splitPriority(rec.Content)
+			if !ok {
+				rec.Problem = "no priority"
+				break
+			}
+			rec.Priority, rec.Content = pr, rest
+		}
+		out = append(out, rec)
 	}
 	return out
+}
+
+// quoteBareStrings puts quotes around unquoted TXT strings when there is more
+// than one string or an escape: without a quote in front, the panel takes the
+// whole value as one plain text.
+func quoteBareStrings(fields []string) {
+	if len(fields) == 1 && !strings.Contains(fields[0], `\`) {
+		return
+	}
+	for i, f := range fields {
+		if !strings.HasPrefix(f, `"`) {
+			fields[i] = `"` + f + `"`
+		}
+	}
+}
+
+// absoluteTarget resolves a host name in record data against $ORIGIN.
+func absoluteTarget(target, origin string) string {
+	if strings.HasSuffix(target, ".") {
+		return target
+	}
+	if target == "@" {
+		target = ""
+	}
+	return strings.Trim(target+"."+origin, ".") + "."
 }
 
 func resolveZoneOrigin(value, currentOrigin, zone string) string {
@@ -880,7 +940,9 @@ func zoneFields(line string) []string {
 	return fields
 }
 
-func zoneParenState(line string) (delta int, hasParens bool) {
+// zoneParenState reports whether a parenthesis is open after line and whether
+// line has any. Parentheses do not nest in a zone file.
+func zoneParenState(open bool, line string) (stillOpen, hasParens bool) {
 	inQuote, escaped := false, false
 	for i := 0; i < len(line); i++ {
 		ch := line[i]
@@ -893,19 +955,14 @@ func zoneParenState(line string) (delta int, hasParens bool) {
 			escaped = true
 		case '"':
 			inQuote = !inQuote
-		case '(':
+		case '(', ')':
 			if !inQuote {
-				delta++
-				hasParens = true
-			}
-		case ')':
-			if !inQuote {
-				delta--
+				open = ch == '('
 				hasParens = true
 			}
 		}
 	}
-	return delta, hasParens
+	return open, hasParens
 }
 
 func stripZoneParens(line string) string {

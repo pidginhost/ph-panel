@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The DNS tab and API now refuse records the nameserver cannot use, which stopped later DNS changes of the domain, and accept full names such as www.example.com.
+- DNS zone import now reads normal zone files, including repeated names, multi-line values and $ORIGIN, and lists every record it skips with the reason.
+- An exported DNS zone can be imported again without damaging long TXT records such as DKIM keys.
 - Creating a subdomain, mailbox or forwarder now says that it already exists only when that is the reason it failed.
 - Changing a DNS record without giving a priority keeps the priority it has, and a change that repeats another record says so.
 - A failed app installation no longer leaves an unused database that counts against the plan and blocks a new try.
