@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/pidginhost/ph-panel/apps/file-manager/internal/adapter"
 	"github.com/pidginhost/ph-panel/pkg/appsdk"
@@ -93,7 +94,7 @@ type fileContentResponse struct {
 
 // HandleRead handles GET /api/files/read?path=...
 // Returns { content, is_binary, size }.
-// Binary files are base64-encoded; text files are returned as-is.
+// Files that are not UTF-8 text are base64-encoded; text is returned as-is.
 func HandleRead(w http.ResponseWriter, r *http.Request) {
 	a := appsdk.AdapterFromCtx[adapter.StorageAdapter](r.Context())
 	if a == nil {
@@ -136,7 +137,7 @@ func HandleRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	isBinary := detectBinary(data)
+	isBinary := detectBinary(data) || !utf8.Valid(data)
 
 	resp := fileContentResponse{
 		Size:     int64(len(data)),
