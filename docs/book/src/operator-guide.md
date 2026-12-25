@@ -2459,6 +2459,8 @@ mail to a deleted domain.
 
 A new main domain must fit a DNS zone and pass the same name checks as
 at account creation. You can select a domain the account already hosts.
+If another account claims a conflicting domain before the edit is saved,
+the panel returns a conflict and leaves all account settings unchanged.
 Changing this setting alone does not create a site or DNS zone.
 
 ## Launching tenant apps

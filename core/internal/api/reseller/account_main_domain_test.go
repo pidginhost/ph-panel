@@ -1,8 +1,13 @@
 package reseller_test
 
 import (
+	"database/sql"
+	"errors"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -72,4 +77,73 @@ func TestResellerUpdateAccountValidatesMainDomain(t *testing.T) {
 	require.NoError(t, err)
 	status, _, _ = update("legacy name")
 	require.Equal(t, http.StatusOK, status)
+}
+
+func TestResellerUpdateAccountConcurrentDomainClaim(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	router, db, _ := setupRouter(t)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	reseller := seedReseller(t, db)
+	account := seedAccount(t, db, reseller)
+	other := seedAccount(t, db, reseller)
+	token := makeToken(t, reseller, models.RoleReseller)
+	before, err := repo.NewAccountRepo(db).FindByID(t.Context(), account)
+	require.NoError(t, err)
+
+	for _, prefix := range []string{"", "www."} {
+		t.Run("claim-"+prefix, func(t *testing.T) {
+			ctx := t.Context()
+			// Preflight cannot see the other account's uncommitted domain.
+			tx, err := db.BeginTx(ctx, nil)
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				if err := tx.Rollback(); !errors.Is(err, sql.ErrTxDone) {
+					require.NoError(t, err)
+				}
+			})
+			d := &models.Domain{AccountID: other, Name: uuid.NewString() + ".example.com", Type: models.DomainTypeAddon, Status: models.DomainStatusActive}
+			require.NoError(t, repo.NewDomainRepo(tx).Create(ctx, d))
+			var pid int
+			require.NoError(t, tx.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&pid))
+			body := strings.NewReader(`{"main_domain":"` + prefix + d.Name + `","status":"suspended"}`)
+			req := httptest.NewRequestWithContext(ctx, http.MethodPut, "/accounts/"+account.String(), body)
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				router.ServeHTTP(rec, req)
+			}()
+			require.Eventually(t, func() bool {
+				select {
+				case <-done:
+					return true
+				default:
+				}
+				var blocked bool
+				err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+					WHERE wait_event_type='Lock' AND $1=ANY(pg_blocking_pids(pid)))`, pid).Scan(&blocked)
+				return err == nil && blocked
+			}, 5*time.Second, 10*time.Millisecond)
+			require.NoError(t, tx.Commit())
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("account update did not finish")
+			}
+			require.Equal(t, http.StatusConflict, rec.Code)
+			want := "domain_already_exists"
+			if prefix != "" {
+				want = "domain_owned_by_another_account"
+			}
+			require.Equal(t, want, errorCode(rec.Body.Bytes()))
+			after, err := repo.NewAccountRepo(db).FindByID(ctx, account)
+			require.NoError(t, err)
+			require.Equal(t, before.MainDomain, after.MainDomain)
+			require.Equal(t, before.Status, after.Status)
+		})
+	}
 }

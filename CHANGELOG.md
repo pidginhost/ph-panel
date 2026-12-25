@@ -29,7 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - An app turned off for an account can no longer be opened from a direct link.
-- Changing an account's main domain now rejects invalid, excessively long or conflicting names.
+- Main domain changes reject invalid, excessively long or conflicting names, even when another account claims a domain during the edit.
 - Builds from source keep the same versions of shared controls and virtual lists when refreshing dependencies.
 - Webmail refreshes sidebar counts even when you open a folder just as new mail arrives.
 - Webmail no longer shows an empty message list now and then when you switch to a folder that has mail.

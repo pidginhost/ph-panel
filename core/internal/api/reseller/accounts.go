@@ -343,17 +343,7 @@ func (h *Handler) mainDomain(ctx context.Context, accountID uuid.UUID, raw strin
 	if err := domainname.CheckZoneName(name); err != nil {
 		return "", err
 	}
-	err = h.domainNames.CheckAvailable(ctx, accountID, name)
-	if errors.Is(err, service.ErrDomainNameTaken) {
-		hosted, lookupErr := h.domains.FindActiveByNames(ctx, []string{name})
-		if lookupErr != nil {
-			return "", lookupErr
-		}
-		if len(hosted) == 1 && hosted[0].AccountID == accountID {
-			return name, nil
-		}
-	}
-	return name, err
+	return name, h.domains.CheckMainDomain(ctx, accountID, name)
 }
 
 // UpdateAccount updates an account's settings, plan, status and limit
@@ -444,6 +434,8 @@ func (h *Handler) setAccountStatus(ctx context.Context, owner bool, accountID uu
 // using fallback for anything unexpected.
 func respondAccountServiceError(w http.ResponseWriter, err error, fallback string) {
 	switch {
+	case errors.Is(err, service.ErrDomainNameTaken), errors.Is(err, service.ErrDomainNameForeignParent):
+		respondMainDomainError(w, err)
 	case errors.Is(err, service.ErrAccountNotFound):
 		httputil.RespondError(w, http.StatusNotFound, "account_not_found")
 	case errors.Is(err, service.ErrPlanKindMismatch):
