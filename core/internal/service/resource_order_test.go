@@ -2,10 +2,13 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"log/slog"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	agentv1 "github.com/pidginhost/ph-panel-agent/gen/proto/agent/v1"
@@ -210,7 +213,7 @@ func TestQueuedDomainWithAccountUsesStoredSettings(t *testing.T) {
 	require.Equal(t, "disabled", pusher.requests[0].GetDomain().GetDirectoryIndexMode())
 }
 
-func TestDomainWorkerRecoversAndReleasesTurn(t *testing.T) {
+func TestDomainWorkerRecoversAndForgetsPush(t *testing.T) {
 	db, account, domainID := resourceEventFixture(t)
 	hooks := NewAgentPushHooks(nil, db, nil, slog.Default())
 	var worker func()
@@ -223,7 +226,7 @@ func TestDomainWorkerRecoversAndReleasesTurn(t *testing.T) {
 	require.NotNil(t, worker)
 	require.NotPanics(t, worker)
 	require.True(t, ran)
-	require.Empty(t, hooks.resourceTurns.turns)
+	require.Empty(t, hooks.resourceTurns.domains)
 }
 
 func TestDNSPublisherInsideAccountTurn(t *testing.T) {
@@ -234,9 +237,10 @@ func TestDNSPublisherInsideAccountTurn(t *testing.T) {
 	d := &models.Domain{ID: domainID, AccountID: account}
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	hooks.resourceTurns.inTurn(ctx, hooks.resourceTurns.turn, Event{AccountID: account}, 0, func(ctx context.Context) {
-		require.NoError(t, hooks.PushDomainDNS(ctx, d))
-	})
+	release, err := hooks.resourceTurns.enter(ctx, account)
+	require.NoError(t, err)
+	defer release()
+	require.NoError(t, hooks.PushDomainDNS(ctx, d))
 	require.Len(t, pusher.requests, 1)
 }
 
@@ -266,4 +270,90 @@ func TestQueuedAccountCreationReloadsInitialDomain(t *testing.T) {
 	created := pusher.requests[0].GetTenant().GetDomains()
 	require.Len(t, created, 1)
 	require.Equal(t, "disabled", created[0].GetDirectoryIndexMode())
+}
+
+// heldPusher keeps the first domain update from the node until release.
+type heldPusher struct {
+	mu       sync.Mutex
+	arrived  []*agentv1.ChangeRequest
+	held     bool
+	atNode   chan struct{}
+	released chan struct{}
+}
+
+func (p *heldPusher) PushWithRetry(_ context.Context, _ uuid.UUID, req *agentv1.ChangeRequest, _ RetryPolicy) (*agentv1.ChangeResult, error) {
+	p.mu.Lock()
+	hold := !p.held
+	p.held = true
+	p.mu.Unlock()
+	if hold {
+		close(p.atNode)
+		<-p.released
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.arrived = append(p.arrived, req)
+	return &agentv1.ChangeResult{Success: true}, nil
+}
+
+// A push that hangs on its way must not hold up later ones, and must not
+// leave the node with what it carried once they have arrived.
+func TestOvertakenDomainPushIsPutRight(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(t *testing.T, db *sql.DB, d *models.Domain) Event
+		check  func(t *testing.T, d *models.Domain, last *agentv1.ChangeRequest)
+	}{
+		{"newer settings", func(t *testing.T, db *sql.DB, d *models.Domain) Event {
+			require.NoError(t, repo.NewDomainRepo(db).SetDirectoryIndexMode(t.Context(), d.ID, "disabled"))
+			return Event{Type: EventDomainUpdated, Domain: d}
+		}, func(t *testing.T, _ *models.Domain, last *agentv1.ChangeRequest) {
+			require.Equal(t, "disabled", last.GetDomain().GetDirectoryIndexMode())
+		}},
+		{"removed domain", func(t *testing.T, db *sql.DB, d *models.Domain) Event {
+			require.NoError(t, repo.NewDomainRepo(db).Delete(t.Context(), d.ID))
+			return Event{Type: EventDomainDeleted, Domain: d}
+		}, func(t *testing.T, d *models.Domain, last *agentv1.ChangeRequest) {
+			require.Equal(t, agentv1.ChangeType_DELETE, last.Type)
+			require.Equal(t, d.Name, last.GetDomain().GetName())
+		}},
+		{"removed and added again", func(t *testing.T, db *sql.DB, d *models.Domain) Event {
+			domains := repo.NewDomainRepo(db)
+			require.NoError(t, domains.Delete(t.Context(), d.ID))
+			again := &models.Domain{AccountID: d.AccountID, Name: d.Name, Type: d.Type, DocumentRoot: "/home/test/again", Status: models.DomainStatusActive}
+			require.NoError(t, domains.Create(t.Context(), again))
+			return Event{Type: EventDomainCreated, Domain: again}
+		}, func(t *testing.T, _ *models.Domain, last *agentv1.ChangeRequest) {
+			require.Equal(t, agentv1.ChangeType_UPDATE, last.Type)
+			require.Equal(t, "/home/test/again", last.GetDomain().GetDocumentRoot())
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, account, domainID := resourceEventFixture(t)
+			pusher := &heldPusher{atNode: make(chan struct{}), released: make(chan struct{})}
+			var workers sync.WaitGroup
+			hooks := NewAgentPushHooks(nil, db, nil, slog.Default())
+			hooks.pusher, hooks.pushTimeout = pusher, 5*time.Second
+			hooks.WithSpawn(func(fn func()) { workers.Go(fn) })
+			events := NewEventDispatcher()
+			RegisterAgentPushHooks(events, hooks)
+			d, err := repo.NewDomainRepo(db).FindByID(t.Context(), domainID)
+			require.NoError(t, err)
+
+			events.Emit(t.Context(), Event{Type: EventDomainUpdated, AccountID: account, Domain: d})
+			<-pusher.atNode
+			next := tc.change(t, db, d)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			ctx, result := SynchronousAgentPushes(ctx)
+			next.AccountID = account
+			events.Emit(ctx, next)
+			require.NoError(t, result(), "a hanging push must not hold up the next one")
+			close(pusher.released)
+			workers.Wait()
+			require.NotEmpty(t, pusher.arrived)
+			tc.check(t, d, pusher.arrived[len(pusher.arrived)-1])
+			require.Empty(t, hooks.resourceTurns.domains)
+		})
+	}
 }

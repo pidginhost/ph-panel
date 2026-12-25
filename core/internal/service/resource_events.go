@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -426,7 +427,7 @@ func liveWebNameExists(ctx context.Context, db repo.DBTX, name string, deletingA
 // Reload under the same account lock taken by changes to site names so a
 // delayed worker cannot restore an old alias or a placeholder.
 func (h *AgentPushHooks) orderedSiteHandler(handle EventHandler) EventHandler {
-	guarded, ordered := h.resourceHandler(handle), h.domainHandler(handle)
+	guarded, ordered := h.resourceHandler(h.trackDomain(handle)), h.domainHandler(handle)
 	return func(ctx context.Context, e Event) {
 		// A hosting account may use the same release folder, but its
 		// optional site can be disabled while a first publish is in flight.
@@ -458,15 +459,12 @@ func (h *AgentPushHooks) orderedSiteHandler(handle EventHandler) EventHandler {
 // heldTurnKey carries the account whose delivery turn a context runs in.
 type heldTurnKey struct{}
 
-// domainHandler delivers a domain push in the account's turn, from the row
-// as it is then. Unlike resourceHandler it holds no account lock and no
-// delivery slot: domain creation and DNS maintenance wait for that lock
-// while they hold the DNS fleet lock, and a nameserver change pushes every
-// zone at once.
-// shortcut: orders pushes within one panel process, lock the account when
-// several processes serve the same accounts.
+// domainHandler delivers a domain push from the row as it is then. Unlike
+// resourceHandler it waits for no other push: one that hangs would hold up
+// every site and zone of its account. It takes no account lock either, which
+// DNS maintenance waits for while it holds the DNS fleet lock.
 func (h *AgentPushHooks) domainHandler(handle EventHandler) EventHandler {
-	send := func(ctx context.Context, e Event) {
+	send := h.trackDomain(func(ctx context.Context, e Event) {
 		defer recoverResourceEvent(ctx, e)
 		domain, err := h.domains.FindByID(ctx, e.Domain.ID)
 		if err != nil {
@@ -483,21 +481,81 @@ func (h *AgentPushHooks) domainHandler(handle EventHandler) EventHandler {
 		}
 		e.Domain = domain
 		handle(ctx, e)
-	}
-	inTurn := h.queued(func(ctx context.Context, e Event, timeout time.Duration) {
-		h.resourceTurns.inTurn(ctx, h.resourceTurns.turn, e, timeout, func(ctx context.Context) { send(ctx, e) })
+	})
+	deliver := h.queued(func(ctx context.Context, e Event, timeout time.Duration) {
+		if timeout > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, timeout)
+			defer cancel()
+		}
+		send(ctx, e)
 	})
 	return func(ctx context.Context, e Event) {
-		if e.Domain == nil {
-			return
+		if e.Domain != nil {
+			deliver(ctx, e)
 		}
-		// A delivery that changes DNS emits this inside its own turn.
-		if held, ok := ctx.Value(heldTurnKey{}).(uuid.UUID); ok && held == e.AccountID {
-			send(ctx, e)
-			return
-		}
-		inTurn(ctx, e)
 	}
+}
+
+// trackDomain notes the pushes of one domain name that are under way together,
+// also when it was removed and added again. The node may apply those in any
+// order, so the last to finish sends the stored state once more. handle must read that state itself, or run under the lock
+// that keeps it from changing.
+// shortcut: sees the pushes of one panel process only, lock the account when
+// several processes serve the same accounts.
+func (h *AgentPushHooks) trackDomain(handle EventHandler) EventHandler {
+	return func(ctx context.Context, e Event) {
+		if e.Domain == nil {
+			handle(ctx, e)
+			return
+		}
+		h.resourceTurns.startDomain(e.Domain.Name)
+		resend := false
+		func() {
+			defer func() { resend = h.resourceTurns.finishDomain(e.Domain.Name) }()
+			handle(ctx, e)
+		}()
+		if resend {
+			runAfterResourceLock(ctx, func() { h.resendDomain(ctx, e) })
+		}
+	}
+}
+
+// resendDomain leaves the node with the stored state of e's domain, or of the
+// one that has its name now. The push before it may have used up its time.
+func (h *AgentPushHooks) resendDomain(ctx context.Context, e Event) {
+	defer recoverResourceEvent(ctx, e)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), h.pushTimeout)
+	defer cancel()
+	// The account transaction has ended: nothing is left to defer work to.
+	ctx = context.WithValue(ctx, afterResourceLockKey{}, nil)
+	domain, err := h.domains.FindByID(ctx, e.Domain.ID)
+	if err != nil || domain == nil {
+		if err != nil {
+			recordPushError(ctx, fmt.Errorf("load domain to send again: %w", err))
+		}
+		return
+	}
+	if domain.Status == models.DomainStatusDeleted {
+		named, err := h.domains.FindActiveByNames(ctx, []string{domain.Name})
+		if err != nil {
+			recordPushError(ctx, fmt.Errorf("load domain to send again: %w", err))
+			return
+		}
+		again := slices.IndexFunc(named, func(d models.Domain) bool { return d.AccountID == e.AccountID })
+		if again < 0 {
+			gone := Event{Type: EventDomainDeleted, AccountID: e.AccountID, Domain: domain}
+			remove := h.trackDomain(h.onDomainDeleted)
+			if held, ok := ctx.Value(heldTurnKey{}).(uuid.UUID); ok && held == e.AccountID {
+				guardResourceEvent(ctx, h.accounts, gone, remove)
+			} else {
+				h.resourceTurns.deliver(ctx, h.accounts, gone, 0, remove)
+			}
+			return
+		}
+		domain = &named[again]
+	}
+	h.domainHandler(h.onDomainSSLChanged)(ctx, Event{Type: EventDomainUpdated, AccountID: e.AccountID, Domain: domain})
 }
 
 func (h *AgentPushHooks) resourceHandler(handle EventHandler) EventHandler {
@@ -523,7 +581,7 @@ func (h *AgentPushHooks) queued(deliver func(context.Context, Event, time.Durati
 			e.Subdomain = &models.Subdomain{ID: e.Subdomain.ID}
 		}
 		if e.Domain != nil {
-			e.Domain = &models.Domain{ID: e.Domain.ID}
+			e.Domain = &models.Domain{ID: e.Domain.ID, Name: e.Domain.Name}
 		}
 		if e.Account != nil {
 			e.Account = &models.Account{ID: e.Account.ID, Status: e.Account.Status}
@@ -600,6 +658,8 @@ type resourceGate struct {
 	slots chan struct{}
 	mu    sync.Mutex
 	turns map[uuid.UUID]*resourceTurn
+	// domains holds the domain pushes under way, see trackDomain.
+	domains map[string]*domainPush
 }
 
 type resourceTurn struct {
@@ -607,16 +667,22 @@ type resourceTurn struct {
 	users int
 }
 
+type domainPush struct {
+	running    int
+	overlapped bool
+}
+
 func newResourceGate() *resourceGate {
 	return &resourceGate{
-		slots: make(chan struct{}, maxLockedResourceDeliveries),
-		turns: make(map[uuid.UUID]*resourceTurn),
+		slots:   make(chan struct{}, maxLockedResourceDeliveries),
+		turns:   make(map[uuid.UUID]*resourceTurn),
+		domains: make(map[string]*domainPush),
 	}
 }
 
-// turn waits for account's turn. The returned release must be called once
-// the delivery has finished.
-func (g *resourceGate) turn(ctx context.Context, account uuid.UUID) (release func(), err error) {
+// enter waits for account's turn and a free slot. The returned release must
+// be called once the delivery has finished.
+func (g *resourceGate) enter(ctx context.Context, account uuid.UUID) (release func(), err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -642,31 +708,16 @@ func (g *resourceGate) turn(ctx context.Context, account uuid.UUID) (release fun
 		leave()
 		return nil, ctx.Err()
 	}
-	release = func() {
-		<-turn.token
-		leave()
-	}
-	if err := ctx.Err(); err != nil {
-		release()
-		return nil, err
-	}
-	return release, nil
-}
-
-// enter waits for account's turn and a free slot.
-func (g *resourceGate) enter(ctx context.Context, account uuid.UUID) (release func(), err error) {
-	leave, err := g.turn(ctx, account)
-	if err != nil {
-		return nil, err
-	}
 	select {
 	case g.slots <- struct{}{}:
 	case <-ctx.Done():
+		<-turn.token
 		leave()
 		return nil, ctx.Err()
 	}
 	release = func() {
 		<-g.slots
+		<-turn.token
 		leave()
 	}
 	// A ready slot and cancellation can win the same select. Do not
@@ -679,12 +730,7 @@ func (g *resourceGate) enter(ctx context.Context, account uuid.UUID) (release fu
 }
 
 func (g *resourceGate) deliver(ctx context.Context, accounts *repo.AccountRepo, e Event, timeout time.Duration, handle EventHandler) {
-	g.inTurn(ctx, g.enter, e, timeout, func(ctx context.Context) { guardResourceEvent(ctx, accounts, e, handle) })
-}
-
-// inTurn runs fn once wait, turn or enter, has admitted e's account.
-func (g *resourceGate) inTurn(ctx context.Context, wait func(context.Context, uuid.UUID) (func(), error), e Event, timeout time.Duration, fn func(context.Context)) {
-	release, err := wait(ctx, e.AccountID)
+	release, err := g.enter(ctx, e.AccountID)
 	if err != nil {
 		err = fmt.Errorf("wait for resource delivery turn: %w", err)
 		recordPushError(ctx, err)
@@ -699,5 +745,30 @@ func (g *resourceGate) inTurn(ctx context.Context, wait func(context.Context, uu
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
-	fn(context.WithValue(ctx, heldTurnKey{}, e.AccountID))
+	guardResourceEvent(context.WithValue(ctx, heldTurnKey{}, e.AccountID), accounts, e, handle)
+}
+
+func (g *resourceGate) startDomain(name string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	push := g.domains[name]
+	if push == nil {
+		push = &domainPush{}
+		g.domains[name] = push
+	}
+	push.running++
+	push.overlapped = push.overlapped || push.running > 1
+}
+
+// finishDomain reports whether this was the last of several pushes of the
+// domain that were under way together.
+func (g *resourceGate) finishDomain(name string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	push := g.domains[name]
+	if push.running--; push.running > 0 {
+		return false
+	}
+	delete(g.domains, name)
+	return push.overlapped
 }

@@ -218,14 +218,14 @@ func (h *AgentPushHooks) WithDBClusters(r *repo.DbClusterRepo) { h.dbClusters = 
 func RegisterAgentPushHooks(d *EventDispatcher, h *AgentPushHooks) {
 	h.resourceTurns = d.resourceTurns
 	d.On(EventDomainCreated, h.orderedSiteHandler(h.onDomainCreated))
-	d.On(EventDomainDeleted, h.resourceHandler(h.onDomainDeleted))
+	d.On(EventDomainDeleted, h.resourceHandler(h.trackDomain(h.onDomainDeleted)))
 	d.On(EventDomainUpdated, h.orderedSiteHandler(h.onDomainSSLChanged))
 	// A mail-policy (MTA-STS mode) change pushes the same domain
 	// UPDATE so the agent re-renders the policy host + manifest.
 	d.On(EventDomainMailPolicyChanged, h.orderedSiteHandler(h.onDomainSSLChanged))
 	d.On(EventDomainSSLChanged, h.orderedSiteHandler(h.onDomainSSLChanged))
-	d.On(EventDomainOwnershipVerified, h.resourceHandler(h.onDomainOwnershipVerified))
-	d.On(EventDomainOwnershipWithdrawn, h.resourceHandler(h.onDomainSSLChanged))
+	d.On(EventDomainOwnershipVerified, h.resourceHandler(h.trackDomain(h.onDomainOwnershipVerified)))
+	d.On(EventDomainOwnershipWithdrawn, h.resourceHandler(h.trackDomain(h.onDomainSSLChanged)))
 	d.On(EventEmailCreated, h.resourceHandler(h.onEmailCreated))
 	d.On(EventEmailUpdated, h.resourceHandler(h.onEmailUpdated))
 	d.On(EventEmailDeleted, h.resourceHandler(h.onEmailDeleted))
@@ -415,7 +415,7 @@ func cronJobProto(job *models.CronJob) *agentv1.CronJob {
 
 // The agent replaces the whole domain on UPDATE, including its DNS
 // records. Both the publisher and event subscribers need the same fresh
-// domain and the same delivery turn as an ordinary site edit.
+// domain as an ordinary site edit.
 func (h *AgentPushHooks) onDomainDnsChanged(ctx context.Context, e Event) {
 	h.domainHandler(h.onDomainSSLChanged)(ctx, e)
 }
