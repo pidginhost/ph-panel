@@ -3068,6 +3068,7 @@
   "errors.wordpress_database_in_use": "Another app uses the database of this WordPress, so the database was not deleted. Uninstall that app first, then this WordPress once more.",
   "errors.wordpress_uninstall_failed_on_agent": "WordPress could not be removed",
   "errors.profile_update_failed": "Could not update your profile",
+  "errors.api_token_while_impersonating": "API tokens cannot be created or rotated while you are signed in as a customer",
   "errors.domains_list_failed": "Could not load the domains",
   "errors.domain_already_exists": "Domain already exists",
   "errors.create_domain_failed": "The domain could not be added. Try again later.",

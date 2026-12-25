@@ -73,8 +73,21 @@ func (h *Handler) ListAPITokens(w http.ResponseWriter, r *http.Request) {
 	httputil.RespondJSON(w, http.StatusOK, tokens)
 }
 
+// refuseTokenToOperator answers an operator signed in as the tenant. The
+// token would keep working after the operator loses access to the account.
+func refuseTokenToOperator(w http.ResponseWriter, r *http.Request) bool {
+	if mw.ActorFromCtx(r.Context()) == nil {
+		return false
+	}
+	httputil.RespondError(w, http.StatusForbidden, "api_token_while_impersonating")
+	return true
+}
+
 // CreateAPIToken generates a new API token.
 func (h *Handler) CreateAPIToken(w http.ResponseWriter, r *http.Request) {
+	if refuseTokenToOperator(w, r) {
+		return
+	}
 	userID := mw.UserIDFromCtx(r.Context())
 
 	var req struct {
@@ -175,6 +188,9 @@ func (h *Handler) CreateAPIToken(w http.ResponseWriter, r *http.Request) {
 // the new value in the same one-shot reveal modal as on create, and
 // updates their integration.
 func (h *Handler) RotateAPIToken(w http.ResponseWriter, r *http.Request) {
+	if refuseTokenToOperator(w, r) {
+		return
+	}
 	userID := mw.UserIDFromCtx(r.Context())
 	tokenID, err := uuid.Parse(chi.URLParam(r, "tokenID"))
 	if err != nil {

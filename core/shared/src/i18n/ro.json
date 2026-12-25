@@ -2868,6 +2868,7 @@
   "errors.wordpress_database_in_use": "Altă aplicație folosește baza de date a acestui WordPress, așa că baza de date nu a fost ștearsă. Dezinstalați mai întâi acea aplicație, apoi încă o dată acest WordPress.",
   "errors.wordpress_uninstall_failed_on_agent": "WordPress nu a putut fi eliminat",
   "errors.profile_update_failed": "Profilul nu a putut fi actualizat",
+  "errors.api_token_while_impersonating": "Token-urile API nu pot fi create sau rotite cât timp sunteți autentificat ca un client",
   "errors.domains_list_failed": "Domeniile nu au putut fi încărcate",
   "errors.domain_already_exists": "Domeniul există deja",
   "errors.create_domain_failed": "Domeniul nu a putut fi adăugat. Încercați din nou mai târziu.",

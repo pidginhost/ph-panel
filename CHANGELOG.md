@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Owners and resellers signed in as a customer can no longer create or rotate that customer's API tokens.
+
 ## [1.9.0] - 2026-12-25
 
 Paired with server agent 1.9.0. Apply migration 213 during the upgrade. Apps that were open before the upgrade must be opened again from the panel.

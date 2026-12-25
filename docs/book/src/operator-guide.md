@@ -2557,8 +2557,8 @@ A reseller who loses the account loses access on the next request.
 These checks cover app calls to the panel. During impersonation you can
 open DNS Manager and use agent-backed file and database connections.
 Only the tenant can launch an app with a saved FTP, database or IMAP
-connection. API tokens created during impersonation belong to the tenant
-and stay valid until they are revoked.
+connection, or create and rotate API tokens. You can still list and revoke
+tokens. Older tokens that an operator created stay valid until they are revoked.
 
 For this to work the panel must know both external origins:
 
