@@ -41,15 +41,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - DNS zone import now reads normal zone files, including repeated names, multi-line values and $ORIGIN, and lists every record it skips with the reason.
 - Importing a zone file without any usable record now says so and leaves the DNS records of the domain unchanged.
 - DNS Manager keeps refused imports open for correction, and a refused import no longer creates a DNS zone.
-- An exported DNS zone can be imported again without damaging long TXT records such as DKIM keys.
+- A new account's first website now uses the latest settings even if they change during setup.
+- Publishing DNS changes now reports a failure if the domain was removed before delivery.
+- Exporting and importing a DNS zone preserves long TXT records, escaped spaces, quoted values and relative names.
 - Creating a subdomain, mailbox or forwarder now says that it already exists only when that is the reason it failed.
-- Changing a DNS record without giving a priority keeps the priority it has, and a change that repeats another record says so.
-- A failed app installation no longer leaves an unused database that counts against the plan and blocks a new try.
+- DNS edits preserve omitted priorities and comments, leave unchanged values alone and report duplicate records.
+- Failed app installs free unused databases for a retry and keep existing databases and those another app now uses.
 - The limit on Git repositories now also holds when several are created at the same moment.
-- A download of a file, access log or mailbox that breaks off now fails in the browser instead of leaving a damaged file, and large transfers get more time.
-- Cron jobs now refuse times the server cannot run, such as minute 99, which stopped every cron job of the account.
+- Browsers report interrupted file, access log and mailbox downloads as failed, and large transfers get more time.
+- Cron jobs now refuse oversized schedules and times the server cannot run.
 - Password protection now refuses folder names and sign-in messages the web server cannot use.
-- Password protection now asks for the folder name as it appears in the file manager instead of accepting a web address code that protects another folder.
+- Protected folders now require the name shown in the file manager and reject encoded characters even beside a literal percent sign.
 - A folder saved earlier under such a name is now shown as not protected and no longer holds up the account's other web changes.
 - A redirect and a protected folder can no longer be set on the same path, which stopped the account's web changes.
 - Static site work left unfinished now waits quietly while the account is on billing hold and resumes when the hold ends.

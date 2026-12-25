@@ -1,6 +1,12 @@
 package account
 
-import "testing"
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
 
 func TestNormalizeProtectedDirectoryPathRejectsTraversal(t *testing.T) {
 	for _, input := range []string{"../private", "/../private", `/private\..\secret`, "/private\x00secret"} {
@@ -35,4 +41,13 @@ func TestNormalizeProtectedDirectoryPathRejectsWhatTheNodeRefuses(t *testing.T) 
 			t.Errorf("normalizeProtectedDirectoryPath(%q) = %q, %q; want it unchanged", input, got, code)
 		}
 	}
+}
+
+func TestProtectedPathChecksEachPercentEscape(t *testing.T) {
+	for _, path := range []string{"/50%/my%20files", "/my%20files/50%", "/%%2f"} {
+		w := httptest.NewRecorder()
+		require.True(t, refuseEncodedPath(w, path), path)
+		require.Equal(t, http.StatusUnprocessableEntity, w.Code)
+	}
+	require.False(t, refuseEncodedPath(httptest.NewRecorder(), "/50%/100%"))
 }

@@ -238,7 +238,7 @@ func RegisterAgentPushHooks(d *EventDispatcher, h *AgentPushHooks) {
 	d.On(EventTenantDeleted, h.onTenantDeleted)
 	d.On(EventAccountUpdated, h.resourceHandler(h.onAccountUpdated))
 	d.On(EventAccountCreated, h.orderedSiteHandler(h.onAccountCreated))
-	d.On(EventDomainDnsChanged, h.domainHandler(h.onDomainDnsChanged))
+	d.On(EventDomainDnsChanged, h.onDomainDnsChanged)
 	d.On(EventDatabaseCreated, h.resourceHandler(h.onDatabaseCreated))
 	d.On(EventDatabaseUpdated, h.resourceHandler(h.onDatabaseUpdated))
 	d.On(EventDatabaseDeleted, h.resourceHandler(h.onDatabaseDeleted))
@@ -413,48 +413,11 @@ func cronJobProto(job *models.CronJob) *agentv1.CronJob {
 	}
 }
 
-// onDomainDnsChanged fires a Domain UPDATE carrying the current zone
-// record set so the agent's Knot provisioner can re-sync. Reads the
-// authoritative state from the DB at push time rather than trusting
-// whatever payload a previous handler placed on the event — record
-// rows live in a separate table from Domain and one subscription
-// ordering accident away from pointing at stale data.
-//
-// A DNS-only change technically only needs the records, but the
-// agent's applyDomainChange UPDATE replaces the stored Domain
-// wholesale, so the push carries the full Domain buildDomainProto
-// assembles.
+// The agent replaces the whole domain on UPDATE, including its DNS
+// records. Both the publisher and event subscribers need the same fresh
+// domain and the same delivery turn as an ordinary site edit.
 func (h *AgentPushHooks) onDomainDnsChanged(ctx context.Context, e Event) {
-	if e.Domain == nil {
-		return
-	}
-	nodeID, ok := h.tenantNode(ctx, e.AccountID)
-	if !ok {
-		return
-	}
-
-	domain, err := h.domains.FindByID(ctx, e.Domain.ID)
-	if err != nil || domain == nil {
-		if err != nil {
-			recordPushError(ctx, err)
-		} else {
-			recordPushError(ctx, fmt.Errorf("DNS domain %s was not found", e.Domain.ID))
-		}
-		h.logger.Warn("agent push: domain lookup failed for DnsChanged",
-			"domain_id", e.Domain.ID, "error", err)
-		return
-	}
-	dom, ok := h.buildDomainProto(ctx, domain)
-	if !ok {
-		return
-	}
-
-	req := &agentv1.ChangeRequest{
-		TenantId: e.AccountID.String(),
-		Type:     agentv1.ChangeType_UPDATE,
-		Change:   &agentv1.ChangeRequest_Domain{Domain: dom},
-	}
-	h.dispatch(ctx, nodeID, req)
+	h.domainHandler(h.onDomainSSLChanged)(ctx, e)
 }
 
 // PushDomainDNS pushes the domain's current DNS to its account's node and
@@ -465,7 +428,7 @@ func (h *AgentPushHooks) onDomainDnsChanged(ctx context.Context, e Event) {
 func (h *AgentPushHooks) PushDomainDNS(ctx context.Context, d *models.Domain) error {
 	ctx, result := SynchronousAgentPushes(ctx)
 	e := Event{Type: EventDomainDnsChanged, AccountID: d.AccountID, Domain: d}
-	h.resourceTurns.inTurn(ctx, h.resourceTurns.turn, e, 0, func(ctx context.Context) { h.onDomainDnsChanged(ctx, e) })
+	h.onDomainDnsChanged(ctx, e)
 	err := result()
 	var rejected *agentRejection
 	if errors.As(err, &rejected) && rejected.message != "" {

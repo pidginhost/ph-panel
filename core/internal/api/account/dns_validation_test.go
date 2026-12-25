@@ -29,7 +29,9 @@ func (f *apexDNSFixture) post(t *testing.T, fields map[string]any) (int, []byte,
 }
 
 // One record the nameserver refuses holds back every later DNS change of the
+
 // domain, so none may be stored.
+
 func TestCreateDNSRecordStoresOnlyWhatTheNameserverTakes(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test")
@@ -208,10 +210,16 @@ func TestDNSZoneExportImportsUnchanged(t *testing.T) {
 	long := strings.Repeat("k", 300)
 	for _, r := range []models.DnsRecord{
 		{Type: "TXT", Name: "plain", Content: `say "hi" \ é; ok`},
+		{Type: "TXT", Name: f.domainName, Content: "relative owner equal to zone"},
+		{Type: "CAA", Name: "issuer", Content: `0 issue site\ with\ spaces`},
+		{Type: "CAA", Name: "escaped", Content: `0 issue ca\ `},
+		{Type: "CAA", Name: "policy", Content: `0 issue "ca.example; note=\"yes\""`},
 		{Type: "TXT", Name: "long", Content: "v=DKIM1; p=" + long},
 		{Type: "TXT", Name: "parts", Content: `"v=DKIM1; p=aaa" "bbb"`},
 		{Type: "MX", Name: "zero", Content: "mail.example.net."},
 		{Type: "MX", Name: "null", Content: "0 ."},
+		{Type: "MX", Name: "escaped-mail", Content: `mail\ `, Priority: 20},
+		{Type: "A", Name: `dot\.`, Content: "192.0.2.19"},
 		{Type: "MX", Name: "lists", Content: "mail", Priority: 20},
 		{Type: "SRV", Name: "_imap._tcp", Content: "0 0 ."},
 		{Type: "SRV", Name: "_sip._tcp", Content: "10 5 443 sip.example.net."},
@@ -251,7 +259,9 @@ func TestDNSZoneExportImportsUnchanged(t *testing.T) {
 }
 
 // An import replaces the customer's records, so a file with nothing to put
+
 // in their place must leave them alone.
+
 func TestImportDNSZoneWithNothingUsableKeepsRecords(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test")
@@ -377,7 +387,9 @@ func TestConcurrentDNSImportsReplaceWholeZone(t *testing.T) {
 }
 
 // "@" is the zone itself only on its own. Spelled as a label it must not
+
 // become the domain's own NS record, which the panel manages.
+
 func TestDNSRecordNameCannotSpellTheApex(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test")
@@ -402,4 +414,72 @@ func TestDNSRecordNameCannotSpellTheApex(t *testing.T) {
 		requireErrorCode(t, rec.Body.Bytes(), "invalid_record_name")
 	}
 	require.Equal(t, before, f.zoneRecords(t))
+}
+
+func TestDNSRecordEditPreservesUntouchedFields(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newApexDNSFixture(t)
+	for _, tc := range []struct{ typ, name, value, edit string }{
+		{"CNAME", "alias", "edge.shop", `{"ttl":600,"content":"edge.shop"}`},
+		{"CAA", "issuer", "0 issue ca.example; old", `{"ttl":600}`},
+		{"CNAME", "rename", "target ; old", `{"name":"elsewhere"}`},
+		{"MX", "legacy", "mail ; old", `{"priority":20}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			old := f.insertRecord(t, tc.typ, tc.name, tc.value)
+			old.Comment = "original"
+			require.NoError(t, f.records.Update(t.Context(), old))
+			rec := f.do(t, http.MethodPut, "/dns/records/"+old.ID.String(), tc.edit)
+			requireStatus(t, rec, http.StatusOK)
+			stored, err := f.records.FindByID(t.Context(), old.ID)
+			require.NoError(t, err)
+			require.Equal(t, tc.value, stored.Content)
+			require.Equal(t, old.Comment, stored.Comment)
+			switch tc.name {
+			case "rename":
+				require.Equal(t, "elsewhere", stored.Name)
+			case "legacy":
+				require.Equal(t, 20, stored.Priority)
+			default:
+				require.Equal(t, 600, stored.TTL)
+			}
+		})
+	}
+}
+
+func TestDNSUpdateInlinePriority(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newApexDNSFixture(t)
+	for _, tc := range []struct{ typ, data, want string }{
+		{"MX", "30 mail", "mail"},
+		{"MX", "30 bad..target", "bad..target"},
+		{"SRV", "30 5 443 edge", "5 443 edge"},
+	} {
+		t.Run(tc.typ, func(t *testing.T) {
+			old := f.insertRecord(t, tc.typ, "inline", tc.data)
+			path := "/dns/records/" + old.ID.String()
+			requireStatus(t, f.do(t, http.MethodPut, path, `{"priority":65536}`), http.StatusUnprocessableEntity)
+			requireStatus(t, f.do(t, http.MethodPut, path, `{"priority":0}`), http.StatusOK)
+			stored, err := f.records.FindByID(t.Context(), old.ID)
+			require.NoError(t, err)
+			require.Zero(t, stored.Priority)
+			require.Equal(t, tc.want, stored.Content)
+		})
+	}
+}
+
+func TestDNSNormalizedApexCannotBecomeTenantNS(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newApexDNSFixture(t)
+	name := "@." + f.domainName + "."
+	code, _, _ := f.post(t, map[string]any{"name": name, "type": "NS", "content": "ns.example.net."})
+	require.Equal(t, http.StatusUnprocessableEntity, code)
+	old := f.insertRecord(t, "NS", "shop", "ns.example.net.")
+	requireStatus(t, f.do(t, http.MethodPut, "/dns/records/"+old.ID.String(), `{"name":"`+name+`"}`), http.StatusUnprocessableEntity)
 }

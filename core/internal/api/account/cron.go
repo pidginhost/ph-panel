@@ -67,7 +67,7 @@ func validCronField(index int, field string) bool {
 		}
 		if step != "" {
 			// A step needs * or a range before it.
-			if n, err := strconv.Atoi(step); err != nil || n < 1 || (from != "" && to == "") {
+			if n, err := strconv.ParseUint(step, 10, 31); err != nil || n < 1 || (from != "" && to == "") {
 				return false
 			}
 		}
@@ -87,6 +87,9 @@ func validateCronSchedule(s string) string {
 	s = strings.TrimSpace(s)
 	if s == "" {
 		return "schedule_required"
+	}
+	if len(s) > 255 { // cron_jobs.schedule
+		return "invalid_cron_field"
 	}
 	if cronShortcuts[s] {
 		return ""

@@ -24,13 +24,12 @@ const fileTransferTimeout = time.Hour
 // the connection is aborted and the browser shows a failed download instead
 // of keeping a cut-off file.
 func sendDownload(w http.ResponseWriter, r *http.Request, data []byte, err error, recv func() ([]byte, error)) {
-	for ; err == nil; data, err = recv() {
-		if _, writeErr := w.Write(data); writeErr != nil {
-			err = writeErr
-			break
+	for ; !errors.Is(err, io.EOF); data, err = recv() {
+		if err == nil {
+			if _, err = w.Write(data); err == nil {
+				continue
+			}
 		}
-	}
-	if !errors.Is(err, io.EOF) {
 		slog.WarnContext(r.Context(), "download interrupted",
 			"account_id", mw.AccountIDFromCtx(r.Context()), "path", r.URL.Path, "error", err)
 		panic(http.ErrAbortHandler)

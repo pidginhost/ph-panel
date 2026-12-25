@@ -14,9 +14,6 @@ import (
 	"github.com/pidginhost/ph-panel/core/internal/repo"
 )
 
-// guardResourceEvent prevents delayed operations from overriding current
-// state. The account lock spans validation and delivery, so name reuse and
-// status writes cannot race with an old DELETE or activation in flight.
 type afterResourceLockKey struct{}
 
 // afterResourceLock collects work a guarded delivery defers until its
@@ -36,15 +33,20 @@ func runAfterResourceLock(ctx context.Context, fn func()) {
 	fn()
 }
 
+// Detached workers run after EventDispatcher.Emit's recovery scope ends.
+func recoverResourceEvent(ctx context.Context, e Event) {
+	if p := recover(); p != nil {
+		err := fmt.Errorf("resource event %s handler panicked: %v", e.Type, p)
+		recordPushError(ctx, err)
+		slog.ErrorContext(ctx, "resource event panicked", "event", e.Type, "account_id", e.AccountID, "error", err)
+	}
+}
+
+// guardResourceEvent prevents delayed operations from overriding current
+// state. The account lock spans validation and delivery, so name reuse and
+// status writes cannot race with an old DELETE or activation in flight.
 func guardResourceEvent(ctx context.Context, accounts *repo.AccountRepo, e Event, handle EventHandler) {
-	// Detached workers run after EventDispatcher.Emit's recovery scope ends.
-	defer func() {
-		if p := recover(); p != nil {
-			err := fmt.Errorf("resource event %s handler panicked: %v", e.Type, p)
-			recordPushError(ctx, err)
-			slog.ErrorContext(ctx, "resource event panicked", "event", e.Type, "account_id", e.AccountID, "error", err)
-		}
-	}()
+	defer recoverResourceEvent(ctx, e)
 	queue := &afterResourceLock{}
 	ctx = context.WithValue(ctx, afterResourceLockKey{}, queue)
 	err := accounts.WithResourceLock(ctx, e.AccountID, func(db repo.DBTX) error {
@@ -159,10 +161,10 @@ func currentResourceEvent(ctx context.Context, db repo.DBTX, e Event) (*Event, e
 			return nil, fmt.Errorf("load event user: %w", err)
 		}
 		e.Account, e.User = account, user
-		if e.Type == EventAccountCreated && account.Kind == models.KindStatic && e.Domain != nil {
+		if e.Type == EventAccountCreated && e.Domain != nil {
 			d, err := repo.NewDomainRepo(db).FindByIDForUpdate(ctx, e.Domain.ID)
 			if err != nil {
-				return nil, fmt.Errorf("read initial static domain: %w", err)
+				return nil, fmt.Errorf("read initial domain: %w", err)
 			}
 			e.Domain = nil
 			if d != nil && d.AccountID == account.ID && d.Status != models.DomainStatusDeleted && d.Type != models.DomainTypeParked {
@@ -439,11 +441,13 @@ func (h *AgentPushHooks) orderedSiteHandler(handle EventHandler) EventHandler {
 				return
 			}
 		}
-		if account != nil && account.Kind == models.KindStatic {
+		// ProvisionAccount pins the creation to its original node. Reload
+		// both the tenant and its initial domain before sending that CREATE.
+		if (account != nil && account.Kind == models.KindStatic) || (e.Type == EventAccountCreated && e.NodeID != nil) {
 			guarded(ctx, e)
 			return
 		}
-		if account != nil || e.Type == EventAccountCreated {
+		if e.Type == EventAccountCreated {
 			handle(ctx, e)
 			return
 		}
@@ -463,6 +467,7 @@ type heldTurnKey struct{}
 // several processes serve the same accounts.
 func (h *AgentPushHooks) domainHandler(handle EventHandler) EventHandler {
 	send := func(ctx context.Context, e Event) {
+		defer recoverResourceEvent(ctx, e)
 		domain, err := h.domains.FindByID(ctx, e.Domain.ID)
 		if err != nil {
 			recordPushError(ctx, fmt.Errorf("load event domain: %w", err))
@@ -470,6 +475,10 @@ func (h *AgentPushHooks) domainHandler(handle EventHandler) EventHandler {
 			return
 		}
 		if domain == nil || domain.AccountID != e.AccountID || domain.Status == models.DomainStatusDeleted {
+			// A waiting publisher needs proof that the node applied the zone.
+			if e.Type == EventDomainDnsChanged {
+				recordPushError(ctx, fmt.Errorf("DNS domain %s is no longer live on account %s", e.Domain.ID, e.AccountID))
+			}
 			return
 		}
 		e.Domain = domain

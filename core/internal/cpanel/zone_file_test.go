@@ -42,3 +42,17 @@ func TestParseZoneFileSaysWhatItCannotUse(t *testing.T) {
 		`TXT z "never closed" "last.example.com" "IN" "A" "192.0.2.1" | a parenthesis is not closed`,
 	}, got)
 }
+
+func TestZoneFileEscapedBlanksAndQuotes(t *testing.T) {
+	recs := ParseZoneFile("example.com", []string{
+		`one IN TXT two\ words end`,
+		`two IN TXT a\"b c`,
+		`three IN CAA 0 issue ca\ \ example`,
+		`four IN CAA 0 issue ca\ `,
+	})
+	require.Len(t, recs, 4)
+	require.Equal(t, `"two\ words" "end"`, recs[0].Content)
+	require.Equal(t, `"a\"b" "c"`, recs[1].Content)
+	require.Equal(t, `0 issue ca\ \ example`, recs[2].Content)
+	require.Equal(t, `0 issue ca\ `, recs[3].Content)
+}

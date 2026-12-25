@@ -64,12 +64,12 @@ func respondDNSRecordError(w http.ResponseWriter, err error) {
 }
 
 type dnsRecordRequest struct {
-	Type     string `json:"type"`
-	Name     string `json:"name"`
-	Content  string `json:"content"`
-	TTL      int    `json:"ttl"`
-	Priority *int   `json:"priority"`
-	Comment  string `json:"comment"`
+	Type     string  `json:"type"`
+	Name     string  `json:"name"`
+	Content  string  `json:"content"`
+	TTL      int     `json:"ttl"`
+	Priority *int    `json:"priority"`
+	Comment  *string `json:"comment"`
 }
 
 // normalizeRecordContent makes a multi-label domain-name value absolute.
@@ -83,31 +83,24 @@ type dnsRecordRequest struct {
 // absolute. A single label ("www", "ns1") stays relative, which is both
 // unambiguous and the one case where relative is what people mean.
 func normalizeRecordContent(recType, content string) string {
-	trimmed := strings.TrimSpace(content)
-	if trimmed == "" {
+	if (recType != "SRV" && !nameValuedRecordTypes[recType]) || strings.ContainsAny(content, "\r\n") {
 		return content
 	}
-	if recType == "SRV" {
-		fields := strings.Fields(trimmed)
-		fields[len(fields)-1] = normalizeDomainName(fields[len(fields)-1])
-		return strings.Join(fields, " ")
-	}
-	if !nameValuedRecordTypes[recType] {
+	fields := service.DNSDataFields(content)
+	if len(fields) == 0 {
 		return content
 	}
-	return normalizeDomainName(trimmed)
-}
-
-func normalizeDomainName(name string) string {
-	trimmed := strings.TrimSpace(name)
-	if strings.HasSuffix(trimmed, ".") || !strings.Contains(trimmed, ".") {
-		return trimmed
+	target := fields[len(fields)-1]
+	if strings.Contains(target, ".") && !strings.HasSuffix(target, ".") {
+		fields[len(fields)-1] += "."
 	}
-	return trimmed + "."
+	return strings.Join(fields, " ")
 }
 
 func applyDNSRecordUpdate(rec *models.DnsRecord, req dnsRecordRequest) {
-	if req.Type != "" {
+	typeChanged := req.Type != "" && req.Type != rec.Type
+	contentChanged := req.Content != "" && req.Content != rec.Content
+	if typeChanged {
 		rec.Type = req.Type
 	}
 	if req.Name != "" {
@@ -116,17 +109,24 @@ func applyDNSRecordUpdate(rec *models.DnsRecord, req dnsRecordRequest) {
 	if req.Content != "" {
 		rec.Content = req.Content
 	}
-	rec.Content = normalizeRecordContent(rec.Type, rec.Content)
+	if typeChanged || contentChanged {
+		rec.Content = normalizeRecordContent(rec.Type, rec.Content)
+	}
 	if req.TTL > 0 {
 		rec.TTL = req.TTL
 	}
 	switch {
 	case req.Priority != nil:
+		if !typeChanged && !contentChanged {
+			rec.Content = service.DNSContentWithoutPriority(rec)
+		}
 		rec.Priority = *req.Priority
-	case rec.Type != "MX" && rec.Type != "SRV":
+	case typeChanged && rec.Type != "MX" && rec.Type != "SRV":
 		rec.Priority = 0
 	}
-	rec.Comment = req.Comment
+	if req.Comment != nil {
+		rec.Comment = *req.Comment
+	}
 	// An edit hands the record to the tenant for good: the mail DNS
 	// automation only rewrites rows it still owns.
 	rec.Managed = false
@@ -146,11 +146,7 @@ func checkDNSRecordUpdate(old, next *models.DnsRecord, zone string) error {
 			return err
 		}
 	}
-	if next.Type != old.Type || next.Content != old.Content || next.Priority != old.Priority ||
-		(renamed && next.Type == "CNAME") {
-		return service.ValidateDNSRecordData(next, zone)
-	}
-	return nil
+	return service.ValidateDNSRecordEdit(old, next, zone)
 }
 
 // ---------------------------------------------------------------------------
@@ -335,7 +331,9 @@ func (h *Handler) CreateDNSRecord(w http.ResponseWriter, r *http.Request) {
 		Name:    req.Name,
 		Content: normalizeRecordContent(req.Type, req.Content),
 		TTL:     req.TTL,
-		Comment: req.Comment,
+	}
+	if req.Comment != nil {
+		rec.Comment = *req.Comment
 	}
 	if req.Priority != nil {
 		rec.Priority = *req.Priority
@@ -411,11 +409,11 @@ func (h *Handler) UpdateDNSRecord(w http.ResponseWriter, r *http.Request) {
 		respondApexManaged(w)
 		return
 	}
-	if req.Type != "" && !supportedRecordTypes[req.Type] {
+	if next.Type != rec.Type && !supportedRecordTypes[next.Type] {
 		httputil.RespondError(w, http.StatusBadRequest, "unsupported_record_type")
 		return
 	}
-	if !validateCAARecord(w, next.Type, next.Content) {
+	if (next.Type != rec.Type || next.Content != rec.Content) && !validateCAARecord(w, next.Type, next.Content) {
 		return
 	}
 	if err := checkDNSRecordUpdate(rec, &next, domain.Name); err != nil {
@@ -756,6 +754,9 @@ func exportRecordsToBIND(zoneName string, records []models.DnsRecord) string {
 		name := r.Name
 		if name == "" {
 			name = "@"
+		} else if strings.EqualFold(name, zoneName) {
+			// A bare zone name is accepted as an apex shorthand on import.
+			name += "." + zoneName + "."
 		}
 		fmt.Fprintf(&sb, "%-24s %d IN %-6s %s\n", name, r.TTL, r.Type, service.ZoneFileData(&r))
 	}
