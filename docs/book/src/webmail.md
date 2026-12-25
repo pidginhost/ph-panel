@@ -105,8 +105,11 @@ hosts. Web links open in a new tab.
 
 Reply uses Reply-To or the sender. Only replies to your own messages
 fall back to the original recipients. Quick reply text and recipients
-move to the composer without entering browser history. A forward omits
-the original attachments. The composer says so. An unfinished
+move to the composer without entering browser history. A forward
+carries the original attachments. The composer copies them into the new
+message, keeps Send disabled until that is done, and names each file it
+could not attach. When a message is delivered but its copy cannot be saved
+in Sent, webmail says so and does not ask to send it again. An unfinished
 message in the composer is saved to Drafts first. Saved drafts do not keep
 the link to the conversation.
 
@@ -185,7 +188,8 @@ stored event changes only when the invitation names the same UID and
 organizer and does not have a lower sequence number. A reply to a single
 occurrence leaves the stored series alone. An ambiguous invitation or an
 invitation for an event you created also leaves the calendar unchanged.
-Webmail still sends the reply.
+Webmail still sends the reply, and the invitation card says that the calendar
+was not changed.
 
 ## Encryption (S/MIME and OpenPGP)
 

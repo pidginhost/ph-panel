@@ -25,6 +25,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/session"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/http/methods"
 )
 
 // InviteWriter writes an accepted invite into the session's default
@@ -48,7 +49,7 @@ func NewInviteWriter(
 // WriteAcceptedEvent PUTs the invitation's event into the session's default
 // calendar. The resource name is a stable hash of the VEVENT UID so
 // re-accepting the same invitation overwrites the existing event instead
-// of duplicating it. A stored event the invitation may not change stays.
+// of duplicating it.
 func (w *InviteWriter) WriteAcceptedEvent(ctx context.Context, ics []byte) error {
 	return w.withStoredEvent(ctx, ics, func(ctx context.Context, path string, cal *goical.Calendar, etag webdav.ConditionalMatch) error {
 		opts := &wcaldav.PutCalendarObjectOptions{IfMatch: etag}
@@ -61,8 +62,7 @@ func (w *InviteWriter) WriteAcceptedEvent(ctx context.Context, ics []byte) error
 }
 
 // RemoveEvent deletes the event an earlier acceptance of the invitation
-// stored. It is not an error when there is none, or when the invitation may
-// not change it.
+// stored. It is not an error when there is none.
 func (w *InviteWriter) RemoveEvent(ctx context.Context, ics []byte) error {
 	return w.withStoredEvent(ctx, ics, func(ctx context.Context, path string, _ *goical.Calendar, etag webdav.ConditionalMatch) error {
 		if !etag.IsSet() {
@@ -74,8 +74,8 @@ func (w *InviteWriter) RemoveEvent(ctx context.Context, ics []byte) error {
 
 // withStoredEvent decodes the invitation, looks up the event stored for its
 // UID and runs fn with the session's DAV credentials. etag is empty when no
-// event is stored. fn does not run when mayReplaceEvent turns the invitation
-// down.
+// event is stored. fn does not run, and the error is
+// methods.ErrCalendarUnchanged, when mayReplaceEvent turns the invitation down.
 func (w *InviteWriter) withStoredEvent(ctx context.Context, ics []byte, fn func(ctx context.Context, path string, cal *goical.Calendar, etag webdav.ConditionalMatch) error) error {
 	if w.backend == nil || w.reveal == nil || w.getSess == nil {
 		return errors.New("caldav: InviteWriter is not wired")
@@ -92,7 +92,7 @@ func (w *InviteWriter) withStoredEvent(ctx context.Context, ics []byte, fn func(
 	// A reply to an individual occurrence must never replace or
 	// delete the series. Only a single, unambiguous master can do so.
 	if !wholeInvitation(cal, invited) {
-		return nil
+		return methods.ErrCalendarUnchanged
 	}
 	uid := eventUID(invited)
 	if uid == "" {
@@ -125,7 +125,7 @@ func (w *InviteWriter) withStoredEvent(ctx context.Context, ics []byte, fn func(
 		}
 		if !mayReplaceEvent(stored.Data, invited, s.OwnerEmail) {
 			slog.WarnContext(ctx, "caldav: invitation does not match the stored event", "account_id", s.EmailAccountID)
-			return nil
+			return methods.ErrCalendarUnchanged
 		}
 		return fn(authCtx, path, cal, webdav.ConditionalMatch(strconv.Quote(stored.ETag)))
 	})

@@ -26,10 +26,14 @@ type CalendarReplySender interface {
 	SendReply(ctx context.Context, accountID uuid.UUID, to, subject string, ics []byte) error
 }
 
+// ErrCalendarUnchanged reports an invitation that may not change the calendar.
+var ErrCalendarUnchanged = errors.New("methods: the invitation may not change the calendar")
+
 // CalendarInviteWriter stores the accepted event in the recipient's own
 // calendar. A decline removes the event an earlier acceptance stored. Both
-// take the invitation's event and leave a stored event alone when the
-// invitation does not come from its organizer.
+// take the invitation's event. They return ErrCalendarUnchanged when the
+// invitation may not change the calendar, for example because the stored event
+// has another organizer.
 type CalendarInviteWriter interface {
 	WriteAcceptedEvent(ctx context.Context, ics []byte) error
 	RemoveEvent(ctx context.Context, ics []byte) error
@@ -150,10 +154,12 @@ type calendarRsvpIn struct {
 }
 
 // CalendarRsvpOut is the Calendar/rsvp response. PartStat echoes the
-// normalised participation status the server applied.
+// normalised participation status the server applied. CalendarUnchanged is
+// true when the reply went out but the invitation may not change the calendar.
 type CalendarRsvpOut struct {
-	OK       bool   `json:"ok"`
-	PartStat string `json:"part_stat"`
+	OK                bool   `json:"ok"`
+	PartStat          string `json:"part_stat"`
+	CalendarUnchanged bool   `json:"calendar_unchanged,omitempty"`
 }
 
 // rsvpPartStat maps the SPA's lowercase action to the iMIP PARTSTAT.
@@ -256,7 +262,8 @@ func CalendarRsvp(deps CalendarRsvpDeps) wmhttp.Handler {
 		} else {
 			err = deps.Writer.WriteAcceptedEvent(ctx, eventICS)
 		}
-		if err != nil {
+		unchanged := errors.Is(err, ErrCalendarUnchanged)
+		if err != nil && !unchanged {
 			var p *wmhttp.Problem
 			if errors.As(err, &p) {
 				return nil, p
@@ -264,7 +271,7 @@ func CalendarRsvp(deps CalendarRsvpDeps) wmhttp.Handler {
 			return nil, internalProblem("could not update the calendar")
 		}
 
-		return CalendarRsvpOut{OK: true, PartStat: strings.ToLower(partStat)}, nil
+		return CalendarRsvpOut{OK: true, PartStat: strings.ToLower(partStat), CalendarUnchanged: unchanged}, nil
 	}
 }
 

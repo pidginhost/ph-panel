@@ -1247,7 +1247,7 @@ func (f *fakeSender) Send(_ context.Context, accountID, identityID uuid.UUID, ms
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, sendCall{AccountID: accountID, IdentityID: identityID, Msg: msg})
 	if f.err != nil {
-		return 0, "", f.err
+		return f.sentAt, "", f.err
 	}
 	return f.sentAt, f.emailID, nil
 }
@@ -1335,6 +1335,40 @@ func TestEmailSendHappyPath(t *testing.T) {
 	}
 	if sender := deps.Sender.(*fakeSender); len(sender.calls) != 1 || sender.calls[0].IdentityID != identityID {
 		t.Fatalf("sender call shape broken: %+v", sender.calls)
+	}
+}
+
+// The message is out when only its Sent copy failed. An error here would make
+// the user send it again.
+func TestEmailSendReportsMissingSentCopy(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		err   error
+		saved bool
+	}{
+		{"copy not saved", ErrSentCopyNotSaved, false},
+		{"copy saved without a known id", nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &fakeRecipientRecorder{}
+			h := EmailSend(EmailSendDeps{
+				Sender:     &fakeSender{sentAt: 1234567890, err: tc.err},
+				Identities: &fakeIdentityGetter{owned: true},
+				Recorder:   rec,
+			})
+			out, err := h(emailSessionContext(t), json.RawMessage(
+				`{"identity_id":"`+uuid.NewString()+`","to":["alice@example.com"],"subject":"hi"}`))
+			if err != nil {
+				t.Fatalf("send: %v", err)
+			}
+			body := out.(map[string]any)
+			if body["sent_copy_saved"] != tc.saved || body["sent_at"] != int64(1234567890) || body["email_id"] != "" {
+				t.Fatalf("response = %v", body)
+			}
+			if len(rec.calls) != 1 {
+				t.Fatalf("recipients recorded %d times, want 1", len(rec.calls))
+			}
+		})
 	}
 }
 

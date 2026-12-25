@@ -33,6 +33,7 @@ import {
   type KdfParams,
 } from "@/lib/openpgpCrypto";
 import type {
+  EmailAttachment,
   OpenpgpKeyListOut,
   OpenpgpKeyWirePayload,
   OpenpgpRingListOut,
@@ -43,6 +44,7 @@ import { isCurrentDraft, useCompose, type Attachment, type ComposeState } from "
 import { useDraftSync } from "./useDraftSync";
 import { hashBlob } from "./hashAttachment";
 import { parseDraftMimeString } from "./draftMime";
+import { type EmailSendBody, sentCopyMissing } from "./sentCopy";
 import { textToHtml } from "./textToHtml";
 import { Editor } from "./Editor";
 import { RecipientField } from "./RecipientField";
@@ -142,7 +144,8 @@ export default function Compose() {
   const [readyLocation, setReadyLocation] = useState("");
   const [sendError, setSendError] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
-  const [attachmentsLeftOut, setAttachmentsLeftOut] = useState(false);
+  // Files of a forwarded message that are not attached yet.
+  const [originals, setOriginals] = useState<EmailAttachment[]>([]);
   const smimeCertsQuery = useQuery({
     queryKey: ["smime-certs"],
     queryFn: async () => {
@@ -167,7 +170,7 @@ export default function Compose() {
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      setAttachmentsLeftOut(false);
+      setOriginals([]);
       setSendError(null);
       setUploadError(null);
       const replyThread = searchParams.get("reply");
@@ -272,6 +275,44 @@ export default function Compose() {
     };
   }, [location.key, routeDraftId, searchParams]);
 
+  // Attaching needs the draft id, so it starts once the composer is ready.
+  useEffect(() => {
+    if (readyLocation !== location.key || originals.length === 0) return;
+    const abort = new AbortController();
+    const stale = () => abort.signal.aborted || !isCurrentDraft(state);
+    void (async () => {
+      const failed: string[] = [];
+      for (const { name, type, download_url } of originals) {
+        const filename = name || "attachment";
+        let attached = false;
+        try {
+          const res = await fetch(download_url, {
+            credentials: "same-origin",
+            signal: abort.signal,
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const bytes = await res.blob();
+          if (stale()) break;
+          attached = await uploadFile(new File([bytes], filename, { type }));
+        } catch (err) {
+          if (!abort.signal.aborted) {
+            console.warn("attach original file failed", err);
+          }
+        }
+        if (stale()) break;
+        if (!attached) failed.push(filename);
+      }
+      if (abort.signal.aborted) return;
+      setOriginals([]);
+      if (failed.length > 0 && isCurrentDraft(state)) {
+        setUploadError(
+          `Couldn’t attach ${failed.join(", ")} from the original message. Download it there and add it here if you need it.`,
+        );
+      }
+    })();
+    return () => abort.abort();
+  }, [location.key, originals, readyLocation]);
+
   // makeRoomForReply saves an unfinished message to Drafts and clears the
   // composer. It returns false when the user keeps that message instead.
   async function makeRoomForReply(cancelled: () => boolean): Promise<boolean> {
@@ -315,7 +356,7 @@ export default function Compose() {
           own: identities.map((i) => i.from_email),
         })
       : forwardDraft(message);
-    setAttachmentsLeftOut(!isReply && (message.attachments ?? []).length > 0);
+    if (!isReply) setOriginals(message.attachments ?? []);
     // Keep what the user wrote in the quick reply or while this loaded.
     useCompose.setState((s) => ({
       ...draft,
@@ -402,7 +443,7 @@ export default function Compose() {
         bodyHtml = transformed.bodyHtml;
       }
       if (!isCurrentDraft(snapshot)) return;
-      await call("Email/send", {
+      const result = await call<EmailSendBody>("Email/send", {
         identity_id: snapshot.identityId,
         to: snapshot.to,
         cc: snapshot.cc,
@@ -430,7 +471,9 @@ export default function Compose() {
       }
       if (!isCurrentDraft(snapshot)) return;
       state.reset();
-      nav("/inbox");
+      nav("/inbox", {
+        state: sentCopyMissing(result) ? { sentCopyMissing: true } : null,
+      });
     } catch (err) {
       console.warn("Email/send failed", err);
       setSendError(errorMessage(err, "Email/send failed"));
@@ -461,7 +504,8 @@ export default function Compose() {
     nav("/inbox");
   }
 
-  async function uploadFile(file: File) {
+  // uploadFile reports whether the file is attached to the open message.
+  async function uploadFile(file: File): Promise<boolean> {
     setUploadError(null);
     let locality: "panel" | "agent";
     try {
@@ -470,7 +514,7 @@ export default function Compose() {
       console.warn("locality probe failed; defaulting to panel", err);
       locality = "panel";
     }
-    if (!isCurrentDraft(state)) return;
+    if (!isCurrentDraft(state)) return false;
     if (locality === "agent") {
       // Hash now so the next debounced save can serialise the
       // canonical hash list without an async hop. The Blob bytes
@@ -482,9 +526,9 @@ export default function Compose() {
       } catch (err) {
         console.warn("attachment hash failed", err);
         setUploadError(`Couldn’t attach ${file.name}.`);
-        return;
+        return false;
       }
-      if (!isCurrentDraft(state)) return;
+      if (!isCurrentDraft(state)) return false;
       const current = useCompose.getState().attachments;
       const attachment: Attachment = {
         blob_id: "",
@@ -495,7 +539,7 @@ export default function Compose() {
         pendingBytes: file,
       };
       useCompose.getState().setAttachments([...current, attachment]);
-      return;
+      return true;
     }
     const form = new FormData();
     form.append("file", file);
@@ -504,7 +548,7 @@ export default function Compose() {
     }
     try {
       const token = await uploadCsrfToken();
-      if (!isCurrentDraft(state)) return;
+      if (!isCurrentDraft(state)) return false;
       const res = await fetch("/api/upload", {
         method: "POST",
         credentials: "same-origin",
@@ -514,20 +558,22 @@ export default function Compose() {
       if (!res.ok) {
         console.warn("upload failed", res.status);
         setUploadError(`Couldn’t attach ${file.name} (server error).`);
-        return;
+        return false;
       }
       const payload: unknown = await res.json();
       if (!isUploadResponse(payload)) {
         console.warn("upload response missing fields", payload);
         setUploadError(`Couldn’t attach ${file.name}.`);
-        return;
+        return false;
       }
-      if (!isCurrentDraft(state)) return;
+      if (!isCurrentDraft(state)) return false;
       const current = useCompose.getState().attachments;
       useCompose.getState().setAttachments([...current, payload]);
+      return true;
     } catch (err) {
       console.warn("upload threw", err);
       setUploadError(`Couldn’t attach ${file.name}.`);
+      return false;
     }
   }
 
@@ -731,10 +777,11 @@ export default function Compose() {
           </button>
           <button
             type="button"
+            disabled={originals.length > 0}
             onClick={() => {
               void send();
             }}
-            className="rounded-lg bg-primary px-4 py-1.5 text-sm font-medium text-primary-foreground shadow-sm transition hover:bg-primary/90"
+            className="rounded-lg bg-primary px-4 py-1.5 text-sm font-medium text-primary-foreground shadow-sm transition hover:bg-primary/90 disabled:opacity-60"
           >
             Send
           </button>
@@ -769,13 +816,12 @@ export default function Compose() {
           onChange={(html, text) => state.setBody(html, text)}
         />
       </div>
-      {attachmentsLeftOut && (
+      {originals.length > 0 && (
         <p
           role="status"
           className="shrink-0 border-t border-border bg-muted px-4 py-2 text-sm text-foreground"
         >
-          The attachments of the original message are not included. Download
-          them and add them here if you need them.
+          Adding the attachments of the original message…
         </p>
       )}
       {uploadError && (

@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/pidginhost/ph-panel/apps/webmail/internal/domain/session"
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/http/methods"
 )
 
 const acceptedEventICS = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//T//EN\r\n" +
@@ -72,14 +73,18 @@ func TestInviteWriterTouchesOnlyTheOrganizersEvent(t *testing.T) {
 			be := &fakeEventBackend{getObj: &wcaldav.CalendarObject{ETag: "v7", Data: decodeICS(t, tc.stored)}}
 			w := NewInviteWriter(be, revealWith(sess, "pw"), staticSession(sess))
 
-			require.NoError(t, w.RemoveEvent(t.Context(), []byte(tc.invite)))
-			require.NoError(t, w.WriteAcceptedEvent(t.Context(), []byte(tc.invite)))
+			removeErr := w.RemoveEvent(t.Context(), []byte(tc.invite))
+			writeErr := w.WriteAcceptedEvent(t.Context(), []byte(tc.invite))
 
 			if !tc.want {
+				require.ErrorIs(t, removeErr, methods.ErrCalendarUnchanged)
+				require.ErrorIs(t, writeErr, methods.ErrCalendarUnchanged)
 				assert.Empty(t, be.deleted)
 				assert.Empty(t, be.putCals)
 				return
 			}
+			require.NoError(t, removeErr)
+			require.NoError(t, writeErr)
 			path := be.panelResourcePath(sess.EmailAccountID, DefaultCalendarSlug, inviteResourceID(uid)+".ics")
 			assert.Equal(t, []string{path}, be.deleted)
 			assert.Equal(t, []webdav.ConditionalMatch{`"v7"`}, be.delMatch)

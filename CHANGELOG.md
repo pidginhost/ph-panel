@@ -9,7 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Forwarding a message in webmail now includes its attachments.
+- Webmail says when an invitation could not change your calendar.
 - Owners and resellers signed in as a customer can no longer create or rotate that customer's API tokens.
+
+### Fixed
+
+- Webmail no longer reports a delivered message as failed when only its copy in Sent could not be saved.
 
 ## [1.9.0] - 2026-12-25
 

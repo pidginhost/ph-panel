@@ -22,6 +22,7 @@ import ThreadView from "@/features/message/ThreadView";
 import { EmptyReadingPane } from "./EmptyReadingPane";
 import { Sidebar } from "./Sidebar";
 import { ThreadList } from "./ThreadList";
+import { SENT_COPY_NOTICE } from "@/features/compose/sentCopy";
 import { useInbox } from "./inboxStore";
 import { useFolderList } from "./useInboxQuery";
 import { useLiveMailboxState } from "./useLiveMailboxState";
@@ -33,7 +34,7 @@ const Compose = lazy(() => import("@/features/compose/Compose"));
 export default function Inbox() {
   const { threadId } = useParams();
   const nav = useNavigate();
-  const { pathname } = useLocation();
+  const { pathname, state } = useLocation();
   const setMailbox = useInbox((s) => s.setMailbox);
   const mailboxId = useInbox((s) => s.currentMailboxId);
   const { data: folders } = useFolderList();
@@ -63,8 +64,17 @@ export default function Inbox() {
       </div>
       <section
         aria-label={composing ? "Compose" : "Reading pane"}
-        className="min-w-0 flex-1 overflow-hidden"
+        className="flex min-w-0 flex-1 flex-col overflow-hidden"
       >
+        {state?.sentCopyMissing === true && (
+          <p
+            role="status"
+            className="shrink-0 border-b border-border bg-muted px-4 py-2 text-sm text-foreground"
+          >
+            {SENT_COPY_NOTICE}
+          </p>
+        )}
+        <div className="min-h-0 flex-1">
         {composing ? (
           <Suspense fallback={<div className="p-6">Loading…</div>}>
             <Compose />
@@ -74,6 +84,7 @@ export default function Inbox() {
         ) : (
           <EmptyReadingPane />
         )}
+        </div>
       </section>
     </div>
   );
