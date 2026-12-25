@@ -38,8 +38,8 @@ export function useRsvp(emailId: string) {
       qc.setQueryData<CalendarInviteOut>(inviteQueryKey(emailId), (old) =>
         old ? { ...old, your_part_stat: result.part_stat.toUpperCase() } : old,
       );
-      // The accepted event lands in the calendar; refetch the grid.
-      void qc.invalidateQueries({ queryKey: ["events"] });
+      // The answer adds, changes or removes the event; refetch the grid.
+      void qc.invalidateQueries({ queryKey: ["calendar", "events"] });
     },
   });
 }

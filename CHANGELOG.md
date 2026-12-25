@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Webmail shows invitations and calendar events sent from Outlook and Exchange at the right time.
 - Declining an invitation you accepted before in webmail now removes the event from your calendar.
 - An invitation can change or remove an event in your webmail calendar only when it comes with the same organizer. Events you created always stay.
+- The webmail calendar updates right after you answer an invitation.
 
 ## [1.8.0] - 2026-12-21
 
