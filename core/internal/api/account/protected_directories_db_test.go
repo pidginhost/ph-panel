@@ -56,6 +56,16 @@ func TestProtectedDirectoriesFollowTheNodeRules(t *testing.T) {
 	assert.Equal(t, http.StatusUnprocessableEntity, status)
 	assert.Equal(t, "invalid_protected_directory_path", out.Error)
 
+	// nginx compares the decoded path, so an encoded name protects another folder.
+	for _, req := range [][2]string{{"POST", base + "/protected-directories"}, {"PUT", one}} {
+		status, out = save(req[0], req[1], "/my%20files", "Staff")
+		assert.Equal(t, http.StatusUnprocessableEntity, status)
+		assert.Equal(t, "protected_directory_path_encoded", out.Error)
+	}
+	status, percent := save("POST", base+"/protected-directories", "/50%", "Staff")
+	assert.Equal(t, http.StatusCreated, status)
+	requireStatus(t, do("DELETE", "/protected-directories/"+percent.Data.ID.String(), ""), http.StatusOK)
+
 	redirect := func(source, target string, preserve bool) *httptest.ResponseRecorder {
 		return do("POST", base+"/redirects",
 			fmt.Sprintf(`{"source_path":%q,"target_url":%q,"preserve_path":%t}`, source, target, preserve))
@@ -81,18 +91,24 @@ func TestProtectedDirectoriesFollowTheNodeRules(t *testing.T) {
 	assert.Equal(t, http.StatusOK, status, "a folder does not conflict with itself")
 
 	// A folder stored before these rules is not protected, and the list says so.
+	// One whose real name looks encoded is protected and can still be edited.
 	_, err := db.Exec(`INSERT INTO protected_directories (account_id, domain_id, path, realm) VALUES ($1, $2, '/my files', 'Staff')`, accountID, domainID)
 	require.NoError(t, err)
+	var encoded string
+	require.NoError(t, db.QueryRow(`INSERT INTO protected_directories (account_id, domain_id, path, realm)
+		VALUES ($1, $2, '/a%20b', 'Staff') RETURNING id`, accountID, domainID).Scan(&encoded))
+	status, _ = save("PUT", "/protected-directories/"+encoded, "/a%20b", "Team")
+	assert.Equal(t, http.StatusOK, status)
 	rec := do("GET", base+"/protected-directories", "")
 	requireStatus(t, rec, http.StatusOK)
 	var list struct {
 		Data []map[string]any `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &list))
-	require.Len(t, list.Data, 2)
+	require.Len(t, list.Data, 3)
 	notApplied := map[any]any{}
 	for _, d := range list.Data {
 		notApplied[d["path"]] = d["not_applied"]
 	}
-	assert.Equal(t, map[any]any{"/old": nil, "/my files": true}, notApplied)
+	assert.Equal(t, map[any]any{"/old": nil, "/my files": true, "/a%20b": nil}, notApplied)
 }

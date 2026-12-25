@@ -1088,7 +1088,8 @@ Turn off preserve-path for folders and same-site targets. The panel refuses
 `:splat` without a `/*` source and path targets that lead back into the source.
 
 A protected folder may not contain spaces, quotes, `..` or any of `?#;${}`, and
-may not have the same path as a redirect. A folder stored by an older version
+may not have the same path as a redirect. A new path is typed as the folder is
+named, without percent codes such as `%20`. A folder stored by an older version
 that breaks the first rule is left out of the web server configuration, so it
 does not hold up the account's other changes. The Protected folders tab shows it
 as not protected.

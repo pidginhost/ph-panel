@@ -3164,6 +3164,7 @@
   "errors.cert_does_not_cover_www": "The certificate must also cover the www name of this domain. Upload one that lists both names.",
   "errors.directory_index_rule_overlaps_front_controller": "This folder runs a PHP app. Remove the PHP app folder first or choose another folder.",
   "errors.protected_directory_overlaps_front_controller": "A PHP app folder sits at or inside this folder and would skip the password. Remove it first.",
+  "errors.protected_directory_path_encoded": "Type the folder name as it appears in the file manager, without codes such as %20.",
   "errors.protected_directory_overlaps_redirect": "This folder already has a redirect. Delete the redirect first or choose another folder.",
   "errors.redirect_overlaps_protected_directory": "This folder is password protected. Remove the protection first or choose another path.",
   "errors.error_pages_list_failed": "Could not load the custom error pages. Try again in a moment.",

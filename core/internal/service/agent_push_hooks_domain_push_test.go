@@ -396,7 +396,7 @@ func TestAgentPushHooks_StoredProtectedDirectoryNodeRefuses(t *testing.T) {
 	accountID := seedAccountOnNode(t, seedNode(t, db))
 	domainID := seedDomainForAccount(t, accountID, "stored-folders.example")
 	dirs := repo.NewProtectedDirectoryRepo(db)
-	for path, realm := range map[string]string{"/my files": "Staff", "/private": "off", "/paid": "Pay $5", "/good": "Staff"} {
+	for path, realm := range map[string]string{"/my files": "Staff", "/private": "off", "/paid": "Pay $5", "/good": "Staff", "/a%20b": "Staff"} {
 		require.NoError(t, dirs.Create(t.Context(), &models.ProtectedDirectory{AccountID: accountID, DomainID: domainID, Path: path, Realm: realm},
 			[]models.ProtectedDirectoryUser{{Username: "ana", PasswordHash: "hash"}}))
 	}
@@ -415,5 +415,5 @@ func TestAgentPushHooks_StoredProtectedDirectoryNodeRefuses(t *testing.T) {
 		require.Len(t, d.GetUsers(), 1)
 		got[d.GetPath()] = d.GetRealm()
 	}
-	require.Equal(t, map[string]string{"/good": "Staff", "/private": "Protected Area", "/paid": "Protected Area"}, got)
+	require.Equal(t, map[string]string{"/good": "Staff", "/a%20b": "Staff", "/private": "Protected Area", "/paid": "Protected Area"}, got)
 }

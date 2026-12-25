@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"path"
 	"strings"
 	"unicode"
@@ -58,7 +59,7 @@ func (h *Handler) CreateProtectedDirectory(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	pathValue, realm, users, ok := normalizeProtectedDirectoryInput(w, req)
-	if !ok {
+	if !ok || refuseEncodedPath(w, pathValue) {
 		return
 	}
 	tx := h.beginSiteWrite(w, r, domain, false)
@@ -98,7 +99,7 @@ func (h *Handler) UpdateProtectedDirectory(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	pathValue, realm, users, ok := normalizeProtectedDirectoryInput(w, req)
-	if !ok {
+	if !ok || (pathValue != dir.Path && refuseEncodedPath(w, pathValue)) {
 		return
 	}
 	tx := h.beginSiteWrite(w, r, domain, false)
@@ -301,6 +302,18 @@ func normalizeProtectedDirectoryPath(input string) (string, string) {
 		return "", "invalid_protected_directory_path"
 	}
 	return cleaned, ""
+}
+
+// refuseEncodedPath answers 422 for a path with percent escapes. nginx
+// matches the decoded path, so "/my%20files" would leave "/my files" open. A
+// stored folder may really have such a name, so only a new path is checked.
+func refuseEncodedPath(w http.ResponseWriter, p string) bool {
+	decoded, err := url.PathUnescape(p)
+	if err != nil || decoded == p {
+		return false
+	}
+	httputil.RespondError(w, http.StatusUnprocessableEntity, "protected_directory_path_encoded")
+	return true
 }
 
 func validProtectedDirectoryUsername(username string) bool {

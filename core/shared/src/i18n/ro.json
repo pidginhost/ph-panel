@@ -2964,6 +2964,7 @@
   "errors.cert_does_not_cover_www": "Certificatul trebuie să includă și numele cu www al acestui domeniu. Încărcați unul care include ambele nume.",
   "errors.directory_index_rule_overlaps_front_controller": "Acest folder rulează o aplicație PHP. Eliminați mai întâi folderul aplicației sau alegeți alt folder.",
   "errors.protected_directory_overlaps_front_controller": "Un folder de aplicație PHP se află în acest folder și ar ocoli parola. Eliminați-l mai întâi.",
+  "errors.protected_directory_path_encoded": "Introduceți numele folderului așa cum apare în Manager de fișiere, fără coduri precum %20.",
   "errors.protected_directory_overlaps_redirect": "Acest folder are deja o redirecționare. Ștergeți mai întâi redirecționarea sau alegeți alt folder.",
   "errors.redirect_overlaps_protected_directory": "Acest folder este protejat cu parolă. Eliminați mai întâi protecția sau alegeți altă cale.",
   "errors.error_pages_list_failed": "Paginile de eroare personalizate nu au putut fi încărcate. Încercați din nou peste câteva momente.",
