@@ -147,3 +147,57 @@ func TestProvisionSweepRecoversAbandonedRuns(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, models.ProvisionStateError, stored.ProvisionState)
 }
+
+type createdAtShutdown struct {
+	provider.Adapter
+	cancel context.CancelFunc
+}
+
+func (a createdAtShutdown) Create(context.Context, provider.CreateRequest) (*provider.CreateResult, error) {
+	a.cancel()
+	return &provider.CreateResult{VMID: "existing-vm", IPv4: "192.0.2.31"}, nil
+}
+
+func TestProvisionRetryKeepsVMCreatedAtShutdown(t *testing.T) {
+	db := clusterTestDB(t)
+	nodes := repo.NewNodeRepo(db)
+	node := &models.Node{Name: uuid.NewString(), Hostname: "created.example.test", Mode: models.NodeModeAllInOne,
+		Status: models.NodeStatusProvisioning, ProvisionState: models.ProvisionStatePending}
+	require.NoError(t, nodes.Create(t.Context(), node))
+	t.Cleanup(func() { _, err := db.Exec("DELETE FROM nodes WHERE id=$1", node.ID); require.NoError(t, err) })
+	p := NewNodeProvisioner(NodeProvisionerConfig{Nodes: nodes})
+	t.Cleanup(p.Shutdown)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	err := p.stageCreate(ctx, node, ProvisionSpec{}, createdAtShutdown{cancel: cancel})
+	require.ErrorIs(t, err, context.Canceled)
+	p.fail(ctx, node.ID, err.Error())
+	claimed, err := nodes.ClaimProvisionRetry(t.Context(), node.ID, p.staleAfter())
+	require.NoError(t, err)
+	require.True(t, claimed)
+	stored, err := nodes.FindByID(t.Context(), node.ID)
+	require.NoError(t, err)
+	require.Equal(t, new("existing-vm"), stored.ProviderVMID)
+	require.Equal(t, models.ProvisionStateCreating, stored.ProvisionState, "retry must poll the existing VM")
+}
+
+func TestExpiredProvisionCannotFailItsReplacement(t *testing.T) {
+	db := clusterTestDB(t)
+	nodes := repo.NewNodeRepo(db)
+	node := &models.Node{Name: uuid.NewString(), Hostname: "replacement.example.test", Mode: models.NodeModeAllInOne,
+		Status: models.NodeStatusProvisioning, ProvisionState: models.ProvisionStateError}
+	require.NoError(t, nodes.Create(t.Context(), node))
+	t.Cleanup(func() { _, err := db.Exec("DELETE FROM nodes WHERE id=$1", node.ID); require.NoError(t, err) })
+	p := NewNodeProvisioner(NodeProvisionerConfig{Nodes: nodes})
+	t.Cleanup(p.Shutdown)
+	claimed, err := nodes.ClaimProvisionRetry(t.Context(), node.ID, p.staleAfter())
+	require.NoError(t, err)
+	require.True(t, claimed)
+	expired, cancel := context.WithDeadline(t.Context(), time.Now().Add(-finalizeTimeout-time.Second))
+	defer cancel()
+	p.fail(expired, node.ID, "late failure")
+	claimed, err = nodes.ClaimProvisionRetry(t.Context(), node.ID, p.staleAfter())
+	require.NoError(t, err)
+	require.False(t, claimed, "the current run must still own the node")
+}

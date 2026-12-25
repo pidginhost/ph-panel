@@ -302,6 +302,16 @@ func (p *NodeProvisioner) staleAfter() time.Duration {
 	return p.runTimeout() + finalizeTimeout
 }
 
+// Saving a created VM and reporting failure share the grace period included
+// in staleAfter. A late return must not start a new grace period after a
+// different run can claim the node.
+func provisionFinalizeContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return context.WithDeadline(context.WithoutCancel(ctx), deadline.Add(finalizeTimeout))
+	}
+	return finalizeContext(ctx)
+}
+
 // Shutdown signals every in-flight run() goroutine to bail out
 // at its next ctx.Done() check. Called from cmd/phpanel/main.go
 // during graceful shutdown so we don't write to a closed DB
@@ -406,12 +416,12 @@ func (p *NodeProvisioner) stageCreate(ctx context.Context, node *models.Node, sp
 		return fmt.Errorf("provider.Create: %w", err)
 	}
 	if err := p.nodes.SetProviderVMID(ctx, node.ID, res.VMID, res.IPv4, DefaultAgentURL(res.IPv4)); err != nil {
-		// The VM already exists. Keep its ID for retry and deletion, even
-		// when its address conflicts with a dedicated pool.
-		if errors.Is(err, repo.ErrIPAddressExists) {
-			if saveErr := p.nodes.SetProviderVMID(ctx, node.ID, res.VMID, "", ""); saveErr != nil {
-				return errors.Join(err, fmt.Errorf("persist vm id: %w", saveErr))
-			}
+		// The VM exists even if shutdown or an address conflict interrupted
+		// the write. A retry without its ID would create a second VM.
+		saveCtx, cancel := provisionFinalizeContext(ctx)
+		defer cancel()
+		if saveErr := p.nodes.SetProviderVMID(saveCtx, node.ID, res.VMID, "", ""); saveErr != nil {
+			return errors.Join(err, fmt.Errorf("persist vm id: %w", saveErr))
 		}
 		return fmt.Errorf("persist vm and address: %w", err)
 	}
@@ -566,12 +576,14 @@ func (p *NodeProvisioner) stageFinalize(ctx context.Context, node *models.Node, 
 // Cleanup is a separate explicit operation (admin "Destroy" button
 // -> DestroyNodeVM below) so a transient API blip doesn't lose the VM.
 func (p *NodeProvisioner) fail(ctx context.Context, nodeID uuid.UUID, msg string) {
+	ctx, cancel := provisionFinalizeContext(ctx)
+	defer cancel()
+	if ctx.Err() != nil {
+		p.logger.Warn("provisioner: run expired before recording failure", "node_id", nodeID, "error", msg)
+		return
+	}
 	p.forgetToken(nodeID)
 	p.logger.Error("provisioner: failed", "node_id", nodeID, "error", msg)
-	// Only a recorded failure can be retried at once, so it is written even
-	// when ctx has ended.
-	ctx, cancel := finalizeContext(ctx)
-	defer cancel()
 	if err := p.nodes.SetProvisionState(ctx, nodeID, models.ProvisionStateError, msg); err != nil {
 		p.logger.Error("provisioner: record failure", "node_id", nodeID, "error", err)
 	}

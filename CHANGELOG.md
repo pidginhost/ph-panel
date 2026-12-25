@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Panel and app upgrades respect incoming port restrictions set through ufw application profiles.
+- Retrying setup after a panel shutdown can reuse a server the provider just created.
+- Saving backup settings and testing the repository now time out if the server stops responding.
 - Starting another panel replica leaves active server setups alone and abandoned setups become retryable without a restart.
 - Servers can resend events and usage updates after a temporary database failure.
 - A silent server no longer holds a restore open indefinitely.

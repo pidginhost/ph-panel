@@ -51,9 +51,16 @@ done
 cat >"$bin/ufw" <<'SH'
 #!/usr/bin/env bash
 printf 'ufw %s\n' "$*" >>"$PHPANEL_TEST_INSTALL_LOG"
-if [ "$*" = status ]; then
+if [ "$*" = status ] || [ "$*" = 'status verbose' ]; then
   [ "${LC_ALL:-}" = C ] || exit 2
   printf 'Status: %s\n\n%s\n' "$PHPANEL_TEST_UFW_STATUS" "${PHPANEL_TEST_UFW_RULES:-}"
+  if [ "${PHPANEL_TEST_UFW_PROFILE:-}" = 1 ]; then
+    if [ "$*" = 'status verbose' ]; then
+      echo '9090/tcp (Panel Control)   ALLOW IN    192.0.2.20'
+    else
+      echo 'Panel Control              ALLOW       192.0.2.20'
+    fi
+  fi
   exit "$PHPANEL_TEST_UFW_STATUS_EXIT"
 fi
 SH
@@ -572,6 +579,10 @@ run_install http://192.0.2.10:7980
 
 # Any rule the operator has for a port is their decision: a rerun must not
 # open that port to everyone again. A port without a rule is still opened.
+PHPANEL_TEST_UFW_PROFILE=1 run_install http://192.0.2.10:7980
+if grep -qx 'ufw allow 9090/tcp' "$log"; then
+  fail "rerun reopened the port scoped by a ufw application profile"
+fi
 for rules in \
   '9090/tcp                   ALLOW       192.0.2.20' \
   '9090                       DENY        Anywhere' \
@@ -591,6 +602,9 @@ $rules" run_install http://192.0.2.10:7980
 done
 for rules in \
   '9090/udp                   ALLOW       Anywhere' \
+  '9090/tcp                   ALLOW OUT   Anywhere' \
+  '9090/tcp                   ALLOW FWD   Anywhere' \
+  '9000/tcp (Service 9090 Demo) ALLOW IN  Anywhere' \
   '19090/tcp                  ALLOW       Anywhere' \
   'Anywhere                   DENY        192.0.2.90 9090' \
   '8000/tcp                   ALLOW       Anywhere                   # 9090 ALLOW x'; do

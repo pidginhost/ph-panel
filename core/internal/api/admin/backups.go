@@ -175,7 +175,10 @@ func (h *Handler) InitNodeBackupRepo(w http.ResponseWriter, r *http.Request) {
 	if !h.ensureFreshBackupNode(w, r, id) {
 		return
 	}
-	res, err := h.applyPusher.InitBackupRepo(r.Context(), id)
+	// Like snapshot listing, init can wait on remote repository storage.
+	ctx, cancel := context.WithTimeout(r.Context(), service.RestoreJobTimeout)
+	defer cancel()
+	res, err := h.applyPusher.InitBackupRepo(ctx, id)
 	if err != nil {
 		httputil.RespondError(w, http.StatusBadGateway, "init_repo: "+err.Error())
 		return
@@ -420,6 +423,8 @@ func (h *Handler) ensureFreshBackupNode(w http.ResponseWriter, r *http.Request, 
 }
 
 func (h *Handler) pushBackupConfig(ctx context.Context, nodeID uuid.UUID, cfg *models.BackupConfig) error {
+	ctx, cancel := context.WithTimeout(ctx, service.DefaultRetryPolicy().PerCallTimeout)
+	defer cancel()
 	res, err := h.applyPusher.SetBackupConfig(ctx, nodeID, &agentv1.SetBackupConfigRequest{
 		Enabled:        cfg.Enabled,
 		S3Endpoint:     cfg.S3Endpoint,

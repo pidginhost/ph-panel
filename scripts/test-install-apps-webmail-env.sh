@@ -83,9 +83,14 @@ for arg in "$@"; do
   printf ' %s' "$arg" >>"$PHPANEL_TEST_INSTALL_APPS_LOG"
 done
 printf '\n' >>"$PHPANEL_TEST_INSTALL_APPS_LOG"
-if [[ "$*" == status ]]; then
+if [[ "$*" == status || "$*" == 'status verbose' ]]; then
   if [[ -n "${PHPANEL_TEST_UFW_INACTIVE:-}" ]]; then echo "Status: inactive"; exit 0; fi
   printf 'Status: active\n\n8081/tcp                   ALLOW       192.0.2.20\n'
+  if [[ "$*" == 'status verbose' ]]; then
+    echo '8082,8083/tcp (Managers)   DENY IN     Anywhere'
+  else
+    echo 'Managers                   DENY        Anywhere'
+  fi
 fi
 SH
 chmod +x "$tmp/bin/ufw"
@@ -258,6 +263,10 @@ grep -qx "systemctl restart phpanel.service" "$log_file"
 grep -qx "ufw allow 5177/tcp" "$log_file"
 if grep -qx "ufw allow 8081/tcp" "$log_file"; then
   echo "install-apps reopened a port the operator scoped" >&2
+  exit 1
+fi
+if grep -Eqx 'ufw allow 808[23]/tcp' "$log_file"; then
+  echo "install-apps reopened a port covered by a ufw profile" >&2
   exit 1
 fi
 

@@ -100,13 +100,15 @@ encode_panel_value() {
     esac
 }
 
-# ufw_has_rule reads `ufw status` on stdin and succeeds when any rule names
-# the TCP port in its "To" column: alone, in a list or range, with an address,
-# or through the OpenSSH profile.
+# Verbose status expands application profiles to their actual ports. Only
+# the inbound destination matters, not numbers in profile or interface names.
 ufw_has_rule() {
     awk -v port="$1" '
         match($0, /[ \t]+(ALLOW|DENY|REJECT|LIMIT)([ \t]|$)/) {
-            n = split(substr($0, 1, RSTART - 1), words, /[ \t]+/)
+            if (substr($0, RSTART + RLENGTH) ~ /^[ \t]*(OUT|FWD)([ \t]|$)/) next
+            dest = substr($0, 1, RSTART - 1)
+            sub(/[ \t]+(\(|on[ \t]).*/, "", dest)
+            n = split(dest, words, /[ \t]+/)
             for (i = 1; i <= n; i++) {
                 if (words[i] == "OpenSSH" && port == 22) found = 1
                 if (words[i] ~ /\/udp$/) continue
@@ -130,7 +132,7 @@ ufw_has_rule() {
 open_ufw_ports() {
     local ufw="$1" status port
     shift
-    if ! status="$(LC_ALL=C "$ufw" status)" || ! grep -qx 'Status: active' <<<"$status"; then
+    if ! status="$(LC_ALL=C "$ufw" status verbose)" || ! grep -qx 'Status: active' <<<"$status"; then
         echo "cannot verify active ufw rules; refusing to open ports" >&2
         return 1
     fi

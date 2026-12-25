@@ -236,7 +236,8 @@ moved it) stays open because agent nodes dial it. No node exists at
 install time, so it is open to any address; replace it with per-node
 `ufw allow from <node-ip> to any port <grpc-port> proto tcp` rules using
 the saved port if you want it scoped. Reruns and upgrades leave a port alone
-once ufw has any rule for it. They open a port that has none, so close one with
+when an inbound ufw rule names it directly or through an application profile.
+They open a port that has no such rule, so close one with
 `ufw deny` instead of only deleting its rule. The installers stop if they
 cannot read the active rules. The app installer skips ufw on CSM hosts.
 

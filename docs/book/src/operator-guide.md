@@ -141,6 +141,9 @@ current install command stays valid. A run that ended without recording its
 result, for example in a database outage, can be retried 43 minutes after
 its last change. The panel checks for abandoned runs at startup and every
 minute. Starting another replica leaves active runs alone.
+If the provider confirmed creation just as the panel stopped, the panel
+tries to save the VM ID before recording the failure. Retry polls a known
+VM. If the ID is missing, check the provider for an existing VM before retrying.
 
 The node preflight panel checks public DNS, reverse DNS, agent reachability, and
 provider VM state. For mail-enabled nodes it also queries the configured DNSBL
@@ -297,6 +300,10 @@ nodes. The backend migration endpoint supports account moves with
 until the affected account and domain pins have been moved.
 
 ## Backup, restore, and migration jobs
+
+The panel waits up to 10 seconds for a node to save backup settings.
+Initializing the repository can take up to 6 hours, like listing snapshots.
+If either call times out, check the node before retrying.
 
 A running backup, full restore, node migration, or database cluster migration
 row carries a heartbeat that the panel refreshes every minute while the work is
