@@ -22,6 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Switching tables during a save leaves new drafts intact, and retrying a failed save skips rows already saved.
+- PostgreSQL exports keep tabs and line breaks, and SQLite exports keep text after embedded null characters.
+- The file manager detects more name conflicts and can create files in writable local and WebDAV folders that hide their contents.
+- FTP archives stop if files grow beyond the archive limits.
+- Manager tabs no longer reuse cached account data after switching accounts.
 - Builds from source keep the same versions of shared controls and virtual lists when refreshing dependencies.
 - Webmail refreshes sidebar counts even when you open a folder just as new mail arrives.
 - Webmail no longer shows an empty message list now and then when you switch to a folder that has mail.

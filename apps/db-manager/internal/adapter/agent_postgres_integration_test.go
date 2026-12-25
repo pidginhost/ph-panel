@@ -6,7 +6,6 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -55,17 +54,6 @@ func newPostgresAgent(t *testing.T) (*AgentAdapter, *pgx.Conn, string) {
 			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"data": []listItem{{Name: database, Engine: "postgresql"}}}))
 			return
 		case "/api/account/agent-databases/execute":
-		case "/api/account/agent-databases/columns":
-			rows, err := conn.Query(r.Context(), "SELECT column_name FROM information_schema.columns WHERE table_name = 'Orders' ORDER BY ordinal_position")
-			assert.NoError(t, err)
-			names, err := pgx.CollectRows(rows, pgx.RowTo[string])
-			assert.NoError(t, err)
-			cols := make([]ColumnInfo, len(names))
-			for i, name := range names {
-				cols[i].Name = name
-			}
-			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"columns": cols}}))
-			return
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			return
@@ -73,22 +61,29 @@ func newPostgresAgent(t *testing.T) (*AgentAdapter, *pgx.Conn, string) {
 		var req struct{ Database, SQL string }
 		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 		assert.Equal(t, database, req.Database)
-		results, err := conn.PgConn().Exec(r.Context(), req.SQL).ReadAll()
-		if err != nil {
-			w.WriteHeader(http.StatusBadGateway)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
-			return
-		}
+		results := conn.PgConn().Exec(r.Context(), req.SQL)
 		var out strings.Builder
-		if last := results[len(results)-1]; len(last.FieldDescriptions) > 0 {
-			line := make([]string, len(last.FieldDescriptions))
-			for i, f := range last.FieldDescriptions {
-				line[i] = f.Name
+		for results.NextResult() {
+			out.Reset()
+			result := results.ResultReader()
+			// psql prints the header even for an empty table. pgx ReadAll
+			// only copies field descriptions when there is a first row.
+			fields := result.FieldDescriptions()
+			if len(fields) > 0 {
+				line := make([]string, len(fields))
+				for i, f := range fields {
+					line[i] = f.Name
+				}
+				out.WriteString(strings.Join(line, "\t") + "\n")
 			}
-			out.WriteString(strings.Join(line, "\t") + "\n")
-			for _, row := range last.Rows {
-				out.WriteString(string(bytes.Join(row, []byte("\t"))) + "\n")
+			for result.NextRow() {
+				out.WriteString(string(bytes.Join(result.Values(), []byte("\t"))) + "\n")
 			}
+		}
+		if err := results.Close(); err != nil {
+			w.WriteHeader(http.StatusBadGateway)
+			require.NoError(t, json.NewEncoder(w).Encode(map[string]string{"error": err.Error()}))
+			return
 		}
 		reader := csv.NewReader(strings.NewReader(out.String()))
 		reader.Comma = '\t'
@@ -181,6 +176,15 @@ func TestIntegrationAgentAdapterChangesPostgresDatabases(t *testing.T) {
 	want := [][]string{{"1", `C:\new\'`}, {"2", "by text key"}, {"3", notes[2]}, {"5", ""}, {"7", "<null>"}}
 	assert.Equal(t, want, query(`SELECT id, note FROM "Orders" ORDER BY id`))
 
+	cols, err := a.ListColumns(ctx, db, "Orders")
+	require.NoError(t, err)
+	require.Len(t, cols, 3)
+	assert.Equal(t, "id", cols[0].Name)
+	assert.True(t, cols[0].IsPrimaryKey)
+	assert.True(t, cols[0].IsAutoIncrement)
+	assert.Equal(t, "note", cols[1].Name)
+	assert.False(t, cols[1].IsPrimaryKey)
+
 	indexes, err := a.ListIndexes(ctx, db, "Orders")
 	require.NoError(t, err)
 	assert.Equal(t, []IndexInfo{
@@ -222,7 +226,15 @@ func TestIntegrationAgentAdapterChangesPostgresDatabases(t *testing.T) {
 
 	_, err = a.GetTableDDL(ctx, db, "Orders")
 	require.ErrorIs(t, err, ErrAgentNotImplemented)
-	require.NoError(t, a.ExportTableCSV(ctx, db, "customers", io.Discard))
+	export.Reset()
+	require.NoError(t, a.ExportTableCSV(ctx, db, "customers", &export))
+	assert.Equal(t, "id\n", export.String())
+	export.Reset()
+	require.NoError(t, a.ExportTableCSV(ctx, db, "Orders", &export))
+	records, err := csv.NewReader(&export).ReadAll()
+	require.NoError(t, err)
+	require.Len(t, records, len(want)+1)
+	assert.Contains(t, records, []string{"3", notes[2], "0.0000"})
 	require.NoError(t, a.DropTable(ctx, db, "Orders"))
 	assert.Empty(t, query(`SELECT 1 FROM pg_tables WHERE tablename = 'Orders'`))
 }

@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -230,13 +229,13 @@ func HandleWrite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target := normalizePath(req.Path)
+	var err error
 	if req.Create {
-		if err := adapter.RequireFree(r.Context(), a, target); err != nil {
-			writeAdapterError(w, err)
-			return
-		}
+		err = adapter.CreateFile(r.Context(), a, target, reader)
+	} else {
+		err = a.Write(r.Context(), target, reader, 0o644)
 	}
-	if err := a.Write(r.Context(), target, reader, 0o644); err != nil {
+	if err != nil {
 		writeAdapterError(w, err)
 		return
 	}
@@ -360,12 +359,7 @@ func HandleCopy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	target := normalizePath(req.To)
-	if err := adapter.RequireFree(r.Context(), a, target); err != nil {
-		writeAdapterError(w, err)
-		return
-	}
-	if err := a.Copy(r.Context(), normalizePath(req.From), target); err != nil {
+	if err := adapter.CopyToFree(r.Context(), a, normalizePath(req.From), normalizePath(req.To)); err != nil {
 		writeAdapterError(w, err)
 		return
 	}
@@ -394,12 +388,7 @@ func HandleRename(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	source := normalizePath(req.Path)
-	if err := adapter.RequireFree(r.Context(), a, path.Join(path.Dir(source), req.Name)); err != nil {
-		writeAdapterError(w, err)
-		return
-	}
-	if err := a.Rename(r.Context(), source, req.Name); err != nil {
+	if err := adapter.RenameToFree(r.Context(), a, normalizePath(req.Path), req.Name); err != nil {
 		writeAdapterError(w, err)
 		return
 	}

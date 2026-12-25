@@ -21,6 +21,14 @@ Statements are written for the engine that the agent reports for the database:
 MySQL and MariaDB share one form, PostgreSQL has its own. Table DDL lookup is
 available for MySQL and MariaDB only.
 
+PostgreSQL exports through the panel preserve tabs, quotes and line breaks.
+SQL exports distinguish empty strings from nulls. SQLite SQL exports also
+preserve text after embedded null characters.
+
+When a batch save fails, retrying saves only the pending edits. Switching
+tables interrupts any rows still waiting to be saved and leaves drafts in the
+new table alone.
+
 ## Development
 
 ```bash

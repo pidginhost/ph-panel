@@ -64,6 +64,12 @@ func TestRequestsStayOnTheAccountTheirTabOpened(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = resp.Body.Close() }()
+		if path == "/api/data" && resp.Header.Get("Cache-Control") != "no-store" {
+			t.Error("session response could be reused across accounts")
+		}
+		if resp.StatusCode == http.StatusConflict && len(resp.Cookies()) != 0 {
+			t.Error("a mismatched tab changed the active cookies")
+		}
 		var body map[string]any
 		if resp.StatusCode != http.StatusSeeOther {
 			if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
@@ -113,6 +119,8 @@ func TestRequestsStayOnTheAccountTheirTabOpened(t *testing.T) {
 	expect("second tab of the same account", http.MethodPost, "/api/data", first, http.StatusOK)
 
 	second := open("account-2")
+	expect("metadata from the first tab", http.MethodGet, "/api/session/me", first, http.StatusConflict)
+	expect("metadata from the second tab", http.MethodGet, "/api/session/me", second, http.StatusOK)
 	expect("tab of the first account", http.MethodGet, "/api/data", first, http.StatusConflict)
 	expect("tab of the first account", http.MethodPost, "/api/data", first, http.StatusConflict)
 	expect("tab of the first account", http.MethodPost, "/api/session/logout", first, http.StatusConflict)

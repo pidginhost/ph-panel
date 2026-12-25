@@ -100,3 +100,87 @@ describe("table rows", () => {
     expect(api.updateRow.mock.calls).toEqual([["db", "users", { id: 2 }, { email: "y" }]]);
   });
 });
+
+describe("grid mutations", () => {
+  beforeEach(async () => {
+    store().reset();
+    api.getTableData.mockReset().mockResolvedValue(result([first, second]));
+    api.updateRow.mockReset().mockResolvedValue(undefined);
+    api.deleteRows.mockReset().mockResolvedValue(undefined);
+    api.insertRow.mockReset().mockResolvedValue(undefined);
+    await store().openTable("db", "users");
+  });
+
+  it.each(["update", "delete", "insert"])("keeps new work after a late %s", async (operation) => {
+    const late = deferred();
+    store().setEdit(0, "email", "original");
+    store().toggleRowSelection(0);
+    store().startAddRow();
+    api.updateRow.mockReturnValueOnce(late.promise);
+    api.insertRow.mockReturnValueOnce(late.promise);
+    api.deleteRows.mockReturnValueOnce(late.promise);
+    const save = operation === "update" ? store().commitEdits()
+      : operation === "insert" ? store().commitNewRow() : store().deleteSelectedRows();
+
+    await store().openTable("other", "users");
+    store().setEdit(0, "email", "later");
+    store().toggleRowSelection(1);
+    store().startAddRow();
+    store().setNewRowValue("email", "draft");
+    late.resolve(result([]));
+    await save;
+
+    expect(Object.values(store().pendingEdits).map((edit) => edit.changes)).toEqual([{ email: "later" }]);
+    expect(store().selectedRows).toEqual(new Set([1]));
+    expect(store().newRowValues).toEqual({ email: "draft" });
+    expect(api.getTableData).toHaveBeenCalledTimes(2);
+  });
+
+  it("deletes only the row in the single-row confirmation", async () => {
+    store().toggleRowSelection(0);
+    await store().deleteSelectedRows(new Set([1]));
+    expect(api.deleteRows).toHaveBeenCalledWith("db", "users", [{ id: 2 }]);
+  });
+
+  it("reports an interrupted batch before writing through a changed connection", async () => {
+    const late = deferred();
+    store().setEdit(0, "email", "saved");
+    store().setEdit(1, "email", "unsaved");
+    api.updateRow.mockReturnValueOnce(late.promise);
+    const save = store().commitEdits();
+    store().reset();
+    await store().openTable("other", "users");
+    late.resolve(result([]));
+    await expect(save).rejects.toThrow("Table changed");
+    expect(api.updateRow).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries only the failed part of a save", async () => {
+    store().setEdit(0, "email", "saved");
+    store().setEdit(1, "email", "retry");
+    api.updateRow.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("busy"));
+    await expect(store().commitEdits()).rejects.toThrow("busy");
+    await store().commitEdits();
+    expect(api.updateRow.mock.calls.map((call) => call[2])).toEqual([{ id: 1 }, { id: 2 }, { id: 2 }]);
+  });
+
+  it("keeps an edit made while saving the previous value", async () => {
+    const late = deferred();
+    store().setEdit(0, "email", "first");
+    api.updateRow.mockReturnValueOnce(late.promise);
+    const save = store().commitEdits();
+    store().setEdit(0, "email", "second");
+    late.resolve(result([]));
+    await save;
+    await store().commitEdits();
+    expect(api.updateRow.mock.calls.map((call) => call[3])).toEqual([{ email: "first" }, { email: "second" }]);
+  });
+
+  it("clears a failed page error when a retry succeeds", async () => {
+    api.getTableData.mockRejectedValueOnce(new Error("offline"));
+    await store().refresh();
+    expect(store().error).toBe("offline");
+    await store().refresh();
+    expect(store().error).toBeNull();
+  });
+});

@@ -49,6 +49,8 @@ func CookieSessionMiddleware[T any](store *Store[T], appName string) func(http.H
 	cookieName := SessionCookieName(appName)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// A cache hit would bypass the account check after a new launch.
+			w.Header().Set("Cache-Control", "no-store")
 			c, err := r.Cookie(cookieName)
 			if err != nil || c.Value == "" {
 				WriteError(w, http.StatusUnauthorized, "session_expired")

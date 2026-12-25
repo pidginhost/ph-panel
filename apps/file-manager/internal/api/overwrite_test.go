@@ -77,3 +77,35 @@ func TestFileChangesNeverReplaceAnotherFile(t *testing.T) {
 		})
 	}
 }
+
+func TestWebDAVConditionalCreateAndRegularSave(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case "OPTIONS":
+			w.Header().Set("DAV", "1")
+		case "PROPFIND":
+			w.WriteHeader(http.StatusNotFound)
+		case "MKCOL":
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		case "PUT":
+			if r.Header.Get("If-None-Match") == "*" {
+				w.WriteHeader(http.StatusPreconditionFailed)
+			} else {
+				w.WriteHeader(http.StatusNoContent)
+			}
+		default:
+			t.Errorf("unexpected method %s", r.Method)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	a, err := adapter.NewWebDAVAdapter(adapter.WebDAVConfig{URL: srv.URL})
+	require.NoError(t, err)
+	for body, status := range map[string]int{
+		`{"path":"new","content":"","create":true}`: http.StatusConflict,
+		`{"path":"new","content":"saved"}`:          http.StatusOK,
+	} {
+		rec := httptest.NewRecorder()
+		HandleWrite(rec, withAdapter(t, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)), a))
+		require.Equal(t, status, rec.Code)
+	}
+}

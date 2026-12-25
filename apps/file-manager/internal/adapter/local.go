@@ -187,6 +187,10 @@ func (a *LocalAdapter) Read(_ context.Context, path string) (io.ReadCloser, erro
 }
 
 func (a *LocalAdapter) Write(_ context.Context, path string, r io.Reader, mode os.FileMode) error {
+	return a.write(path, r, mode, os.O_TRUNC)
+}
+
+func (a *LocalAdapter) write(path string, r io.Reader, mode os.FileMode, flag int) error {
 	relPath, err := a.relativePath(path)
 	if err != nil {
 		return err
@@ -194,7 +198,10 @@ func (a *LocalAdapter) Write(_ context.Context, path string, r io.Reader, mode o
 	if err := a.root.MkdirAll(filepath.Dir(relPath), 0o755); err != nil { // #nosec G301 -- the file manager works in the user's own tree; forcing 0700 would undo sharing they set up
 		return fmt.Errorf("create parent dirs: %w", err)
 	}
-	f, err := a.root.OpenFile(relPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+	f, err := a.root.OpenFile(relPath, os.O_CREATE|os.O_WRONLY|flag, mode)
+	if errors.Is(err, os.ErrExist) {
+		return ErrExists
+	}
 	if err != nil {
 		return fmt.Errorf("create file: %w", err)
 	}
@@ -470,10 +477,12 @@ func copyFileRoot(root *os.Root, src, dst string, mode os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	out, err := root.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode.Perm())
+	out, err := root.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_EXCL, mode.Perm())
 	if err != nil {
-		_ = in.Close()
-		return err
+		if errors.Is(err, os.ErrExist) {
+			err = ErrExists
+		}
+		return errors.Join(err, in.Close())
 	}
 	_, copyErr := io.Copy(out, in)
 	readCloseErr := in.Close()
@@ -494,7 +503,10 @@ func copyFileRoot(root *os.Root, src, dst string, mode os.FileMode) error {
 }
 
 func copyDirRoot(root *os.Root, src, dst string, mode os.FileMode) error {
-	if err := root.MkdirAll(dst, mode.Perm()); err != nil {
+	if err := root.Mkdir(dst, mode.Perm()); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return ErrExists
+		}
 		return err
 	}
 	dir, err := root.Open(src)

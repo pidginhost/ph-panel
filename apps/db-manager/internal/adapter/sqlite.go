@@ -540,7 +540,11 @@ func (a *SQLiteAdapter) ExportTableSQL(ctx context.Context, database, table stri
 	// and hide whether a value is stored as text or as a blob.
 	quoted := make([]string, len(cols))
 	for i, c := range cols {
-		quoted[i] = fmt.Sprintf("quote(%s) AS %[1]s", a.quoteIdent(c.Name))
+		// quote() stops at the first NUL in text. Quote the underlying bytes
+		// in that case and restore the storage class on import.
+		quoted[i] = fmt.Sprintf(`CASE WHEN typeof(%[1]s) = 'text' AND instr(%[1]s, char(0)) > 0
+			THEN 'CAST(' || quote(CAST(%[1]s AS BLOB)) || ' AS TEXT)'
+			ELSE quote(%[1]s) END AS %[1]s`, a.quoteIdent(c.Name))
 	}
 	query := fmt.Sprintf("SELECT %s FROM %s", strings.Join(quoted, ", "), a.quoteIdent(table))
 	literal := func(v any, _ string) string { return fmt.Sprint(v) }

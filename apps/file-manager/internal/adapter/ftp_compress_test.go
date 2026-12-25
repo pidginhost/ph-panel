@@ -37,7 +37,7 @@ func (c lockedDirContext) ListDir(path string) ([]os.FileInfo, error) {
 
 // newLocalFTP returns an adapter connected to an in-process FTP server, the
 // directory it serves and the directory its temporary files go to.
-func newLocalFTP(t *testing.T) (a *FTPAdapter, root, spool string) {
+func newLocalFTP(t *testing.T, opts ...server.Option) (a *FTPAdapter, root, spool string) {
 	t.Helper()
 	root, spool = t.TempDir(), t.TempDir()
 	t.Setenv("TMPDIR", spool)
@@ -45,7 +45,7 @@ func newLocalFTP(t *testing.T) (a *FTPAdapter, root, spool string) {
 		return root, false, nil
 	}))
 	require.NoError(t, err)
-	srv, err := server.NewServer("127.0.0.1:0", server.WithDriver(lockedDirDriver{driver}))
+	srv, err := server.NewServer("127.0.0.1:0", append(opts, server.WithDriver(lockedDirDriver{driver}))...)
 	require.NoError(t, err)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)

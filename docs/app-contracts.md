@@ -64,7 +64,10 @@ reads and logout included. When it differs from the account of the current
 session the server answers `409` with `{"error":"account_changed"}` and serves
 nothing. The SPA then asks the user to open the app again and stays on the page.
 Tabs of the same account keep working after a new launch. The header is
-optional, for pages loaded before an upgrade.
+optional for the initial session lookup and pages loaded before an upgrade.
+Later session lookups with a mismatched account leave the CSRF cookie alone.
+Session responses use `Cache-Control: no-store` so reads reach the current
+account check.
 
 An app mounted under a path prefix (`AppConfig.BasePath`, as
 `deploy/combined` does for `/file-manager`, `/db-manager` and `/dns-manager`)
@@ -154,16 +157,22 @@ After a failed attempt, relaunch from the panel to obtain a fresh token.
 ```json
 {
   "jti": "unique token id",
+  "iss": "phpanel",
+  "aud": ["bootstrap"],
+  "sub": "user id",
   "user_id": "string",
-  "username": "string",
-  "app": "db-manager | file-manager | webmail | dns-manager",
+  "account_id": "string",
+  "app": "db-manager | file-manager | dns-manager",
   "credentials": { },
-  "issued_at": "RFC3339 timestamp",
-  "expires_at": "RFC3339 timestamp"
+  "iat": 1700000000,
+  "exp": 1700000030
 }
 ```
 
-The `credentials` field contains the domain-specific credential shape (see below). The app does not interpret the token signature — it trusts core's signing key, which is shared during app registration or deployment configuration.
+The app verifies the signature with the signing key shared with core. The
+manager stores the signed `account_id` on the session. A launch from an older
+panel that omits it still works. The `credentials` field contains the
+domain-specific credential shape below.
 
 Every launch also carries `credentials.origin_panel_url`, the app's "Back to
 Panel" link. It and any `panel_url` (the origin an app calls back to with a

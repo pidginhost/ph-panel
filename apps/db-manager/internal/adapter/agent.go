@@ -14,12 +14,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/csv"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -164,7 +166,27 @@ func (a *AgentAdapter) ListColumns(ctx context.Context, database, table string) 
 		return native.Columns, nil
 	}
 
-	sql := "SELECT COLUMN_NAME, DATA_TYPE, IS_NULLABLE, COLUMN_DEFAULT, COLUMN_KEY, EXTRA, CHARACTER_MAXIMUM_LENGTH, ORDINAL_POSITION FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = '" + cleanIdent(database) + "' AND TABLE_NAME = '" + cleanIdent(table) + "' ORDER BY ORDINAL_POSITION"
+	d, err := a.dialect(ctx, database)
+	if err != nil {
+		return nil, err
+	}
+	if !d.postgres && strings.ContainsAny(database+table, "'`\\") {
+		return nil, errors.New("unsupported database or table name")
+	}
+	sql := "SELECT COLUMN_NAME, DATA_TYPE, IS_NULLABLE, COLUMN_DEFAULT, COLUMN_KEY, EXTRA, CHARACTER_MAXIMUM_LENGTH, ORDINAL_POSITION FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = " + sqlLiteral(database) + " AND TABLE_NAME = " + sqlLiteral(table) + " ORDER BY ORDINAL_POSITION"
+	if d.postgres {
+		sql = strings.Join([]string{
+			"SELECT c.column_name, c.data_type, c.is_nullable, c.column_default,",
+			"CASE WHEN EXISTS (SELECT 1 FROM information_schema.key_column_usage k",
+			"JOIN information_schema.table_constraints t USING (constraint_schema, constraint_name, table_schema, table_name)",
+			"WHERE t.constraint_type = 'PRIMARY KEY' AND k.table_schema = c.table_schema",
+			"AND k.table_name = c.table_name AND k.column_name = c.column_name) THEN 'PRI' ELSE '' END,",
+			"CASE WHEN c.is_identity = 'YES' OR c.column_default LIKE 'nextval(%' THEN 'auto_increment' ELSE '' END,",
+			"c.character_maximum_length, c.ordinal_position FROM information_schema.columns c",
+			"WHERE c.table_schema = 'public' AND c.table_name = " + sqlLiteral(table),
+			"ORDER BY c.ordinal_position",
+		}, " ")
+	}
 	res, err := a.runQuery(ctx, database, sql)
 	if err != nil {
 		return nil, err
@@ -281,13 +303,20 @@ func (a *AgentAdapter) GetTableData(ctx context.Context, database, table string,
 		for i, name := range native.Columns {
 			cols[i] = ColumnMeta{Name: name}
 		}
+		// A partial composite key would target more than the displayed row.
+		for _, key := range native.PrimaryKeyColumns {
+			if !slices.Contains(native.Columns, key) {
+				return nil, fmt.Errorf("missing primary key column %q", key)
+			}
+		}
 		rows := make([]map[string]any, 0, len(native.Rows))
 		for _, row := range native.Rows {
+			if len(row) != len(native.Columns) {
+				return nil, errors.New("unexpected column count in table data")
+			}
 			m := make(map[string]any, len(native.Columns))
 			for i, name := range native.Columns {
-				if i < len(row) {
-					m[name] = row[i]
-				}
+				m[name] = row[i]
 			}
 			rows = append(rows, m)
 		}
@@ -303,7 +332,8 @@ func (a *AgentAdapter) GetTableData(ctx context.Context, database, table string,
 	if err != nil {
 		return nil, err
 	}
-	sql := "SELECT * FROM " + d.wrapIdent(table)
+	tableSQL := d.wrapIdent(table)
+	sql := "SELECT * FROM " + tableSQL
 	if opts.SortBy != "" {
 		dir := "ASC"
 		if strings.EqualFold(opts.SortDir, "desc") {
@@ -336,7 +366,7 @@ func (a *AgentAdapter) GetTableData(ctx context.Context, database, table string,
 		rows = append(rows, m)
 	}
 	var total int64
-	cnt, err := a.runQuery(ctx, database, "SELECT COUNT(*) FROM "+d.wrapIdent(table))
+	cnt, err := a.runQuery(ctx, database, "SELECT COUNT(*) FROM "+tableSQL)
 	if errors.Is(err, ErrPanelUnauthorized) {
 		return nil, err
 	}
@@ -757,10 +787,8 @@ func (a *AgentAdapter) ExportTableCSV(ctx context.Context, database, table strin
 	}
 	for _, row := range res.Rows {
 		record := make([]string, len(res.Columns))
-		for i := range res.Columns {
-			if i < len(row) {
-				record[i] = asString(row[i])
-			}
+		for i, value := range row {
+			record[i] = asString(value)
 		}
 		if err := cw.Write(record); err != nil {
 			return err
@@ -779,64 +807,24 @@ func (a *AgentAdapter) ExportTableSQL(ctx context.Context, database, table strin
 	if err != nil {
 		return err
 	}
-	var res *runResp
-	literal := sqlLiteral
-	if d.postgres {
-		res, err = a.selectPostgresLiterals(ctx, database, table, tableSQL)
-		literal = asString
-	} else {
-		res, err = a.selectAll(ctx, database, table)
-	}
+	res, err := a.selectAll(ctx, database, table)
 	if err != nil {
 		return err
 	}
-	cols := make([]string, 0, len(res.Columns))
-	for _, column := range res.Columns {
-		colSQL, err := d.quoteIdent(column)
-		if err != nil {
-			return err
-		}
-		cols = append(cols, colSQL)
+	cols, err := d.quoteIdentList(res.Columns)
+	if err != nil {
+		return err
 	}
 	for _, row := range res.Rows {
-		values := make([]string, len(res.Columns))
-		for i := range res.Columns {
-			if i < len(row) {
-				values[i] = literal(row[i])
-			} else {
-				values[i] = "NULL"
-			}
+		values := make([]string, len(row))
+		for i, value := range row {
+			values[i] = sqlLiteral(value)
 		}
 		if _, err := fmt.Fprintf(w, "INSERT INTO %s (%s) VALUES (%s);\n", tableSQL, strings.Join(cols, ", "), strings.Join(values, ", ")); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-// selectPostgresLiterals reads every value as a SQL literal that the server
-// built. psql output cannot tell NULL from an empty string, and a line break or
-// a double quote inside a value breaks its columns, so the literal escapes both.
-func (a *AgentAdapter) selectPostgresLiterals(ctx context.Context, database, table, tableSQL string) (*runResp, error) {
-	columns, err := a.ListColumns(ctx, database, table)
-	if err != nil {
-		return nil, err
-	}
-	exprs := make([]string, len(columns))
-	for i, col := range columns {
-		name, err := sqlDialect{postgres: true}.quoteIdent(col.Name)
-		if err != nil {
-			return nil, err
-		}
-		expr := name + "::text"
-		for _, r := range [][2]string{
-			{`'\'`, `'\\'`}, {`''''`, `''''''`}, {`'"'`, `'\x22'`}, {`chr(9)`, `'\t'`}, {`chr(10)`, `'\n'`}, {`chr(13)`, `'\r'`},
-		} {
-			expr = "replace(" + expr + ", " + r[0] + ", " + r[1] + ")"
-		}
-		exprs[i] = "coalesce('E''' || " + expr + " || '''', 'NULL') AS " + name
-	}
-	return a.runQuery(ctx, database, "SELECT "+strings.Join(exprs, ", ")+" FROM "+tableSQL)
 }
 
 func (a *AgentAdapter) GetTableDDL(ctx context.Context, database, table string) (string, error) {
@@ -1021,15 +1009,59 @@ func (a *AgentAdapter) selectAll(ctx context.Context, database, table string) (*
 	if err != nil {
 		return nil, err
 	}
-	return a.runQuery(ctx, database, "SELECT * FROM "+tableSQL)
-}
-
-// cleanIdent strips quotes from identifiers we splice into SQL
-// (database / table / column names). Identifiers reaching this code
-// originated from the agent's own introspection; this is a defensive
-// belt against any quirky upstream that double-encodes.
-func cleanIdent(s string) string {
-	return strings.NewReplacer("'", "", "`", "", "\\", "").Replace(s)
+	query := "SELECT * FROM " + tableSQL
+	var names []string
+	if d.postgres {
+		// psql's unaligned output cannot distinguish NULL, empty strings,
+		// quotes, tabs and line breaks. Frame each field before it reaches
+		// the agent. LIMIT 0 gives the exact projection even on older panels.
+		header, err := a.runQuery(ctx, database, query+" LIMIT 0")
+		if err != nil {
+			return nil, err
+		}
+		names = header.Columns
+		if len(names) == 0 {
+			return nil, errors.New("missing export columns")
+		}
+		cols, err := d.quoteIdentList(names)
+		if err != nil {
+			return nil, err
+		}
+		for i, col := range cols {
+			cols[i] = "coalesce('x' || encode(convert_to(" + col + "::text, 'UTF8'), 'hex'), 'n') AS " + col
+		}
+		query = "SELECT " + strings.Join(cols, ", ") + " FROM " + tableSQL
+	}
+	res, err := a.runQuery(ctx, database, query)
+	if err != nil {
+		return nil, err
+	}
+	if len(res.Columns) == 0 || (d.postgres && !slices.Equal(names, res.Columns)) {
+		return nil, errors.New("unexpected export columns")
+	}
+	for n, row := range res.Rows {
+		if len(row) != len(res.Columns) {
+			return nil, fmt.Errorf("unexpected column count in export row %d", n+1)
+		}
+		if d.postgres {
+			for i, value := range row {
+				if value == "n" {
+					row[i] = nil
+					continue
+				}
+				encoded, ok := strings.CutPrefix(asString(value), "x")
+				if !ok {
+					return nil, fmt.Errorf("missing field marker in export row %d", n+1)
+				}
+				data, err := hex.DecodeString(encoded)
+				if err != nil {
+					return nil, fmt.Errorf("decode export row %d: %w", n+1, err)
+				}
+				row[i] = string(data)
+			}
+		}
+	}
+	return res, nil
 }
 
 var (
@@ -1067,19 +1099,21 @@ func (a *AgentAdapter) dialect(ctx context.Context, database string) (sqlDialect
 	return sqlDialect{}, nil
 }
 
-func (d sqlDialect) wrapIdent(s string) string {
-	if d.postgres {
-		return `"` + strings.ReplaceAll(cleanIdent(s), `"`, "") + `"`
-	}
-	return "`" + cleanIdent(s) + "`"
-}
-
 func (d sqlDialect) quoteIdent(s string) (string, error) {
-	s = strings.TrimSpace(cleanIdent(s))
+	// Stripping punctuation could turn an unsupported name into the
+	// name of a different table or column.
 	if !safeIdentRE.MatchString(s) {
 		return "", fmt.Errorf("unsafe SQL identifier %q", s)
 	}
 	return d.wrapIdent(s), nil
+}
+
+// Legacy table browsing can read names outside the mutation allowlist.
+func (d sqlDialect) wrapIdent(s string) string {
+	if d.postgres {
+		return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
+	}
+	return "`" + strings.ReplaceAll(s, "`", "``") + "`"
 }
 
 func (d sqlDialect) quoteIdentList(items []string) ([]string, error) {

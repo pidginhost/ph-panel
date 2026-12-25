@@ -276,6 +276,10 @@ func HandleSessionMe[T any](store *Store[T], panelURL, appName, basePath string)
 			WriteError(w, http.StatusUnauthorized, "session_expired")
 			return
 		}
+		if accountChanged(r, sess.accountID) {
+			WriteError(w, http.StatusConflict, "account_changed")
+			return
+		}
 		setCSRFCookie(w, CSRFCookieName(appName), sess.csrfToken, path, requestIsSecure(r), sess.absoluteExpiresAt())
 		// Prefer the per-session launching panel host; fall back to the static
 		// config only for sessions created before it was recorded.

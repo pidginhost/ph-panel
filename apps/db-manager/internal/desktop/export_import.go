@@ -388,11 +388,13 @@ func splitStatements(sql string, backslashEscapes bool) []string {
 	quote := byte(0)
 	for i := 0; i < len(sql); i++ {
 		switch ch := sql[i]; {
-		case ch == '\\' && quote != 0 && backslashEscapes:
+		case ch == '\\' && quote != 0 && quote != '`' && backslashEscapes:
+			i++
+		case ch == quote && quote != 0 && i+1 < len(sql) && sql[i+1] == quote:
 			i++
 		case ch == quote:
 			quote = 0
-		case quote == 0 && (ch == '\'' || ch == '"'):
+		case quote == 0 && (ch == '\'' || ch == '"' || ch == '`'):
 			quote = ch
 		case quote == 0 && ch == ';':
 			add(sql[start:i])

@@ -243,10 +243,7 @@ func (s *FileService) CreateFile(path string) error {
 	if err := s.ensureConnected(); err != nil {
 		return err
 	}
-	if err := adapter.RequireFree(s.ctx, s.adapter, path); err != nil {
-		return err
-	}
-	return s.adapter.Write(s.ctx, path, strings.NewReader(""), 0o644)
+	return adapter.CreateFile(s.ctx, s.adapter, path, strings.NewReader(""))
 }
 
 // Delete removes a file or directory.
@@ -298,10 +295,7 @@ func (s *FileService) Copy(src, dst string) error {
 	if err := s.ensureConnected(); err != nil {
 		return err
 	}
-	if err := adapter.RequireFree(s.ctx, s.adapter, dst); err != nil {
-		return err
-	}
-	return s.adapter.Copy(s.ctx, src, dst)
+	return adapter.CopyToFree(s.ctx, s.adapter, src, dst)
 }
 
 // Rename renames a file or directory.
@@ -309,10 +303,7 @@ func (s *FileService) Rename(path, newName string) error {
 	if err := s.ensureConnected(); err != nil {
 		return err
 	}
-	if err := adapter.RequireFree(s.ctx, s.adapter, filepath.Join(filepath.Dir(path), newName)); err != nil {
-		return err
-	}
-	return s.adapter.Rename(s.ctx, path, newName)
+	return adapter.RenameToFree(s.ctx, s.adapter, path, newName)
 }
 
 // Chmod changes the permission mode of a file.
