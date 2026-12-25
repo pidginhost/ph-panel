@@ -2720,6 +2720,7 @@
   "errors.internal_error": "A apărut o problemă pe server. Încercați din nou peste câteva momente.",
   "errors.forbidden": "Nu aveți permisiunea de a face acest lucru.",
   "errors.invalid_credentials": "Nume de utilizator sau parolă greșită",
+  "errors.app_disabled": "Această aplicație este dezactivată pentru acest cont.",
   "errors.account_suspended": "Acest cont este suspendat. Contactați echipa de suport.",
   "errors.node_unavailable": "Serverul care găzduiește acest cont nu a răspuns. Încercați din nou peste câteva momente.",
   "errors.node_unsupported": "Serverul nu poate servi încă site-uri statice sau nu a mai raportat de curând.",

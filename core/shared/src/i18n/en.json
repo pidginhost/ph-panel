@@ -2921,6 +2921,7 @@
   "errors.internal_error": "Something went wrong on the server. Try again in a moment.",
   "errors.forbidden": "You do not have permission to do this.",
   "errors.invalid_credentials": "Wrong username or password",
+  "errors.app_disabled": "This app is turned off for this account.",
   "errors.account_suspended": "This account is suspended. Contact support.",
   "errors.node_unavailable": "The server that hosts this account did not answer. Try again in a moment.",
   "errors.node_unsupported": "The server cannot serve static sites yet, or has not reported recently.",

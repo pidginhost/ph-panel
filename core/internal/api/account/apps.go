@@ -158,6 +158,17 @@ func (h *Handler) GetAppSession(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	disabled, err := h.appReg.Disabled(r.Context(), accountID, appName)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "app launch: read app switch", "account_id", accountID, "app", appName, "error", err)
+		httputil.RespondError(w, http.StatusInternalServerError, "internal_error")
+		return
+	}
+	if disabled {
+		httputil.RespondError(w, http.StatusForbidden, "app_disabled")
+		return
+	}
+
 	credentials["origin_panel_url"] = panelURL
 
 	// Generate bootstrap token

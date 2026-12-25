@@ -119,3 +119,13 @@ func (r *AppRegistryRepo) SetEnabled(ctx context.Context, accountID uuid.UUID, a
 	)
 	return err
 }
+
+// Disabled reports whether app was switched off for the account. An app
+// that was never switched has no row and stays available.
+func (r *AppRegistryRepo) Disabled(ctx context.Context, accountID uuid.UUID, app string) (bool, error) {
+	var disabled bool
+	err := r.db.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM app_registry WHERE account_id = $1 AND app = $2 AND NOT enabled)`,
+		accountID, app).Scan(&disabled)
+	return disabled, err
+}
