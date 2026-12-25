@@ -12,10 +12,10 @@ import (
 )
 
 type GitRepositoryRepo struct {
-	db *sql.DB
+	db DBTX
 }
 
-func NewGitRepositoryRepo(db *sql.DB) *GitRepositoryRepo {
+func NewGitRepositoryRepo(db DBTX) *GitRepositoryRepo {
 	return &GitRepositoryRepo{db: db}
 }
 
