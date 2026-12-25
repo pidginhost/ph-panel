@@ -415,10 +415,24 @@ func TestSplitStatements(t *testing.T) {
 	}
 
 	for _, tc := range tests {
-		stmts := splitStatements(tc.input)
+		stmts := splitStatements(tc.input, false)
 		if len(stmts) != tc.expected {
 			t.Errorf("splitStatements(%q) = %d statements, want %d: %v", tc.input, len(stmts), tc.expected, stmts)
 		}
+	}
+}
+
+// MySQL reads a backslash in a string as an escape, the other engines do not.
+// The wrong reading ends the string early and runs stored text as SQL.
+func TestSplitStatementsBackslash(t *testing.T) {
+	const mysql = `INSERT INTO t VALUES ('C:\\', 'a\'b;c'); SELECT 1`
+	if got := splitStatements(mysql, true); len(got) != 2 {
+		t.Errorf("MySQL: got %d statements: %q", len(got), got)
+	}
+	const standard = "INSERT INTO t VALUES ('C:\\', '; DELETE FROM t; \xff'); SELECT 1"
+	got := splitStatements(standard, false)
+	if len(got) != 2 || got[0]+"; "+got[1] != standard {
+		t.Errorf("standard SQL: got %d statements: %q", len(got), got)
 	}
 }
 

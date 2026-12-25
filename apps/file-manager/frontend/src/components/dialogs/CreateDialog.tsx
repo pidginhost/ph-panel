@@ -36,7 +36,6 @@ export function CreateDialog({ open, onOpenChange, type }: CreateDialogProps) {
     } else {
       await createDirectory(name.trim());
     }
-    setName("");
     setSubmitting(false);
   }
 

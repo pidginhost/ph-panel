@@ -31,9 +31,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - An app turned off for an account can no longer be opened from a direct link.
 - Main domain changes reject invalid, excessively long or conflicting names, even when another account claims a domain during the edit.
+- Switching tables during a save leaves new drafts intact, and retrying a failed save skips rows already saved.
+- PostgreSQL exports keep tabs and line breaks, and SQLite exports keep text after embedded null characters.
+- The file manager detects more name conflicts and can create files in writable local and WebDAV folders that hide their contents.
+- FTP archives stop if files grow beyond the archive limits.
+- Manager tabs no longer reuse cached account data after switching accounts.
 - Builds from source keep the same versions of shared controls and virtual lists when refreshing dependencies.
 - Webmail refreshes sidebar counts even when you open a folder just as new mail arrives.
 - Webmail no longer shows an empty message list now and then when you switch to a folder that has mail.
+- The database manager runs each query in the selected database when two MySQL databases are used at the same time over a direct connection.
+- SQL exports from a direct database connection keep quotes, backslashes, line breaks, binary data and dates intact, and importing one never runs stored text as a command.
+- Editing or deleting a row with a very large numeric key over a direct database connection changes that row and not its neighbour.
+- PostgreSQL databases can be changed from the web database manager: edit rows, create, alter and drop tables and indexes, and export a table.
+- Table exports download again in the web database manager, and one that fails partway shows an error and never saves an incomplete file as finished.
+- The database manager applies edits and deletions to the rows you chose, even after you sort, filter, change page or switch tables.
+- The file manager no longer opens text files in older encodings for editing, so saving can no longer replace their accented letters.
+- Compressing files over FTP reports an error when a file cannot be read, and no longer leaves it out of the archive without a message.
+- Creating, renaming, moving or pasting an item in the file manager no longer replaces another one with the same name.
+- New files and folders can be created in the top folder of the web file manager.
+- Opening the database, file or DNS manager for a second account no longer makes tabs of the first account work on the second. Those tabs ask to be reopened.
 
 ## [1.8.0] - 2026-12-21
 

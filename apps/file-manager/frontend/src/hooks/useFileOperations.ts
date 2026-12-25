@@ -87,15 +87,19 @@ export function useFileOperations() {
 
   const moveFiles = useCallback(
     async (srcPaths: string[], destDir: string) => {
+      let name = "";
       try {
         for (const src of srcPaths) {
-          const name = src.split("/").pop()!;
+          name = src.split("/").pop()!;
           await api.move(src, destDir + "/" + name);
         }
         await refresh();
         toast.success(t("movedItems", { count: srcPaths.length }));
       } catch (err) {
-        toast.error(t("failedToMove", { error: err }));
+        const reason = err instanceof Error ? err.message : String(err);
+        toast.error(t("failedToMove", { error: `${name}: ${reason}` }));
+        // Earlier items can be done before a later one fails.
+        await refresh();
       }
     },
     [api, refresh, t],
@@ -103,15 +107,19 @@ export function useFileOperations() {
 
   const copyFiles = useCallback(
     async (srcPaths: string[], destDir: string) => {
+      let name = "";
       try {
         for (const src of srcPaths) {
-          const name = src.split("/").pop()!;
+          name = src.split("/").pop()!;
           await api.copy(src, destDir + "/" + name);
         }
         await refresh();
         toast.success(t("copiedItems", { count: srcPaths.length }));
       } catch (err) {
-        toast.error(t("failedToCopy", { error: err }));
+        const reason = err instanceof Error ? err.message : String(err);
+        toast.error(t("failedToCopy", { error: `${name}: ${reason}` }));
+        // Earlier items can be done before a later one fails.
+        await refresh();
       }
     },
     [api, refresh, t],

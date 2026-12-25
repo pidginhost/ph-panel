@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 	"sync"
 	"time"
@@ -930,7 +931,24 @@ func (a *PostgresAdapter) ExportTableSQL(ctx context.Context, database, table st
 		return err
 	}
 	query := fmt.Sprintf("SELECT * FROM %s", a.quoteIdent(table))
-	return exportInsertStatements(ctx, db, query, table, a.quoteIdent, w)
+	return exportInsertStatements(ctx, db, query, table, a.quoteIdent, postgresLiteral, w)
+}
+
+func postgresLiteral(v any, dbType string) string {
+	switch val := v.(type) {
+	case time.Time:
+		return val.Format("'" + time.RFC3339Nano + "'")
+	case []byte:
+		if dbType == "BYTEA" {
+			return fmt.Sprintf(`'\x%x'`, val)
+		}
+		return quoteStringValue(string(val))
+	case float64:
+		if math.IsNaN(val) || math.IsInf(val, 0) {
+			return quoteStringValue(fmt.Sprint(val))
+		}
+	}
+	return quoteStringValue(v)
 }
 
 func (a *PostgresAdapter) GetTableDDL(ctx context.Context, database, table string) (string, error) {

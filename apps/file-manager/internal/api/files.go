@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/pidginhost/ph-panel/apps/file-manager/internal/adapter"
 	"github.com/pidginhost/ph-panel/pkg/appsdk"
@@ -22,6 +23,10 @@ import (
 func writeAdapterError(w http.ResponseWriter, err error) {
 	if errors.Is(err, adapter.ErrPanelUnauthorized) {
 		appsdk.WriteError(w, http.StatusUnauthorized, "session_expired")
+		return
+	}
+	if errors.Is(err, adapter.ErrExists) {
+		appsdk.WriteError(w, http.StatusConflict, "already_exists")
 		return
 	}
 	appsdk.WriteError(w, http.StatusInternalServerError, err.Error())
@@ -93,7 +98,7 @@ type fileContentResponse struct {
 
 // HandleRead handles GET /api/files/read?path=...
 // Returns { content, is_binary, size }.
-// Binary files are base64-encoded; text files are returned as-is.
+// Files that are not UTF-8 text are base64-encoded; text is returned as-is.
 func HandleRead(w http.ResponseWriter, r *http.Request) {
 	a := appsdk.AdapterFromCtx[adapter.StorageAdapter](r.Context())
 	if a == nil {
@@ -136,7 +141,7 @@ func HandleRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	isBinary := detectBinary(data)
+	isBinary := detectBinary(data) || !utf8.Valid(data)
 
 	resp := fileContentResponse{
 		Size:     int64(len(data)),
@@ -184,7 +189,8 @@ func HandleSearch(w http.ResponseWriter, r *http.Request) {
 // ---- POST handlers ----
 
 // HandleWrite handles POST /api/files/write
-// Body: { "path": "...", "content": "..." }
+// Body: { "path": "...", "content": "...", "create": false }
+// With create set, a path that is already in use answers 409 already_exists.
 func HandleWrite(w http.ResponseWriter, r *http.Request) {
 	a := appsdk.AdapterFromCtx[adapter.StorageAdapter](r.Context())
 	if a == nil {
@@ -196,6 +202,7 @@ func HandleWrite(w http.ResponseWriter, r *http.Request) {
 		Path     string `json:"path"`
 		Content  string `json:"content"`
 		Encoding string `json:"encoding"`
+		Create   bool   `json:"create"`
 	}
 	if !appsdk.DecodeJSON(w, r, &req, "invalid_request_body") {
 		return
@@ -221,7 +228,14 @@ func HandleWrite(w http.ResponseWriter, r *http.Request) {
 		appsdk.WriteError(w, http.StatusBadRequest, "invalid_request_body")
 		return
 	}
-	if err := a.Write(r.Context(), normalizePath(req.Path), reader, 0o644); err != nil {
+	target := normalizePath(req.Path)
+	var err error
+	if req.Create {
+		err = adapter.CreateFile(r.Context(), a, target, reader)
+	} else {
+		err = a.Write(r.Context(), target, reader, 0o644)
+	}
+	if err != nil {
 		writeAdapterError(w, err)
 		return
 	}
@@ -316,7 +330,7 @@ func HandleMove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := a.Move(r.Context(), normalizePath(req.From), normalizePath(req.To)); err != nil {
+	if err := adapter.MoveToFree(r.Context(), a, normalizePath(req.From), normalizePath(req.To)); err != nil {
 		writeAdapterError(w, err)
 		return
 	}
@@ -345,7 +359,7 @@ func HandleCopy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := a.Copy(r.Context(), normalizePath(req.From), normalizePath(req.To)); err != nil {
+	if err := adapter.CopyToFree(r.Context(), a, normalizePath(req.From), normalizePath(req.To)); err != nil {
 		writeAdapterError(w, err)
 		return
 	}
@@ -374,7 +388,7 @@ func HandleRename(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := a.Rename(r.Context(), normalizePath(req.Path), req.Name); err != nil {
+	if err := adapter.RenameToFree(r.Context(), a, normalizePath(req.Path), req.Name); err != nil {
 		writeAdapterError(w, err)
 		return
 	}
@@ -498,11 +512,11 @@ func HandleExtract(w http.ResponseWriter, r *http.Request) {
 // The frontend always sends "/" as root, but the LocalAdapter expects "." for
 // the root and relative paths for everything else.
 func normalizePath(p string) string {
-	if p == "" || p == "/" {
+	// The SPA joins the root folder "/" and a name into "//name".
+	if p = strings.TrimLeft(p, "/"); p == "" {
 		return "."
 	}
-	// Strip leading slash to make path relative
-	return strings.TrimPrefix(p, "/")
+	return p
 }
 
 // detectBinary checks whether data appears to be binary by looking for null

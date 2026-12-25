@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../i18n", () => ({ default: { t: (key: string) => key } }));
+const toast = vi.hoisted(() => ({ error: vi.fn() }));
+vi.mock("sonner", () => ({ toast }));
 
 import { createWebFileAPI, createWebPreferencesAPI } from "./web-api";
+import { setSessionAccount } from "./csrf";
 import { getPanelURL, getStoredSession } from "./web-session";
 
 describe("cookie-scoped file API", () => {
@@ -40,6 +43,21 @@ describe("cookie-scoped file API", () => {
     ]);
     expect(removeItem).toHaveBeenCalledWith("phpanel-fm-session");
     expect(window.location.href).toBe("https://panel.example");
+  });
+
+  it("creates a file only under a free name, and saves over the open one", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response('{"error":"already_exists"}', { status: 409 }))
+      .mockResolvedValueOnce(new Response("{}", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const api = createWebFileAPI();
+
+    // The translation mock returns the key, which web-api shows as the code.
+    await expect(api.createFile("/index.php")).rejects.toThrow("already_exists");
+    await api.writeFile("/index.php", "saved");
+
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({ path: "/index.php", create: true });
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).not.toHaveProperty("create");
   });
 
   it("keeps session IDs out of URLs and authenticates mutations with CSRF", async () => {
@@ -144,5 +162,48 @@ describe("cookie-scoped file API", () => {
     expect(getStoredSession()).toBeNull();
     expect(removeItem).not.toHaveBeenCalled();
     expect(getPanelURL()).toBe("https://panel.example");
+  });
+});
+
+// The three managers share one session cookie per app and browser, so a second
+// launch can point this page's cookie at another account.
+describe("a page opened for one account", () => {
+  afterEach(() => {
+    setSessionAccount(undefined);
+    vi.unstubAllGlobals();
+    toast.error.mockClear();
+  });
+
+  it("names its account on reads and writes, and stays open when refused", async () => {
+    vi.stubGlobal("document", { cookie: "" });
+    const location = { href: "/" };
+    vi.stubGlobal("window", { location });
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      new Response('{"error":"account_changed"}', { status: 409 }));
+    vi.stubGlobal("fetch", fetchMock);
+    setSessionAccount("account-1");
+    const api = createWebFileAPI();
+
+    await expect(api.listDirectory("/", false)).rejects.toThrow("account_changed");
+    await expect(api.writeFile("/index.php", "x")).rejects.toThrow("account_changed");
+    await expect(api.disconnect()).rejects.toThrow("account_changed");
+
+    for (const [, init] of fetchMock.mock.calls) {
+      expect(new Headers(init.headers).get("X-Account-ID")).toBe("account-1");
+    }
+    expect(toast.error).toHaveBeenCalledTimes(3);
+    expect(toast.error).toHaveBeenLastCalledWith("account_changed", { id: "account-changed", duration: Infinity });
+    expect(location.href).toBe("/");
+  });
+
+  it("sends no account when the server reports none", async () => {
+    vi.stubGlobal("document", { cookie: "" });
+    const fetchMock = vi.fn().mockImplementation(async () => new Response("[]", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    setSessionAccount(undefined);
+
+    await createWebFileAPI().listDirectory("/", false);
+
+    expect(new Headers(fetchMock.mock.calls[0][1].headers).has("X-Account-ID")).toBe(false);
   });
 });

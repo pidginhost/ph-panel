@@ -75,5 +75,6 @@
   "apiToken": "API Token",
 
   "welcomeTitle": "DNS Manager",
-  "welcomeDescription": "Connect to a DNS provider to manage your zones and records."
+  "welcomeDescription": "Connect to a DNS provider to manage your zones and records.",
+  "accountChanged": "This app is now open for another account in this browser. Open it again from the panel to go on with this one."
 }

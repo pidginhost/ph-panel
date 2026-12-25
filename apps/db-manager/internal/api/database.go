@@ -2,10 +2,12 @@ package api
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/pidginhost/ph-panel/apps/db-manager/internal/adapter"
 	"github.com/pidginhost/ph-panel/pkg/appsdk"
@@ -316,6 +318,19 @@ func HandleGetTableDDL(w http.ResponseWriter, r *http.Request) {
 	appsdk.WriteJSON(w, http.StatusOK, ddl)
 }
 
+// failExport reports an export error. After the first byte the 200 status is
+// sent, so it breaks the transfer instead: a normal end would pass off a
+// partial export as a whole one.
+func failExport(w middleware.WrapResponseWriter, table string, err error) {
+	if w.BytesWritten() == 0 {
+		w.Header().Del("Content-Disposition")
+		writeAdapterError(w, err)
+		return
+	}
+	slog.Error("table export stopped", "table", table, "error", err)
+	panic(http.ErrAbortHandler)
+}
+
 func HandleExportCSV(w http.ResponseWriter, r *http.Request) {
 	a := appsdk.AdapterFromCtx[adapter.DatabaseAdapter](r.Context())
 	db := chi.URLParam(r, "db")
@@ -323,8 +338,9 @@ func HandleExportCSV(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "text/csv")
 	w.Header().Set("Content-Disposition", "attachment; filename="+table+".csv")
-	if err := a.ExportTableCSV(r.Context(), db, table, w); err != nil {
-		writeAdapterError(w, err)
+	ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+	if err := a.ExportTableCSV(r.Context(), db, table, ww); err != nil {
+		failExport(ww, table, err)
 	}
 }
 
@@ -335,8 +351,9 @@ func HandleExportSQL(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "text/sql")
 	w.Header().Set("Content-Disposition", "attachment; filename="+table+".sql")
-	if err := a.ExportTableSQL(r.Context(), db, table, w); err != nil {
-		writeAdapterError(w, err)
+	ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+	if err := a.ExportTableSQL(r.Context(), db, table, ww); err != nil {
+		failExport(ww, table, err)
 	}
 }
 

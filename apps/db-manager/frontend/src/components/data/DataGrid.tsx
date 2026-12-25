@@ -19,7 +19,7 @@ import {
   AlertDialogTitle,
 } from "@phpanel/ui/components/alert-dialog";
 import { toast } from "sonner";
-import { useTableStore } from "../../stores/table.store";
+import { rowKey, useTableStore } from "../../stores/table.store";
 import { cn } from "@phpanel/ui/lib/utils";
 
 export function DataGrid() {
@@ -49,6 +49,14 @@ export function DataGrid() {
   const parentRef = useRef<HTMLDivElement>(null);
   const [editCell, setEditCell] = useState<{ row: number; col: string } | null>(null);
   const [deleteRowIndex, setDeleteRowIndex] = useState<number | null>(null);
+
+  // Both hold an index into rows, which means another row once rows change.
+  const [indexedRows, setIndexedRows] = useState(rows);
+  if (indexedRows !== rows) {
+    setIndexedRows(rows);
+    setEditCell(null);
+    setDeleteRowIndex(null);
+  }
 
   const rowVirtualizer = useVirtualizer({
     count: rows.length,
@@ -187,8 +195,8 @@ export function DataGrid() {
         >
           {rowVirtualizer.getVirtualItems().map((virtualRow) => {
             const row = rows[virtualRow.index];
-            const isSelected = selectedRows.has(virtualRow.index);
-            const rowEdits = pendingEdits[virtualRow.index];
+            const isSelected = selectedRows.has(virtualRow.index) || deleteRowIndex === virtualRow.index;
+            const rowEdits = row && pendingEdits[rowKey(row, primaryKeyColumns)]?.changes;
 
             return (
               <ContextMenu key={virtualRow.index}>
@@ -278,13 +286,7 @@ export function DataGrid() {
                   <ContextMenuItem
                     disabled={!canEdit}
                     className="text-destructive focus:text-destructive"
-                    onClick={() => {
-                      // Select the row so it's visually highlighted
-                      if (!selectedRows.has(virtualRow.index)) {
-                        toggleRowSelection(virtualRow.index);
-                      }
-                      setDeleteRowIndex(virtualRow.index);
-                    }}
+                    onClick={() => setDeleteRowIndex(virtualRow.index)}
                   >
                     <Trash2 className="mr-2 h-4 w-4" />
                     Delete Row
@@ -331,12 +333,7 @@ export function DataGrid() {
       <AlertDialog
         open={deleteRowIndex !== null}
         onOpenChange={(open) => {
-          if (!open) {
-            if (deleteRowIndex !== null && selectedRows.has(deleteRowIndex)) {
-              toggleRowSelection(deleteRowIndex);
-            }
-            setDeleteRowIndex(null);
-          }
+          if (!open) setDeleteRowIndex(null);
         }}
       >
         <AlertDialogContent>
@@ -365,10 +362,7 @@ export function DataGrid() {
               onClick={async () => {
                 if (deleteRowIndex === null) return;
                 try {
-                  if (!selectedRows.has(deleteRowIndex)) {
-                    toggleRowSelection(deleteRowIndex);
-                  }
-                  await deleteSelectedRows();
+                  await deleteSelectedRows(new Set([deleteRowIndex]));
                   toast.success("Row deleted");
                 } catch (err) {
                   toast.error(`Failed to delete: ${err}`);

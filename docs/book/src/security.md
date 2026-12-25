@@ -428,12 +428,25 @@ The file manager opens files of up to 16 MiB for preview or editing and answers
 `413 file_too_large` above that. Editor saves encode UTF-8 content as base64 so
 escaped characters still fit the request limit. `POST /api/files/write` accepts
 `encoding: "base64"` with encoded `content`, or plain text when `encoding` is
-omitted. Invalid encoding is rejected before writing the file.
+omitted. Invalid encoding is rejected before writing the file. With
+`create: true` it answers `409 already_exists` when the path is in use.
+Omitting the flag keeps the normal editor save behavior. Rename, move and
+copy also check the destination. Moving an item onto itself does nothing.
+
+Local and WebDAV connections can check a name without listing the folder.
+FTP, cPanel and agent connections need a readable listing to distinguish
+an unused name from an inaccessible one. The manager reserves a destination
+during each change on the same connection. WebDAV requests and local file
+creation and copying also refuse replacements at write time. Other operations
+can race with writers on another connection.
 
 A direct database query result is limited to 10,000 rows and 32 MiB of encoded
 columns and rows, including column names and JSON escapes. A larger result
-fails with a message to narrow the query. FTP reads and copies stage the file
-in the service's temporary directory instead of memory.
+fails with a message to narrow the query. FTP reads, copies and new archives
+stage the file in the service's temporary directory instead of memory. A new
+archive over FTP has the same entry count and size limits as extraction.
+The manager checks the bytes received and the finished archive size before
+uploading, even if a source grew after the directory listing.
 
 ## Outbound webhooks
 

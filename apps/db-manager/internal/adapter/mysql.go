@@ -3,6 +3,7 @@ package adapter
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -511,18 +512,33 @@ func (a *MySQLAdapter) DeleteRows(ctx context.Context, database, table string, p
 	return nil
 }
 
-func (a *MySQLAdapter) ExecuteQuery(ctx context.Context, database, sqlStr string) (*QueryResult, error) {
-	// Switch to the target database
+// connIn returns one pooled connection with database selected. USE applies to
+// a single connection, so the statement must run on the returned one. The
+// caller closes it.
+func (a *MySQLAdapter) connIn(ctx context.Context, database string) (*sql.Conn, error) {
+	conn, err := a.db.Conn(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("connect: %w", err)
+	}
 	if database != "" {
-		if _, err := a.db.ExecContext(ctx, "USE "+a.quoteIdent(database)); err != nil {
-			return nil, fmt.Errorf("use database: %w", err)
+		if _, err := conn.ExecContext(ctx, "USE "+a.quoteIdent(database)); err != nil {
+			return nil, errors.Join(fmt.Errorf("use database: %w", err), conn.Close())
 		}
 	}
+	return conn, nil
+}
+
+func (a *MySQLAdapter) ExecuteQuery(ctx context.Context, database, sqlStr string) (*QueryResult, error) {
+	conn, err := a.connIn(ctx, database)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close() //nolint:errcheck
 
 	start := time.Now()
 
 	if isSelectQuery(sqlStr) {
-		rows, err := a.db.QueryContext(ctx, sqlStr)
+		rows, err := conn.QueryContext(ctx, sqlStr)
 		if err != nil {
 			return nil, fmt.Errorf("query: %w", err)
 		}
@@ -545,7 +561,7 @@ func (a *MySQLAdapter) ExecuteQuery(ctx context.Context, database, sqlStr string
 		}, nil
 	}
 
-	result, err := a.db.ExecContext(ctx, sqlStr)
+	result, err := conn.ExecContext(ctx, sqlStr)
 	if err != nil {
 		return nil, fmt.Errorf("exec: %w", err)
 	}
@@ -892,15 +908,53 @@ func (a *MySQLAdapter) ExportTableCSV(ctx context.Context, database, table strin
 
 func (a *MySQLAdapter) ExportTableSQL(ctx context.Context, database, table string, w io.Writer) error {
 	query := fmt.Sprintf("SELECT * FROM %s.%s", a.quoteIdent(database), a.quoteIdent(table))
-	return exportInsertStatements(ctx, a.db, query, table, a.quoteIdent, w)
+	return exportInsertStatements(ctx, a.db, query, table, a.quoteIdent, mysqlLiteral, w)
+}
+
+// shortcut: a server running with NO_BACKSLASH_ESCAPES reads these escapes as
+// text, so write a sql_mode header into the export if one must be supported.
+var mysqlEscaper = strings.NewReplacer(
+	`\`, `\\`, `'`, `''`, "\x00", `\0`, "\n", `\n`, "\r", `\r`, "\x1a", `\Z`,
+)
+
+// mysqlLiteral writes a value the way MySQL and MariaDB read it back. Both
+// treat a backslash as an escape, and neither accepts arbitrary bytes in a
+// quoted string.
+func mysqlLiteral(v any, dbType string) string {
+	switch val := v.(type) {
+	case time.Time:
+		switch {
+		case val.IsZero() && dbType == "DATE":
+			return "'0000-00-00'"
+		case val.IsZero():
+			return "'0000-00-00 00:00:00'"
+		case dbType == "DATE":
+			return val.Format("'2006-01-02'")
+		default:
+			return val.Format("'2006-01-02 15:04:05.999999'")
+		}
+	case []byte:
+		switch dbType {
+		case "BINARY", "VARBINARY", "TINYBLOB", "BLOB", "MEDIUMBLOB", "LONGBLOB", "BIT", "GEOMETRY", "VECTOR":
+			if len(val) == 0 {
+				return "''"
+			}
+			return fmt.Sprintf("0x%x", val)
+		}
+		return "'" + mysqlEscaper.Replace(string(val)) + "'"
+	default:
+		return quoteStringValue(v)
+	}
 }
 
 func (a *MySQLAdapter) GetTableDDL(ctx context.Context, database, table string) (string, error) {
-	if _, err := a.db.ExecContext(ctx, "USE "+a.quoteIdent(database)); err != nil {
-		return "", fmt.Errorf("use database: %w", err)
+	conn, err := a.connIn(ctx, database)
+	if err != nil {
+		return "", err
 	}
+	defer conn.Close() //nolint:errcheck
 	var tableName, ddl string
-	err := a.db.QueryRowContext(ctx, "SHOW CREATE TABLE "+a.quoteIdent(table)).Scan(&tableName, &ddl)
+	err = conn.QueryRowContext(ctx, "SHOW CREATE TABLE "+a.quoteIdent(table)).Scan(&tableName, &ddl)
 	if err != nil {
 		return "", fmt.Errorf("show create table: %w", err)
 	}

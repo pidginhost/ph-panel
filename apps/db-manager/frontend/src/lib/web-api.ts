@@ -1,3 +1,5 @@
+import { toast } from "sonner";
+import i18n from "../i18n";
 import type { DatabaseManagerAPI, PreferencesAPI } from "./api";
 import type {
   TableDataOptions,
@@ -13,21 +15,35 @@ import { apiPath } from "./api-path";
 function createApiClient() {
   const base = apiPath("/api");
 
-  function rejectExpiredSession(res: Response): void {
+  async function rejectFailure(res: Response): Promise<void> {
     if (res.status === 401) {
       redirectToPanel();
       throw new Error("Session expired");
     }
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({ error: res.statusText }));
+      if (body.error === "account_changed") {
+        // The page stays open so that unsaved work can still be copied.
+        const message = i18n.t("accountChanged");
+        toast.error(message, { id: "account-changed", duration: Infinity });
+        throw new Error(message);
+      }
+      throw new Error(body.error || res.statusText);
+    }
+  }
+
+  async function getResponse(path: string): Promise<Response> {
+    const res = await fetch(`${base}${path}`, sessionRequest("GET"));
+    await rejectFailure(res);
+    return res;
   }
 
   async function get<T>(path: string): Promise<T> {
-    const res = await fetch(`${base}${path}`, sessionRequest("GET"));
-    rejectExpiredSession(res);
-    if (!res.ok) {
-      const body = await res.json().catch(() => ({ error: res.statusText }));
-      throw new Error(body.error || res.statusText);
-    }
-    return res.json();
+    return (await getResponse(path)).json();
+  }
+
+  async function getText(path: string): Promise<string> {
+    return (await getResponse(path)).text();
   }
 
   async function post<T>(path: string, body?: unknown): Promise<T> {
@@ -35,11 +51,7 @@ function createApiClient() {
       headers: { "Content-Type": "application/json" },
       body: body !== undefined ? JSON.stringify(body) : undefined,
     }));
-    rejectExpiredSession(res);
-    if (!res.ok) {
-      const b = await res.json().catch(() => ({ error: res.statusText }));
-      throw new Error(b.error || res.statusText);
-    }
+    await rejectFailure(res);
     const text = await res.text();
     return text ? JSON.parse(text) : ({} as T);
   }
@@ -49,11 +61,7 @@ function createApiClient() {
       headers: { "Content-Type": "application/json" },
       body: body !== undefined ? JSON.stringify(body) : undefined,
     }));
-    rejectExpiredSession(res);
-    if (!res.ok) {
-      const b = await res.json().catch(() => ({ error: res.statusText }));
-      throw new Error(b.error || res.statusText);
-    }
+    await rejectFailure(res);
     const text = await res.text();
     return text ? JSON.parse(text) : ({} as T);
   }
@@ -63,16 +71,12 @@ function createApiClient() {
       headers: { "Content-Type": "application/json" },
       body: body !== undefined ? JSON.stringify(body) : undefined,
     }));
-    rejectExpiredSession(res);
-    if (!res.ok) {
-      const b = await res.json().catch(() => ({ error: res.statusText }));
-      throw new Error(b.error || res.statusText);
-    }
+    await rejectFailure(res);
     const text = await res.text();
     return text ? JSON.parse(text) : ({} as T);
   }
 
-  return { get, post, del, put };
+  return { get, getText, post, del, put };
 }
 
 export function createWebDatabaseAPI(): DatabaseManagerAPI {
@@ -123,8 +127,8 @@ export function createWebDatabaseAPI(): DatabaseManagerAPI {
     dropIndex: (db, table, indexName) =>
       api.del(`/databases/${encodeURIComponent(db)}/tables/${encodeURIComponent(table)}/indexes/${encodeURIComponent(indexName)}`),
 
-    exportTableCSV: (db, table) => api.get(`/databases/${encodeURIComponent(db)}/tables/${encodeURIComponent(table)}/export/csv`),
-    exportTableSQL: (db, table) => api.get(`/databases/${encodeURIComponent(db)}/tables/${encodeURIComponent(table)}/export/sql`),
+    exportTableCSV: (db, table) => api.getText(`/databases/${encodeURIComponent(db)}/tables/${encodeURIComponent(table)}/export/csv`),
+    exportTableSQL: (db, table) => api.getText(`/databases/${encodeURIComponent(db)}/tables/${encodeURIComponent(table)}/export/sql`),
     getTableDDL: (db, table) => api.get(`/databases/${encodeURIComponent(db)}/tables/${encodeURIComponent(table)}/ddl`),
     getServerInfo: () => api.get("/server-info"),
 

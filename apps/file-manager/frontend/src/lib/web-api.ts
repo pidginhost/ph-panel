@@ -1,3 +1,4 @@
+import { toast } from "sonner";
 import i18n from "../i18n";
 import type { FileManagerAPI, PreferencesAPI } from "./api";
 import type { FileCapabilities, FileContent, FileInfo, Preferences, DirUsageEntry } from "./types";
@@ -21,6 +22,10 @@ async function fetchJSON<T>(url: string, init?: RequestInit): Promise<T> {
     const text = await res.text();
     try {
       const json = JSON.parse(text);
+      if (json.error === "account_changed") {
+        // The page stays open so that unsaved work can still be copied.
+        toast.error(translateError(json.error), { id: "account-changed", duration: Infinity });
+      }
       if (json.error) throw new Error(translateError(json.error));
     } catch (e) {
       if (e instanceof Error && e.message !== text) throw e;
@@ -87,7 +92,7 @@ export function createWebFileAPI(): FileManagerAPI {
       fetchJSON(`${base}/write`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path, content: "" }),
+        body: JSON.stringify({ path, content: "", create: true }),
       }),
     createDirectory: (path) =>
       fetchJSON(`${base}/mkdir`, {
