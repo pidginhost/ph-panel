@@ -3,6 +3,7 @@ package service_test
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"log/slog"
 	"net"
 	"sync"
@@ -132,8 +133,8 @@ func TestAgentPushHooks_DomainCreated_FiresApplyChange(t *testing.T) {
 	nodeID := seedNode(t, db)
 	accountID := seedAccountOnNode(t, nodeID)
 	domainID := uuid.New()
-	_, err := db.Exec(`INSERT INTO domains (id, account_id, name, type, document_root, status, mail_routing, ssl_enabled)
-		VALUES ($1, $2, 'created.example', 'addon', '/srv/created', 'active', 'remote', false)`,
+	_, err := db.Exec(`INSERT INTO domains (id, account_id, name, type, document_root, status, mail_routing, ssl_enabled, mta_sts_mode, directory_index_mode)
+		VALUES ($1, $2, 'created.example', 'addon', '/srv/created', 'active', 'remote', false, 'enforce', 'disabled')`,
 		domainID, accountID)
 	require.NoError(t, err)
 	_, err = db.Exec(`INSERT INTO domain_redirects (account_id, domain_id, source_path, target_url, status_code, preserve_path)
@@ -1373,6 +1374,9 @@ func TestAgentPushHooks_CronJobLifecycle_FiresApplyChange(t *testing.T) {
 	nodeID := seedNode(t, db)
 	accountID := seedAccountOnNode(t, nodeID)
 	jobID := uuid.New()
+	_, err := db.Exec(`INSERT INTO cron_jobs (id, account_id, schedule, command, comment, enabled)
+		VALUES ($1, $2, '@hourly', '/usr/bin/php /home/alice/cron.php', 'poller', true)`, jobID, accountID)
+	require.NoError(t, err)
 
 	stub := &recordingProvisioning{}
 	dialer := startRecordingStub(t, stub)
@@ -1400,6 +1404,8 @@ func TestAgentPushHooks_CronJobLifecycle_FiresApplyChange(t *testing.T) {
 			Enabled:   true,
 		},
 	})
+	_, err = db.Exec(`UPDATE cron_jobs SET schedule='*/15 * * * *', comment='every fifteen' WHERE id=$1`, jobID)
+	require.NoError(t, err)
 	events.Emit(t.Context(), service.Event{
 		Type:      service.EventCronJobUpdated,
 		AccountID: accountID,
@@ -1412,6 +1418,8 @@ func TestAgentPushHooks_CronJobLifecycle_FiresApplyChange(t *testing.T) {
 			Enabled:   true,
 		},
 	})
+	_, err = db.Exec(`DELETE FROM cron_jobs WHERE id=$1`, jobID)
+	require.NoError(t, err)
 	events.Emit(t.Context(), service.Event{
 		Type:      service.EventCronJobDeleted,
 		AccountID: accountID,
@@ -2006,12 +2014,9 @@ func TestAgentPushHooks_DatabaseCreated_FiresDatabaseCreate(t *testing.T) {
 	service.RegisterAgentPushHooks(events, hooks)
 
 	events.Emit(t.Context(), service.Event{
-		Type:      service.EventDatabaseCreated,
-		AccountID: accountID,
-		Database: &models.Database{
-			ID: uuid.New(), AccountID: accountID,
-			Name: "app_db", Engine: "mariadb", Username: "app_user",
-		},
+		Type:             service.EventDatabaseCreated,
+		AccountID:        accountID,
+		Database:         storedDatabase(t, db, accountID, "app_db", "mariadb", "app_user"),
 		DatabasePassword: "s3cret-transient",
 	})
 	wg.Wait()
@@ -2029,6 +2034,15 @@ func TestAgentPushHooks_DatabaseCreated_FiresDatabaseCreate(t *testing.T) {
 	assert.Equal(t, "app_user", dc.Database.Username)
 	assert.Equal(t, "s3cret-transient", dc.Database.Password,
 		"the transient password must travel on the CREATE push — the agent needs it to create the DB user")
+}
+
+// storedDatabase is a database the panel has a row for: a push sends the
+// row, not the copy on the event.
+func storedDatabase(t *testing.T, db *sql.DB, accountID uuid.UUID, name, engine, username string) *models.Database {
+	t.Helper()
+	d := &models.Database{AccountID: accountID, Name: name, Engine: engine, Username: username}
+	require.NoError(t, repo.NewDatabaseRepo(db).Create(t.Context(), d))
+	return d
 }
 
 func TestAgentPushHooks_DatabaseUpdated_FiresDatabaseUpdate(t *testing.T) {
@@ -2056,12 +2070,9 @@ func TestAgentPushHooks_DatabaseUpdated_FiresDatabaseUpdate(t *testing.T) {
 	service.RegisterAgentPushHooks(events, hooks)
 
 	events.Emit(t.Context(), service.Event{
-		Type:      service.EventDatabaseUpdated,
-		AccountID: accountID,
-		Database: &models.Database{
-			ID: uuid.New(), AccountID: accountID,
-			Name: "app_db", Engine: "postgresql", Username: "app_user",
-		},
+		Type:             service.EventDatabaseUpdated,
+		AccountID:        accountID,
+		Database:         storedDatabase(t, db, accountID, "app_db", "postgresql", "app_user"),
 		DatabasePassword: "rotated-transient",
 	})
 	wg.Wait()
@@ -2181,16 +2192,18 @@ func TestAgentPushHooks_DatabaseUserUpdated_FiresDatabaseUserUpdate(t *testing.T
 	events := service.NewEventDispatcher()
 	service.RegisterAgentPushHooks(events, hooks)
 
+	appDB := storedDatabase(t, db, accountID, "app_db", "mariadb", "app_user")
+	reader := &models.DatabaseUser{AccountID: accountID, Engine: "mariadb", Username: "app_reader"}
+	users := repo.NewDatabaseUserRepo(db)
+	require.NoError(t, users.Create(t.Context(), reader))
+	require.NoError(t, users.SetGrants(t.Context(), reader.ID, []models.DatabaseGrant{{
+		DatabaseID: appDB.ID,
+		Privileges: []string{"SELECT", "UPDATE"},
+	}}))
 	events.Emit(t.Context(), service.Event{
-		Type:      service.EventDatabaseUserUpdated,
-		AccountID: accountID,
-		DatabaseUser: &models.DatabaseUser{
-			ID: accountID, AccountID: accountID, Engine: "mariadb", Username: "app_reader",
-			Grants: []models.DatabaseGrant{{
-				DatabaseName: "app_db",
-				Privileges:   []string{"SELECT", "UPDATE"},
-			}},
-		},
+		Type:                 service.EventDatabaseUserUpdated,
+		AccountID:            accountID,
+		DatabaseUser:         reader,
 		DatabaseUserPassword: "rotated-user-secret",
 	})
 	wg.Wait()

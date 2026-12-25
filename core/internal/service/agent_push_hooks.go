@@ -136,7 +136,8 @@ func NewAgentPushHooks(pusher *ApplyChangePusher, db *sql.DB, keyring *crypto.Ke
 		spawn: func(fn func()) {
 			go fn()
 		},
-		pushTimeout: 45 * time.Second,
+		pushTimeout:   45 * time.Second,
+		resourceTurns: newResourceGate(), // the dispatcher's once registered
 	}
 }
 
@@ -237,16 +238,16 @@ func RegisterAgentPushHooks(d *EventDispatcher, h *AgentPushHooks) {
 	d.On(EventTenantDeleted, h.onTenantDeleted)
 	d.On(EventAccountUpdated, h.resourceHandler(h.onAccountUpdated))
 	d.On(EventAccountCreated, h.orderedSiteHandler(h.onAccountCreated))
-	d.On(EventDomainDnsChanged, h.onDomainDnsChanged)
-	d.On(EventDatabaseCreated, h.onDatabaseCreated)
-	d.On(EventDatabaseUpdated, h.onDatabaseUpdated)
+	d.On(EventDomainDnsChanged, h.domainHandler(h.onDomainDnsChanged))
+	d.On(EventDatabaseCreated, h.resourceHandler(h.onDatabaseCreated))
+	d.On(EventDatabaseUpdated, h.resourceHandler(h.onDatabaseUpdated))
 	d.On(EventDatabaseDeleted, h.resourceHandler(h.onDatabaseDeleted))
-	d.On(EventDatabaseUserCreated, h.onDatabaseUserCreated)
-	d.On(EventDatabaseUserUpdated, h.onDatabaseUserUpdated)
-	d.On(EventDatabaseUserDeleted, h.onDatabaseUserDeleted)
-	d.On(EventCronJobCreated, h.onCronJobCreated)
-	d.On(EventCronJobUpdated, h.onCronJobUpdated)
-	d.On(EventCronJobDeleted, h.onCronJobDeleted)
+	d.On(EventDatabaseUserCreated, h.resourceHandler(h.onDatabaseUserCreated))
+	d.On(EventDatabaseUserUpdated, h.resourceHandler(h.onDatabaseUserUpdated))
+	d.On(EventDatabaseUserDeleted, h.resourceHandler(h.onDatabaseUserDeleted))
+	d.On(EventCronJobCreated, h.resourceHandler(h.onCronJobCreated))
+	d.On(EventCronJobUpdated, h.resourceHandler(h.onCronJobUpdated))
+	d.On(EventCronJobDeleted, h.resourceHandler(h.onCronJobDeleted))
 }
 
 // onDatabaseCreated fires an ApplyChange(CREATE Database) at the
@@ -463,7 +464,8 @@ func (h *AgentPushHooks) onDomainDnsChanged(ctx context.Context, e Event) {
 // not have yet.
 func (h *AgentPushHooks) PushDomainDNS(ctx context.Context, d *models.Domain) error {
 	ctx, result := SynchronousAgentPushes(ctx)
-	h.onDomainDnsChanged(ctx, Event{Type: EventDomainDnsChanged, AccountID: d.AccountID, Domain: d})
+	e := Event{Type: EventDomainDnsChanged, AccountID: d.AccountID, Domain: d}
+	h.resourceTurns.inTurn(ctx, h.resourceTurns.turn, e, 0, func(ctx context.Context) { h.onDomainDnsChanged(ctx, e) })
 	err := result()
 	var rejected *agentRejection
 	if errors.As(err, &rejected) && rejected.message != "" {

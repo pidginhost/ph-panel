@@ -122,8 +122,8 @@ func TestAgentPushHooks_DomainLoadFailureSkipsPush(t *testing.T) {
 		ownerless.AccountID = uuid.Nil
 		var events []service.Event
 		for _, e := range domainEvents(&ownerless) {
-			// DnsChanged re-reads the domain row, which has its owner.
-			if e.Type != service.EventDomainDnsChanged {
+			// Domain events re-read the domain row, which has its owner.
+			if e.Type == service.EventAccountCreated {
 				events = append(events, e)
 			}
 		}

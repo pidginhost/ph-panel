@@ -83,6 +83,48 @@ func currentResourceEvent(ctx context.Context, db repo.DBTX, e Event) (*Event, e
 	}
 	var domainID uuid.UUID
 	switch e.Type {
+	case EventDatabaseCreated, EventDatabaseUpdated:
+		// The password travels only on the event.
+		if e.Database == nil {
+			return nil, nil
+		}
+		database, err := repo.NewDatabaseRepo(db).FindByID(ctx, e.Database.ID)
+		if err != nil {
+			return nil, fmt.Errorf("load event database: %w", err)
+		}
+		if database == nil || database.AccountID != e.AccountID {
+			return nil, nil
+		}
+		e.Database = database
+		return &e, nil
+	case EventDatabaseUserCreated, EventDatabaseUserUpdated:
+		if e.DatabaseUser == nil {
+			return nil, nil
+		}
+		user, err := repo.NewDatabaseUserRepo(db).FindByID(ctx, e.DatabaseUser.ID)
+		if err != nil {
+			return nil, fmt.Errorf("load event database user: %w", err)
+		}
+		if user == nil || user.AccountID != e.AccountID {
+			return nil, nil
+		}
+		e.DatabaseUser = user
+		return &e, nil
+	case EventDatabaseUserDeleted:
+		// Hard-deleted like a database, so the same name may be in use again.
+		if e.DatabaseUser == nil || e.DatabaseUser.AccountID != e.AccountID {
+			return nil, nil
+		}
+		var replaced bool
+		if err := db.QueryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM database_users WHERE account_id=$1 AND engine=$2 AND username=$3)`,
+			e.AccountID, e.DatabaseUser.Engine, e.DatabaseUser.Username).Scan(&replaced); err != nil {
+			return nil, fmt.Errorf("check replacement database user: %w", err)
+		}
+		if replaced {
+			return nil, nil
+		}
+		return &e, nil
 	case EventDatabaseDeleted:
 		// Database rows are hard-deleted before delivery. A delayed cascade
 		// must not drop a new database that has since claimed the same name.
@@ -144,7 +186,7 @@ func currentResourceEvent(ctx context.Context, db repo.DBTX, e Event) (*Event, e
 		}
 		e.Domain = domain
 		return &e, nil
-	case EventCronJobCreated:
+	case EventCronJobCreated, EventCronJobUpdated:
 		if e.CronJob == nil {
 			return nil, nil
 		}
@@ -156,6 +198,12 @@ func currentResourceEvent(ctx context.Context, db repo.DBTX, e Event) (*Event, e
 			return nil, nil
 		}
 		e.CronJob = job
+		return &e, nil
+	case EventCronJobDeleted:
+		// The row is gone and its ID is never used again.
+		if e.CronJob == nil || e.CronJob.AccountID != e.AccountID {
+			return nil, nil
+		}
 		return &e, nil
 	case EventTenantStatusChanged:
 		if e.Account == nil {
@@ -376,7 +424,7 @@ func liveWebNameExists(ctx context.Context, db repo.DBTX, name string, deletingA
 // Reload under the same account lock taken by changes to site names so a
 // delayed worker cannot restore an old alias or a placeholder.
 func (h *AgentPushHooks) orderedSiteHandler(handle EventHandler) EventHandler {
-	guarded := h.resourceHandler(handle)
+	guarded, ordered := h.resourceHandler(handle), h.domainHandler(handle)
 	return func(ctx context.Context, e Event) {
 		// A hosting account may use the same release folder, but its
 		// optional site can be disabled while a first publish is in flight.
@@ -395,14 +443,66 @@ func (h *AgentPushHooks) orderedSiteHandler(handle EventHandler) EventHandler {
 			guarded(ctx, e)
 			return
 		}
+		if account != nil || e.Type == EventAccountCreated {
+			handle(ctx, e)
+			return
+		}
+		ordered(ctx, e)
+	}
+}
+
+// heldTurnKey carries the account whose delivery turn a context runs in.
+type heldTurnKey struct{}
+
+// domainHandler delivers a domain push in the account's turn, from the row
+// as it is then. Unlike resourceHandler it holds no account lock and no
+// delivery slot: domain creation and DNS maintenance wait for that lock
+// while they hold the DNS fleet lock, and a nameserver change pushes every
+// zone at once.
+// shortcut: orders pushes within one panel process, lock the account when
+// several processes serve the same accounts.
+func (h *AgentPushHooks) domainHandler(handle EventHandler) EventHandler {
+	send := func(ctx context.Context, e Event) {
+		domain, err := h.domains.FindByID(ctx, e.Domain.ID)
+		if err != nil {
+			recordPushError(ctx, fmt.Errorf("load event domain: %w", err))
+			h.logger.WarnContext(ctx, "domain event not delivered", "event", e.Type, "account_id", e.AccountID, "error", err)
+			return
+		}
+		if domain == nil || domain.AccountID != e.AccountID || domain.Status == models.DomainStatusDeleted {
+			return
+		}
+		e.Domain = domain
 		handle(ctx, e)
+	}
+	inTurn := h.queued(func(ctx context.Context, e Event, timeout time.Duration) {
+		h.resourceTurns.inTurn(ctx, h.resourceTurns.turn, e, timeout, func(ctx context.Context) { send(ctx, e) })
+	})
+	return func(ctx context.Context, e Event) {
+		if e.Domain == nil {
+			return
+		}
+		// A delivery that changes DNS emits this inside its own turn.
+		if held, ok := ctx.Value(heldTurnKey{}).(uuid.UUID); ok && held == e.AccountID {
+			send(ctx, e)
+			return
+		}
+		inTurn(ctx, e)
 	}
 }
 
 func (h *AgentPushHooks) resourceHandler(handle EventHandler) EventHandler {
+	return h.queued(func(ctx context.Context, e Event, timeout time.Duration) {
+		h.resourceTurns.deliver(ctx, h.accounts, e, timeout, handle)
+	})
+}
+
+// queued runs deliver at once for a caller that waits, and otherwise in the
+// caller's ordered batch or a worker of its own.
+func (h *AgentPushHooks) queued(deliver func(context.Context, Event, time.Duration)) EventHandler {
 	return func(parent context.Context, e Event) {
 		if _, synchronous := parent.Value(pushErrorsKey{}).(*pushErrors); synchronous {
-			h.resourceTurns.deliver(parent, h.accounts, e, 0, handle)
+			deliver(parent, e, 0)
 			return
 		}
 		// Only identity crosses the goroutine boundary; callers may keep
@@ -436,8 +536,16 @@ func (h *AgentPushHooks) resourceHandler(handle EventHandler) EventHandler {
 			database := *e.Database
 			e.Database = &database
 		}
+		if e.DatabaseUser != nil {
+			user := *e.DatabaseUser
+			e.DatabaseUser = &user
+		}
+		if e.CronJob != nil {
+			cronJob := *e.CronJob
+			e.CronJob = &cronJob
+		}
 		job := func(ctx context.Context) {
-			h.resourceTurns.deliver(ctx, h.accounts, e, h.pushTimeout, handle)
+			deliver(ctx, e, h.pushTimeout)
 		}
 		if !deferAgentPush(parent, h.spawn, job) {
 			h.spawn(func() {
@@ -497,9 +605,9 @@ func newResourceGate() *resourceGate {
 	}
 }
 
-// enter waits for account's turn and a free slot. The returned release
-// must be called once the delivery has finished.
-func (g *resourceGate) enter(ctx context.Context, account uuid.UUID) (release func(), err error) {
+// turn waits for account's turn. The returned release must be called once
+// the delivery has finished.
+func (g *resourceGate) turn(ctx context.Context, account uuid.UUID) (release func(), err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -525,16 +633,31 @@ func (g *resourceGate) enter(ctx context.Context, account uuid.UUID) (release fu
 		leave()
 		return nil, ctx.Err()
 	}
+	release = func() {
+		<-turn.token
+		leave()
+	}
+	if err := ctx.Err(); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
+}
+
+// enter waits for account's turn and a free slot.
+func (g *resourceGate) enter(ctx context.Context, account uuid.UUID) (release func(), err error) {
+	leave, err := g.turn(ctx, account)
+	if err != nil {
+		return nil, err
+	}
 	select {
 	case g.slots <- struct{}{}:
 	case <-ctx.Done():
-		<-turn.token
 		leave()
 		return nil, ctx.Err()
 	}
 	release = func() {
 		<-g.slots
-		<-turn.token
 		leave()
 	}
 	// A ready slot and cancellation can win the same select. Do not
@@ -547,7 +670,12 @@ func (g *resourceGate) enter(ctx context.Context, account uuid.UUID) (release fu
 }
 
 func (g *resourceGate) deliver(ctx context.Context, accounts *repo.AccountRepo, e Event, timeout time.Duration, handle EventHandler) {
-	release, err := g.enter(ctx, e.AccountID)
+	g.inTurn(ctx, g.enter, e, timeout, func(ctx context.Context) { guardResourceEvent(ctx, accounts, e, handle) })
+}
+
+// inTurn runs fn once wait, turn or enter, has admitted e's account.
+func (g *resourceGate) inTurn(ctx context.Context, wait func(context.Context, uuid.UUID) (func(), error), e Event, timeout time.Duration, fn func(context.Context)) {
+	release, err := wait(ctx, e.AccountID)
 	if err != nil {
 		err = fmt.Errorf("wait for resource delivery turn: %w", err)
 		recordPushError(ctx, err)
@@ -562,5 +690,5 @@ func (g *resourceGate) deliver(ctx context.Context, accounts *repo.AccountRepo, 
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
-	guardResourceEvent(ctx, accounts, e, handle)
+	fn(context.WithValue(ctx, heldTurnKey{}, e.AccountID))
 }
