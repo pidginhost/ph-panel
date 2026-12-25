@@ -34,6 +34,28 @@ func TestInviteWriterPutsEventIntoDefaultCalendar(t *testing.T) {
 	}
 }
 
+func TestInviteWriterRemovesAcceptedEvent(t *testing.T) {
+	sess := eventSession()
+	be := &fakeEventBackend{}
+	w := NewInviteWriter(be, revealWith(sess, "pw"), staticSession(sess))
+	if err := w.RemoveEvent(context.Background(), " evt-42@example.org "); err != nil {
+		t.Fatalf("RemoveEvent: %v", err)
+	}
+	want := be.panelResourcePath(sess.EmailAccountID, DefaultCalendarSlug, inviteResourceID("evt-42@example.org")+".ics")
+	if len(be.deleted) != 1 || be.deleted[0] != want {
+		t.Fatalf("deleted %v, want %s", be.deleted, want)
+	}
+
+	be.delErr = davNotFound("event")
+	if err := w.RemoveEvent(context.Background(), "never-accepted"); err != nil {
+		t.Fatalf("an event that is not stored is no error: %v", err)
+	}
+	be.delErr = davBadRequest("no")
+	if err := w.RemoveEvent(context.Background(), "evt"); err == nil {
+		t.Fatal("other failures must be reported")
+	}
+}
+
 func TestInviteWriterDeterministicResourceID(t *testing.T) {
 	const uid = "evt-42@example.org"
 	first := inviteResourceID(uid)

@@ -27,9 +27,10 @@ type CalendarReplySender interface {
 }
 
 // CalendarInviteWriter stores the accepted event in the recipient's own
-// calendar. Declines do not call it.
+// calendar. A decline removes the event an earlier acceptance stored.
 type CalendarInviteWriter interface {
 	WriteAcceptedEvent(ctx context.Context, ics []byte) error
+	RemoveEvent(ctx context.Context, uid string) error
 }
 
 // InviteAttendeeWire is one ATTENDEE row the invite card renders.
@@ -182,8 +183,8 @@ func rsvpSubjectPrefix(partStat string) string {
 
 // CalendarRsvp returns the Calendar/rsvp handler. It parses the invite,
 // emails a METHOD:REPLY carrying the owner's PARTSTAT to the organizer,
-// and (for accept / tentative) writes the event into the owner's
-// calendar.
+// and writes the event into the owner's calendar, or removes it from
+// there on a decline.
 func CalendarRsvp(deps CalendarRsvpDeps) wmhttp.Handler {
 	return func(ctx context.Context, raw json.RawMessage) (any, error) {
 		s, ok := SessionFromContext(ctx)
@@ -251,14 +252,17 @@ func CalendarRsvp(deps CalendarRsvpDeps) wmhttp.Handler {
 		if err := deps.Reply.SendReply(ctx, s.EmailAccountID, inv.Organizer, subject, replyICS); err != nil {
 			return nil, internalProblem("could not send reply to the organizer")
 		}
-		if len(eventICS) > 0 {
-			if err := deps.Writer.WriteAcceptedEvent(ctx, eventICS); err != nil {
-				var p *wmhttp.Problem
-				if errors.As(err, &p) {
-					return nil, p
-				}
-				return nil, internalProblem("could not write event to calendar")
+		if partStat == imip.PartStatDeclined {
+			err = deps.Writer.RemoveEvent(ctx, inv.UID)
+		} else {
+			err = deps.Writer.WriteAcceptedEvent(ctx, eventICS)
+		}
+		if err != nil {
+			var p *wmhttp.Problem
+			if errors.As(err, &p) {
+				return nil, p
 			}
+			return nil, internalProblem("could not update the calendar")
 		}
 
 		return CalendarRsvpOut{OK: true, PartStat: strings.ToLower(partStat)}, nil

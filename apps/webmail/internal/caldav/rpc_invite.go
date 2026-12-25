@@ -14,6 +14,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"net/http"
 	"strings"
 
 	goical "github.com/emersion/go-ical"
@@ -62,21 +63,41 @@ func (w *InviteWriter) WriteAcceptedEvent(ctx context.Context, ics []byte) error
 	if uid == "" {
 		return rpcInternalProblem("invite event has no UID")
 	}
-	resource := inviteResourceID(uid) + ".ics"
+	return w.withEventPath(ctx, uid, func(authCtx context.Context, path string) error {
+		_, putErr := w.backend.PutCalendarObject(authCtx, path, cal, &wcaldav.PutCalendarObjectOptions{})
+		return putErr
+	})
+}
 
+// RemoveEvent deletes the event an earlier acceptance of the invitation
+// stored. It is not an error when there is none.
+func (w *InviteWriter) RemoveEvent(ctx context.Context, uid string) error {
+	if w.backend == nil || w.reveal == nil || w.getSess == nil {
+		return errors.New("caldav: InviteWriter is not wired")
+	}
+	return w.withEventPath(ctx, strings.TrimSpace(uid), func(authCtx context.Context, path string) error {
+		err := w.backend.DeleteCalendarObject(authCtx, path)
+		if code, ok := extractHTTPStatus(err); ok && code == http.StatusNotFound {
+			return nil
+		}
+		return err
+	})
+}
+
+// withEventPath runs fn with the session's DAV credentials and the path of the
+// invitation's event in the default calendar.
+func (w *InviteWriter) withEventPath(ctx context.Context, uid string, fn func(ctx context.Context, path string) error) error {
 	sess, ok := w.getSess(ctx)
 	if !ok || sess.ID == uuid.Nil {
 		return rpcUnauthenticatedProblem()
 	}
-	err = w.reveal.WithRevealedPassword(ctx, sess.ID, func(s session.Session, pw []byte) error {
+	err := w.reveal.WithRevealedPassword(ctx, sess.ID, func(s session.Session, pw []byte) error {
 		authCtx, cred, idErr := authContextForSession(ctx, s, pw)
 		if idErr != nil {
 			return idErr
 		}
 		defer cred.clear()
-		path := w.backend.panelResourcePath(s.EmailAccountID, DefaultCalendarSlug, resource)
-		_, putErr := w.backend.PutCalendarObject(authCtx, path, cal, &wcaldav.PutCalendarObjectOptions{})
-		return putErr
+		return fn(authCtx, w.backend.panelResourcePath(s.EmailAccountID, DefaultCalendarSlug, inviteResourceID(uid)+".ics"))
 	})
 	if err != nil {
 		if errors.Is(err, session.ErrNotFound) {
