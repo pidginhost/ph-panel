@@ -71,6 +71,10 @@ export interface ComposeState {
   // outgoing message (Disposition-Notification-To header + a recorded
   // pending expectation). Local-only toggle; the server does the work.
   requestReceipt: boolean;
+  // inReplyTo and references tie a reply to its conversation. They are not
+  // part of the saved draft.
+  inReplyTo: string;
+  references: string[];
   contentVersion: number;
   // revision is the agent's "<uidvalidity>:<uid>" string for the
   // current draft saved on the agent. Echoed back on every
@@ -107,6 +111,8 @@ const initial = {
   signOpenpgp: false,
   encryptOpenpgp: false,
   requestReceipt: false,
+  inReplyTo: "",
+  references: [] as string[],
   contentVersion: 0,
   revision: "",
   dirty: false,

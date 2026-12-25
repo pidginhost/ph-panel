@@ -27,15 +27,17 @@ interface Props {
   onChange(id: string): void;
 }
 
+export const identitiesQuery = {
+  queryKey: ["identities"],
+  queryFn: async () => {
+    const body = await call<IdentityGetBody>("Identity/get");
+    return body?.list ?? [];
+  },
+  staleTime: 5 * 60_000,
+};
+
 export function SignaturePicker({ identityId, onChange }: Props) {
-  const { data } = useQuery({
-    queryKey: ["identities"],
-    queryFn: async () => {
-      const body = await call<IdentityGetBody>("Identity/get");
-      return body?.list ?? [];
-    },
-    staleTime: 5 * 60_000,
-  });
+  const { data } = useQuery(identitiesQuery);
 
   // Auto-select the default identity (or the first) once the list loads so
   // a send is never left with an empty identity_id, which the server

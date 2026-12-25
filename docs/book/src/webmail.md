@@ -93,6 +93,15 @@ outbound HTTPS to the push services.
 Native mobile push (APNs/FCM) is not implemented; it is a tracked
 follow-up.
 
+## Replies and forwards
+
+Reply, Reply all and Forward open the composer with the recipients, the
+subject and the quoted message. The quote passes the same sanitiser as the
+reading pane and carries no images. A forward does not include the
+attachments of the original message; the composer says so. An unfinished
+message in the composer is saved to Drafts first. Saved drafts do not keep
+the link to the conversation.
+
 ## Remote images
 
 The image proxy checks the upstream `Content-Type` before reading the

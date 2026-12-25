@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, useLocation } from "react-router";
 
 const callMock = vi.fn();
 const editorPropsMock = vi.hoisted(() => vi.fn());
@@ -57,6 +57,10 @@ function message(overrides: Partial<MessageData> = {}): MessageData {
   };
 }
 
+function Where() {
+  return <div data-testid="location">{JSON.stringify(useLocation())}</div>;
+}
+
 function renderQuickReply(
   msg: MessageData,
   props: { onSent?: () => void } = {},
@@ -68,6 +72,7 @@ function renderQuickReply(
     <QueryClientProvider client={qc}>
       <MemoryRouter>
         <QuickReply message={msg} threadId="t-1" onSent={props.onSent} />
+        <Where />
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -113,6 +118,21 @@ describe("QuickReply", () => {
     await waitFor(() => expect(body).toHaveFocus());
     expect(editorPropsMock).toHaveBeenCalledWith(
       expect.objectContaining({ autoFocus: true, html: "" }),
+    );
+  });
+
+  it("hands the started reply over to the full composer", async () => {
+    const user = userEvent.setup();
+    renderQuickReply(message());
+    await user.click(screen.getByRole("button", { name: /reply to/i }));
+    await user.type(screen.getByLabelText("reply body"), "thanks");
+    await user.click(screen.getByRole("button", { name: /open in composer/i }));
+    expect(JSON.parse(screen.getByTestId("location").textContent!)).toMatchObject(
+      {
+        pathname: "/compose",
+        search: "?reply=t-1",
+        state: { bodyHtml: "<p>thanks</p>", bodyText: "thanks", cc: [], bcc: [] },
+      },
     );
   });
 

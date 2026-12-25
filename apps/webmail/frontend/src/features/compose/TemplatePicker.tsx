@@ -43,10 +43,10 @@ interface TemplateSetBody {
 const TEMPLATE_QUERY_KEY = ["templates"] as const;
 const TEMPLATE_CREATE_ID = "new";
 
-// draftHasContent reports whether the composer holds work that applying a
-// template would overwrite, so apply only prompts when there is something
-// to lose.
-function draftHasContent(): boolean {
+// draftHasContent reports whether the composer holds work that a template or
+// a reply would overwrite, so they only prompt when there is something to
+// lose.
+export function draftHasContent(): boolean {
   const s = useCompose.getState();
   return (
     s.subject.trim() !== "" ||

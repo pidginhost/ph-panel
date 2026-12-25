@@ -3,7 +3,8 @@
 // Renders the full composer: signature picker, recipient chips, subject,
 // rich-text editor, and attachment drop zone, with a Send / Cancel header.
 // On mount we either hydrate an existing draft (when the URL carries a
-// `:draftId`) or prepare a fresh draft id so the autosave hook always has
+// `:draftId`), prefill a reply or forward (`?reply=` or `?forward=` with a
+// thread id), or prepare a fresh draft id so the autosave hook always has
 // a target to update. Panel locality creates the row immediately; agent
 // locality mints the UUID client-side and saves it on the first edit.
 //
@@ -16,8 +17,13 @@
 // from the `react-router` package; there is no `react-router-dom` peer.
 
 import { useEffect, useState } from "react";
-import { useNavigate, useParams, useSearchParams } from "react-router";
-import { useQuery } from "@tanstack/react-query";
+import {
+  useLocation,
+  useNavigate,
+  useParams,
+  useSearchParams,
+} from "react-router";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { call, RpcError } from "@/lib/rpc";
 import { loadDAVLocality } from "@/lib/dav";
 import {
@@ -41,8 +47,10 @@ import { textToHtml } from "./textToHtml";
 import { Editor } from "./Editor";
 import { RecipientField } from "./RecipientField";
 import { AttachmentDropZone } from "./AttachmentDropZone";
-import { SignaturePicker } from "./SignaturePicker";
-import { TemplatePicker } from "./TemplatePicker";
+import { identitiesQuery, SignaturePicker } from "./SignaturePicker";
+import { draftHasContent, TemplatePicker } from "./TemplatePicker";
+import { threadQuery } from "@/features/message/threadQuery";
+import { forwardDraft, replyDraft, type StartedReply } from "./replyDraft";
 
 interface DraftRow {
   id: string;
@@ -125,12 +133,15 @@ function decodeBase64UTF8(encoded: string): string {
 export default function Compose() {
   const { draftId: routeDraftId } = useParams<{ draftId: string }>();
   const [searchParams] = useSearchParams();
+  const location = useLocation();
+  const queryClient = useQueryClient();
   const nav = useNavigate();
 
   const state = useCompose();
   const { flushNow, saveFailed } = useDraftSync();
   const [sendError, setSendError] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [attachmentsLeftOut, setAttachmentsLeftOut] = useState(false);
   const smimeCertsQuery = useQuery({
     queryKey: ["smime-certs"],
     queryFn: async () => {
@@ -155,6 +166,23 @@ export default function Compose() {
   useEffect(() => {
     let cancelled = false;
     void (async () => {
+      setAttachmentsLeftOut(false);
+      const replyThread = searchParams.get("reply");
+      const thread = replyThread ?? searchParams.get("forward");
+      if (!routeDraftId && thread) {
+        if (!(await makeRoomForReply()) || cancelled) return;
+        const started = location.state as StartedReply | null;
+        useCompose.setState({ ...started, dirty: started !== null });
+        try {
+          await fillFromThread(thread, replyThread !== null, () => cancelled);
+        } catch (err) {
+          console.warn("load original message failed", err);
+          if (!cancelled) {
+            setSendError("Could not load the original message.");
+          }
+        }
+        if (cancelled) return;
+      }
       let locality: "panel" | "agent" = "panel";
       try {
         locality = await loadDAVLocality();
@@ -192,6 +220,8 @@ export default function Compose() {
             bodyHtml: draft.body_html || textToHtml(draft.body_text ?? ""),
             bodyText: draft.body_text ?? "",
             attachments: draft.attachments ?? [],
+            inReplyTo: "",
+            references: [],
             contentVersion: draft.content_version ?? 1,
             dirty: false,
           });
@@ -228,9 +258,62 @@ export default function Compose() {
     return () => {
       cancelled = true;
     };
-    // `searchParams` is included so URL-driven reply/forward bootstraps land
-    // here in a future iteration without changing the effect signature.
+    // The location state only changes together with the URL.
   }, [routeDraftId, searchParams]);
+
+  // makeRoomForReply saves an unfinished message to Drafts and clears the
+  // composer. It returns false when the user keeps that message instead.
+  async function makeRoomForReply(): Promise<boolean> {
+    try {
+      await flushNow();
+      // The identity picker may have changed the draft during that save.
+      await flushNow();
+    } catch (err) {
+      console.warn("draft flush before reply failed", err);
+    }
+    if (
+      useCompose.getState().dirty &&
+      draftHasContent() &&
+      !window.confirm(
+        "Your unfinished message could not be saved. Replace it?",
+      )
+    ) {
+      return false;
+    }
+    useCompose.getState().reset();
+    return true;
+  }
+
+  async function fillFromThread(
+    threadId: string,
+    isReply: boolean,
+    isCancelled: () => boolean,
+  ): Promise<void> {
+    const [{ messages }, identities] = await Promise.all([
+      queryClient.ensureQueryData(threadQuery(threadId)),
+      queryClient.ensureQueryData(identitiesQuery).catch(() => []),
+    ]);
+    if (isCancelled()) return;
+    const message = messages.at(-1);
+    if (!message) throw new Error("the thread has no messages");
+    const draft = isReply
+      ? replyDraft(message, {
+          all: searchParams.has("all"),
+          own: identities.map((i) => i.from_email),
+        })
+      : forwardDraft(message);
+    setAttachmentsLeftOut(!isReply && (message.attachments ?? []).length > 0);
+    // Keep what the user wrote in the quick reply or while this loaded.
+    useCompose.setState((s) => ({
+      ...draft,
+      to: [...new Set([...draft.to, ...s.to])],
+      cc: [...new Set([...draft.cc, ...s.cc])],
+      subject: s.subject || draft.subject,
+      bodyHtml: s.bodyHtml + draft.bodyHtml,
+      bodyText: s.bodyText + draft.bodyText,
+      dirty: true,
+    }));
+  }
 
   function hydrateAgentDraft(fallbackDraftId: string, body: DraftAgentGetBody) {
     const mimeBase64 = body.mime_body_base64 ?? "";
@@ -274,6 +357,8 @@ export default function Compose() {
       bodyHtml: parsed.bodyHtml || textToHtml(parsed.bodyText),
       bodyText: parsed.bodyText,
       attachments,
+      inReplyTo: "",
+      references: [],
       contentVersion: 0,
       revision: body.revision ?? "",
       dirty: false,
@@ -309,6 +394,8 @@ export default function Compose() {
         subject: snapshot.subject,
         body_html: bodyHtml,
         body_text: bodyText,
+        in_reply_to: snapshot.inReplyTo,
+        references: snapshot.references,
         attachments: snapshot.attachments.map(sendAttachmentPayload),
         sign_smime: snapshot.signSmime,
         sign_openpgp: snapshot.signOpenpgp,
@@ -653,6 +740,15 @@ export default function Compose() {
           onChange={(html, text) => state.setBody(html, text)}
         />
       </div>
+      {attachmentsLeftOut && (
+        <p
+          role="status"
+          className="shrink-0 border-t border-border bg-muted px-4 py-2 text-sm text-foreground"
+        >
+          The attachments of the original message are not included. Download
+          them and add them here if you need them.
+        </p>
+      )}
       {uploadError && (
         <p
           role="alert"
