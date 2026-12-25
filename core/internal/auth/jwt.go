@@ -65,6 +65,7 @@ type Claims struct {
 // user. Its session version is the one the actor had then, so the session
 // ends when the actor's password changes.
 type Actor struct {
+	Parent         *Actor    `json:"act,omitempty"`
 	UserID         uuid.UUID `json:"user_id"`
 	SessionVersion int64     `json:"session_version"`
 }
@@ -90,6 +91,7 @@ type RefreshClaims struct {
 
 // BootstrapClaims represents the JWT claims for app bootstrap tokens.
 type BootstrapClaims struct {
+	Actor       *Actor      `json:"act,omitempty"`
 	UserID      uuid.UUID   `json:"user_id"`
 	AccountID   uuid.UUID   `json:"account_id"`
 	App         string      `json:"app"`
@@ -163,8 +165,15 @@ func GenerateActorRefreshToken(secret string, ttl time.Duration, userID uuid.UUI
 
 // GenerateBootstrapToken creates a short-lived token for app session bootstrap.
 func GenerateBootstrapToken(secret string, userID, accountID uuid.UUID, app string, credentials interface{}) (string, error) {
+	return GenerateActorBootstrapToken(secret, userID, accountID, app, credentials, nil)
+}
+
+// GenerateActorBootstrapToken carries the actor even on direct connections
+// that do not need a panel access token.
+func GenerateActorBootstrapToken(secret string, userID, accountID uuid.UUID, app string, credentials interface{}, actor *Actor) (string, error) {
 	now := time.Now()
 	claims := BootstrapClaims{
+		Actor:       actor,
 		UserID:      userID,
 		AccountID:   accountID,
 		App:         app,

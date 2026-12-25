@@ -34,6 +34,12 @@ func ActorFromCtx(ctx context.Context) *auth.Actor {
 	return actor
 }
 
+// HandoffActor captures the authenticated session before the browser
+// crosses origins. A later exchange must not adopt a newer session version.
+func HandoffActor(ctx context.Context) auth.Actor {
+	return auth.Actor{UserID: UserIDFromCtx(ctx), SessionVersion: SessionVersionFromCtx(ctx), Parent: ActorFromCtx(ctx)}
+}
+
 // SessionVersionFromCtx carries the authenticated snapshot into app tokens.
 func SessionVersionFromCtx(ctx context.Context) int64 {
 	v, _ := ctx.Value(CtxSessionVersion).(int64)
@@ -83,6 +89,7 @@ func Authenticator(jwtSecrets []string, users *repo.UserRepo, redis *redis_store
 // userFinder loads the user a credential belongs to.
 type userFinder interface {
 	FindByID(context.Context, uuid.UUID) (*models.User, error)
+	ResolveActor(context.Context, *auth.Actor, uuid.UUID) (*models.User, error)
 }
 
 // accessTokenBlocklist reports whether an access token's jti was revoked
@@ -187,12 +194,12 @@ func (a jwtAuth) authenticate(w http.ResponseWriter, r *http.Request, tokenStrin
 	// An impersonated session lasts no longer than the access of the owner
 	// or reseller who opened it.
 	if claims.Actor != nil {
-		actor, err := a.users.FindByID(r.Context(), claims.Actor.UserID)
+		actor, err := a.users.ResolveActor(r.Context(), claims.Actor, user.ID)
 		if err != nil {
 			http.Error(w, `{"error":"auth backend unavailable"}`, http.StatusServiceUnavailable)
 			return nil, false
 		}
-		if !claims.Actor.Valid(actor) {
+		if actor == nil {
 			http.Error(w, `{"error":"token revoked"}`, http.StatusUnauthorized)
 			return nil, false
 		}

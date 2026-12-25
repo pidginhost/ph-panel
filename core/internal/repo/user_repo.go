@@ -112,7 +112,10 @@ func (r *UserRepo) Create(ctx context.Context, u *models.User) error {
 func (r *UserRepo) Update(ctx context.Context, u *models.User) error {
 	_, err := r.db.ExecContext(ctx,
 		`UPDATE users SET email=$2, username=$3, plan_id=$4, display_name=$5, status=$6,
-		 allowed_node_ids=$7, updated_at=NOW()
+		 allowed_node_ids=$7,
+		 session_version=session_version + CASE
+		   WHEN role IN ('owner','reseller') AND status='active' AND $6::user_status <> 'active' THEN 1 ELSE 0 END,
+		 updated_at=NOW()
 		 WHERE id=$1`,
 		u.ID, u.Email, u.Username, u.PlanID, u.DisplayName, u.Status,
 		pq.Array(u.AllowedNodeIDs),
@@ -139,7 +142,8 @@ func (r *UserRepo) UpdateReseller(ctx context.Context, id uuid.UUID, c ResellerC
 		plan_id=COALESCE($5, plan_id),
 		allowed_node_ids=COALESCE($6::uuid[], allowed_node_ids),
 		password_hash=COALESCE(NULLIF($7, ''), password_hash),
-		session_version=session_version + CASE WHEN $7 = '' THEN 0 ELSE 1 END,
+		session_version=session_version + CASE
+		   WHEN $7 <> '' OR (status='active' AND $4 NOT IN ('','active')) THEN 1 ELSE 0 END,
 		updated_at=NOW()
 		WHERE id=$1 AND role='reseller' RETURNING `+userColumns,
 		id, c.Email, c.DisplayName, c.Status, c.PlanID, pq.Array(c.AllowedNodeIDs), c.PasswordHash))

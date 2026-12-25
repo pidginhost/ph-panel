@@ -2455,7 +2455,16 @@ and also applies to cPanel imports and mail orphan adoption. Adoption accepts
 catch-all forwarders and resolves mixed-case parent domains, but never attaches
 mail to a deleted domain.
 
+## Changing the main domain
+
+A new main domain must fit a DNS zone and pass the same name checks as
+at account creation. You can select a domain the account already hosts.
+Changing this setting alone does not create a site or DNS zone.
+
 ## Launching tenant apps
+
+An app switched off for the account returns `403 app_disabled` even if a
+saved connection is missing or invalid.
 
 The account SPA launches the file, database and DNS managers with a
 short-lived launch token. Every panel URL in that token comes from
@@ -2482,10 +2491,14 @@ management UI. Owner sessions stay on the admin origin; reseller sessions
 are restored from tab-scoped storage when the handoff stays on the account
 origin.
 
-The tenant session ends when the owner or reseller who opened it is suspended,
-deleted or changes password. A reseller who no longer owns the account loses it
-at the next token refresh. API tokens created during impersonation belong to
-the tenant and stay valid until they are revoked.
+The panel checks each operator on handoff, on every request and at refresh.
+If an owner signs in as a reseller and then as a tenant, both operators must
+remain active. Changing an operator password or suspending a reseller
+invalidates pending handoffs and sessions. Reactivation does not restore them.
+A reseller who loses the account loses access on the next request.
+These checks cover app calls to the panel. Direct connections to external
+services have their own sessions. API tokens created during impersonation
+belong to the tenant and stay valid until they are revoked.
 
 For this to work the panel must know both external origins:
 

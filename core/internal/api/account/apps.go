@@ -83,6 +83,26 @@ func (h *Handler) GetAppSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var conn *models.AppConnection
+	if appName != "dns-manager" {
+		conn, err = h.appConns.FindByAccountAndApp(r.Context(), accountID, appName)
+		if err != nil {
+			httputil.RespondError(w, http.StatusInternalServerError, "connection_lookup_failed")
+			return
+		}
+	}
+
+	disabled, err := h.appReg.Disabled(r.Context(), accountID, appName)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "app launch: read app switch", "account_id", accountID, "app", appName, "error", err)
+		httputil.RespondError(w, http.StatusInternalServerError, "internal_error")
+		return
+	}
+	if disabled {
+		httputil.RespondError(w, http.StatusForbidden, "app_disabled")
+		return
+	}
+
 	var credentials map[string]interface{}
 
 	if appName == "dns-manager" {
@@ -99,12 +119,6 @@ func (h *Handler) GetAppSession(w http.ResponseWriter, r *http.Request) {
 			"api_token": panelToken,
 		}
 	} else {
-		// Other apps — look up the stored connection
-		conn, err := h.appConns.FindByAccountAndApp(r.Context(), accountID, appName)
-		if err != nil {
-			httputil.RespondError(w, http.StatusInternalServerError, "connection_lookup_failed")
-			return
-		}
 		// Rows stored before the protocol allowlist existed, such as the old
 		// "sftp" file manager default, are ignored so the launch takes the
 		// same path as an account with no stored connection. Nothing from
@@ -158,22 +172,11 @@ func (h *Handler) GetAppSession(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	disabled, err := h.appReg.Disabled(r.Context(), accountID, appName)
-	if err != nil {
-		slog.ErrorContext(r.Context(), "app launch: read app switch", "account_id", accountID, "app", appName, "error", err)
-		httputil.RespondError(w, http.StatusInternalServerError, "internal_error")
-		return
-	}
-	if disabled {
-		httputil.RespondError(w, http.StatusForbidden, "app_disabled")
-		return
-	}
-
 	credentials["origin_panel_url"] = panelURL
 
 	// Generate bootstrap token
-	token, err := auth.GenerateBootstrapToken(
-		h.config.JWTSecret, userID, accountID, appName, credentials,
+	token, err := auth.GenerateActorBootstrapToken(
+		h.config.JWTSecret, userID, accountID, appName, credentials, mw.ActorFromCtx(r.Context()),
 	)
 	if err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "bootstrap_token_failed")

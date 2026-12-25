@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	"github.com/pidginhost/ph-panel/core/internal/domainname/domainnametest"
 	"github.com/pidginhost/ph-panel/core/internal/models"
 	"github.com/pidginhost/ph-panel/core/internal/repo"
 )
@@ -39,8 +40,31 @@ func TestResellerUpdateAccountValidatesMainDomain(t *testing.T) {
 		require.Equal(t, before.MainDomain, stored)
 	}
 
+	domain := func(id uuid.UUID) string {
+		d := &models.Domain{AccountID: id, Name: uuid.NewString() + ".example.com", Type: models.DomainTypeAddon, Status: models.DomainStatusActive}
+		require.NoError(t, repo.NewDomainRepo(db).Create(t.Context(), d))
+		t.Cleanup(func() { _, err := db.Exec("DELETE FROM domains WHERE id=$1", d.ID); require.NoError(t, err) })
+		return d.Name
+	}
+	foreign := domain(seedAccount(t, db, resellerID))
+	for _, candidate := range []string{foreign, "www." + foreign} {
+		status, _, stored := update(candidate)
+		require.Equal(t, http.StatusConflict, status)
+		require.Equal(t, before.MainDomain, stored)
+	}
+
+	status, got, stored := update(domainnametest.OfLength("long-"+uuid.NewString()[:8], 235))
+	require.Equal(t, http.StatusUnprocessableEntity, status)
+	require.Equal(t, "domain_name_too_long", got)
+	require.Equal(t, before.MainDomain, stored)
+
+	own := domain(accountID)
+	status, _, stored = update(own)
+	require.Equal(t, http.StatusOK, status)
+	require.Equal(t, own, stored)
+
 	name := uuid.NewString()[:8] + ".example.com"
-	status, _, stored := update("NEW-" + name + ".")
+	status, _, stored = update("NEW-" + name + ".")
 	require.Equal(t, http.StatusOK, status)
 	require.Equal(t, "new-"+name, stored)
 

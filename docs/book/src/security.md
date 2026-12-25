@@ -404,7 +404,10 @@ Suspended accounts return `401 invalid_credentials` for a wrong password,
 which counts toward the login failure limit. A correct password returns
 `403 account_suspended` without increasing or clearing the failure counter.
 Attempts count before the password check, so parallel requests cannot exceed
-the limit. A successful login clears only the failures of its own username.
+the limit. A correct password for an active account clears only failures
+already recorded for that exact username when the check started. It does
+not extend the wait for other users. Login requests over 16 KiB return
+`413 request_body_too_large`.
 Once the client is locked out, both return `429` until the lockout expires.
 
 Admin/reseller mutating endpoints also keep their Redis-backed per-user mutation

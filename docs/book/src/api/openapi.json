@@ -10513,7 +10513,7 @@
           }
         },
         "security": [],
-        "summary": "Authenticates a user with email and password.",
+        "summary": "Authenticates a user with username and password.",
         "tags": [
           "Public"
         ]

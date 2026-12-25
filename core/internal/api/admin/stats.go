@@ -172,8 +172,7 @@ func (h *Handler) Impersonate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	actorID := mw.UserIDFromCtx(r.Context())
-	code, err := impersonation.Create(r.Context(), h.redis, actorID, user.ID, impersonation.DefaultTTL)
+	code, err := impersonation.Create(r.Context(), h.redis, mw.HandoffActor(r.Context()), user.ID, impersonation.DefaultTTL)
 	if err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "handoff_failed")
 		return

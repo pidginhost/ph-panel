@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -13,9 +14,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	"github.com/pidginhost/ph-panel/core/internal/auth"
 	"github.com/pidginhost/ph-panel/core/internal/config"
 	"github.com/pidginhost/ph-panel/core/internal/impersonation"
 	"github.com/pidginhost/ph-panel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
 )
 
 // guessingRouter serves the real router without the coarse per-IP limiter,
@@ -90,6 +93,16 @@ func TestAuthLogin_GuessLimitHolds_Integration(t *testing.T) {
 		require.Equal(t, loginMaxFailures, checked)
 	})
 
+	t.Run("exact username and shared address", func(t *testing.T) {
+		const ip = "198.51.100.87"
+		for _, name := range []string{strings.ToUpper(own), " " + own, own + " ", strings.Repeat("x", 10000), "bad\x00name"} {
+			t.Cleanup(func() { require.NoError(t, redis.ResetLoginFailures(context.Background(), ip, name)) })
+			require.Equal(t, http.StatusUnauthorized, guess(ip, name, uuid.NewString()))
+		}
+		require.Equal(t, http.StatusTooManyRequests, guess(ip, victim, uuid.NewString()))
+		require.Equal(t, http.StatusRequestEntityTooLarge, guess(ip, strings.Repeat("x", 1<<20), uuid.NewString()))
+	})
+
 	t.Run("parallel guesses", func(t *testing.T) {
 		const ip = "198.51.100.82"
 		reset(ip)
@@ -151,16 +164,38 @@ func TestImpersonatedSessionEndsWithItsActor_Integration(t *testing.T) {
 	router := guessingRouter(t, Deps{DB: db, Redis: redis})
 	const ip = "198.51.100.84"
 
-	for name, tc := range map[string]struct {
-		change string
-		// accessLives: the change is only seen at the next refresh.
-		accessLives bool
-	}{
-		"suspended":        {change: `UPDATE users SET status='suspended' WHERE id=$1`},
-		"deleted":          {change: `UPDATE users SET status='deleted' WHERE id=$1`},
-		"password changed": {change: `UPDATE users SET session_version=session_version+1 WHERE id=$1`},
-		"demoted":          {change: `UPDATE users SET role='account' WHERE id=$1`},
-		"lost the account": {change: `UPDATE accounts SET reseller_id=user_id WHERE reseller_id=$1`, accessLives: true},
+	users := repo.NewUserRepo(db)
+	mutate := func(query string) func(*testing.T, uuid.UUID) {
+		return func(t *testing.T, id uuid.UUID) {
+			_, err := db.Exec(query, id)
+			require.NoError(t, err)
+		}
+	}
+	restore := func(t *testing.T, id uuid.UUID) {
+		user, err := users.UpdateReseller(t.Context(), id, repo.ResellerChange{Status: models.StatusActive})
+		require.NoError(t, err)
+		require.NotNil(t, user)
+		require.Equal(t, models.StatusActive, user.Status)
+	}
+	for name, change := range map[string]func(*testing.T, uuid.UUID){
+		"suspended":        mutate(`UPDATE users SET status='suspended' WHERE id=$1`),
+		"deleted":          mutate(`UPDATE users SET status='deleted' WHERE id=$1`),
+		"password changed": mutate(`UPDATE users SET session_version=session_version+1 WHERE id=$1`),
+		"demoted":          mutate(`UPDATE users SET role='account' WHERE id=$1`),
+		"lost the account": mutate(`UPDATE accounts SET reseller_id=user_id WHERE reseller_id=$1`),
+		"reactivated after suspension": func(t *testing.T, id uuid.UUID) {
+			_, err := users.UpdateReseller(t.Context(), id, repo.ResellerChange{Status: models.StatusSuspended})
+			require.NoError(t, err)
+			restore(t, id)
+		},
+		"restored after deletion": func(t *testing.T, id uuid.UUID) {
+			actor, err := users.FindByID(t.Context(), id)
+			require.NoError(t, err)
+			require.NotNil(t, actor)
+			actor.Status = models.StatusDeleted
+			require.NoError(t, users.Update(t.Context(), actor))
+			restore(t, id)
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			actorID, _ := seedUser(t, db, models.RoleReseller)
@@ -168,7 +203,7 @@ func TestImpersonatedSessionEndsWithItsActor_Integration(t *testing.T) {
 			seedAccount(t, db, tenantID, actorID)
 			t.Cleanup(func() { require.NoError(t, redis.RevokeAllSessions(context.Background(), tenantID)) })
 
-			code, err := impersonation.Create(t.Context(), redis, actorID, tenantID, impersonation.DefaultTTL)
+			code, err := impersonation.Create(t.Context(), redis, auth.Actor{UserID: actorID}, tenantID, impersonation.DefaultTTL)
 			require.NoError(t, err)
 			rec := postJSON(t, router, "/api/auth/impersonation-handoff", ip, "", map[string]string{"code": code})
 			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
@@ -195,12 +230,16 @@ func TestImpersonatedSessionEndsWithItsActor_Integration(t *testing.T) {
 			session := tokens(rec)
 			require.Equal(t, http.StatusOK, me(session.AccessToken))
 
-			_, err = db.Exec(tc.change, actorID)
-			require.NoError(t, err)
-			if !tc.accessLives {
-				require.Equal(t, http.StatusUnauthorized, me(session.AccessToken))
-			}
+			change(t, actorID)
+			require.Equal(t, http.StatusUnauthorized, me(session.AccessToken))
 			require.Equal(t, http.StatusUnauthorized, refresh(session.RefreshToken).Code)
 		})
 	}
+}
+
+func TestLoginRejectsOversizeBodyAfterObject(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader("{}"+strings.Repeat(" ", 1<<17)))
+	rec := httptest.NewRecorder()
+	new(AuthHandler).HandleLogin(rec, req)
+	require.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
 }

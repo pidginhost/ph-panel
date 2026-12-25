@@ -22,13 +22,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- The failed sign-in limit now also holds for parallel attempts and after a successful login to another username from the same address.
-- Signing in to a tenant as an operator now ends when that operator is suspended, deleted or changes password.
+- Parallel sign-ins share the same limit, and a successful sign-in clears only that user's earlier failures.
+- Resellers lose tenant access as soon as the account changes hands.
+- Tenant sessions end when any operator who opened them is suspended, deleted or changes password.
 
 ### Fixed
 
 - An app turned off for an account can no longer be opened from a direct link.
-- Changing an account's main domain now refuses names that are not valid domain names.
+- Changing an account's main domain now rejects invalid, excessively long or conflicting names.
 - Builds from source keep the same versions of shared controls and virtual lists when refreshing dependencies.
 - Webmail refreshes sidebar counts even when you open a folder just as new mail arrives.
 - Webmail no longer shows an empty message list now and then when you switch to a folder that has mail.

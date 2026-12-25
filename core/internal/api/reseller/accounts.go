@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/pidginhost/ph-panel/core/internal/domainname"
 	"github.com/pidginhost/ph-panel/core/internal/httputil"
 	"github.com/pidginhost/ph-panel/core/internal/impersonation"
 	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
@@ -332,6 +333,29 @@ func respondMainDomainError(w http.ResponseWriter, err error) {
 	httputil.RespondError(w, status, code)
 }
 
+// A main domain can already be hosted on this account. For a new name
+// apply the same zone and ownership checks as at account creation.
+func (h *Handler) mainDomain(ctx context.Context, accountID uuid.UUID, raw string) (string, error) {
+	name, err := h.domainNames.Validate(ctx, raw)
+	if err != nil {
+		return "", err
+	}
+	if err := domainname.CheckZoneName(name); err != nil {
+		return "", err
+	}
+	err = h.domainNames.CheckAvailable(ctx, accountID, name)
+	if errors.Is(err, service.ErrDomainNameTaken) {
+		hosted, lookupErr := h.domains.FindActiveByNames(ctx, []string{name})
+		if lookupErr != nil {
+			return "", lookupErr
+		}
+		if len(hosted) == 1 && hosted[0].AccountID == accountID {
+			return name, nil
+		}
+	}
+	return name, err
+}
+
 // UpdateAccount updates an account's settings, plan, status and limit
 // overrides.
 func (h *Handler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
@@ -356,9 +380,11 @@ func (h *Handler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
 		httputil.RespondError(w, http.StatusUnprocessableEntity, "invalid_status")
 		return
 	}
-	// A name stored before these rules may be sent back unchanged.
-	if req.MainDomain != "" && req.MainDomain != account.MainDomain {
-		req.MainDomain, err = h.domainNames.Validate(r.Context(), req.MainDomain)
+	// Do not write back an unchanged legacy name over a concurrent edit.
+	if req.MainDomain == account.MainDomain {
+		req.MainDomain = ""
+	} else if req.MainDomain != "" {
+		req.MainDomain, err = h.mainDomain(r.Context(), accountID, req.MainDomain)
 		if err != nil {
 			respondMainDomainError(w, err)
 			return
@@ -561,7 +587,7 @@ func (h *Handler) Impersonate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	code, err := impersonation.Create(r.Context(), h.redis, resellerID, user.ID, impersonation.DefaultTTL)
+	code, err := impersonation.Create(r.Context(), h.redis, mw.HandoffActor(r.Context()), user.ID, impersonation.DefaultTTL)
 	if err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "handoff_failed")
 		return

@@ -1,15 +1,16 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -90,15 +91,25 @@ type verify2FARequest struct {
 	Code           string `json:"code"`
 }
 
-// HandleLogin authenticates a user with email and password.
+// HandleLogin authenticates a user with username and password.
 // If 2FA is enabled, returns a challenge token instead of full auth tokens.
 func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
-	var req loginRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 16<<10))
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			httputil.RespondError(w, http.StatusRequestEntityTooLarge, "request_body_too_large")
+			return
+		}
 		httputil.RespondError(w, http.StatusBadRequest, "invalid_request_body")
 		return
 	}
 
+	var req loginRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		httputil.RespondError(w, http.StatusBadRequest, "invalid_request_body")
+		return
+	}
 	if req.Username == "" || req.Password == "" {
 		httputil.RespondError(w, http.StatusUnprocessableEntity, "username_password_required")
 		return
@@ -108,45 +119,48 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	// cannot pass the limit. Sessions need Redis too, so refusing while it
 	// is down loses no login.
 	ip := loginIP(r)
-	allowed, err := h.redis.ReserveLoginAttempt(r.Context(), ip, req.Username, loginMaxFailures, loginLockout)
+	attempt, err := h.redis.ReserveLoginAttempt(r.Context(), ip, req.Username, loginMaxFailures, loginLockout)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "auth: login limit unavailable", "error", err)
 		httputil.RespondError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
-	if !allowed {
+	if attempt == nil {
 		httputil.RespondError(w, http.StatusTooManyRequests,
 			"too many failed attempts; try again in a minute")
 		return
 	}
 
-	user, err := h.users.FindByUsername(r.Context(), req.Username)
-	if err != nil {
-		httputil.RespondError(w, http.StatusInternalServerError, "internal_error")
-		return
+	// Match the exact PostgreSQL username lookup, including case and
+	// whitespace. NUL and names beyond VARCHAR(100) cannot match a row.
+	var user *models.User
+	if !strings.ContainsRune(req.Username, 0) && utf8.RuneCountInString(req.Username) <= 100 {
+		user, err = h.users.FindByUsername(r.Context(), req.Username)
+		if err != nil {
+			if releaseErr := h.redis.ReleaseLoginAttempt(r.Context(), attempt, false); releaseErr != nil {
+				slog.WarnContext(r.Context(), "auth: release login attempt", "error", releaseErr)
+			}
+			httputil.RespondError(w, http.StatusInternalServerError, "internal_error")
+			return
+		}
 	}
-	// An unknown username costs the same check as a known one, so the
-	// answer time does not tell which usernames exist.
 	passwordHash := unknownUserHash()
 	if user != nil {
 		passwordHash = user.PasswordHash
 	}
 	if !auth.CheckPassword(passwordHash, req.Password) || user == nil || strings.HasSuffix(user.Email, "@service.invalid") {
+		if err := h.redis.FailLoginAttempt(r.Context(), attempt); err != nil {
+			slog.WarnContext(r.Context(), "auth: record login failure", "error", err)
+		}
 		httputil.RespondError(w, http.StatusUnauthorized, "invalid_credentials")
 		return
 	}
-	// Only a caller who knows the password learns that the account is
-	// suspended, so the answer cannot be used to probe usernames. A
-	// correct password is not a failure and does not count.
+	if err := h.redis.ReleaseLoginAttempt(r.Context(), attempt, user.Status == models.StatusActive); err != nil {
+		slog.WarnContext(r.Context(), "auth: release login attempt", "error", err)
+	}
 	if user.Status != models.StatusActive {
-		if err := h.redis.ReleaseLoginAttempt(r.Context(), ip, req.Username); err != nil {
-			slog.WarnContext(r.Context(), "auth: release login attempt", "error", err)
-		}
 		httputil.RespondError(w, http.StatusForbidden, "account_suspended")
 		return
-	}
-	if err := h.redis.ResetLoginFailures(r.Context(), ip, req.Username); err != nil {
-		slog.WarnContext(r.Context(), "auth: reset login failures", "error", err)
 	}
 
 	// If 2FA is enabled, return a challenge token instead of full tokens
@@ -333,7 +347,7 @@ func (h *AuthHandler) HandleImpersonationHandoff(w http.ResponseWriter, r *http.
 		return
 	}
 
-	actorID, targetID, ok, err := impersonation.Consume(r.Context(), h.redis, req.Code)
+	grant, targetID, ok, err := impersonation.Consume(r.Context(), h.redis, req.Code)
 	if err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "handoff_failed")
 		return
@@ -343,12 +357,12 @@ func (h *AuthHandler) HandleImpersonationHandoff(w http.ResponseWriter, r *http.
 		return
 	}
 
-	actor, err := h.users.FindByID(r.Context(), actorID)
+	actor, err := h.users.ResolveActor(r.Context(), &grant, targetID)
 	if err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "handoff_failed")
 		return
 	}
-	if actor == nil || actor.Status != models.StatusActive || (actor.Role != models.RoleOwner && actor.Role != models.RoleReseller) {
+	if actor == nil {
 		httputil.RespondError(w, http.StatusUnauthorized, "invalid_handoff_code")
 		return
 	}
@@ -410,8 +424,7 @@ func (h *AuthHandler) HandleImpersonationHandoff(w http.ResponseWriter, r *http.
 	// login: it can refresh, shows up in the session list, and can be
 	// revoked there.
 	sessionID := uuid.NewString()
-	accessToken, refreshToken, access, err := h.sessionTokens(user, sessionID,
-		&auth.Actor{UserID: actor.ID, SessionVersion: actor.SessionVersion})
+	accessToken, refreshToken, access, err := h.sessionTokens(user, sessionID, &grant)
 	if err != nil {
 		httputil.RespondError(w, http.StatusInternalServerError, "token_generation_failed")
 		return
@@ -424,7 +437,7 @@ func (h *AuthHandler) HandleImpersonationHandoff(w http.ResponseWriter, r *http.
 	// Audit the completed impersonation against the actor (owner /
 	// reseller) who minted the code. The impersonation start was logged
 	// with full request context at mint time; this records the consume.
-	h.audit.LogAs(r, actorID, actor.Role, "impersonate.handoff", "user", user.ID.String(), map[string]string{"username": user.Username})
+	h.audit.LogAs(r, actor.ID, actor.Role, "impersonate.handoff", "user", user.ID.String(), map[string]string{"username": user.Username})
 
 	httputil.RespondJSON(w, http.StatusOK, impersonationHandoffResponse{
 		AccessToken:  accessToken,
@@ -512,13 +525,13 @@ func (h *AuthHandler) HandleRefresh(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if claims.Actor != nil {
-		may, err := h.mayImpersonate(r.Context(), *claims.Actor, user.ID)
+		actor, err := h.users.ResolveActor(r.Context(), claims.Actor, user.ID)
 		if err != nil {
 			slog.ErrorContext(r.Context(), "auth: check impersonating user", "actor_id", claims.Actor.UserID, "error", err)
 			httputil.RespondError(w, http.StatusInternalServerError, "internal_error")
 			return
 		}
-		if !may {
+		if actor == nil {
 			httputil.RespondError(w, http.StatusUnauthorized, "refresh_token_revoked")
 			return
 		}
@@ -557,23 +570,6 @@ func (h *AuthHandler) HandleRefresh(w http.ResponseWriter, r *http.Request) {
 		RefreshToken: newRefreshToken,
 		User:         user,
 	})
-}
-
-// mayImpersonate reports whether actor may still hold a session of userID:
-// a reseller must also still own the account.
-func (h *AuthHandler) mayImpersonate(ctx context.Context, actor auth.Actor, userID uuid.UUID) (bool, error) {
-	actorUser, err := h.users.FindByID(ctx, actor.UserID)
-	if err != nil || !actor.Valid(actorUser) {
-		return false, err
-	}
-	if actorUser.Role == models.RoleOwner {
-		return true, nil
-	}
-	account, err := h.accounts.FindByUserID(ctx, userID)
-	if err != nil {
-		return false, err
-	}
-	return account != nil && account.ResellerID == actorUser.ID, nil
 }
 
 // HandleLogout ends the browser session of the refresh token in the body

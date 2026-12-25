@@ -136,6 +136,13 @@ token and sign a browser into someone else's session. The comparison uses
 HTTP(S) origins with equivalent default ports, numeric ports and IPv6 spellings
 normalized. Missing, opaque and malformed origins are refused.
 
+Core refuses launches of explicitly disabled apps with `403 app_disabled`
+before decrypting credentials or issuing tokens. During impersonation
+the bootstrap token and any embedded panel access token carry an `act`
+claim with the operator's `user_id` and `session_version`. A nested `act`
+identifies the preceding operator. Core checks the chain on panel calls.
+Direct service connections do not call core to check the operator.
+
 Each token carries a `jti` and permits one launch attempt. The app checks
 expiry and records the id atomically before opening a service connection.
 Used ids remain in process memory until the 30-second token expires. An

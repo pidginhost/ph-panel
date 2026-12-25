@@ -32,7 +32,7 @@ Caller: Anyone. Authentication: None. The sign-in routes take credentials or a o
 |---|---|---|
 | GET | `/.well-known/autoconfig/mail/config-v1.1.xml` | - |
 | POST | `/api/auth/impersonation-handoff` | Exchanges a one-time impersonation code for a tenant session. |
-| POST | `/api/auth/login` | Authenticates a user with email and password. |
+| POST | `/api/auth/login` | Authenticates a user with username and password. |
 | POST | `/api/auth/logout` | Ends the browser session of the refresh token in the body and of the access token in the Authorization header: the refresh token stops working and every access token the session issued is refused. |
 | POST | `/api/auth/refresh` | Rotates a refresh token, returning new access + refresh tokens. |
 | POST | `/api/auth/verify-2fa` | Completes login by validating a TOTP code against a challenge token. |
