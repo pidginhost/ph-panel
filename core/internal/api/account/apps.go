@@ -154,6 +154,12 @@ func (h *Handler) GetAppSession(w http.ResponseWriter, r *http.Request) {
 			httputil.RespondError(w, http.StatusNotFound, "no_app_connection")
 			return
 		} else {
+			// Direct services cannot recheck the operator with core. Never
+			// hand out their stored credentials during impersonation.
+			if mw.ActorFromCtx(r.Context()) != nil {
+				httputil.RespondError(w, http.StatusForbidden, "forbidden")
+				return
+			}
 			var password string
 			if conn.CredentialsEnc != nil && h.encKeyring.Configured() {
 				decrypted, err := h.encKeyring.Decrypt(conn.CredentialsEnc)

@@ -98,13 +98,33 @@ func TestImpersonationChain_Integration(t *testing.T) {
 	require.NoError(t, conns.Upsert(t.Context(), connection))
 	t.Cleanup(func() { require.NoError(t, conns.Delete(context.Background(), account, "file-manager")) })
 	t.Run("disabled before connection processing", func(t *testing.T) {
-		require.Equal(t, http.StatusForbidden, get("/api/account/apps/file-manager/session", access).Code)
+		rec := get("/api/account/apps/file-manager/session", access)
+		require.Equal(t, http.StatusForbidden, rec.Code)
+		require.Contains(t, rec.Body.String(), "app_disabled")
 	})
 	require.NoError(t, registry.SetEnabled(t.Context(), account, "file-manager", true))
-	connection.ExtraConfig = json.RawMessage(`{}`)
-	require.NoError(t, conns.Upsert(t.Context(), connection))
+	t.Run("refused before reading direct connection settings", func(t *testing.T) {
+		require.Equal(t, http.StatusForbidden, get("/api/account/apps/file-manager/session", access).Code)
+	})
+	self, err := auth.GenerateAccessToken(cfg.JWTSecret, time.Minute, tenant, "", "", models.RoleAccount, 0)
+	require.NoError(t, err)
+	for app, protocol := range map[string]string{"file-manager": "ftp", "db-manager": "mysql", "webmail": "imap"} {
+		t.Run("direct "+app, func(t *testing.T) {
+			conn := &models.AppConnection{
+				AccountID: account, App: app, Protocol: protocol,
+				Host: "service.example.test", Port: 1234, ExtraConfig: json.RawMessage(`{}`),
+			}
+			require.NoError(t, conns.Upsert(t.Context(), conn))
+			t.Cleanup(func() { require.NoError(t, conns.Delete(context.Background(), account, app)) })
+			path := "/api/account/apps/" + app + "/session"
+			require.Equal(t, http.StatusOK, get(path, self).Code)
+			rec := get(path, access)
+			require.Equal(t, http.StatusForbidden, rec.Code)
+			require.NotContains(t, rec.Body.String(), `"token"`)
+		})
+	}
 	var panelTokens []string
-	for _, app := range []string{"dns-manager", "db-manager", "file-manager"} {
+	for _, app := range []string{"dns-manager", "db-manager", "file-manager", "webmail"} {
 		t.Run(app, func(t *testing.T) {
 			rec := get("/api/account/apps/"+app+"/session", access)
 			require.Equal(t, http.StatusOK, rec.Code)
@@ -123,10 +143,8 @@ func TestImpersonationChain_Integration(t *testing.T) {
 			}
 			_, err := jwt.ParseWithClaims(resp.Data.Token, &claims, func(*jwt.Token) (any, error) { return []byte(cfg.JWTSecret), nil }, jwt.WithAudience("bootstrap"))
 			require.NoError(t, err)
-			if app != "file-manager" {
-				require.Equal(t, http.StatusOK, get("/api/auth/me", claims.Credentials.Token).Code)
-				panelTokens = append(panelTokens, claims.Credentials.Token)
-			}
+			require.Equal(t, http.StatusOK, get("/api/auth/me", claims.Credentials.Token).Code)
+			panelTokens = append(panelTokens, claims.Credentials.Token)
 			require.NotNil(t, claims.Actor)
 			require.Equal(t, reseller, claims.Actor.UserID)
 			require.NotNil(t, claims.Actor.Parent)

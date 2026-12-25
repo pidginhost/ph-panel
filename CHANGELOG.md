@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Only tenants signed in as themselves can launch apps that connect directly to a saved service.
 - Parallel sign-ins share the same limit, and a successful sign-in clears only that user's earlier failures.
 - Resellers lose tenant access as soon as the account changes hands.
 - Tenant sessions end when any operator who opened them is suspended, deleted or changes password.

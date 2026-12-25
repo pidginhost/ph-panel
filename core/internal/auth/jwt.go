@@ -168,8 +168,7 @@ func GenerateBootstrapToken(secret string, userID, accountID uuid.UUID, app stri
 	return GenerateActorBootstrapToken(secret, userID, accountID, app, credentials, nil)
 }
 
-// GenerateActorBootstrapToken carries the actor even on direct connections
-// that do not need a panel access token.
+// GenerateActorBootstrapToken identifies the operator who launched the app.
 func GenerateActorBootstrapToken(secret string, userID, accountID uuid.UUID, app string, credentials interface{}, actor *Actor) (string, error) {
 	now := time.Now()
 	claims := BootstrapClaims{

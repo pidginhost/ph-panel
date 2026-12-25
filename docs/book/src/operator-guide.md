@@ -2498,9 +2498,11 @@ If an owner signs in as a reseller and then as a tenant, both operators must
 remain active. Changing an operator password or suspending a reseller
 invalidates pending handoffs and sessions. Reactivation does not restore them.
 A reseller who loses the account loses access on the next request.
-These checks cover app calls to the panel. Direct connections to external
-services have their own sessions. API tokens created during impersonation
-belong to the tenant and stay valid until they are revoked.
+These checks cover app calls to the panel. During impersonation you can
+open DNS Manager and use agent-backed file and database connections.
+Only the tenant can launch an app with a saved FTP, database or IMAP
+connection. API tokens created during impersonation belong to the tenant
+and stay valid until they are revoked.
 
 For this to work the panel must know both external origins:
 

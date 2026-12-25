@@ -141,7 +141,9 @@ before decrypting credentials or issuing tokens. During impersonation
 the bootstrap token and any embedded panel access token carry an `act`
 claim with the operator's `user_id` and `session_version`. A nested `act`
 identifies the preceding operator. Core checks the chain on panel calls.
-Direct service connections do not call core to check the operator.
+Direct services cannot check that chain. During impersonation, core returns
+`403 forbidden` for launches that would use a stored connection. It issues
+no token and does not switch the launch to another backend.
 
 Each token carries a `jti` and permits one launch attempt. The app checks
 expiry and records the id atomically before opening a service connection.
