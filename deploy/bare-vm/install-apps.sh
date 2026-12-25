@@ -577,7 +577,11 @@ done
 if [[ ! -e "$OVERLAY_VHOST" ]]; then
     # CSM hosts either lack ufw or leave it inactive. Its saved rules
     # belong to the operator even while another firewall is active.
-    if [[ ! -x "$(prefix_path /opt/csm/csm)" ]]; then
+    if [[ -x "$(prefix_path /opt/csm/csm)" ]]; then
+        :
+    elif ! command -v "$UFW_BIN" >/dev/null || [[ "$(LC_ALL=C "$UFW_BIN" status)" == 'Status: inactive' ]]; then
+        echo "ufw is not active; open tcp 8081 8082 8083 5177 in your firewall if it closes them"
+    else
         open_ufw_ports "$UFW_BIN" 8081 8082 8083 5177
     fi
     URLS="file-manager=http://${HOST}:8081,db-manager=http://${HOST}:8082,dns-manager=http://${HOST}:8083,webmail=http://${HOST}:5177"

@@ -556,11 +556,12 @@ func readZoneInventoryOnce(ctx context.Context, dns agentv1.DNSServiceClient, le
 			return nil, 0, errInventoryChanged
 		case err != nil:
 			return nil, 0, fmt.Errorf("read zone inventory: %w", err)
-		case page > 0 && resp.GetInventoryGeneration() != gen:
-			return nil, 0, errInventoryChanged
 		}
 		if *left -= proto.Size(resp); *left < 0 {
 			return nil, 0, errors.New("read zone inventory: agent inventory is too large")
+		}
+		if page > 0 && resp.GetInventoryGeneration() != gen {
+			return nil, 0, errInventoryChanged
 		}
 		gen = resp.GetInventoryGeneration()
 		zones = append(zones, resp.GetZones()...)

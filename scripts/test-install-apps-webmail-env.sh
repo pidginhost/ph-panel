@@ -84,6 +84,7 @@ for arg in "$@"; do
 done
 printf '\n' >>"$PHPANEL_TEST_INSTALL_APPS_LOG"
 if [[ "$*" == status || "$*" == 'status verbose' ]]; then
+  if [[ -n "${PHPANEL_TEST_UFW_BROKEN:-}" ]]; then echo "ERROR: problem running iptables" >&2; exit 1; fi
   if [[ -n "${PHPANEL_TEST_UFW_INACTIVE:-}" ]]; then echo "Status: inactive"; exit 0; fi
   printf 'Status: active\n\n8081/tcp                   ALLOW       192.0.2.20\n'
   if [[ "$*" == 'status verbose' ]]; then
@@ -367,7 +368,7 @@ run_fresh() {
   PHPANEL_SERVICE_USER="$(id -un)" \
   PHPANEL_SERVICE_GROUP="$(id -gn)" \
   PHPANEL_SYSTEMCTL_BIN="$tmp/bin/systemctl" \
-  PHPANEL_UFW_BIN="$tmp/bin/ufw" \
+  PHPANEL_UFW_BIN="${PHPANEL_TEST_UFW_BIN:-$tmp/bin/ufw}" \
   PHPANEL_TEST_INSTALL_APPS_LOG="$log_file" \
   PHPANEL_ADMIN_EMAIL="ops@example.com" \
   PATH="$tmp/bin:$PATH" \
@@ -496,11 +497,22 @@ grep -qxF 'CORE_SERVICE_TOKEN=operator token' "$fresh_env"
 cmp -s "$fresh_root/etc/phpanel/operator.env" "$tmp/operator-before"
 
 : >"$log_file"
-if PHPANEL_TEST_UFW_INACTIVE=1 run_fresh 2>"$tmp/inactive-error"; then
+if PHPANEL_TEST_UFW_BROKEN=1 run_fresh 2>"$tmp/ufw-error"; then
   echo "install-apps accepted an unreadable ruleset" >&2
   exit 1
 fi
-grep -q 'ufw' "$tmp/inactive-error"
+grep -q 'ufw' "$tmp/ufw-error"
+# A host may use another firewall. The upgrade must still finish there.
+: >"$log_file"
+PHPANEL_TEST_UFW_INACTIVE=1 run_fresh || {
+  echo "install-apps stopped on a host where ufw is inactive" >&2
+  exit 1
+}
+grep -q 'restart phpanel.service' "$log_file"
+PHPANEL_TEST_UFW_BIN="$tmp/bin/no-ufw" run_fresh || {
+  echo "install-apps stopped on a host without ufw" >&2
+  exit 1
+}
 mkdir -p "$fresh_root/opt/csm"
 touch "$fresh_root/opt/csm/csm"
 chmod +x "$fresh_root/opt/csm/csm"
