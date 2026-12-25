@@ -16,10 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- DNS Manager asks for a new preview if the number of records to replace changes.
-- Leaving a forward in webmail no longer adds files to another draft.
-- WordPress updates can wait for large backups, and simultaneous requests share one backup.
-- Leaving the domain page during a backup stops the WordPress update.
+- Updating WordPress from the panel now works on accounts with large backups. Keep the domain page open until the update is done.
 - Webmail no longer reports a delivered message as failed when only its copy in Sent could not be saved.
 
 ## [1.9.0] - 2026-12-25
