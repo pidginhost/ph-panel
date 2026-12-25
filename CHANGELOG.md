@@ -36,13 +36,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The file manager detects more name conflicts and can create files in writable local and WebDAV folders that hide their contents.
 - FTP archives stop if files grow beyond the archive limits.
 - Manager tabs no longer reuse cached account data after switching accounts.
-- Two quick changes to a domain, DNS zone, cron job or database user no longer end with the older one in effect on the server.
+- Sites and DNS zones keep their latest settings when changes overlap, even during account setup or after a domain is removed and added again.
+- Cron jobs and database user grants keep the latest changes when updates arrive out of order.
 - The DNS tab and API now refuse records the nameserver cannot use, which stopped later DNS changes of the domain, and accept full names such as www.example.com.
 - DNS zone import now reads normal zone files, including repeated names, multi-line values and $ORIGIN, and lists every record it skips with the reason.
 - Importing a zone file without any usable record now says so and leaves the DNS records of the domain unchanged.
 - DNS Manager keeps refused imports open for correction, and a refused import no longer creates a DNS zone.
-- A new account's first website now uses the latest settings even if they change during setup.
 - Publishing DNS changes now reports a failure if the domain was removed before delivery.
+- DNS imports skip malformed names that would put records on the wrong host.
 - Exporting and importing a DNS zone preserves long TXT records, escaped spaces, quoted values and relative names.
 - Creating a subdomain, mailbox or forwarder now says that it already exists only when that is the reason it failed.
 - DNS edits preserve omitted priorities and comments, leave unchanged values alone and report duplicate records.
@@ -56,15 +57,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A redirect and a protected folder can no longer be set on the same path, which stopped the account's web changes.
 - Static site work left unfinished now waits quietly while the account is on billing hold and resumes when the hold ends.
 - A removed domain no longer keeps a DNS zone that blocks its next owner or changes to its node.
-
-- Servers can resend valid events and metrics after unrelated database errors.
+- Servers can resend events, metrics and usage updates after a temporary database failure.
 - Invalid server timestamps no longer hide fleet health or event listings.
 - Command-line cPanel imports now stop if the destination server never finishes the upload or import.
-- Panel and app upgrades respect incoming port restrictions set through ufw application profiles.
+- App upgrades finish when ufw is missing or inactive and stop if its status cannot be read.
 - Retrying setup after a panel shutdown can reuse a server the provider just created.
 - Saving backup settings and testing the repository now time out if the server stops responding.
 - Starting another panel replica leaves active server setups alone and abandoned setups become retryable without a restart.
-- Servers can resend events and usage updates after a temporary database failure.
 - A silent server no longer holds a restore open indefinitely.
 - Upgrades keep explicitly empty lists of trusted proxies for the panel and Webmail.
 - Requests with made-up HTTP methods no longer make the panel and Webmail use more and more memory.
@@ -73,9 +72,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - One misbehaving DNS server can no longer stall DNS updates for the others or exhaust the panel's memory.
 - Backups, restores and other long operations no longer fail after about two minutes on servers with an older agent.
 - One server that stops answering no longer blocks backups, resource checks and cPanel migrations on all other servers.
-- Retrying a server's setup twice at once no longer creates a second server at the provider. The second attempt is refused.
+- Retrying a server's setup twice at once no longer creates a second server at the provider.
 - Upgrading a panel behind HTTPS no longer makes all visitors share one login lockout and one request limit.
-- Upgrades keep your own ufw rules for the SSH, agent, panel and app ports instead of opening those ports to everyone again.
+- Panel and app upgrades respect existing ufw port restrictions, including application profiles.
 - Panel and app programs now belong to root, so a compromised web app cannot replace a program that root runs.
 - Builds from source keep the same versions of shared controls and virtual lists when refreshing dependencies.
 - Webmail refreshes sidebar counts even when you open a folder just as new mail arrives.
@@ -90,7 +89,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Compressing files over FTP reports an error when a file cannot be read, and no longer leaves it out of the archive without a message.
 - Creating, renaming, moving or pasting an item in the file manager no longer replaces another one with the same name.
 - New files and folders can be created in the top folder of the web file manager.
-- Opening the database, file or DNS manager for a second account no longer makes tabs of the first account work on the second. Those tabs ask to be reopened.
+- When you switch accounts, open database, file and DNS manager tabs ask you to reopen them before continuing.
 - Webmail always opens, moves and deletes the message shown in the row, also when new mail arrives just after another message is removed.
 - Webmail calendars show short hourly series and extra dates, and warn when they cannot show every occurrence.
 - CalDAV clients receive events that start at the beginning of a sync window or continue into it.
@@ -98,7 +97,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Answering an invitation for one occurrence in webmail leaves the rest of the series intact.
 - Webmail shows invitations and calendar events sent from Outlook and Exchange at the right time.
 - Declining an invitation you accepted before in webmail now removes the event from your calendar.
-- An invitation can change or remove an event in your webmail calendar only when it comes with the same organizer. Events you created always stay.
+- Webmail invitations leave your own events and events from other organizers unchanged.
 - The webmail calendar updates right after you answer an invitation.
 - The webmail calendar tells you when it cannot show every event, and one very large event no longer hides the others.
 - Webmail shows subjects and names written in older character sets, and sends attachments whose names contain quotes or accents correctly.

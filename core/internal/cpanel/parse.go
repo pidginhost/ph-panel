@@ -797,10 +797,16 @@ func absoluteTarget(target, origin string) string {
 	if service.DNSNameIsAbsolute(target) {
 		return target
 	}
-	if target == "@" {
-		target = ""
+	if origin == "." {
+		origin = ""
 	}
-	return strings.Trim(target+"."+origin, ".") + "."
+	if target == "@" {
+		return origin + "."
+	}
+	if origin == "" {
+		return target + "."
+	}
+	return target + "." + origin + "."
 }
 
 func resolveZoneOrigin(value, currentOrigin, zone string) string {
@@ -814,10 +820,9 @@ func resolveZoneOrigin(value, currentOrigin, zone string) string {
 	if v == "." {
 		return "."
 	}
-	if strings.HasSuffix(v, ".") {
+	if service.DNSNameIsAbsolute(v) {
 		return strings.ToLower(strings.TrimSuffix(v, "."))
 	}
-	currentOrigin = strings.TrimSuffix(strings.TrimSpace(currentOrigin), ".")
 	if currentOrigin == "" || currentOrigin == "." {
 		return strings.ToLower(v)
 	}
@@ -834,7 +839,6 @@ func ownerToFQDN(o, zone, origin string) string {
 	if strings.EqualFold(o, zone) {
 		return zone
 	}
-	origin = strings.TrimSuffix(strings.TrimSpace(origin), ".")
 	if origin == "" || origin == "." {
 		return o
 	}
@@ -845,7 +849,9 @@ func ownerToFQDN(o, zone, origin string) string {
 // panel record name: "@" for the apex or the leading label(s) for
 // in-zone FQDNs. Owners outside the zone are ignored.
 func zoneRelativeName(fqdn, zone string) (string, bool) {
-	fq := strings.TrimSuffix(strings.TrimSpace(fqdn), ".")
+	// ownerToFQDN already removed the root dot. Removing another one
+	// would silently accept an empty label.
+	fq := fqdn
 	zone = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(zone), "."))
 	if fq == "" || zone == "" {
 		return "", false
@@ -854,8 +860,12 @@ func zoneRelativeName(fqdn, zone string) (string, bool) {
 	if fqLower == zone {
 		return "@", true
 	}
-	if strings.HasSuffix(fqLower, "."+zone) {
-		return fq[:len(fq)-len(zone)-1], true
+	if prefix, ok := strings.CutSuffix(fqLower, zone); ok && service.DNSNameIsAbsolute(prefix) {
+		relative := fq[:len(fq)-len(zone)-1]
+		// Only the entire zone name can map to the panel's apex marker.
+		if relative != "" && relative != "@" {
+			return relative, true
+		}
 	}
 	return "", false
 }

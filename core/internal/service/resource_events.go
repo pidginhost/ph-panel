@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/pidginhost/ph-panel/core/internal/domainname"
 	"github.com/pidginhost/ph-panel/core/internal/models"
 	"github.com/pidginhost/ph-panel/core/internal/repo"
 )
@@ -19,7 +20,10 @@ type afterResourceLockKey struct{}
 
 // afterResourceLock collects work a guarded delivery defers until its
 // account transaction has ended.
-type afterResourceLock struct{ fns []func() }
+type afterResourceLock struct {
+	fns      []func()
+	released bool
+}
 
 // runAfterResourceLock runs fn once the delivery's account transaction has
 // ended, still inside the account's delivery turn. Work that locks the
@@ -27,7 +31,7 @@ type afterResourceLock struct{ fns []func() }
 // would otherwise wait on the lock the delivery holds until its timeout.
 // Outside a guarded delivery fn runs at once.
 func runAfterResourceLock(ctx context.Context, fn func()) {
-	if queue, ok := ctx.Value(afterResourceLockKey{}).(*afterResourceLock); ok {
+	if queue, ok := ctx.Value(afterResourceLockKey{}).(*afterResourceLock); ok && !queue.released {
 		queue.fns = append(queue.fns, fn)
 		return
 	}
@@ -64,6 +68,9 @@ func guardResourceEvent(ctx context.Context, accounts *repo.AccountRepo, e Event
 		recordPushError(ctx, err)
 		slog.WarnContext(ctx, "resource event failed", "event", e.Type, "account_id", e.AccountID, "error", err)
 	}
+	// A callback can emit DNS work with the same context. Its follow-up
+	// must run now, since the transaction has already ended.
+	queue.released = true
 	for _, fn := range queue.fns {
 		fn()
 	}
@@ -163,7 +170,7 @@ func currentResourceEvent(ctx context.Context, db repo.DBTX, e Event) (*Event, e
 		}
 		e.Account, e.User = account, user
 		if e.Type == EventAccountCreated && e.Domain != nil {
-			d, err := repo.NewDomainRepo(db).FindByIDForUpdate(ctx, e.Domain.ID)
+			d, err := repo.NewDomainRepo(db).FindForDelivery(ctx, e.Domain.ID)
 			if err != nil {
 				return nil, fmt.Errorf("read initial domain: %w", err)
 			}
@@ -177,7 +184,7 @@ func currentResourceEvent(ctx context.Context, db repo.DBTX, e Event) (*Event, e
 		if e.Domain == nil {
 			return nil, nil
 		}
-		domain, err := repo.NewDomainRepo(db).FindByIDForUpdate(ctx, e.Domain.ID)
+		domain, err := repo.NewDomainRepo(db).FindForDelivery(ctx, e.Domain.ID)
 		if err != nil {
 			return nil, fmt.Errorf("load replay domain: %w", err)
 		}
@@ -499,24 +506,41 @@ func (h *AgentPushHooks) domainHandler(handle EventHandler) EventHandler {
 
 // trackDomain notes the pushes of one domain name that are under way together,
 // also when it was removed and added again. The node may apply those in any
-// order, so the last to finish sends the stored state once more. handle must read that state itself, or run under the lock
-// that keeps it from changing.
-// shortcut: sees the pushes of one panel process only, lock the account when
-// several processes serve the same accounts.
+// order, so the last to finish in this process sends the stored state once
+// more. The handler must read that state after tracking starts or hold a
+// lock that keeps it from changing.
 func (h *AgentPushHooks) trackDomain(handle EventHandler) EventHandler {
 	return func(ctx context.Context, e Event) {
 		if e.Domain == nil {
 			handle(ctx, e)
 			return
 		}
-		h.resourceTurns.startDomain(e.Domain.Name)
-		resend := false
-		func() {
-			defer func() { resend = h.resourceTurns.finishDomain(e.Domain.Name) }()
-			handle(ctx, e)
-		}()
-		if resend {
-			runAfterResourceLock(ctx, func() { h.resendDomain(ctx, e) })
+		name := e.Domain.Name
+		if name == "" {
+			// Some publishers only have an ID. Resolve the name first,
+			// then let the handler reload the state under tracking.
+			d, err := h.domains.FindByID(ctx, e.Domain.ID)
+			if err != nil {
+				recordPushError(ctx, fmt.Errorf("resolve domain push name: %w", err))
+				return
+			}
+			if d == nil {
+				if e.Type == EventDomainDnsChanged {
+					recordPushError(ctx, fmt.Errorf("DNS domain %s is no longer live on account %s", e.Domain.ID, e.AccountID))
+				}
+				return
+			}
+			name = d.Name
+		}
+		name = domainname.LookupNames([]string{name})[0]
+		if h.resourceTurns.pushDomain(name, func() { handle(ctx, e) }) {
+			runAfterResourceLock(ctx, func() {
+				// A fresh edit can overtake a correction too. Keep only
+				// one frame even when edits arrive continuously.
+				for resend := true; resend; {
+					resend = h.resourceTurns.pushDomain(name, func() { h.resendDomain(ctx, e) })
+				}
+			})
 		}
 	}
 }
@@ -527,13 +551,14 @@ func (h *AgentPushHooks) resendDomain(ctx context.Context, e Event) {
 	defer recoverResourceEvent(ctx, e)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), h.pushTimeout)
 	defer cancel()
-	// The account transaction has ended: nothing is left to defer work to.
-	ctx = context.WithValue(ctx, afterResourceLockKey{}, nil)
 	domain, err := h.domains.FindByID(ctx, e.Domain.ID)
 	if err != nil || domain == nil {
 		if err != nil {
 			recordPushError(ctx, fmt.Errorf("load domain to send again: %w", err))
 		}
+		return
+	}
+	if domain.AccountID != e.AccountID {
 		return
 	}
 	if domain.Status == models.DomainStatusDeleted {
@@ -545,17 +570,16 @@ func (h *AgentPushHooks) resendDomain(ctx context.Context, e Event) {
 		again := slices.IndexFunc(named, func(d models.Domain) bool { return d.AccountID == e.AccountID })
 		if again < 0 {
 			gone := Event{Type: EventDomainDeleted, AccountID: e.AccountID, Domain: domain}
-			remove := h.trackDomain(h.onDomainDeleted)
 			if held, ok := ctx.Value(heldTurnKey{}).(uuid.UUID); ok && held == e.AccountID {
-				guardResourceEvent(ctx, h.accounts, gone, remove)
+				guardResourceEvent(ctx, h.accounts, gone, h.onDomainDeleted)
 			} else {
-				h.resourceTurns.deliver(ctx, h.accounts, gone, 0, remove)
+				h.resourceTurns.deliver(ctx, h.accounts, gone, 0, h.onDomainDeleted)
 			}
 			return
 		}
 		domain = &named[again]
 	}
-	h.domainHandler(h.onDomainSSLChanged)(ctx, Event{Type: EventDomainUpdated, AccountID: e.AccountID, Domain: domain})
+	h.onDomainSSLChanged(ctx, Event{Type: EventDomainUpdated, AccountID: e.AccountID, Domain: domain})
 }
 
 func (h *AgentPushHooks) resourceHandler(handle EventHandler) EventHandler {
@@ -748,9 +772,8 @@ func (g *resourceGate) deliver(ctx context.Context, accounts *repo.AccountRepo, 
 	guardResourceEvent(context.WithValue(ctx, heldTurnKey{}, e.AccountID), accounts, e, handle)
 }
 
-func (g *resourceGate) startDomain(name string) {
+func (g *resourceGate) pushDomain(name string, send func()) (resend bool) {
 	g.mu.Lock()
-	defer g.mu.Unlock()
 	push := g.domains[name]
 	if push == nil {
 		push = &domainPush{}
@@ -758,17 +781,17 @@ func (g *resourceGate) startDomain(name string) {
 	}
 	push.running++
 	push.overlapped = push.overlapped || push.running > 1
-}
+	g.mu.Unlock()
 
-// finishDomain reports whether this was the last of several pushes of the
-// domain that were under way together.
-func (g *resourceGate) finishDomain(name string) bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	push := g.domains[name]
-	if push.running--; push.running > 0 {
-		return false
-	}
-	delete(g.domains, name)
-	return push.overlapped
+	defer func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		push.running--
+		if push.running == 0 {
+			delete(g.domains, name)
+			resend = push.overlapped
+		}
+	}()
+	send()
+	return
 }

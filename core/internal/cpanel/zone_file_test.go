@@ -56,3 +56,36 @@ func TestZoneFileEscapedBlanksAndQuotes(t *testing.T) {
 	require.Equal(t, `0 issue ca\ \ example`, recs[2].Content)
 	require.Equal(t, `0 issue ca\ `, recs[3].Content)
 }
+
+func TestZoneOwnerNeverBecomesAnotherName(t *testing.T) {
+	for _, owner := range []string{"@.example.com.", "example.com..", "www.example.com..", `www\.example.com.`} {
+		recs := ParseZoneFile("example.com", []string{owner + " IN A 192.0.2.1", "  IN A 192.0.2.2"})
+		require.Len(t, recs, 2)
+		for _, rec := range recs {
+			require.NotEmpty(t, rec.Problem, "owner %q became %q", owner, rec.Name)
+		}
+	}
+	recs := ParseZoneFile("example.com", []string{"@ IN A 192.0.2.1", `www\. IN A 192.0.2.2`})
+	require.Len(t, recs, 2)
+	require.Equal(t, "@", recs[0].Name)
+	require.Empty(t, recs[0].Problem)
+	require.Equal(t, `www\.`, recs[1].Name)
+	require.Empty(t, recs[1].Problem)
+}
+
+func TestZoneOriginPreservesLabelBoundaries(t *testing.T) {
+	recs := ParseZoneFile("example.com", []string{
+		"$ORIGIN shop.example.com.",
+		"www IN CNAME .bad",
+		"$ORIGIN sale\\.",
+		"www IN CNAME @",
+		"$ORIGIN example.com..",
+		"www IN A 192.0.2.1",
+	})
+	require.Len(t, recs, 3)
+	_, skip := skipImportedDNSRecord(recs[0].DNSRecordEntry)
+	require.True(t, skip, "a malformed target became %q", recs[0].Content)
+	require.Equal(t, "www.sale\\..shop", recs[1].Name)
+	require.Equal(t, "sale\\..shop.example.com.", recs[1].Content)
+	require.NotEmpty(t, recs[2].Problem)
+}

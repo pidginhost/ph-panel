@@ -118,6 +118,12 @@ Today the hook covers:
 
 `EventDomainUpdated` (mail routing, redirects, protected directories, custom error pages) re-emits the full `ChangeRequest.Domain`, so each `Domain` push carries the domain's current redirects, protected directories, and `error_pages` (HTML for 403/404/500) loaded fresh from their tenant-owned tables.
 
+Ordinary site edits and DNS publications do not wait for other pushes on
+the account. When pushes for the same name overlap in one panel process,
+the last to finish sends the stored state again after any account
+transaction ends. A removed domain stays removed, and a replacement on
+the account gets its own settings.
+
 Each domain keeps its own `site_rules` on every push. The agent ignores them while serving a static site. On hosting plans the domain's preferred name still sets `canonical_name` and adds the www alias. On dedicated static plans the site's names and canonical name take precedence, even when no preferred name is set.
 
 Every `Domain` push also carries the current DNS records and SSL config, including the custom certificate when one is set. The agent replaces a stored `Domain` on UPDATE, so if any of these reads fails, or custom SSL material cannot be decrypted, the panel drops the push and logs the error rather than send a partial `Domain` that would clear live records or rules. A missing encryption key or custom certificate also blocks the push; it never substitutes ACME. After correcting the failure, Push config on the node re-sends it.

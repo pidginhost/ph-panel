@@ -87,7 +87,7 @@ func NormalizeDNSRecordName(rec *models.DnsRecord, zone string) error {
 		return &DNSRecordError{"invalid_record_name", fmt.Sprintf("%s is outside the zone %s", name, zone)}
 	}
 	if name != "@" {
-		if err := checkDNSName(name + "." + zone + "."); err != nil {
+		if err := checkRelativeDNSName(name, zone); err != nil {
 			return &DNSRecordError{"invalid_record_name", err.Error()}
 		}
 	}
@@ -158,9 +158,17 @@ func validateDNSRecordData(rec *models.DnsRecord, zone string) error {
 	case target == "@" || target == ".":
 		return nil
 	case !DNSNameIsAbsolute(target):
-		target += "." + strings.TrimSuffix(zone, ".") + "."
+		return checkRelativeDNSName(target, strings.TrimSuffix(zone, "."))
 	}
 	return checkDNSName(target)
+}
+
+func checkRelativeDNSName(name, zone string) error {
+	// A dangling escape would consume the separator we add below.
+	if endsWithEscape(name) {
+		return errors.New("backslash at the end of the name")
+	}
+	return checkDNSName(name + "." + zone + ".")
 }
 
 // ValidateDNSRecordTTL refuses a TTL that DNS cannot carry.

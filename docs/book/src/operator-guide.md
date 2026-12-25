@@ -1685,7 +1685,10 @@ is still accepted and the nameserver refuses it.
 Zone import accepts `$TTL`, `$ORIGIN`, lines that repeat the last name, values
 in parentheses, escaped spaces and several quoted strings. It replaces the
 domain's records and lists each skipped record with a reason. A zone export
-can be imported again. A file with no usable record is refused with
+can be imported again. Use `@` alone for the apex. Imports skip malformed
+owners such as `@.example.com.` or `www.example.com..`. A relative name or
+target must not end with an unfinished escape.
+A file with no usable record is refused with
 `422 no_importable_records` and changes nothing.
 
 ### Extra CAA issuers

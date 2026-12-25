@@ -579,10 +579,18 @@ if [[ ! -e "$OVERLAY_VHOST" ]]; then
     # belong to the operator even while another firewall is active.
     if [[ -x "$(prefix_path /opt/csm/csm)" ]]; then
         :
-    elif ! command -v "$UFW_BIN" >/dev/null || [[ "$(LC_ALL=C "$UFW_BIN" status)" == 'Status: inactive' ]]; then
+    elif ! command -v "$UFW_BIN" >/dev/null; then
+        echo "ufw is not installed; open tcp 8081 8082 8083 5177 in your firewall if it closes them"
+    elif ! ufw_status="$(LC_ALL=C "$UFW_BIN" status)"; then
+        echo "cannot read ufw status; refusing to open ports" >&2
+        exit 1
+    elif [[ "$ufw_status" == 'Status: inactive' ]]; then
         echo "ufw is not active; open tcp 8081 8082 8083 5177 in your firewall if it closes them"
-    else
+    elif grep -qx 'Status: active' <<<"$ufw_status"; then
         open_ufw_ports "$UFW_BIN" 8081 8082 8083 5177
+    else
+        echo "cannot determine ufw status; refusing to open ports" >&2
+        exit 1
     fi
     URLS="file-manager=http://${HOST}:8081,db-manager=http://${HOST}:8082,dns-manager=http://${HOST}:8083,webmail=http://${HOST}:5177"
     set_env_value "$PHPANEL_ENV" APP_URLS "$URLS"

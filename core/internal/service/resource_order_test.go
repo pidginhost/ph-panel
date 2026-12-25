@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -356,4 +357,104 @@ func TestOvertakenDomainPushIsPutRight(t *testing.T) {
 			require.Empty(t, hooks.resourceTurns.domains)
 		})
 	}
+}
+
+// Mail DNS publishes in an after-lock callback. Its push can itself be
+// overtaken, after the account transaction has already ended.
+func TestOvertakenMailDNSAfterResourceLock(t *testing.T) {
+	db, account, domainID := resourceEventFixture(t)
+	domains := repo.NewDomainRepo(db)
+	d, err := domains.FindByID(t.Context(), domainID)
+	require.NoError(t, err)
+	pusher := &statusPushRecorder{}
+	hooks := NewAgentPushHooks(nil, db, nil, slog.Default())
+	hooks.pusher = pusher
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	ctx, result := SynchronousAgentPushes(ctx)
+	hooks.resourceHandler(func(ctx context.Context, e Event) {
+		runAfterResourceLock(ctx, func() {
+			hooks.domainHandler(func(ctx context.Context, old Event) {
+				require.NoError(t, domains.SetDirectoryIndexMode(ctx, domainID, "disabled"))
+				require.NoError(t, hooks.PushDomainDNS(ctx, d))
+				hooks.onDomainSSLChanged(ctx, old)
+			})(ctx, e)
+		})
+	})(ctx, Event{Type: EventDomainCreated, AccountID: account, Domain: d})
+	require.NoError(t, result())
+	require.Len(t, pusher.requests, 3)
+	require.NotEqual(t, "disabled", pusher.requests[1].GetDomain().GetDirectoryIndexMode())
+	require.Equal(t, "disabled", pusher.requests[2].GetDomain().GetDirectoryIndexMode())
+	require.Empty(t, hooks.resourceTurns.domains)
+}
+
+func TestDomainOverlapUsesCanonicalIdentity(t *testing.T) {
+	db, account, domainID := resourceEventFixture(t)
+	domains := repo.NewDomainRepo(db)
+	d, err := domains.FindByID(t.Context(), domainID)
+	require.NoError(t, err)
+	for _, name := range []string{"", strings.ToUpper(d.Name) + "."} {
+		require.NoError(t, domains.SetDirectoryIndexMode(t.Context(), domainID, "enabled"))
+		pusher := &statusPushRecorder{}
+		hooks := NewAgentPushHooks(nil, db, nil, slog.Default())
+		hooks.pusher = pusher
+		ctx, result := SynchronousAgentPushes(t.Context())
+		hooks.domainHandler(func(ctx context.Context, old Event) {
+			require.NoError(t, domains.SetDirectoryIndexMode(ctx, domainID, "disabled"))
+			require.NoError(t, hooks.PushDomainDNS(ctx, d))
+			hooks.onDomainSSLChanged(ctx, old)
+		})(ctx, Event{Type: EventDomainUpdated, AccountID: account, Domain: &models.Domain{ID: domainID, Name: name}})
+		require.NoError(t, result())
+		require.Len(t, pusher.requests, 3, "name %q", name)
+		require.Equal(t, "disabled", pusher.requests[2].GetDomain().GetDirectoryIndexMode())
+	}
+}
+
+func TestDomainCorrectionOvertakenByAnotherEdit(t *testing.T) {
+	db, _, domainID := resourceEventFixture(t)
+	domains := repo.NewDomainRepo(db)
+	d, err := domains.FindByID(t.Context(), domainID)
+	require.NoError(t, err)
+	hooks := NewAgentPushHooks(nil, db, nil, slog.Default())
+	var arrivals []string
+	calls := 0
+	hooks.pusher = resourcePushFunc(func(ctx context.Context, _ uuid.UUID, req *agentv1.ChangeRequest, _ RetryPolicy) (*agentv1.ChangeResult, error) {
+		calls++
+		require.LessOrEqual(t, calls, 5, "a correction must not trigger itself")
+		// Overtake both the original and the first corrective push.
+		if calls == 1 || calls == 3 {
+			mode := "disabled"
+			if calls == 3 {
+				mode = "enabled"
+			}
+			require.NoError(t, domains.SetDirectoryIndexMode(ctx, domainID, mode))
+			require.NoError(t, hooks.PushDomainDNS(ctx, d))
+		}
+		arrivals = append(arrivals, req.GetDomain().GetDirectoryIndexMode())
+		return &agentv1.ChangeResult{Success: true}, nil
+	})
+	require.NoError(t, hooks.PushDomainDNS(t.Context(), d))
+	require.Equal(t, []string{"disabled", d.DirectoryIndexMode, "enabled", "disabled", "enabled"}, arrivals)
+	require.Empty(t, hooks.resourceTurns.domains)
+}
+
+// DNS holds a shared domain lock before it reads account placement.
+// A delivery already holding the account must be able to read that domain.
+func TestInitialDomainDeliveryAlongsideDNS(t *testing.T) {
+	db, account, domainID := resourceEventFixture(t)
+	tx, err := db.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, tx.Rollback()) }()
+	_, err = tx.ExecContext(t.Context(), "SELECT id FROM domains WHERE id=$1 FOR SHARE", domainID)
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	ctx, result := SynchronousAgentPushes(ctx)
+	var sent *models.Domain
+	guardResourceEvent(ctx, repo.NewAccountRepo(db), Event{
+		Type: EventAccountCreated, AccountID: account, Domain: &models.Domain{ID: domainID},
+	}, func(_ context.Context, e Event) { sent = e.Domain })
+	require.NoError(t, result())
+	require.NotNil(t, sent)
+	require.Equal(t, domainID, sent.ID)
 }

@@ -159,7 +159,9 @@ func TestIntegrationAgentAdapterChangesPostgresDatabases(t *testing.T) {
 	assert.Equal(t, [][]string{{"Shop's orders", "it's a note"}},
 		query(`SELECT obj_description('"Orders"'::regclass), col_description('"Orders"'::regclass, 2)`))
 
-	notes := []string{`App\Models\User`, `it's "quoted" \`, "two\nlines\r\tand a tab", `'); DROP TABLE "Orders"; --`, "", "NULL"}
+	// Exercise PostgreSQL's base64 line wrapping through the tabular
+	// agent response and both export formats.
+	notes := []string{`App\Models\User`, `it's "quoted" \`, strings.Repeat("two\nlines\r\tand a tab", 8), `'); DROP TABLE "Orders"; --`, "", "NULL"}
 	for _, note := range notes {
 		require.NoError(t, a.InsertRow(ctx, db, "Orders", map[string]any{"note": note}))
 	}

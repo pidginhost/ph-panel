@@ -240,6 +240,8 @@ when an inbound ufw rule names it directly or through an application profile.
 They open a port that has no such rule, so close one with
 `ufw deny` instead of only deleting its rule. The installers stop if they
 cannot read the active rules. The app installer skips ufw on CSM hosts.
+Elsewhere it leaves the firewall alone if ufw is missing or inactive and
+stops if it cannot read the status.
 
 With CSM, allow TCP 80 and 443 before running the HTTPS installer. Once
 HTTPS works, close public access to TCP 7979, 7980, 5177 and 8081-8083 in

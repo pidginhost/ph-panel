@@ -2,6 +2,8 @@ package repo
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
@@ -24,4 +26,15 @@ func (r *AccountRepo) WithResourceLock(ctx context.Context, id uuid.UUID, fn fun
 		}
 		return fn(db)
 	})
+}
+
+// FindForDelivery keeps the domain stable while the account is locked.
+// DNS reads the domain and then the account FOR SHARE. Taking an exclusive
+// domain lock here would put the two readers in a lock cycle.
+func (r *DomainRepo) FindForDelivery(ctx context.Context, id uuid.UUID) (*models.Domain, error) {
+	d, err := scanDomain(r.db.QueryRowContext(ctx, `SELECT `+domainColumns+` FROM domains WHERE id=$1 FOR SHARE`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return d, err
 }

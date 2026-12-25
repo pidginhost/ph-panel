@@ -84,6 +84,7 @@ for arg in "$@"; do
 done
 printf '\n' >>"$PHPANEL_TEST_INSTALL_APPS_LOG"
 if [[ "$*" == status || "$*" == 'status verbose' ]]; then
+  if [[ "${PHPANEL_TEST_UFW_BROKEN:-}" == partial && "$*" == status ]]; then echo "Status: inactive"; exit 1; fi
   if [[ -n "${PHPANEL_TEST_UFW_BROKEN:-}" ]]; then echo "ERROR: problem running iptables" >&2; exit 1; fi
   if [[ -n "${PHPANEL_TEST_UFW_INACTIVE:-}" ]]; then echo "Status: inactive"; exit 0; fi
   printf 'Status: active\n\n8081/tcp                   ALLOW       192.0.2.20\n'
@@ -499,6 +500,11 @@ cmp -s "$fresh_root/etc/phpanel/operator.env" "$tmp/operator-before"
 : >"$log_file"
 if PHPANEL_TEST_UFW_BROKEN=1 run_fresh 2>"$tmp/ufw-error"; then
   echo "install-apps accepted an unreadable ruleset" >&2
+  exit 1
+fi
+grep -q 'ufw' "$tmp/ufw-error"
+if PHPANEL_TEST_UFW_BROKEN=partial run_fresh 2>"$tmp/ufw-error"; then
+  echo "install-apps trusted incomplete status from a failed ufw probe" >&2
   exit 1
 fi
 grep -q 'ufw' "$tmp/ufw-error"
