@@ -7,6 +7,8 @@ import (
 	wcaldav "github.com/emersion/go-webdav/caldav"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/pidginhost/ph-panel/apps/webmail/internal/http/methods"
 )
 
 func TestEventQuerySeriesBoundaries(t *testing.T) {
@@ -59,8 +61,8 @@ func TestInviteWriterPreservesSeriesForPartialOrAmbiguousRequests(t *testing.T) 
 	} {
 		be := &fakeEventBackend{getObj: &wcaldav.CalendarObject{ETag: "v3", Data: decodeICS(t, stored)}}
 		w := NewInviteWriter(be, revealWith(sess, ""), staticSession(sess))
-		require.NoError(t, w.RemoveEvent(t.Context(), []byte(invite)))
-		require.NoError(t, w.WriteAcceptedEvent(t.Context(), []byte(invite)))
+		require.ErrorIs(t, w.RemoveEvent(t.Context(), []byte(invite)), methods.ErrCalendarUnchanged)
+		require.ErrorIs(t, w.WriteAcceptedEvent(t.Context(), []byte(invite)), methods.ErrCalendarUnchanged)
 		assert.Empty(t, be.deleted)
 		assert.Empty(t, be.putCals)
 	}

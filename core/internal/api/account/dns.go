@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -528,40 +529,87 @@ func (h *Handler) ExportDNSZone(w http.ResponseWriter, r *http.Request) {
 	httputil.RespondJSON(w, http.StatusOK, map[string]string{"bind_data": bindData})
 }
 
-// ImportDNSZone imports records from BIND zone file format.
-func (h *Handler) ImportDNSZone(w http.ResponseWriter, r *http.Request) {
-	domain, ok := h.loadDomainForDNS(w, r, true)
+type skippedDNSRecord struct {
+	Type    string `json:"type"`
+	Name    string `json:"name"`
+	Content string `json:"content"`
+	Reason  string `json:"reason"`
+}
+
+type dnsImportRequest struct {
+	BindData string `json:"bind_data"`
+	// Older managers import without a preview.
+	ExpectedReplace *int `json:"expected_replace"`
+}
+
+func replaceableDNSRecords(records []models.DnsRecord, zone string) []models.DnsRecord {
+	return slices.DeleteFunc(records, func(rec models.DnsRecord) bool {
+		return isPanelManagedRecord(rec.Type, rec.Name, zone)
+	})
+}
+
+// readDNSImport reads an import request and sorts its records into those the
+// zone can take and those it cannot, with the reason.
+func (h *Handler) readDNSImport(w http.ResponseWriter, r *http.Request, req *dnsImportRequest) (domain *models.Domain, toImport []models.DnsRecord, skipped []skippedDNSRecord, ok bool) {
+	domain, ok = h.loadDomainForDNS(w, r, true)
 	if !ok {
-		return
+		return nil, nil, nil, false
 	}
 
-	var req struct {
-		BindData string `json:"bind_data"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(r.Body).Decode(req); err != nil {
 		httputil.RespondError(w, http.StatusBadRequest, "invalid_request_body")
-		return
+		return nil, nil, nil, false
 	}
 	if req.BindData == "" {
 		httputil.RespondError(w, http.StatusBadRequest, "bind_data_required")
-		return
+		return nil, nil, nil, false
 	}
 
-	type skippedRecord struct {
-		Type    string `json:"type"`
-		Name    string `json:"name"`
-		Content string `json:"content"`
-		Reason  string `json:"reason"`
-	}
-	skipped := []skippedRecord{}
-	var toImport []models.DnsRecord
+	skipped = []skippedDNSRecord{}
 	for _, p := range cpanel.ParseZoneFile(domain.Name, strings.Split(req.BindData, "\n")) {
 		rec, reason := importableDNSRecord(p, domain.Name)
 		if reason != "" {
-			skipped = append(skipped, skippedRecord{Type: p.Type, Name: p.Name, Content: p.Content, Reason: reason})
+			skipped = append(skipped, skippedDNSRecord{Type: p.Type, Name: p.Name, Content: p.Content, Reason: reason})
 			continue
 		}
 		toImport = append(toImport, rec)
+	}
+	return domain, toImport, skipped, true
+}
+
+// PreviewDNSImport tells what an import would add, delete and skip, and changes nothing.
+func (h *Handler) PreviewDNSImport(w http.ResponseWriter, r *http.Request) {
+	domain, toImport, skipped, ok := h.readDNSImport(w, r, &dnsImportRequest{})
+	if !ok {
+		return
+	}
+	zone, err := h.dnsZones.FindByDomainID(r.Context(), domain.ID)
+	if err != nil {
+		httputil.RespondError(w, http.StatusInternalServerError, "zone_lookup_failed")
+		return
+	}
+	replace := 0
+	if zone != nil {
+		existing, err := h.dnsRecords.ListByZone(r.Context(), zone.ID)
+		if err != nil {
+			httputil.RespondError(w, http.StatusInternalServerError, "records_list_failed")
+			return
+		}
+		replace = len(replaceableDNSRecords(existing, domain.Name))
+	}
+	httputil.RespondJSON(w, http.StatusOK, map[string]any{
+		"import":  len(toImport),
+		"replace": replace,
+		"skipped": skipped,
+	})
+}
+
+// ImportDNSZone imports records from BIND zone file format.
+func (h *Handler) ImportDNSZone(w http.ResponseWriter, r *http.Request) {
+	var req dnsImportRequest
+	domain, toImport, skipped, ok := h.readDNSImport(w, r, &req)
+	if !ok {
+		return
 	}
 	// Replacing everything with nothing would only delete the zone's records.
 	if len(toImport) == 0 {
@@ -577,16 +625,18 @@ func (h *Handler) ImportDNSZone(w http.ResponseWriter, r *http.Request) {
 
 	// The import replaces every customer record in one transaction; the
 	// panel-managed apex NS and SOA rows stay as they are.
+	changed := errors.New("DNS replacement count changed")
 	var imported []models.DnsRecord
 	err := h.caa.Mutate(r.Context(), zone.ID, func(records *repo.DnsRecordRepo) error {
 		existing, err := records.ListByZone(r.Context(), zone.ID)
 		if err != nil {
 			return fmt.Errorf("listing records: %w", err)
 		}
-		for _, rec := range existing {
-			if isPanelManagedRecord(rec.Type, rec.Name, domain.Name) {
-				continue
-			}
+		replace := replaceableDNSRecords(existing, domain.Name)
+		if req.ExpectedReplace != nil && len(replace) != *req.ExpectedReplace {
+			return changed
+		}
+		for _, rec := range replace {
 			if err := records.Delete(r.Context(), rec.ID); err != nil {
 				return fmt.Errorf("deleting record %s: %w", rec.ID, err)
 			}
@@ -600,6 +650,10 @@ func (h *Handler) ImportDNSZone(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	})
+	if errors.Is(err, changed) {
+		httputil.RespondError(w, http.StatusConflict, "dns_import_changed")
+		return
+	}
 	if err != nil {
 		slog.Error("dns zone import failed", "domain", domain.Name, "error", err)
 		httputil.RespondError(w, http.StatusInternalServerError, "zone_import_failed")

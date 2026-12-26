@@ -72,6 +72,20 @@ describe("InviteCard", () => {
     expect(await screen.findByText(/You accepted/i)).toBeInTheDocument();
   });
 
+  it("says when the invitation could not change the calendar", async () => {
+    callMock.mockImplementation((method: string) =>
+      Promise.resolve(
+        method === "Calendar/invite"
+          ? FOUND_INVITE
+          : { ok: true, part_stat: "accepted", calendar_unchanged: true },
+      ),
+    );
+    renderCard();
+    await userEvent.click(await screen.findByRole("button", { name: "Accept" }));
+    expect(await screen.findByRole("status")).toHaveTextContent(/calendar was not changed/i);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("surfaces an error when the RSVP fails", async () => {
     callMock.mockImplementation((method: string) => {
       if (method === "Calendar/invite") return Promise.resolve(FOUND_INVITE);

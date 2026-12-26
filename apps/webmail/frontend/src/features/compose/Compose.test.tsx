@@ -17,10 +17,10 @@
 // `react-router` package; there is no `react-router-dom` peer.
 
 import { deferred } from "@/test/deferred";
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { afterEach, describe, it, expect, vi, beforeEach } from "vitest";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Routes, Route } from "react-router";
+import { MemoryRouter, Routes, Route, useLocation } from "react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 const localityMock = vi.fn(async () => "panel");
@@ -94,7 +94,13 @@ import Compose from "./Compose";
 import { useCompose } from "./composeStore";
 import { buildDraftMimeString } from "./draftMime";
 import { RpcError } from "@/lib/rpc";
+import * as hashing from "./hashAttachment";
 import * as openpgpCrypto from "@/lib/openpgpCrypto";
+
+function InboxStub() {
+  const { state } = useLocation();
+  return <div>{["Inbox here", state && JSON.stringify(state)].filter(Boolean).join(" ")}</div>;
+}
 
 function renderCompose(
   initialEntry: string | { pathname: string; search: string; state: unknown } =
@@ -111,7 +117,7 @@ function renderCompose(
       <MemoryRouter initialEntries={[initialEntry]}>
         <Routes>
           <Route path={routePath} element={<Compose />} />
-          <Route path="/inbox" element={<div>Inbox here</div>} />
+          <Route path="/inbox" element={<InboxStub />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -596,14 +602,186 @@ describe("Compose reply and forward", () => {
     });
   });
 
-  it("says that a forward leaves the attachments out", async () => {
+  describe("forwarding attachments", () => {
+    const attachment = (part: string, name: string) => ({
+      part_id: part,
+      name,
+      type: "application/pdf",
+      size: 3,
+      download_url: `/api/attachment/mbox-a/1/2/${part}`,
+    });
+    // Serves the original files and stores the uploads.
+    const serveFiles = (gate: Promise<unknown> = Promise.resolve()) => {
+      const uploads: File[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string, init?: RequestInit) => {
+          if (url.startsWith("/api/attachment/")) {
+            await gate;
+            return url.endsWith("/9")
+              ? new Response("gone", { status: 404 })
+              : new Response(`file ${url.at(-1)}`);
+          }
+          if (url !== "/api/upload") return new Response("{}");
+          const file = (init?.body as FormData).get("file") as File;
+          uploads.push(file);
+          return new Response(
+            JSON.stringify({
+              blob_id: `blob-${uploads.length}`,
+              filename: file.name,
+              mime: file.type,
+              size: file.size,
+              sha256: "",
+            }),
+            { status: 201 },
+          );
+        }),
+      );
+      return uploads;
+    };
+    const forward = (...attachments: unknown[]) => {
+      document.cookie = "phpanel_webmail_csrf=tab; Path=/";
+      rpcMock.mockResolvedValue([
+        ["Email/get", { list: [{ ...original, attachments }] }, "1"],
+      ]);
+      return renderCompose("/compose?forward=t1");
+    };
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("sends the original files, and only after all are attached", async () => {
+      const gate = deferred<void>();
+      const uploads = serveFiles(gate.promise);
+      forward(attachment("2", "a.pdf"), attachment("3", ""));
+      expect(await screen.findByDisplayValue("Fwd: Plan")).toBeInTheDocument();
+      expect(useCompose.getState()).toMatchObject({ to: [], inReplyTo: "" });
+      expect(screen.getByRole("button", { name: /^send$/i })).toBeDisabled();
+      expect(screen.getByText(/adding the attachments/i)).toBeInTheDocument();
+
+      gate.resolve();
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: /^send$/i })).toBeEnabled(),
+      );
+      expect(screen.queryByText(/adding the attachments/i)).toBeNull();
+      expect(uploads.map((f) => [f.name, f.type])).toEqual([
+        ["a.pdf", "application/pdf"],
+        ["attachment", "application/pdf"],
+      ]);
+      await userEvent.click(screen.getByRole("button", { name: /^send$/i }));
+      await waitFor(() =>
+        expect(sent()).toMatchObject({
+          attachments: [
+            { blob_id: "blob-1", filename: "a.pdf" },
+            { blob_id: "blob-2", filename: "attachment" },
+          ],
+        }),
+      );
+    });
+
+    it("names the files it could not attach and keeps the others", async () => {
+      serveFiles();
+      forward(attachment("9", "lost.pdf"), attachment("3", "kept.pdf"));
+      expect(await screen.findByRole("alert")).toHaveTextContent(/lost\.pdf/);
+      expect(screen.getByRole("alert")).not.toHaveTextContent(/kept\.pdf/);
+      expect(useCompose.getState().attachments.map((a) => a.filename)).toEqual(["kept.pdf"]);
+      expect(screen.getByRole("button", { name: /^send$/i })).toBeEnabled();
+    });
+
+    it("ignores an upload that finishes after leaving the composer", async () => {
+      const upload = deferred<Response>();
+      const fetch = vi.fn(async (url: string) =>
+        url === "/api/upload" ? upload.promise : new Response("original"),
+      );
+      vi.stubGlobal("fetch", fetch);
+      const view = forward(attachment("2", "late.pdf"));
+      await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/upload", expect.anything()));
+      view.unmount();
+      await act(async () => {
+        upload.resolve(Response.json({ blob_id: "b", filename: "late.pdf", mime: "application/pdf", size: 8 }));
+      });
+      expect(useCompose.getState().attachments).toEqual([]);
+      renderCompose();
+      expect(await screen.findByRole("alert")).toHaveTextContent("late.pdf");
+      expect(screen.getByRole("button", { name: /^send$/i })).toBeEnabled();
+    });
+
+    it("does not populate a replacement draft while the original is loading", async () => {
+      const load = deferred<unknown>();
+      rpcMock.mockReturnValue(load.promise);
+      const uploads = serveFiles();
+      renderCompose("/compose?forward=t1");
+      await waitFor(() => expect(rpcMock).toHaveBeenCalled());
+      act(() => {
+        useCompose.getState().reset();
+        useCompose.getState().setDraftId("replacement");
+      });
+      await act(async () => {
+        load.resolve([["Email/get", { list: [{ ...original, attachments: [attachment("2", "late.pdf")] }] }, "1"]]);
+      });
+      expect(await screen.findByPlaceholderText(/subject/i)).toHaveValue("");
+      expect(useCompose.getState().draftId).toBe("replacement");
+      expect(uploads).toEqual([]);
+    });
+
+    it("waits for the agent hash and sends the file by hash", async () => {
+      const hash = deferred<string>();
+      const sha = "a".repeat(64);
+      const hasher = vi.spyOn(hashing, "hashBlob").mockReturnValue(hash.promise);
+      try {
+        localityMock.mockResolvedValue("agent");
+        callMock.mockImplementation(async (method, args) =>
+          method === "Draft/set" ? { revision: "1:2" } : defaultCall(method, args),
+        );
+        const uploads = serveFiles();
+        forward(attachment("2", "plan.pdf"));
+        await waitFor(() => expect(hasher).toHaveBeenCalledWith(expect.any(File)));
+        expect(screen.getByRole("button", { name: /^send$/i })).toBeDisabled();
+        await act(async () => hash.resolve(sha));
+        expect(useCompose.getState().attachments[0]?.pendingBytes).toBeInstanceOf(File);
+        await userEvent.click(screen.getByRole("button", { name: /^send$/i }));
+        await waitFor(() => expect(sent()).toMatchObject({
+          attachments: [{ filename: "plan.pdf", sha256: sha }],
+        }));
+        expect(uploads).toEqual([]);
+      } finally {
+        hasher.mockRestore();
+      }
+    });
+
+    it("does not add files to a message opened meanwhile", async () => {
+      const gate = deferred<void>();
+      const uploads = serveFiles(gate.promise);
+      forward(attachment("2", "a.pdf"));
+      await screen.findByText(/adding the attachments/i);
+      act(() => useCompose.getState().reset());
+      await act(async () => {
+        gate.resolve();
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      expect(uploads).toEqual([]);
+      expect(useCompose.getState().attachments).toEqual([]);
+    });
+  });
+
+  it("does not attach the original files to a reply", async () => {
     rpcMock.mockResolvedValue([
-      ["Email/get", { list: [{ ...original, attachments: [{}] }] }, "1"],
+      ["Email/get", { list: [{ ...original, attachments: [{ name: "a.pdf" }] }] }, "1"],
     ]);
-    renderCompose("/compose?forward=t1");
-    expect(await screen.findByDisplayValue("Fwd: Plan")).toBeInTheDocument();
-    expect(screen.getByText(/attachments .* not included/i)).toBeInTheDocument();
-    expect(useCompose.getState()).toMatchObject({ to: [], inReplyTo: "" });
+    renderCompose("/compose?reply=t1");
+    await screen.findByDisplayValue("Re: Plan");
+    expect(screen.queryByText(/attachments/i)).toBeNull();
+    expect(screen.getByRole("button", { name: /^send$/i })).toBeEnabled();
+  });
+
+  it("tells the inbox when the copy in Sent is missing", async () => {
+    callMock.mockImplementation(async (method, args) =>
+      method === "Email/send"
+        ? { sent_at: 1, email_id: "", sent_copy_saved: false }
+        : defaultCall(method, args),
+    );
+    renderCompose("/compose?reply=t1");
+    await screen.findByDisplayValue("Re: Plan");
+    await userEvent.click(screen.getByRole("button", { name: /^send$/i }));
+    expect(await screen.findByText(/Inbox here.*sentCopyMissing/)).toBeInTheDocument();
   });
 
   it("saves an unfinished message before it opens the reply", async () => {

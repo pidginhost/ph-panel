@@ -1,9 +1,13 @@
 package account
 
 import (
+	"context"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/pidginhost/ph-panel/core/internal/repo"
+	"github.com/pidginhost/ph-panel/core/internal/service"
 )
 
 // UseUserReader lets installer tests simulate a user removed after account lookup.
@@ -21,4 +25,17 @@ func SetInstallCallTimeout(d time.Duration) func() {
 	old := installCallTimeout
 	installCallTimeout = d
 	return func() { installCallTimeout = old }
+}
+
+// FillWordPressBackups takes every slot for a backup before an update.
+func (h *Handler) FillWordPressBackups() {
+	for range maxWordPressBackups {
+		h.wpBackups.reserve(uuid.New())
+	}
+}
+
+func (h *Handler) BackupServiceForTest() *service.BackupService { return h.backupSvc }
+
+func (h *Handler) StartBackupForTest(ctx context.Context, accountID uuid.UUID) (uuid.UUID, error) {
+	return h.startWordPressBackup(ctx, accountID)
 }

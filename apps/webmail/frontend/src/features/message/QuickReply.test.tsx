@@ -274,6 +274,19 @@ describe("QuickReply", () => {
     await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
   });
 
+  it("says when the copy in Sent is missing", async () => {
+    callMock.mockImplementation(async (method: string) =>
+      method === "Identity/get"
+        ? { list: [{ id: "id-1", from_email: "me@example.net", is_default: true }] }
+        : { sent_at: 1, email_id: "", sent_copy_saved: false },
+    );
+    renderQuickReply(message());
+    await userEvent.click(screen.getByRole("button", { name: /reply/i }));
+    await userEvent.type(await screen.findByLabelText("reply body"), "ok");
+    await userEvent.click(screen.getByRole("button", { name: /^send$/i }));
+    expect(await screen.findByRole("status")).toHaveTextContent(/was sent.*not saved/i);
+  });
+
   it("collapses without sending on Escape", async () => {
     const user = userEvent.setup();
     renderQuickReply(message());

@@ -39,6 +39,39 @@ var SupportedRecordTypes = []string{
 	"A", "AAAA", "CNAME", "MX", "TXT", "NS", "SRV", "CAA", "SOA",
 }
 
+// SkippedRecord is a zone file record that cannot be imported, with the reason.
+type SkippedRecord struct {
+	Type    string `json:"type"`
+	Name    string `json:"name"`
+	Content string `json:"content"`
+	Reason  string `json:"reason"`
+}
+
+// ImportPreview tells what an import would do. Replaces is true when it deletes
+// the zone's current records first. Counted is false when the provider cannot
+// tell the numbers and the skipped records.
+type ImportPreview struct {
+	Replaces bool            `json:"replaces"`
+	Counted  bool            `json:"counted"`
+	Import   int             `json:"import"`
+	Replace  int             `json:"replace"`
+	Skipped  []SkippedRecord `json:"skipped"`
+}
+
+// ImportPreviewer is implemented by adapters whose import replaces the zone.
+// The others only add records.
+type ImportPreviewer interface {
+	PreviewImport(ctx context.Context, zoneID string, bindData string) (*ImportPreview, error)
+}
+
+// PreviewImport asks a for a preview. An adapter without one only adds records.
+func PreviewImport(ctx context.Context, a DNSAdapter, zoneID, bindData string) (*ImportPreview, error) {
+	if p, ok := a.(ImportPreviewer); ok {
+		return p.PreviewImport(ctx, zoneID, bindData)
+	}
+	return &ImportPreview{}, nil
+}
+
 // DNSAdapter defines the interface for all DNS provider operations.
 type DNSAdapter interface {
 	// ListZones returns all zones accessible by this connection.

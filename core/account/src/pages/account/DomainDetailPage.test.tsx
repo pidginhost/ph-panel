@@ -2514,7 +2514,7 @@ describe("DomainDetailPage delete confirmations", () => {
 
     await user.click(within(dialog).getByRole("button", { name: "Update" }));
 
-    await waitFor(() => expect(apiMocks.wordPressUpdate).toHaveBeenCalledWith("domain-1", { path: "/blog" }));
+    await waitFor(() => expect(apiMocks.wordPressUpdate).toHaveBeenCalledWith("domain-1", { path: "/blog", background: true }));
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("WordPress updated. A backup was taken first."));
   });
 });
@@ -2534,6 +2534,55 @@ describe("DomainDetailPage slow confirmations", () => {
     await user.click(await screen.findByRole("button", { name: "Update WordPress" }));
     return screen.findByRole("alertdialog");
   }
+
+  it("stops polling before an update can start after leaving the page", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      apiMocks.wordPressUpdate.mockReset()
+        .mockResolvedValueOnce({ data: { pending: true, backup_id: "b-1" } })
+        .mockResolvedValue({ data: { success: true } });
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      const view = renderDomainDetailPage();
+      await user.click(await screen.findByRole("tab", { name: /^apps/i }));
+      await user.click(await screen.findByRole("button", { name: "Update WordPress" }));
+      await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Update" }));
+      expect(apiMocks.wordPressUpdate).toHaveBeenCalledTimes(1);
+      view.unmount();
+      await act(() => vi.advanceTimersByTimeAsync(5000));
+      expect(apiMocks.wordPressUpdate).toHaveBeenCalledTimes(1);
+      expect(toast.success).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("repeats the WordPress update with the backup's id until the backup is done", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const pending = { data: { success: false, pending: true, path: "/blog", backup_id: "b-1" } };
+      apiMocks.wordPressUpdate.mockReset();
+      apiMocks.wordPressUpdate
+        .mockResolvedValueOnce(pending)
+        .mockResolvedValueOnce(pending)
+        .mockResolvedValueOnce({ data: { success: true, path: "/blog", backup_id: "b-1" } });
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      const dialog = await openUpdateDialog(user);
+      await user.click(within(dialog).getByRole("button", { name: "Update" }));
+      await waitFor(() => expect(apiMocks.wordPressUpdate).toHaveBeenCalledTimes(1));
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(within(dialog).getByRole("button", { name: "Updating..." })).toBeDisabled();
+      await act(() => vi.advanceTimersByTimeAsync(5000));
+      await act(() => vi.advanceTimersByTimeAsync(5000));
+      await waitFor(() => expect(toast.success).toHaveBeenCalledTimes(1));
+      expect(apiMocks.wordPressUpdate.mock.calls.map(([, body]) => body)).toEqual([
+        { path: "/blog", background: true },
+        { path: "/blog", backup_id: "b-1" },
+        { path: "/blog", backup_id: "b-1" },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("holds the WordPress update dialog until the update is done", async () => {
     let finish!: (value: object) => void;

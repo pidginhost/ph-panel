@@ -69,3 +69,20 @@ export const RECORD_TYPES = [
 ] as const;
 
 export type RecordType = (typeof RECORD_TYPES)[number];
+
+export interface SkippedRecord {
+  type: string;
+  name: string;
+  content: string;
+  reason: string;
+}
+
+export interface ImportPreview {
+  // The import deletes the zone's current records first.
+  replaces: boolean;
+  // False when the provider cannot tell the numbers below.
+  counted: boolean;
+  import: number;
+  replace: number;
+  skipped: SkippedRecord[] | null;
+}

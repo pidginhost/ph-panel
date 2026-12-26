@@ -1,5 +1,5 @@
 import type { DNSManagerAPI, PreferencesAPI, ConnectionsAPI } from "./api";
-import type { Zone, DNSRecord, RecordInput, Connection, Preferences } from "./types";
+import type { ImportPreview, Zone, DNSRecord, RecordInput, Connection, Preferences } from "./types";
 import { callService } from "./runtime";
 
 export function createDesktopDNSAPI(): DNSManagerAPI {
@@ -30,8 +30,10 @@ export function createDesktopDNSAPI(): DNSManagerAPI {
       callService("DNSService.UpdateRecord", zoneId, recordId, input),
     deleteRecord: (zoneId, recordId) =>
       callService("DNSService.DeleteRecord", zoneId, recordId),
-    importZone: (zoneId, bindData): Promise<DNSRecord[]> =>
-      callService("DNSService.ImportZone", zoneId, bindData),
+    previewImport: (zoneId, bindData): Promise<ImportPreview> =>
+      callService("DNSService.PreviewImport", zoneId, bindData),
+    importZone: (zoneId, bindData, expectedReplace): Promise<DNSRecord[]> =>
+      callService("DNSService.ImportZone", zoneId, bindData, expectedReplace),
     exportZone: (zoneId): Promise<string> =>
       callService("DNSService.ExportZone", zoneId),
   };

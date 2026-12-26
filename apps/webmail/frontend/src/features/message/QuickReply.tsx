@@ -6,6 +6,11 @@ import { ReplyIcon, SendIcon, ExpandIcon, CloseIcon } from "@/components/icons";
 import { Editor } from "@/features/compose/Editor";
 import type { StartedReply } from "@/features/compose/replyDraft";
 import { RecipientField } from "@/features/compose/RecipientField";
+import {
+  type EmailSendBody,
+  SENT_COPY_NOTICE,
+  sentCopyMissing,
+} from "@/features/compose/sentCopy";
 import type { MessageData } from "./MessageView";
 import {
   buildReferences,
@@ -45,6 +50,7 @@ export function QuickReply({ message, threadId, onSent }: Props) {
   const [showCc, setShowCc] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [copyMissing, setCopyMissing] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   const identityQuery = useQuery({
@@ -73,6 +79,7 @@ export function QuickReply({ message, threadId, onSent }: Props) {
     setBcc([]);
     setShowCc(false);
     setError(null);
+    setCopyMissing(false);
   }, [threadId]);
 
   function collapse() {
@@ -104,7 +111,7 @@ export function QuickReply({ message, threadId, onSent }: Props) {
         return;
       }
       const repliedToMessageID = headerValue(message.message_id);
-      await call("Email/send", {
+      const result = await call<EmailSendBody>("Email/send", {
         identity_id: identity.id,
         to: [replyTo],
         cc,
@@ -120,6 +127,7 @@ export function QuickReply({ message, threadId, onSent }: Props) {
         encrypt_openpgp: false,
       });
       collapse();
+      setCopyMissing(sentCopyMissing(result));
       onSent?.();
     } catch (err) {
       setError(
@@ -170,9 +178,17 @@ export function QuickReply({ message, threadId, onSent }: Props) {
   if (!open) {
     return (
       <div className="border-t border-border bg-card/40 p-3">
+        {copyMissing && (
+          <p role="status" className="mb-2 text-xs text-foreground">
+            {SENT_COPY_NOTICE}
+          </p>
+        )}
         <button
           type="button"
-          onClick={() => setOpen(true)}
+          onClick={() => {
+            setCopyMissing(false);
+            setOpen(true);
+          }}
           className="flex w-full items-center gap-2 rounded-lg border border-border bg-background px-3 py-2 text-left text-sm text-muted-foreground transition hover:border-ring hover:text-foreground"
         >
           <ReplyIcon className="size-4" />

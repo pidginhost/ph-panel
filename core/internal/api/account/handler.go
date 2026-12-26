@@ -79,6 +79,7 @@ type Handler struct {
 	accountSvc    *service.AccountService
 	backupSvc     *service.BackupService
 	jobs          *service.BackgroundJobs
+	wpBackups     wordPressBackups
 	audit         *service.AuditLogger
 	events        *service.EventDispatcher
 	applyPusher   *service.ApplyChangePusher
@@ -395,6 +396,7 @@ func (h *Handler) Routes(r chi.Router) *mw.ScopedRouter {
 	s.Delete("/domains/{domainID}/dns/records/{recordID}", hostingOnly(tokenDNSWrite), h.DeleteDNSRecord)
 	s.Get("/domains/{domainID}/dns/export", hostingOnly(tokenDNSRead), h.ExportDNSZone)
 	s.Post("/domains/{domainID}/dns/import", hostingOnly(tokenDNSWrite), h.ImportDNSZone)
+	s.Post("/domains/{domainID}/dns/import/preview", hostingOnly(tokenDNSWrite), h.PreviewDNSImport)
 
 	// Agent database and file-ops proxies, used by the panel-side
 	// db-manager and file-manager services to forward per-tenant

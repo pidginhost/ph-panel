@@ -2308,6 +2308,45 @@
         ]
       }
     },
+    "/api/account/domains/{domainID}/dns/import/preview": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "domainID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response format depends on the operation."
+          }
+        },
+        "security": [
+          {
+            "BearerJWT": []
+          },
+          {
+            "APIToken": []
+          }
+        ],
+        "summary": "Tells what an import would add, delete and skip, and changes nothing.",
+        "tags": [
+          "Account"
+        ],
+        "x-roles": [
+          "account"
+        ],
+        "x-token-scopes": [
+          "*",
+          "dns:write",
+          "dns:domain:{domainID}"
+        ]
+      }
+    },
     "/api/account/domains/{domainID}/dns/records": {
       "get": {
         "parameters": [

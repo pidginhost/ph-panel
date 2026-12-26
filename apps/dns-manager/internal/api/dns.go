@@ -111,22 +111,52 @@ func HandleExportZone(w http.ResponseWriter, r *http.Request) {
 	appsdk.WriteJSON(w, http.StatusOK, map[string]string{"bind_data": data})
 }
 
+// HandlePreviewImport tells what HandleImportZone would do with the same body.
+func HandlePreviewImport(w http.ResponseWriter, r *http.Request) {
+	a := appsdk.AdapterFromCtx[adapter.DNSAdapter](r.Context())
+	body, ok := readBindData(w, r)
+	if !ok {
+		return
+	}
+	preview, err := adapter.PreviewImport(r.Context(), a, chi.URLParam(r, "zoneId"), body.BindData)
+	if err != nil {
+		writeAdapterError(w, err)
+		return
+	}
+	appsdk.WriteJSON(w, http.StatusOK, preview)
+}
+
+type importRequest struct {
+	BindData        string `json:"bind_data"`
+	ExpectedReplace *int   `json:"expected_replace"`
+}
+
+func readBindData(w http.ResponseWriter, r *http.Request) (importRequest, bool) {
+	var body importRequest
+	if !appsdk.DecodeJSON(w, r, &body, "invalid request body") {
+		return body, false
+	}
+	if body.BindData == "" {
+		appsdk.WriteError(w, http.StatusBadRequest, "bind_data is required")
+		return body, false
+	}
+	return body, true
+}
+
 func HandleImportZone(w http.ResponseWriter, r *http.Request) {
 	a := appsdk.AdapterFromCtx[adapter.DNSAdapter](r.Context())
 	zoneID := chi.URLParam(r, "zoneId")
 
-	var body struct {
-		BindData string `json:"bind_data"`
-	}
-	if !appsdk.DecodeJSON(w, r, &body, "invalid request body") {
-		return
-	}
-	if body.BindData == "" {
-		appsdk.WriteError(w, http.StatusBadRequest, "bind_data is required")
+	body, ok := readBindData(w, r)
+	if !ok {
 		return
 	}
 
-	records, err := a.ImportZone(r.Context(), zoneID, body.BindData)
+	records, err := adapter.ImportZone(r.Context(), a, zoneID, body.BindData, body.ExpectedReplace)
+	if errors.Is(err, adapter.ErrImportChanged) {
+		appsdk.WriteError(w, http.StatusConflict, adapter.ErrImportChanged.Error())
+		return
+	}
 	if errors.Is(err, adapter.ErrNoImportableRecords) {
 		appsdk.WriteError(w, http.StatusUnprocessableEntity, adapter.ErrNoImportableRecords.Error())
 		return

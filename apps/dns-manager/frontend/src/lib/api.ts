@@ -1,4 +1,4 @@
-import type { Zone, DNSRecord, RecordInput, Connection, Preferences } from "./types";
+import type { ImportPreview, Zone, DNSRecord, RecordInput, Connection, Preferences } from "./types";
 
 export interface DNSManagerAPI {
   isConnected(): Promise<boolean>;
@@ -18,7 +18,8 @@ export interface DNSManagerAPI {
   createRecord(zoneId: string, input: RecordInput): Promise<DNSRecord>;
   updateRecord(zoneId: string, recordId: string, input: RecordInput): Promise<DNSRecord>;
   deleteRecord(zoneId: string, recordId: string): Promise<void>;
-  importZone(zoneId: string, bindData: string): Promise<DNSRecord[]>;
+  previewImport(zoneId: string, bindData: string): Promise<ImportPreview>;
+  importZone(zoneId: string, bindData: string, expectedReplace: number | null): Promise<DNSRecord[]>;
   exportZone(zoneId: string): Promise<string>;
 }
 

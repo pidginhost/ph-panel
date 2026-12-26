@@ -54,6 +54,8 @@ export interface ComposeState {
   bodyHtml: string;
   bodyText: string;
   attachments: Attachment[];
+  // The draft can outlive the composer that was copying the original files.
+  unattachedOriginals: string[];
   // signSmime is true when the user has opted to S/MIME sign the
   // outgoing message. Server-side Email/send picks up the bit from
   // the draft and signs the MIME body with the per-mailbox cert
@@ -110,6 +112,7 @@ const initial = {
   bodyHtml: "",
   bodyText: "",
   attachments: [] as Attachment[],
+  unattachedOriginals: [] as string[],
   signSmime: false,
   signOpenpgp: false,
   encryptOpenpgp: false,

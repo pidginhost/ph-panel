@@ -454,16 +454,45 @@ type uninstallWordPressRequest struct {
 	Path string `json:"path"`
 }
 
+// updateWordPressRequest updates at once after a backup that must fit into the
+// request. With Background the answer is 202 with the id of a backup that may
+// take hours. The client repeats the request with that BackupID: 202 while the
+// backup runs, and the update itself once it is done.
 type updateWordPressRequest struct {
-	Path string `json:"path"`
+	Path       string     `json:"path"`
+	Background bool       `json:"background"`
+	BackupID   *uuid.UUID `json:"backup_id"`
 }
+
+// wordPressBackupMaxAge is how long a finished background backup may be used.
+const wordPressBackupMaxAge = time.Hour
 
 type updateWordPressResponse struct {
 	Success          bool   `json:"success"`
+	Pending          bool   `json:"pending,omitempty"`
 	Path             string `json:"path"`
 	BackupID         string `json:"backup_id"`
 	BackupSnapshotID string `json:"backup_snapshot_id"`
 	Message          string `json:"message"`
+}
+
+// finishedWordPressBackup returns the account's background backup once it can
+// protect an update. It answers the request itself in every other case.
+func (h *Handler) finishedWordPressBackup(w http.ResponseWriter, r *http.Request, accountID, id uuid.UUID, installPath string) *models.Backup {
+	row, err := h.backups.FindByID(r.Context(), id)
+	switch {
+	case errors.Is(err, repo.ErrBackupNotFound) || (err == nil && row.TenantID != accountID):
+		httputil.RespondError(w, http.StatusNotFound, "backup_not_found")
+	case err != nil:
+		httputil.RespondError(w, http.StatusInternalServerError, "backup_lookup_failed")
+	case row.Status == models.BackupStatusPending || row.Status == models.BackupStatusRunning:
+		httputil.RespondJSON(w, http.StatusAccepted, updateWordPressResponse{Pending: true, Path: installPath, BackupID: id.String()})
+	case row.Status != models.BackupStatusSuccess || row.FinishedAt == nil || time.Since(*row.FinishedAt) > wordPressBackupMaxAge:
+		httputil.RespondError(w, http.StatusConflict, "wordpress_update_backup_failed")
+	default:
+		return row
+	}
+	return nil
 }
 
 func (h *Handler) UpdateWordPress(w http.ResponseWriter, r *http.Request) {
@@ -488,8 +517,8 @@ func (h *Handler) UpdateWordPress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req updateWordPressRequest
-	if r.ContentLength > 0 {
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if r.ContentLength != 0 {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && (r.ContentLength > 0 || !errors.Is(err, io.EOF)) {
 			httputil.RespondError(w, http.StatusBadRequest, "invalid_request_body")
 			return
 		}
@@ -498,6 +527,12 @@ func (h *Handler) UpdateWordPress(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		httputil.RespondError(w, http.StatusBadRequest, "invalid_path")
 		return
+	}
+	var backup *models.Backup
+	if req.BackupID != nil {
+		if backup = h.finishedWordPressBackup(w, r, accountID, *req.BackupID, installPath); backup == nil {
+			return
+		}
 	}
 
 	account, err := h.accounts.FindByID(r.Context(), accountID)
@@ -541,9 +576,21 @@ func (h *Handler) UpdateWordPress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	backupCtx, cancelBackup := context.WithTimeout(r.Context(), 5*time.Minute)
-	defer cancelBackup()
-	backup, err := h.backupSvc.RunBackupForAccount(backupCtx, accountID, models.BackupRetentionDaily)
+	if backup == nil && req.Background {
+		var id uuid.UUID
+		if id, err = h.startWordPressBackup(r.Context(), accountID); err == nil {
+			httputil.RespondJSON(w, http.StatusAccepted, updateWordPressResponse{Pending: true, Path: installPath, BackupID: id.String()})
+			return
+		}
+	} else if backup == nil {
+		backupCtx, cancelBackup := context.WithTimeout(r.Context(), 5*time.Minute)
+		defer cancelBackup()
+		backup, err = h.backupSvc.RunBackupForAccount(backupCtx, accountID, models.BackupRetentionDaily)
+	}
+	if errors.Is(err, errWordPressBackupsBusy) {
+		httputil.RespondError(w, http.StatusServiceUnavailable, "wordpress_update_busy")
+		return
+	}
 	if err != nil {
 		slog.Error("wp update: pre-update backup failed", "account_id", accountID, "domain", domain.Name, "error", err) // #nosec G706 -- slog structured fields escape values; no concatenation into the log line
 		httputil.RespondError(w, http.StatusConflict, "wordpress_update_backup_failed")

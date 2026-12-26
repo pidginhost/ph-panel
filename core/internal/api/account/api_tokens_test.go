@@ -7,8 +7,13 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
+	"github.com/stretchr/testify/require"
+
+	"github.com/pidginhost/ph-panel/core/internal/auth"
 )
 
 // decodeData unwraps the {"data": ...} envelope every account handler
@@ -251,4 +256,56 @@ func TestAPITokens_RotateUnknownID(t *testing.T) {
 			t.Errorf("unknown id should 404, got %d", rec.Code)
 		}
 	})
+}
+
+// A token outlives the session, so an operator signed in as the tenant may
+// not leave with one. Listing and revoking stay open.
+func TestAPITokens_NoNewTokenWhileImpersonating(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	router, db, userID, _ := setupAccountRouter(t)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	ownerID := uuid.New()
+	_, err := db.Exec(`INSERT INTO users (id, email, username, password_hash, role) VALUES ($1, $2, $3, 'x', 'owner')`,
+		ownerID, ownerID.String()+"@example.com", "o"+ownerID.String()[:8])
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := db.Exec(`DELETE FROM users WHERE id = $1`, ownerID)
+		require.NoError(t, err)
+	})
+	operator, err := auth.GenerateActorAccessToken(testSecret, 15*time.Minute, userID, "x@x.com", "x", "account", 0,
+		&auth.Actor{UserID: ownerID})
+	require.NoError(t, err)
+
+	call := func(session, method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+session)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	const body = `{"name":"ci","scopes":["*"]}`
+	rec := call(accountToken(t, userID), http.MethodPost, "/api-tokens", body)
+	require.Equal(t, http.StatusCreated, rec.Code)
+	var created struct {
+		ID string `json:"id"`
+	}
+	decodeData(t, rec.Body.Bytes(), &created)
+	stored := func() (hashes []string) {
+		require.NoError(t, db.QueryRow(`SELECT array_agg(token_hash) FROM api_tokens WHERE user_id = $1`, userID).
+			Scan((*pq.StringArray)(&hashes)))
+		return hashes
+	}
+	before := stored()
+
+	for _, path := range []string{"/api-tokens", "/api-tokens/" + created.ID + "/rotate"} {
+		rec = call(operator, http.MethodPost, path, body)
+		require.Equal(t, http.StatusForbidden, rec.Code, "%s", path)
+		require.Contains(t, rec.Body.String(), "api_token_while_impersonating")
+	}
+	require.Equal(t, before, stored())
+	require.Equal(t, http.StatusOK, call(operator, http.MethodGet, "/api-tokens", "").Code)
+	require.Less(t, call(operator, http.MethodDelete, "/api-tokens/"+created.ID, "").Code, 300)
 }

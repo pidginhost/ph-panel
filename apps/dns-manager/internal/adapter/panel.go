@@ -26,6 +26,17 @@ var ErrPanelUnauthorized = errors.New("panel rejected the session token")
 // ErrNoImportableRecords identifies a panel refusal before any records changed.
 var ErrNoImportableRecords = errors.New("no_importable_records")
 
+// ErrImportChanged means the number of records to delete changed after preview.
+var ErrImportChanged = errors.New("dns_import_changed")
+
+// panelError is a request the panel refused.
+type panelError struct {
+	status  int
+	message string
+}
+
+func (e *panelError) Error() string { return e.message }
+
 // PanelAdapter implements DNSAdapter by calling the PH Panel core DNS API.
 type PanelAdapter struct {
 	client   *http.Client
@@ -121,8 +132,39 @@ func (a *PanelAdapter) ExportZone(ctx context.Context, zoneID string) (string, e
 	return result.BindData, nil
 }
 
+// PreviewImport uses its own path, so a panel from before previews answers 404
+// and never takes the request for an import.
+func (a *PanelAdapter) PreviewImport(ctx context.Context, zoneID string, bindData string) (*ImportPreview, error) {
+	preview := ImportPreview{Replaces: true, Counted: true}
+	err := a.doRequest(ctx, "POST", "/api/account/domains/"+zoneID+"/dns/import/preview",
+		map[string]string{"bind_data": bindData}, &preview)
+	if refused, ok := errors.AsType[*panelError](err); ok && refused.status == http.StatusNotFound {
+		return &ImportPreview{Replaces: true}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &preview, nil
+}
+
 func (a *PanelAdapter) ImportZone(ctx context.Context, zoneID string, bindData string) ([]Record, error) {
-	body := map[string]string{"bind_data": bindData}
+	return a.importZone(ctx, zoneID, bindData, nil)
+}
+
+// ImportZone checks the preview count for panel imports. Additive providers
+// have no replacement count.
+func ImportZone(ctx context.Context, a DNSAdapter, zoneID, bindData string, expected *int) ([]Record, error) {
+	if panel, ok := a.(*PanelAdapter); ok {
+		return panel.importZone(ctx, zoneID, bindData, expected)
+	}
+	return a.ImportZone(ctx, zoneID, bindData)
+}
+
+func (a *PanelAdapter) importZone(ctx context.Context, zoneID, bindData string, expected *int) ([]Record, error) {
+	body := map[string]any{"bind_data": bindData}
+	if expected != nil {
+		body["expected_replace"] = *expected
+	}
 	var result struct {
 		Imported int      `json:"imported"`
 		Records  []Record `json:"records"`
@@ -180,12 +222,15 @@ func (a *PanelAdapter) doRequest(ctx context.Context, method, path string, body 
 	if resp.StatusCode >= 400 {
 		var envelope jsonEnvelope
 		if json.Unmarshal(respBody, &envelope) == nil && envelope.Error != "" {
+			if resp.StatusCode == http.StatusConflict && envelope.Error == ErrImportChanged.Error() {
+				return ErrImportChanged
+			}
 			if resp.StatusCode == http.StatusUnprocessableEntity && envelope.Error == ErrNoImportableRecords.Error() {
 				return ErrNoImportableRecords
 			}
-			return fmt.Errorf("panel error: %s", envelope.Error)
+			return &panelError{resp.StatusCode, "panel error: " + envelope.Error}
 		}
-		return fmt.Errorf("panel returned status %d", resp.StatusCode)
+		return &panelError{resp.StatusCode, fmt.Sprintf("panel returned status %d", resp.StatusCode)}
 	}
 
 	if result == nil {

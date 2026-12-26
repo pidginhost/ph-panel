@@ -750,9 +750,14 @@ type SendMessage struct {
 	RequestReceipt bool
 }
 
+// ErrSentCopyNotSaved comes with a valid sentAt: the message was delivered,
+// but its copy is not in the Sent folder.
+var ErrSentCopyNotSaved = errors.New("methods: message sent, but its Sent copy was not saved")
+
 // Sender wraps the SMTP submission + Sent-folder APPEND. The returned
 // emailID is the canonical "m:<mailbox>:<uidvalidity>:<uid>" of the
-// new Sent-folder message so the SPA can navigate to it.
+// new Sent-folder message so the SPA can navigate to it. It is empty when
+// the server did not tell the id.
 type Sender interface {
 	Send(ctx context.Context, accountID, identityID uuid.UUID, msg SendMessage) (sentAt int64, emailID string, err error)
 }
@@ -959,7 +964,8 @@ func EmailSend(deps EmailSendDeps) wmhttp.Handler {
 			EncryptOpenpgp: in.EncryptOpenpgp,
 			RequestReceipt: in.RequestReceipt,
 		})
-		if err != nil {
+		copyMissing := errors.Is(err, ErrSentCopyNotSaved)
+		if err != nil && !copyMissing {
 			switch {
 			case errors.Is(err, ErrSmimeSigningUnavailable):
 				return nil, &wmhttp.Problem{
@@ -1000,15 +1006,16 @@ func EmailSend(deps EmailSendDeps) wmhttp.Handler {
 				return nil, internalProblem("could not send message")
 			}
 		}
-		if !emailIDLooksValid(emailID) {
+		if emailID != "" && !emailIDLooksValid(emailID) {
 			return nil, internalProblem("sender returned malformed email id")
 		}
 		if deps.Recorder != nil {
 			deps.Recorder.RecordSentRecipients(ctx, s.EmailAccountID, recordableRecipients)
 		}
 		return map[string]any{
-			"sent_at":  sentAt,
-			"email_id": emailID,
+			"sent_at":         sentAt,
+			"email_id":        emailID,
+			"sent_copy_saved": !copyMissing,
 		}, nil
 	}
 }

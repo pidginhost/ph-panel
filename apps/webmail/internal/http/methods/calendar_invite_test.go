@@ -232,3 +232,23 @@ func TestCalendarRsvpCalendarWriteFailureIsAnError(t *testing.T) {
 		t.Fatalf("reply must be sent before calendar write: %d", sender.calls)
 	}
 }
+
+// The reply is out, so a calendar the invitation may not change is no error.
+func TestCalendarRsvpReportsUnchangedCalendar(t *testing.T) {
+	for _, partStat := range []string{"accepted", "declined"} {
+		for _, writeErr := range []error{nil, ErrCalendarUnchanged} {
+			sender := &fakeReplySender{}
+			h := CalendarRsvp(CalendarRsvpDeps{
+				Source: &fakeInviteSource{raw: inviteRaw()}, Reply: sender, Writer: &fakeInviteWriter{err: writeErr},
+			})
+			res, err := h(inviteSession(t), json.RawMessage(`{"email_id":"`+inviteEmailID+`","part_stat":"`+partStat+`"}`))
+			if err != nil {
+				t.Fatalf("%s: %v", partStat, err)
+			}
+			want := CalendarRsvpOut{OK: true, PartStat: partStat, CalendarUnchanged: writeErr != nil}
+			if res != want || sender.calls != 1 {
+				t.Fatalf("got %+v after %d replies, want %+v", res, sender.calls, want)
+			}
+		}
+	}
+}

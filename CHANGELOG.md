@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- DNS Manager lists the records an import would skip and asks before it replaces a PH Panel zone.
+- Forwarding a message in webmail now includes its attachments.
+- Webmail says when an invitation could not change your calendar.
+- Owners and resellers signed in as a customer can no longer create or rotate that customer's API tokens.
+
+### Fixed
+
+- Updating WordPress from the panel now works on accounts with large backups. Keep the domain page open until the update is done.
+- Webmail no longer reports a delivered message as failed when only its copy in Sent could not be saved.
+
 ## [1.9.0] - 2026-12-25
 
 Paired with server agent 1.9.0. Apply migration 213 during the upgrade. Apps that were open before the upgrade must be opened again from the panel.

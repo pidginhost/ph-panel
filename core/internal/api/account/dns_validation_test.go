@@ -483,3 +483,69 @@ func TestDNSNormalizedApexCannotBecomeTenantNS(t *testing.T) {
 	old := f.insertRecord(t, "NS", "shop", "ns.example.net.")
 	requireStatus(t, f.do(t, http.MethodPut, "/dns/records/"+old.ID.String(), `{"name":"`+name+`"}`), http.StatusUnprocessableEntity)
 }
+
+// The preview tells what an import would do and changes nothing.
+func TestPreviewDNSImport(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	f := newCAAFixture(t)
+	f.createRecord(t, "A", "www", "192.0.2.50")
+	f.createRecord(t, "MX", "@", "mail.example.net.")
+	before, err := f.records.ListByZone(t.Context(), f.zone.ID)
+	require.NoError(t, err)
+	own := 0
+	for _, r := range before {
+		if r.Type != "NS" && r.Type != "SOA" {
+			own++
+		}
+	}
+	pushes := f.pushCount()
+
+	preview := func(bind string) (out struct {
+		Import  int `json:"import"`
+		Replace int `json:"replace"`
+		Skipped []struct{ Type, Name, Content, Reason string }
+	}) {
+		body, err := json.Marshal(map[string]string{"bind_data": bind})
+		require.NoError(t, err)
+		rec := f.do(t, http.MethodPost, "/dns/import/preview", string(body))
+		requireStatus(t, rec, http.StatusOK)
+		decodeData(t, rec.Body.Bytes(), &out)
+		return out
+	}
+
+	got := preview("www 3600 IN A 192.0.2.60\napi 3600 IN A 192.0.2.61\nbad 3600 IN A not-an-ip\n@ 3600 IN NS ns1.example.net.\n")
+	require.Equal(t, 2, got.Import)
+	require.Equal(t, own, got.Replace, "the panel's own NS and SOA records stay")
+	require.Len(t, got.Skipped, 2)
+	require.Equal(t, "bad", got.Skipped[0].Name)
+	require.NotEmpty(t, got.Skipped[0].Reason)
+
+	// Nothing usable is an answer here, with the reasons, and not an error.
+	got = preview("bad 3600 IN A not-an-ip\n")
+	require.Zero(t, got.Import)
+	require.Len(t, got.Skipped, 1)
+
+	after, err := f.records.ListByZone(t.Context(), f.zone.ID)
+	require.NoError(t, err)
+	require.ElementsMatch(t, before, after)
+	require.Equal(t, pushes, f.pushCount())
+}
+
+func TestPreviewDNSImportDoesNotCreateZone(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	router, db, userID, accountID := setupAccountRouter(t)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	useFleetNameservers(t, "ns1.fleet.test")
+	id := mainDomainID(t, db, accountID)
+	rec := doJSON(t, router, accountToken(t, userID), http.MethodPost, "/domains/"+id+"/dns/import/preview",
+		`{"bind_data":"www 3600 IN A 192.0.2.60"}`)
+	requireStatus(t, rec, http.StatusOK)
+	require.JSONEq(t, `{"data":{"import":1,"replace":0,"skipped":[]}}`, rec.Body.String())
+	zone, err := repo.NewDnsZoneRepo(db).FindByDomainID(t.Context(), uuid.MustParse(id))
+	require.NoError(t, err)
+	require.Nil(t, zone)
+}

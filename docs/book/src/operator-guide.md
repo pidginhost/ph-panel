@@ -1162,6 +1162,16 @@ only after that backup succeeds does it call the agent's WordPress update RPC.
 If the pre-update backup fails or backups are disabled for the node, the update
 is refused.
 
+The page sends `{"path": "", "background": true}` and gets 202 with a
+`backup_id` while the backup runs, for up to 12 hours. It repeats the request
+with that `backup_id` until the answer is 200. Leaving the domain page while
+the backup runs stops polling. The backup finishes without updating WordPress.
+Leaving after the update starts does not undo it. A finished backup can
+be used for one hour. An account has one such backup at a time: a second start
+gets the id of the one that runs. A panel runs four of them at once and answers
+503 `wordpress_update_busy` to more. Without `background` the backup must finish within the
+request, in five minutes.
+
 The same list shows the current plugin and theme inventory reported by the
 agent through wp-cli, including available update versions. Inventory failures
 are shown per install so one broken WordPress tree does not hide other installs
@@ -1690,6 +1700,14 @@ owners such as `@.example.com.` or `www.example.com..`. A relative name or
 target must not end with an unfinished escape.
 A file with no usable record is refused with
 `422 no_importable_records` and changes nothing.
+
+DNS Manager first asks `POST .../dns/import/preview` with the same body. The
+answer tells how many records the import adds and deletes and which it skips,
+and nothing changes. DNS Manager shows this and asks before it replaces the
+records. If the number to delete changes before import, the panel refuses
+the import. Preview it again. With an older panel DNS Manager asks without
+the numbers. Other DNS providers only add records, so there is nothing to
+confirm.
 
 ### Extra CAA issuers
 
@@ -2557,8 +2575,8 @@ A reseller who loses the account loses access on the next request.
 These checks cover app calls to the panel. During impersonation you can
 open DNS Manager and use agent-backed file and database connections.
 Only the tenant can launch an app with a saved FTP, database or IMAP
-connection. API tokens created during impersonation belong to the tenant
-and stay valid until they are revoked.
+connection, or create and rotate API tokens. You can still list and revoke
+tokens. Older tokens that an operator created stay valid until they are revoked.
 
 For this to work the panel must know both external origins:
 

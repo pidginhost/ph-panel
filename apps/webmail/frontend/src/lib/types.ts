@@ -119,8 +119,9 @@ export type CalendarReplySender = any;
 /**
  * CalendarInviteWriter stores the accepted event in the recipient's own
  * calendar. A decline removes the event an earlier acceptance stored. Both
- * take the invitation's event and leave a stored event alone when the
- * invitation does not come from its organizer.
+ * take the invitation's event. They return ErrCalendarUnchanged when the
+ * invitation may not change the calendar, for example because the stored event
+ * has another organizer.
  */
 export type CalendarInviteWriter = any;
 /**
@@ -161,11 +162,13 @@ export interface CalendarRsvpDeps {
 }
 /**
  * CalendarRsvpOut is the Calendar/rsvp response. PartStat echoes the
- * normalised participation status the server applied.
+ * normalised participation status the server applied. CalendarUnchanged is
+ * true when the reply went out but the invitation may not change the calendar.
  */
 export interface CalendarRsvpOut {
   ok: boolean;
   part_stat: string;
+  calendar_unchanged?: boolean;
 }
 
 //////////
@@ -438,7 +441,8 @@ export interface SendMessage {
 /**
  * Sender wraps the SMTP submission + Sent-folder APPEND. The returned
  * emailID is the canonical "m:<mailbox>:<uidvalidity>:<uid>" of the
- * new Sent-folder message so the SPA can navigate to it.
+ * new Sent-folder message so the SPA can navigate to it. It is empty when
+ * the server did not tell the id.
  */
 export type Sender = any;
 /**

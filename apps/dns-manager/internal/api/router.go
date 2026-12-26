@@ -32,6 +32,7 @@ func mountRoutes(r chi.Router) {
 	// Import / Export
 	r.Get("/zones/{zoneId}/export", HandleExportZone)
 	r.Post("/zones/{zoneId}/import", HandleImportZone)
+	r.Post("/zones/{zoneId}/import/preview", HandlePreviewImport)
 }
 
 // adapterFromCredentials builds a DNSAdapter from JWT credential claims.

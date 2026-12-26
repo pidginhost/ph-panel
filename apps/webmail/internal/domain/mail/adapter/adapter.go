@@ -853,7 +853,8 @@ func newSenderWithClient(client MailClientI, slugs *slugMap, ids IdentityRepo) *
 //  2. Append the signature to body_text + body_html.
 //  3. Resolve uploaded blobs to byte-bearing SMTP attachments.
 //  4. Hand the SendOptions to mailclient.Send.
-//  5. Return the canonical id mailclient resolved for the Sent copy.
+//  5. Return the canonical id mailclient resolved for the Sent copy, or
+//     methods.ErrSentCopyNotSaved when only that copy is missing.
 func (s *Sender) Send(ctx context.Context, accountID, identityID uuid.UUID, msg methods.SendMessage) (int64, string, error) {
 	if err := validateAccountID(accountID); err != nil {
 		return 0, "", err
@@ -975,26 +976,18 @@ func (s *Sender) Send(ctx context.Context, accountID, identityID uuid.UUID, msg 
 		return 0, "", fmt.Errorf("mail/adapter: send: %w", err)
 	}
 	sentAt := nowUnix()
-	uidvalidity, uid, err := s.resolveSentCopy(sent)
-	if err != nil {
-		return 0, "", err
-	}
 	if msg.RequestReceipt && s.receipts != nil {
 		s.recordReceiptRequest(ctx, accountID, identityID, receiptMessageID, msg, sentAt)
 	}
-	return sentAt, formatEmailID(sentSlug, uidvalidity, uid), nil
-}
-
-// resolveSentCopy returns the (uidvalidity, uid) of the Sent-folder copy. It
-// trusts only mailclient's APPENDUID or Message-ID fallback result.
-func (s *Sender) resolveSentCopy(sent mailclient.SentCopy) (uidvalidity uint32, uid uint32, err error) {
+	// The id comes only from mailclient's APPENDUID or Message-ID fallback,
+	// never from a guess at the newest message in the folder.
 	if sent.UIDValidity != 0 && sent.UID != 0 {
-		return sent.UIDValidity, sent.UID, nil
+		return sentAt, formatEmailID(sentSlug, sent.UIDValidity, sent.UID), nil
 	}
 	if !sent.Saved {
-		return 0, 0, errors.New("mail/adapter: sent copy was not visible after send")
+		return sentAt, "", methods.ErrSentCopyNotSaved
 	}
-	return 0, 0, errors.New("mail/adapter: sent copy uid was not resolved")
+	return sentAt, "", nil
 }
 
 // openpgpBodyArmored reports whether the body carries only the PGP armor

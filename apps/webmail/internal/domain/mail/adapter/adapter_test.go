@@ -1070,14 +1070,33 @@ func TestSenderDoesNotAcceptUnsavedSentCopy(t *testing.T) {
 	slugs := buildSlugMap(t, "Sent")
 	ids := &fakeIdentityRepo{row: identity.Identity{ID: uuid.New()}}
 	s := newSenderWithClient(mc, slugs, ids)
-	_, _, err := s.Send(context.Background(), uuid.New(), ids.row.ID, methods.SendMessage{
-		To:       []string{"to@x"},
-		Subject:  "hi",
-		BodyText: "body",
+	store := &fakeReceiptRecorder{}
+	s.receipts = store
+	sentAt, emailID, err := s.Send(context.Background(), uuid.New(), ids.row.ID, methods.SendMessage{
+		To:             []string{"to@x"},
+		Subject:        "hi",
+		BodyText:       "body",
+		RequestReceipt: true,
 	})
-	if err == nil || !strings.Contains(err.Error(), "sent copy was not visible after send") {
-		t.Fatalf("err=%v, want unsaved Sent copy error", err)
-	}
+	// The message is delivered: the caller learns that only the copy is missing.
+	require.ErrorIs(t, err, methods.ErrSentCopyNotSaved)
+	assert.NotZero(t, sentAt)
+	assert.Empty(t, emailID)
+	assert.Len(t, store.created, 1)
+}
+
+// A saved copy without a known UID is still a saved copy.
+func TestSenderAcceptsSavedCopyWithoutUID(t *testing.T) {
+	mc := newFakeMailClient()
+	mc.folders = []mailclient.Folder{{Name: "Sent", SpecialUse: "sent", Messages: 1}}
+	mc.specialSent = "Sent"
+	mc.sentCopy = mailclient.SentCopy{Saved: true}
+	ids := &fakeIdentityRepo{row: identity.Identity{ID: uuid.New()}}
+	s := newSenderWithClient(mc, buildSlugMap(t, "Sent"), ids)
+	sentAt, emailID, err := s.Send(context.Background(), uuid.New(), ids.row.ID, methods.SendMessage{To: []string{"to@x"}})
+	require.NoError(t, err)
+	assert.NotZero(t, sentAt)
+	assert.Empty(t, emailID)
 }
 
 func TestSenderLeavesOpenPGPArmorUntouched(t *testing.T) {

@@ -99,6 +99,13 @@ export function InviteCard({ emailId }: { emailId: string }) {
         </p>
       )}
 
+      {rsvp.data?.calendar_unchanged && (
+        <p role="status" className="mt-2 text-xs text-foreground">
+          Your answer was sent, but your calendar was not changed. The
+          invitation does not match the event there. Check who sent it.
+        </p>
+      )}
+
       <div className="mt-3 flex flex-wrap gap-2">
         {actions.map(({ action, label, tone }) => (
           <button

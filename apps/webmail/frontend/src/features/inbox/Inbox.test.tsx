@@ -114,7 +114,9 @@ beforeEach(() => {
 import Inbox from "./Inbox";
 import { useInbox } from "./inboxStore";
 
-function renderInbox(initialEntry = "/inbox") {
+function renderInbox(
+  initialEntry: string | { pathname: string; state: unknown } = "/inbox",
+) {
   const qc = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -198,6 +200,13 @@ describe("Inbox", () => {
     ).toBeInTheDocument();
     // No empty-state / thread pane while composing.
     expect(screen.queryByTestId("thread-pane")).not.toBeInTheDocument();
+  });
+
+  it("shows once that the copy of a sent message is missing", async () => {
+    renderInbox({ pathname: "/inbox", state: { sentCopyMissing: true } });
+    expect(screen.getByRole("status")).toHaveTextContent(/was sent.*not saved/i);
+    await userEvent.click(await screen.findByRole("button", { name: /^Inbox/ }));
+    expect(screen.queryByText(/was sent.*not saved/i)).toBeNull();
   });
 
   it("keeps the composer open when selecting a folder while composing", async () => {
