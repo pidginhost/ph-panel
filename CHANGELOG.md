@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-26
+
+Paired with server agent 1.10.0. This release has no database migration.
+
 ### Changed
 
 - DNS Manager lists the records an import would skip and asks before it replaces a PH Panel zone.
