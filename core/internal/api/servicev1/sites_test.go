@@ -16,6 +16,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	agentv1 "github.com/pidginhost/ph-panel-agent/gen/proto/agent/v1"
@@ -379,6 +381,17 @@ type testSiteNode struct {
 	agentv1.SiteServiceClient
 	releases []*agentv1.SiteRelease
 	live     *agentv1.SiteRelease
+	// revisions answers GetRevisions, and nil is a node that is down.
+	revisions *agentv1.RevisionsState
+	// lacks is the refusal of a version without accept_incomplete.
+	lacks *agentv1.SiteError
+}
+
+func (n *testSiteNode) GetRevisions(context.Context, *agentv1.GetRevisionsRequest, ...grpc.CallOption) (*agentv1.RevisionsState, error) {
+	if n.revisions == nil {
+		return nil, status.Error(codes.Unavailable, "down")
+	}
+	return n.revisions, nil
 }
 
 func (n *testSiteNode) ListReleases(_ context.Context, req *agentv1.ListSiteReleasesRequest, _ ...grpc.CallOption) (*agentv1.ListSiteReleasesResponse, error) {
@@ -391,6 +404,9 @@ func (n *testSiteNode) GetSite(context.Context, *agentv1.GetSiteRequest, ...grpc
 	return &agentv1.GetSiteResponse{Live: n.live, VhostLoaded: true, Settings: &agentv1.SiteSettings{SpaSource: "file"}}, nil
 }
 func (n *testSiteNode) Activate(_ context.Context, req *agentv1.ActivateSiteRequest, _ ...grpc.CallOption) (*agentv1.ActivateSiteResponse, error) {
+	if n.lacks != nil && !req.GetAcceptIncomplete() {
+		return &agentv1.ActivateSiteResponse{Error: n.lacks}, nil
+	}
 	for _, rel := range n.releases {
 		rel.Live = rel.Id == req.ReleaseId
 		if rel.Live {
@@ -413,6 +429,14 @@ func (n *testSiteNode) DeleteRelease(_ context.Context, req *agentv1.DeleteSiteR
 	return &agentv1.DeleteSiteReleaseResponse{}, nil
 }
 
+// serve makes node the one the handler asks.
+func (f *siteFixture) serve(node *testSiteNode) {
+	dial := func(context.Context, uuid.UUID) (agentv1.SiteServiceClient, func() error, error) {
+		return node, func() error { return nil }, nil
+	}
+	f.handler.sites = staticsite.NewService(f.db, f.handler.events, service.NewLimitChecker(f.db), dial, nil, time.Minute)
+}
+
 func TestServiceReleases(t *testing.T) {
 	f := newSiteFixture(t)
 	f.ensure(t, "a", "owner", 1)
@@ -423,10 +447,7 @@ func TestServiceReleases(t *testing.T) {
 		{Id: second, CreatedAt: timestamppb.Now(), Bytes: 123},
 		{Id: first, CreatedAt: timestamppb.Now(), Bytes: 12},
 	}}
-	dial := func(context.Context, uuid.UUID) (agentv1.SiteServiceClient, func() error, error) {
-		return node, func() error { return nil }, nil
-	}
-	f.handler.sites = staticsite.NewService(f.db, f.handler.events, service.NewLimitChecker(f.db), dial, nil, time.Minute)
+	f.serve(node)
 	inv := f.call(t, "POST", site+"/inventory", "", 200)
 	require.JSONEq(t, `{"format":"phd1","base":"","hashes":"","complete":false}`, inv.Body.String())
 	require.Equal(t, "no-store", inv.Header().Get("Cache-Control"))

@@ -106,6 +106,32 @@ Release the billing hold. A separate owner, reseller, bandwidth or maintenance s
 billing -X POST "$base/accounts/order-42/activate"
 ```
 
+### `GET /accounts/{ref}/revisions`
+
+Read whether the account keeps earlier versions of its sites. The setting covers all of them.
+
+```bash
+billing -X GET "$base/accounts/order-42/revisions"
+```
+
+The answer has these fields:
+
+| Field | Meaning |
+| --- | --- |
+| `available` | The account's node supports the setting. When false, nothing can be changed. |
+| `enabled` | The stored choice |
+| `keep` | Versions kept per site: 5 when enabled, otherwise 0 |
+| `pending` | The node has not confirmed the choice yet. After turning it off, versions are still being removed. |
+| `versions`, `bytes` | Number and size of the earlier versions of all sites. Null when the node does not answer. |
+
+### `PUT /accounts/{ref}/revisions`
+
+Send `{"enabled":true}` to keep earlier versions. They use the account's disk limit. Turning this off deletes them and requires `"delete_versions":true`. Without it the answer is 422 `confirmation_required` and nothing changes. Repeating the stored choice is safe. The answer has the same fields as the read and does not wait for the node. A node that is down applies the choice once it is back.
+
+```bash
+billing -X PUT "$base/accounts/order-42/revisions" --data '{"enabled":false,"delete_versions":true}'
+```
+
 ### `GET /accounts/{ref}/sites`
 
 List sites, aliases and available release and certificate information.
@@ -181,7 +207,7 @@ billing -X GET "$base/accounts/order-42/sites/demo.example.org/deploys/$DEPLOY"
 
 ### `GET /accounts/{ref}/sites/{domain}/releases`
 
-List versions and identify the live one.
+List versions and identify the live one. `stored_bytes` is the space an earlier version takes by itself. `incomplete` marks one that lacks some of its files.
 
 ```bash
 billing -X GET "$base/accounts/order-42/sites/demo.example.org/releases"
@@ -189,7 +215,7 @@ billing -X GET "$base/accounts/order-42/sites/demo.example.org/releases"
 
 ### `POST /accounts/{ref}/sites/{domain}/releases/{id}/activate`
 
-Activate an existing version. Poll the list after 202 or a lost response.
+Activate an existing version. Poll the list after 202 or a lost response. A version that lacks files is refused with 422 `revision_incomplete`, the number of files in `count` and up to 20 of them in `paths`. Nothing changes. `count` can be 0 and `paths` empty. Repeat the call with `{"accept_incomplete":true}` to activate it anyway. Changed files then stay as they are now and missing files stay out.
 
 ```bash
 billing -X POST "$base/accounts/order-42/sites/demo.example.org/releases/$RELEASE/activate"
@@ -269,7 +295,7 @@ Errors include `code` and `message`. Preserve the reference across retries. A 40
 | 401, 403 | Check the source IP, credential and expiry for `invalid_credential`. Resolve `client_paused` or `account_suspended` before writing. |
 | 404 | Check identifiers for `domain_not_found`, `site_name_not_found`, `deploy_not_found`, `release_missing` or `token_not_found`. |
 | 409 | Resolve `ref_used`, `owner_mismatch`, `domain_taken`, `domain_overlap`, `site_limit`, `node_unsupported`, `static_site_disabled`, `release_live` or `release_linked`. Wait and re-read on `deploy_running`, `activation_running` or `too_many_open_deploys`. |
-| 413, 422 | Correct `invalid_contact`, `plan_not_assignable`, `archive_too_large`, `invalid_size`, `invalid_sha256`, `invalid_note`, `invalid_name`, `invalid_expiry`, `invalid_on_behalf_of`, `invalid_limits`, `invalid_identifier`, `invalid_domain_name`, `reserved_domain_name`, `public_suffix`, `domain_name_too_long`, `invalid_spa_mode`, `invalid_canonical_name`, `too_many_names` or `domain_not_eligible`. Inspect the file and line when a version is refused. |
+| 413, 422 | Correct `invalid_contact`, `plan_not_assignable`, `archive_too_large`, `invalid_size`, `invalid_sha256`, `invalid_note`, `invalid_name`, `invalid_expiry`, `invalid_on_behalf_of`, `invalid_limits`, `invalid_identifier`, `invalid_domain_name`, `reserved_domain_name`, `public_suffix`, `domain_name_too_long`, `invalid_spa_mode`, `invalid_canonical_name`, `too_many_names` or `domain_not_eligible`. Confirm the change on `confirmation_required` or `revision_incomplete`. Inspect the file and line when a version is refused. |
 | 429 | Honor Retry-After for `rate_limit` and `removal_limit`. Defaults are 1,200 requests per minute per client, 30 authentication failures per minute per address, and 20 account or 100 site removals per rolling hour. |
 | 500, 502, 503 | Read state before retrying `internal_error`, `vhost_not_confirmed`, `auth_unavailable`, `busy`, `no_capacity`, `node_unavailable`, `reseller_unavailable` or `account_url_unavailable`. Check the panel and agent logs and the public account URL. |
 

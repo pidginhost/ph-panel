@@ -271,6 +271,9 @@ func siteError(w http.ResponseWriter, err error) {
 	case errors.As(err, &refused):
 		why := refused.Why
 		switch why.Code {
+		case staticsite.RevisionIncompleteCode:
+			respond(w, 422, incompleteFailure(why))
+			return
 		case "config_invalid", "rules_rejected", "quota_exceeded", "path_conflict":
 		default:
 			why.Code = "deploy_refused"
@@ -306,6 +309,7 @@ func siteError(w http.ResponseWriter, err error) {
 			{staticsite.ErrActivationRunning, 409, "activation_running"},
 			{staticsite.ErrSuperseded, 409, "activation_running"},
 			{staticsite.ErrVhostNotConfirmed, 502, "vhost_not_confirmed"},
+			{staticsite.ErrConfirmationRequired, 422, "confirmation_required"},
 			{staticsite.ErrInvalidIssuer, 401, "invalid_credential"},
 		} {
 			if errors.Is(err, entry.cause) {

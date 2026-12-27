@@ -208,7 +208,8 @@ func (h *Handler) WithCronJobs(r CronJobStore) *Handler {
 // write scope also covers the area's reads. Static sites take
 // sites:read or sites:deploy, or sites:domain:<id> for one domain, and
 // account:read covers their reads; turning the feature on or off and
-// deleting a version take "*". Any other read takes account:read, and
+// deleting a version take "*", as do reading and changing the choice of
+// earlier versions. Any other read takes account:read, and
 // any other change takes the "*" scope. Browser (JWT) sessions are
 // never restricted by these.
 var (
@@ -297,6 +298,10 @@ func (h *Handler) Routes(r chi.Router) *mw.ScopedRouter {
 	s.Get("/domains/{domainID}/static-site/releases", bothKinds(tokenSiteRead), h.ListStaticReleases)
 	s.Post("/domains/{domainID}/static-site/releases/{id}/activate", bothKinds(tokenSiteDeploy), h.ActivateStaticRelease)
 	s.Delete("/domains/{domainID}/static-site/releases/{id}", bothKinds(tokenFullAccess), h.DeleteStaticRelease)
+	// The choice covers every site of the account, so a token for one site or
+	// for deploys does not reach it.
+	s.Get("/static-revisions", bothKinds(tokenFullAccess), h.GetStaticRevisions)
+	s.Put("/static-revisions", bothKinds(tokenFullAccess), h.PutStaticRevisions)
 	s.Patch("/domains/{domainID}/mail-routing", hostingOnly(tokenFullAccess), h.SetDomainMailRouting)
 	s.Patch("/domains/{domainID}/mta-sts", hostingOnly(tokenFullAccess), h.SetDomainMTASTSMode)
 	s.Patch("/domains/{domainID}/caa", hostingOnly(tokenFullAccess), h.SetDomainCAA)

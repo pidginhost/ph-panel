@@ -66,6 +66,8 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Post("/accounts/{ref}/activate", h.Activate)
 	r.Delete("/accounts/{ref}", h.Remove)
 	r.Post("/accounts/{ref}/transfer", h.Transfer)
+	r.Get("/accounts/{ref}/revisions", h.GetRevisions)
+	r.Put("/accounts/{ref}/revisions", h.SetRevisions)
 	h.siteRoutes(r)
 }
 

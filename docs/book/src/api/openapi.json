@@ -5859,6 +5859,58 @@
         ]
       }
     },
+    "/api/account/static-revisions": {
+      "get": {
+        "responses": {
+          "default": {
+            "description": "Response format depends on the operation."
+          }
+        },
+        "security": [
+          {
+            "BearerJWT": []
+          },
+          {
+            "APIToken": []
+          }
+        ],
+        "summary": "Reports whether the account keeps earlier versions of its static sites, and what they take.",
+        "tags": [
+          "Account"
+        ],
+        "x-roles": [
+          "account"
+        ],
+        "x-token-scopes": [
+          "*"
+        ]
+      },
+      "put": {
+        "responses": {
+          "default": {
+            "description": "Response format depends on the operation."
+          }
+        },
+        "security": [
+          {
+            "BearerJWT": []
+          },
+          {
+            "APIToken": []
+          }
+        ],
+        "summary": "Stores whether the account keeps earlier versions of its static sites.",
+        "tags": [
+          "Account"
+        ],
+        "x-roles": [
+          "account"
+        ],
+        "x-token-scopes": [
+          "*"
+        ]
+      }
+    },
     "/api/account/subdomains/{subdomainID}": {
       "delete": {
         "parameters": [
@@ -12073,6 +12125,60 @@
           }
         ],
         "summary": "Replaces the domain, storage and transfer limits.",
+        "tags": [
+          "Billing"
+        ]
+      }
+    },
+    "/api/service/v1/accounts/{ref}/revisions": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "ref",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response format depends on the operation."
+          }
+        },
+        "security": [
+          {
+            "ServiceCredential": []
+          }
+        ],
+        "summary": "Reports whether an account keeps earlier versions of its sites.",
+        "tags": [
+          "Billing"
+        ]
+      },
+      "put": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "ref",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response format depends on the operation."
+          }
+        },
+        "security": [
+          {
+            "ServiceCredential": []
+          }
+        ],
+        "summary": "Stores whether an account keeps earlier versions of its sites.",
         "tags": [
           "Billing"
         ]

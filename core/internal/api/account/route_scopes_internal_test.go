@@ -275,6 +275,11 @@ var (
 		"GET /backups/{id}/download":           true,
 		"GET /email-accounts/{emailID}/export": true,
 	}
+	// Switching earlier versions concerns every site, so only a login or a
+	// "*" token sees it.
+	fullAccessReadAccountRoutes = map[string]bool{
+		"GET /static-revisions": true,
+	}
 	fileReadAccountRoutes = map[string]bool{
 		"GET /agent-files/list":            true,
 		"GET /agent-files/directory-usage": true,
@@ -399,6 +404,9 @@ func assertRouteTokenPolicy(t *testing.T, s *mw.ScopedRouter, rt accountRoute) {
 	case bulkExportAccountRoutes[key]:
 		assert.False(t, allowed(rt, nonFull...), "bulk export admitted a narrow token")
 
+	case fullAccessReadAccountRoutes[key]:
+		assert.False(t, allowed(rt, nonFull...), "full-access read admitted a narrow token")
+
 	case rt.method == http.MethodGet:
 		assert.True(t, allowed(rt, "account:read"))
 		assert.False(t, allowed(rt, others("dns:write", "files:write", "db:write", domainA)...))
@@ -513,7 +521,7 @@ func TestRoutesDeclareKinds(t *testing.T) {
 	for _, route := range routes {
 		p := route.pattern
 		allowed := false
-		for _, prefix := range []string{"/profile", "/sessions", "/usage", "/onboarding", "/api-tokens", "/agent-files", "/webhooks", "/webhook-events", "/preferences", "/backups", "/ip-rules", "/redirects", "/protected-directories"} {
+		for _, prefix := range []string{"/profile", "/sessions", "/usage", "/onboarding", "/api-tokens", "/agent-files", "/webhooks", "/webhook-events", "/preferences", "/backups", "/ip-rules", "/redirects", "/protected-directories", "/static-revisions"} {
 			if p == prefix || strings.HasPrefix(p, prefix+"/") {
 				allowed = true
 			}

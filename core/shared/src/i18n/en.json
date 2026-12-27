@@ -2934,6 +2934,8 @@
   "errors.too_many_open_deploys": "This account has 10 deploys waiting for an upload. Finish one, or wait an hour for them to expire.",
   "errors.deploy_not_found": "This deploy does not exist on this domain.",
   "errors.release_missing": "This version no longer exists on the server.",
+  "errors.revision_incomplete": "Some files of this version can no longer be brought back as they were.",
+  "errors.confirmation_required": "Turning this off deletes all earlier versions. Confirm it first.",
   "errors.release_live": "This version is live. Make another version live first.",
   "errors.release_linked": "No version is live, but the server still points to this one and keeps it while there are others. Make another version live or delete the other versions first, or turn static hosting off and delete every version.",
   "errors.deploy_running": "A deploy of this site is being applied. Try again when it is done.",
