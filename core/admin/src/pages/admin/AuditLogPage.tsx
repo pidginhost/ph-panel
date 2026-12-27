@@ -31,6 +31,7 @@ const ACTIONS = [
   "login", "logout", "assign", "enable", "disable",
   "service.deploy.open", "service.release.delete", "service.release.activate", "service.token.create", "service.token.delete",
   "service.site.put", "service.site.name", "service.site.delete", "service.ensure", "service.limits", "service.suspend", "service.activate", "service.remove", "service.transfer",
+  "service.revisions.on", "service.revisions.off",
   "impersonate", "impersonate.handoff", "apply", "cancel",
 ];
 
@@ -50,7 +51,7 @@ const RESOURCE_TYPES = [
   "node_provision_retry", "node_ptr", "node_service", "orphan", "plan",
   "preference", "profile", "protected_directory", "provider", "reseller",
   "reseller_whitelabel", "restore_overwrite", "restore_staging", "runtime",
-  "runtime_migration", "runtime_push", "session", "subdomain", "user",
+  "runtime_migration", "runtime_push", "session", "static_revisions", "subdomain", "user",
   "wordpress_install",
 ];
 

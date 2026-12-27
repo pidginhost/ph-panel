@@ -80,11 +80,37 @@ tenant ID to the agent. The agent never needs the ticket.
 | `Deploy` | Verify digest, apply limits, extract and switch. Reuse the deploy UUID for retries. |
 | `ListSiteRouting` | Read the SPA source for up to 1,000 published domains of one account per call. The panel uses a source only if the domain and release match its snapshot. Older agents return `Unimplemented`, so the panel uses `GetSite` under the same deadline. Missing results leave the source unknown. |
 | `GetSite`, `ListReleases` | Report the loaded vhost, effective rules and versions present on disk. A restore can change these independently of the panel. |
-| `Activate`, `DeleteRelease`, `RemoveSite` | Recheck and activate kept rules, delete an inactive version, or remove all versions. |
+| `Activate`, `DeleteRelease`, `RemoveSite` | Recheck and activate kept rules, delete an inactive version, or remove all versions. `Activate` refuses a version that lacks files with `revision_incomplete`, unless `accept_incomplete` is set. |
+| `GetRevisions` | Read how many earlier versions all sites of the account have and what they take. The panel waits two seconds and shows no numbers without an answer. |
+| `ApplyRevisions` | Settle every site of the account with the stored setting. Safe to repeat. The panel allows 15 minutes, as only one call that gets through all sites answers `settled`. |
 
 A successful RPC can carry a `SiteError`. Report its code, message and
-optional configuration line to the customer. A lost response requires
+optional configuration line to the customer, and for `revision_incomplete` the
+`count` and up to 20 `paths`. Paths are the customer's file names. The panel
+makes them valid UTF-8, and every surface that shows them has to escape them. A lost response requires
 checking the node's state before repeating an operation.
+
+#### Earlier versions of static sites
+
+`Tenant.static_revisions.keep` is how many earlier versions of each site the
+account keeps: 5 when its choice is on, 0 when it is off. The panel sends no
+other number. Without the message the node keeps what it has stored, and an
+account that never had it behaves as before.
+
+- The panel stores a choice and sends the message only when the account's node
+  reports `static_revisions_v1`. Without it the setting is not offered, and
+  agent and panel can be upgraded in any order. The switch is usable once both are.
+- The panel's row is the source of truth. The message goes only with account
+  events, which are delivered under the account's lock, so the last message has
+  the last choice.
+- A choice is confirmed when `ApplyRevisions` answers `set`, the expected
+  `keep` and `settled`. Until then the APIs show `pending` and the panel
+  repeats the work. An answer to an earlier choice never confirms a later one.
+- After a move or a full restore the choice has to be confirmed again.
+- The capacity check asks for no release volume on such a node and ignores one
+  that is still configured. Other nodes need it as before.
+- An agent that has reported the capability must not be replaced by one that
+  does not.
 
 ### `BootstrapService` (hosted by each agent, one-time)
 

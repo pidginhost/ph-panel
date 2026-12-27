@@ -39,9 +39,11 @@ references remain usable. Manual expansion takes effect on the next
 healthy storage reading without waiting for alert evaluation.
 
 Only HTTP 200 with `{"available":true}` confirms availability. The node
-must report current storage for homes, uploads, system and a dedicated
-release volume. Leave 1 GiB free per volume, space for one live tree on
-homes and three on releases. Missing or stale telemetry and insufficient
+must report current storage for homes, uploads and system. Leave 1 GiB
+free per volume and space for one live tree on homes. A node whose agent
+does not report `static_revisions_v1` also needs a dedicated release volume
+with space for three trees. Other nodes need none, and one that is still
+configured is ignored, also when orders are paused. Missing or stale telemetry and insufficient
 space return 503. An unknown reference returns 404. Invalid limits or
 ungranted plans return 422. This check creates no account and reserves
 no capacity. Keep the final placement and agent checks in place.

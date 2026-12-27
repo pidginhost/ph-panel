@@ -100,6 +100,16 @@ describe("reseller audit log", () => {
     await waitFor(() => expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ resource_type: "plan" })));
   });
 
+  it("offers the choice of earlier versions of static sites", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByText("res-1");
+
+    await user.click(screen.getByLabelText("Resource"));
+    await user.click(await screen.findByRole("option", { name: "Earlier versions of static sites" }));
+    await waitFor(() => expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ resource_type: "static_revisions" })));
+  });
+
   it("says who acted and shows details as readable pairs", async () => {
     list.mockResolvedValue({
       data: [

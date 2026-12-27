@@ -41,6 +41,7 @@ const RESOURCE_TYPES = [
   "domain_custom_ssl", "domain_directory_index", "domain_directory_index_rule",
   "domain_error_page", "domain_hotlink_protection", "domain_ip_rule",
   "domain_php_version", "domain_redirect", "domain_waf_mode",
+  "static_revisions",
 ];
 
 const actionVariant: Record<string, "default" | "secondary" | "destructive" | "outline"> = {

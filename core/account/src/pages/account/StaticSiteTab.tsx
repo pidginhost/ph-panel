@@ -1,5 +1,5 @@
 import { useAccountKind } from "@phpanel/core-shared/lib/account-kind";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { useTranslation } from "react-i18next";
 import { Upload } from "lucide-react";
@@ -19,13 +19,16 @@ import { Card, CardContent, CardHeader, CardTitle } from "@phpanel/ui/components
 import { Input } from "@phpanel/ui/components/input";
 import { Label } from "@phpanel/ui/components/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@phpanel/ui/components/select";
-import { ApiError, translateError } from "@phpanel/core-shared/lib/api/client";
+import { ApiError, apiErrorCode, translateError } from "@phpanel/core-shared/lib/api/client";
 import { uploadStaticDeploy, type DeployFailure, type DeployState } from "@phpanel/core-shared/lib/api/static-deploys";
-import { formatBytes, formatDate } from "@phpanel/core-shared/lib/format";
+import { formatBytes, formatDateTime } from "@phpanel/core-shared/lib/format";
 import { domains } from "../../lib/api/account";
 import { staticSites, type Release, type SiteStatus, type SPAMode } from "../../lib/api/static-sites";
+import { StaticEarlierVersions } from "./StaticEarlierVersions";
+import { StaticIncompleteVersion } from "./StaticIncompleteVersion";
 
 type Confirmation = { action: "activate" | "remove"; version: Release } | { action: "disable" };
+type Incomplete = { version: Release; count: number; paths: string[] };
 type Props = { id: string; status: SiteStatus; onChange: () => void };
 
 function reason(failure: DeployFailure) {
@@ -42,6 +45,15 @@ function describe(error: unknown) {
     });
   }
   return error instanceof Error ? error.message : translateError("static_site_update_failed");
+}
+
+const nameOf = (version: { note: string; created_at: string }) => version.note || formatDateTime(version.created_at);
+
+/** The files a refused version lacks, or nothing for any other error. */
+function missingFiles(error: unknown) {
+  if (apiErrorCode(error) !== "revision_incomplete") return;
+  const { count, paths } = ((error as ApiError).data ?? {}) as { count?: number; paths?: string[] };
+  return { count: count ?? 0, paths: paths ?? [] };
 }
 
 function ParkedLinks({ names }: { names: string[] }) {
@@ -83,6 +95,7 @@ export function StaticSiteTab({ id, status, onChange }: Props) {
   const { t } = useTranslation();
   const [versions, setVersions] = useState<Release[]>([]);
   const [refresh, setRefresh] = useState(0);
+  const [activated, setActivated] = useState(0);
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
   const [versionsError, setVersionsError] = useState("");
@@ -90,6 +103,7 @@ export function StaticSiteTab({ id, status, onChange }: Props) {
   const [percent, setPercent] = useState<number>();
   const [deploy, setDeploy] = useState<DeployState>();
   const [confirmation, setConfirmation] = useState<Confirmation>();
+  const [incomplete, setIncomplete] = useState<Incomplete>();
   const [deleteAll, setDeleteAll] = useState(false);
   const active = useRef<AbortController | null>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -98,6 +112,8 @@ export function StaticSiteTab({ id, status, onChange }: Props) {
   const fromFile = settings?.spa.source === "file";
   const applying = deploy?.state === "applying";
   const busy = working || applying || versions.some((v) => v.activation?.state === "running");
+
+  const readVersions = useCallback(() => setRefresh((n) => n + 1), []);
 
   useEffect(() => () => active.current?.abort(), []);
   useEffect(() => {
@@ -112,7 +128,10 @@ export function StaticSiteTab({ id, status, onChange }: Props) {
         setVersions(rows);
         setVersionsError("");
         if (rows.some((v) => v.activation?.state === "running")) timer = setTimeout(() => read(true), 2000);
-        else if (wasRunning) onChange();
+        else if (wasRunning) {
+          setActivated((n) => n + 1);
+          onChange();
+        }
       } catch (e) {
         if (!closed) setVersionsError(describe(e));
       }
@@ -189,17 +208,30 @@ export function StaticSiteTab({ id, status, onChange }: Props) {
     });
   }
 
+  function makeLive(version: Release, acceptIncomplete = false) {
+    setIncomplete(undefined);
+    void run(async () => {
+      try {
+        if (acceptIncomplete) await staticSites.activateIncomplete(id, version.id);
+        else await staticSites.activate(id, version.id);
+      } catch (e) {
+        const missing = missingFiles(e);
+        if (!missing) throw e;
+        setIncomplete({ version, ...missing });
+      }
+    });
+  }
+
   function confirm() {
     if (!confirmation) return;
     setConfirmation(undefined);
+    if (confirmation.action === "activate") return makeLive(confirmation.version);
     void run(async () => {
       if (confirmation.action === "disable") {
         const result = await staticSites.disable(id, deleteAll);
         if (deleteAll && !result.data?.releases_deleted) setError(t("static.kept"));
-      } else if (confirmation.action === "remove") {
-        await staticSites.remove(id, confirmation.version.id);
       } else {
-        await staticSites.activate(id, confirmation.version.id);
+        await staticSites.remove(id, confirmation.version.id);
       }
     });
   }
@@ -236,7 +268,7 @@ export function StaticSiteTab({ id, status, onChange }: Props) {
               {live ? (
                 <div className="flex flex-wrap gap-2 items-center">
                   <Badge>{t("static.live")}</Badge>
-                  <strong>{live.note || formatDate(live.created_at)}</strong>
+                  <strong>{nameOf(live)}</strong>
                   <span>{formatBytes(live.bytes)}</span>
                 </div>
               ) : (
@@ -345,11 +377,11 @@ export function StaticSiteTab({ id, status, onChange }: Props) {
             <CardHeader>
               <CardTitle>{t("static.versions")}</CardTitle>
             </CardHeader>
-            <CardContent>
+            <CardContent className="space-y-4">
               {versionsError ? (
                 <div role="alert">
                   {versionsError}{" "}
-                  <Button variant="outline" onClick={() => setRefresh((n) => n + 1)}>
+                  <Button variant="outline" onClick={readVersions}>
                     {t("common.retry")}
                   </Button>
                 </div>
@@ -358,10 +390,14 @@ export function StaticSiteTab({ id, status, onChange }: Props) {
                   {versions.map((v) => (
                     <li key={v.id} className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
                       <div className="min-w-0">
-                        <strong>{v.note || formatDate(v.created_at)}</strong>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <strong className="min-w-0">{nameOf(v)}</strong>
+                          {v.incomplete && <Badge variant="warning">{t("static.incomplete")}</Badge>}
+                        </div>
                         <p className="text-muted-foreground">
-                          {v.note && formatDate(v.created_at) + " · "}
+                          {v.note && formatDateTime(v.created_at) + " · "}
                           {formatBytes(v.bytes)} · {t("static.files", { total: v.files })}
+                          {!v.live && v.stored_bytes > 0 && " · " + t("static.stored", { size: formatBytes(v.stored_bytes) })}
                         </p>
                         {v.activation?.error && (
                           <p role="alert" className="text-destructive">
@@ -399,6 +435,7 @@ export function StaticSiteTab({ id, status, onChange }: Props) {
               ) : (
                 <p className="text-muted-foreground text-sm">{t("static.none")}</p>
               )}
+              <StaticEarlierVersions refresh={refresh + activated} onConfirmed={readVersions} />
             </CardContent>
           </Card>
           {kind === "hosting" && <Button
@@ -424,9 +461,12 @@ export function StaticSiteTab({ id, status, onChange }: Props) {
                   <AlertDialogDescription>
                     {confirmation.action === "disable"
                       ? t("static.back")
-                      : t("static.confirm" + confirmation.action, {
-                          version: confirmation.version.note || formatDate(confirmation.version.created_at),
-                        })}
+                      : t(
+                          confirmation.action === "activate" && confirmation.version.incomplete
+                            ? "static.confirmincomplete"
+                            : "static.confirm" + confirmation.action,
+                          { version: nameOf(confirmation.version) },
+                        )}
                   </AlertDialogDescription>
                 </AlertDialogHeader>
                 {confirmation.action === "disable" && (
@@ -442,6 +482,15 @@ export function StaticSiteTab({ id, status, onChange }: Props) {
               </AlertDialogContent>
             )}
           </AlertDialog>
+          {incomplete && (
+            <StaticIncompleteVersion
+              version={nameOf(incomplete.version)}
+              count={incomplete.count}
+              paths={incomplete.paths}
+              onAccept={() => makeLive(incomplete.version, true)}
+              onClose={() => setIncomplete(undefined)}
+            />
+          )}
         </>
       )}
     </div>

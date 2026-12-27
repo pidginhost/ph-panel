@@ -2230,7 +2230,9 @@ to it. To link a parked domain, edit its document root and select its target.
 
 The routing option comes from `pidgin.toml` when the archive sets it. Change
 the file and deploy again to override that choice. **Versions** lets you
-publish an earlier version or delete an inactive one. Turning off static
+publish an earlier version or delete an inactive one. Which ones are kept is
+the account's choice, see
+[Earlier versions of static sites](#earlier-versions-of-static-sites). Turning off static
 hosting restores the previous document root and offers to delete the versions.
 
 For a CI job, open **API tokens**, select **Only one site** and pick the
@@ -2241,6 +2243,66 @@ access to all static sites of the account and includes read access.
 For archive rules, automation and error handling see the
 [static site guide](static-sites.md). Roll out the agent first and check
 the node reports `static_sites_v1` before troubleshooting a missing tab.
+
+### Earlier versions of static sites
+
+On a node whose agent reports `static_revisions_v1`, each account chooses in
+the site's **Versions** whether to keep earlier versions. The choice applies to
+all sites of the account. On keeps up to five per site in the customer's own
+disk quota, storing only the files that changed. Off keeps none. The billing
+integration can change it too. The audit log records changes made in the panel
+as `static_revisions`, and those of billing as `service.revisions.on` and
+`service.revisions.off`.
+
+The panel is the source of truth. It makes the first choice of each account
+once the node reports the capability: on for an account with a live static
+site, or with a site that was turned off and still has versions that were live,
+and off for all others. It then sends the choice and repeats it until the node
+confirms it. The wait between attempts grows to ten minutes. An account that is
+suspended or on billing hold waits until it is active again. After a move or a
+full restore the node has to confirm the choice again.
+
+**Upgrade order.** Upgrade the agent of a node with the panel or before it.
+Until the agent reports the capability the setting is not shown, no choice is
+stored and the node keeps one previous version as before.
+
+**No downgrade.** Never install an older agent on a node that has reported the
+capability. It does not know how the versions are stored. If it happened,
+install the new agent again and delete nothing by hand.
+
+**Remove the release volume.** A dedicated static node with
+`tenants.static_release_root` no longer needs that volume. The agent moves the
+versions into the homes. If the files that differ do not fit in an account's
+quota, that site stays on the volume and works as before. Take the volume out
+of use only in this order:
+
+1. Check that the volume is mounted with `findmnt --mountpoint <root>`. One
+   that is not mounted looks empty.
+2. Back up the homes and the volume together, outside the node.
+3. Upgrade the panel and the agent. Check the sites and that you can go back
+   to an earlier version.
+4. Wait until every account of the node is confirmed. This query on the panel's
+   database lists those that are not:
+
+   ```sql
+   SELECT a.id, a.main_domain, a.status, a.billing_hold
+     FROM accounts a LEFT JOIN static_revisions r ON r.account_id = a.id
+    WHERE a.node_id = '<node id>' AND a.status <> 'deleted'
+      AND (r.account_id IS NULL OR r.confirmed_version < r.version);
+   ```
+
+   For an account that stays in the list, the panel's log has the last answer
+   and the agent's log the reason, for example too little quota.
+5. Check the mount again. Right after that, run `find <root> -type f` as root.
+   It must print nothing but the `aquota.user` file of the volume's quotas. The
+   query does not speak for domains that left their account.
+6. Remove `static_release_root` and `static_release_quotas` from the agent's
+   configuration and restart it.
+7. Remove the mount from the requirements of the agent's systemd unit before
+   you unmount the volume.
+
+The agent's provisioners guide has the details, and what to do with files that
+are left on the volume.
 
 ### Validate a static site
 
@@ -2272,8 +2334,14 @@ system settings API (`PUT /api/admin/settings`) with
 is 1,153,433,600 bytes (1,100 MiB). The other maxima equal their defaults.
 Invalid settings return `422 invalid_setting_value`. Upgrade every receiving
 node before raising the archive limit. Budget for concurrent staging slots,
-full extracted releases and rollback copies, including per-account quotas.
-On dedicated nodes the agent can use `tenants.static_release_root` on a
+full extracted releases, including per-account quotas. The live version and
+its replacement have to fit in the account's quota together, apart from the
+files they share.
+
+A node whose agent reports `static_revisions_v1` keeps everything in the homes,
+see [Earlier versions of static sites](#earlier-versions-of-static-sites). The
+rest of this section is about older agents. Their releases need space for
+rollback copies too. On dedicated nodes such an agent can use `tenants.static_release_root` on a
 separate filesystem. Prepare per-tenant directories and quotas there or
 enable `tenants.static_release_quotas` on an agent with automatic quota
 support and a dedicated ext4 mount with user quotas already enforced.
@@ -2284,7 +2352,9 @@ history across moves. See the agent guide on managed release storage.
 Before upgrading, back up any additional history you want to keep. The
 agent keeps one rollback for each live site and prunes surplus versions
 on successful switches and hourly cleanup. Allow space for both versions
-plus the incoming release until the switch succeeds. The opening answer
+plus the incoming release until the switch succeeds.
+
+The opening answer
 and the state of each deploy show the limits in force. To let a billing
 portal upload from the customer's browser, list its origin in
 `PHPANEL_UPLOAD_ORIGINS` (see [Security](security.md)).
