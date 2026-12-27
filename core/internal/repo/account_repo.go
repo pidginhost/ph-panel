@@ -252,9 +252,9 @@ func (r *AccountRepo) Update(ctx context.Context, a *models.Account) error {
 	return inTx(ctx, r.db, func(db DBTX) error {
 		// Lock the account before the namespace, as domain creation does.
 		// Unrelated edits must still work for legacy main domains.
-		var changed bool
-		if err := db.QueryRowContext(ctx, `SELECT main_domain IS DISTINCT FROM $2
-			FROM accounts WHERE id=$1 FOR NO KEY UPDATE`, a.ID, a.MainDomain).Scan(&changed); err != nil {
+		var changed, moved bool
+		if err := db.QueryRowContext(ctx, `SELECT main_domain IS DISTINCT FROM $2, node_id IS DISTINCT FROM $3
+			FROM accounts WHERE id=$1 FOR NO KEY UPDATE`, a.ID, a.MainDomain, a.NodeID).Scan(&changed, &moved); err != nil {
 			return fmt.Errorf("lock account for update: %w", err)
 		}
 		if changed && a.MainDomain != "" {
@@ -265,7 +265,10 @@ func (r *AccountRepo) Update(ctx context.Context, a *models.Account) error {
 				return err
 			}
 		}
-		return NewAccountRepo(db).updateLocked(ctx, a)
+		if err := NewAccountRepo(db).updateLocked(ctx, a); err != nil || !moved {
+			return err
+		}
+		return NewStaticRevisionsRepo(db).Reopen(ctx, a.ID)
 	})
 }
 
@@ -322,16 +325,21 @@ func (r *AccountRepo) SetDbCluster(ctx context.Context, accountID uuid.UUID, clu
 // MoveSuspendedAccount points the account at nodeID and keeps it suspended,
 // for the node migration that holds the account. It writes only those
 // columns, so it cannot write back other fields from the caller's earlier
-// read.
+// read. The new node has to confirm the account's choice of static revisions.
 func (r *AccountRepo) MoveSuspendedAccount(ctx context.Context, accountID, nodeID uuid.UUID) error {
-	res, err := r.db.ExecContext(ctx,
-		`UPDATE accounts SET node_id=$2, status='suspended', updated_at=NOW() WHERE id=$1`,
-		accountID, nodeID,
-	)
-	if err != nil {
-		return fmt.Errorf("move account %s to node %s: %w", accountID, nodeID, err)
-	}
-	return requireOneRow(res, sql.ErrNoRows)
+	return inTx(ctx, r.db, func(db DBTX) error {
+		res, err := db.ExecContext(ctx,
+			`UPDATE accounts SET node_id=$2, status='suspended', updated_at=NOW() WHERE id=$1`,
+			accountID, nodeID,
+		)
+		if err != nil {
+			return fmt.Errorf("move account %s to node %s: %w", accountID, nodeID, err)
+		}
+		if err := requireOneRow(res, sql.ErrNoRows); err != nil {
+			return err
+		}
+		return NewStaticRevisionsRepo(db).Reopen(ctx, accountID)
+	})
 }
 
 func (r *AccountRepo) UpdateSpamPolicy(ctx context.Context, accountID uuid.UUID, mode, subjectPrefix string, allowlist, blocklist []string, scoreThreshold float64) error {

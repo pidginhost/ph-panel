@@ -76,9 +76,8 @@ type RestoreServiceConfig struct {
 	// endpoint after verifying the restore. Optional in tests
 	// that don't care about the panel-side row.
 	SuspendDB func(ctx context.Context, accountID uuid.UUID) error
-	// KeepFolders ends the removal of the static site folders of domains
-	// removed before, so that an overwrite restore may bring files of them
-	// back. Optional.
+	// KeepFolders prepares the panel for static site files that an overwrite
+	// restore may bring back, see prepareStaticSitesRestore. Optional.
 	KeepFolders   func(ctx context.Context, accountID uuid.UUID) error
 	ConvergeAfter time.Duration
 }
@@ -190,7 +189,7 @@ func NewRestoreServiceFromPusher(
 		Accounts:  accounts,
 		SuspendDB: suspendDB,
 		KeepFolders: func(ctx context.Context, accountID uuid.UUID) error {
-			return keepStaticSiteFolders(ctx, db, accountID)
+			return prepareStaticSitesRestore(ctx, db, accountID)
 		},
 		List: func(ctx context.Context, req *agentv1.ListBackupSnapshotsRequest) (*agentv1.ListBackupSnapshotsResponse, error) {
 			accountID, err := uuid.Parse(req.GetTenantId())

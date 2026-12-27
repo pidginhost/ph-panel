@@ -188,6 +188,13 @@ func (s *NodePushService) PushAccountState(ctx context.Context, accountID uuid.U
 // end, so that the replay is repeated.
 func (s *NodePushService) replayAccount(ctx context.Context, nodeID uuid.UUID, r *accountResync) error {
 	if s.pusher != nil {
+		// Other accounts may have been sent since the preflight. An older
+		// choice would have the node remove versions the customer now keeps.
+		revisions, err := s.builders.staticRevisions(ctx, r.account.ID)
+		if err != nil {
+			return fmt.Errorf("node push: %w", err)
+		}
+		r.tenant.StaticRevisions = revisions
 		if err := s.pushTenantSync(ctx, nodeID, r.tenant); err != nil {
 			return fmt.Errorf("node push: create tenant %s: %w", r.account.ID, err)
 		}

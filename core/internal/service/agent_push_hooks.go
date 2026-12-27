@@ -46,6 +46,7 @@ type AgentPushHooks struct {
 	ipRules       *repo.DomainIPRuleRepo
 	dirIndexRules *repo.DomainDirectoryIndexRuleRepo
 	staticSites   *repo.StaticSiteRepo
+	revisions     *repo.StaticRevisionsRepo
 	forwarders    *repo.EmailForwarderRepo
 	plans         *repo.PlanRepo
 	ips           *repo.NodeIPRepo
@@ -126,6 +127,7 @@ func NewAgentPushHooks(pusher *ApplyChangePusher, db *sql.DB, keyring *crypto.Ke
 		ipRules:       repo.NewDomainIPRuleRepo(db),
 		dirIndexRules: repo.NewDomainDirectoryIndexRuleRepo(db),
 		staticSites:   repo.NewStaticSiteRepo(db),
+		revisions:     repo.NewStaticRevisionsRepo(db),
 		forwarders:    repo.NewEmailForwarderRepo(db),
 		plans:         repo.NewPlanRepo(db),
 		ips:           repo.NewNodeIPRepo(db),
@@ -580,6 +582,9 @@ func (h *AgentPushHooks) TenantCreateRequest(ctx context.Context, accountID uuid
 		return nil, fmt.Errorf("look up dedicated addresses: %w", err)
 	}
 	tenant.Addresses = addrs
+	if tenant.StaticRevisions, err = h.staticRevisions(ctx, accountID); err != nil {
+		return nil, err
+	}
 	if account.PlanID != nil {
 		plan, err := h.plans.FindByID(ctx, *account.PlanID)
 		if err != nil {
@@ -618,6 +623,17 @@ func (h *AgentPushHooks) TenantCreateRequest(ctx context.Context, accountID uuid
 		Type:     agentv1.ChangeType_CREATE,
 		Change:   &agentv1.ChangeRequest_Tenant{Tenant: tenant},
 	}, nil
+}
+
+// staticRevisions is how many earlier versions of its static sites the
+// account keeps, or nil when it has no choice; the node then keeps the
+// setting it has.
+func (h *AgentPushHooks) staticRevisions(ctx context.Context, accountID uuid.UUID) (*agentv1.StaticRevisions, error) {
+	choice, err := h.revisions.Find(ctx, accountID)
+	if err != nil || choice == nil {
+		return nil, err
+	}
+	return &agentv1.StaticRevisions{Keep: choice.Keep()}, nil
 }
 
 // siteOfParked loads the message of the site a parked domain names.
@@ -1542,6 +1558,13 @@ func (h *AgentPushHooks) onAccountUpdated(ctx context.Context, e Event) {
 			"account_id", e.AccountID, "error", err)
 		return
 	}
+	revisions, err := h.staticRevisions(ctx, e.AccountID)
+	if err != nil {
+		recordPushError(ctx, err)
+		h.logger.Warn("agent push: static revisions lookup failed",
+			"account_id", e.AccountID, "error", err)
+		return
+	}
 
 	username := ""
 	if e.User != nil {
@@ -1562,8 +1585,9 @@ func (h *AgentPushHooks) onAccountUpdated(ctx context.Context, e Event) {
 			// applyTenantChange compares and only restarts the runtime
 			// when the value actually differs from stored state, so
 			// status-only or limit-only updates are no-ops here.
-			Runtime:   buildRuntimeConfig(e.Account),
-			Addresses: addrs,
+			Runtime:         buildRuntimeConfig(e.Account),
+			Addresses:       addrs,
+			StaticRevisions: revisions,
 		}},
 	}
 	h.dispatch(ctx, nodeID, req)

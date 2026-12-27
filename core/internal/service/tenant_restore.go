@@ -215,8 +215,7 @@ func (s *TenantRestoreService) Run(ctx context.Context, restore *models.BackupRe
 	if err := setPhase(models.BackupRestorePhaseRestoring); err != nil {
 		return fail(models.BackupRestorePhaseRestoring, err, true)
 	}
-	// The snapshot may bring back the folder of a domain removed since.
-	if err := keepStaticSiteFolders(runCtx, s.db, restore.TenantID); err != nil {
+	if err := prepareStaticSitesRestore(runCtx, s.db, restore.TenantID); err != nil {
 		return fail(models.BackupRestorePhaseRestoring, err, true)
 	}
 	if err := s.backups.RunRestore(runCtx, *restore.BackupID); err != nil {
@@ -248,10 +247,16 @@ func (s *TenantRestoreService) Run(ctx context.Context, restore *models.BackupRe
 	return finish(models.BackupRestoreStatusSuccess, models.BackupRestorePhaseCompleted, nil)
 }
 
-// keepStaticSiteFolders ends the removal of the static site folders of
-// domains that accountID no longer has. It waits for one at work, which a
-// suspension does too, and none starts while the account is suspended.
-func keepStaticSiteFolders(ctx context.Context, db *sql.DB, accountID uuid.UUID) error {
+// prepareStaticSitesRestore is called once accountID is suspended, before its
+// files are replaced. The snapshot may bring back the folder of a domain
+// removed since, so the removal of those folders ends; this waits for one at
+// work, and none starts while the account is suspended. It may also bring
+// back earlier versions that the account no longer keeps, so the node has to
+// confirm that choice again once the account is active.
+func prepareStaticSitesRestore(ctx context.Context, db *sql.DB, accountID uuid.UUID) error {
+	if err := repo.NewStaticRevisionsRepo(db).Reopen(ctx, accountID); err != nil {
+		return err
+	}
 	n, err := repo.NewStaticSiteRemovalRepo(db).CancelForAccount(ctx, accountID)
 	if err == nil && n > 0 {
 		slog.InfoContext(ctx, "static site folders of removed domains are kept, as the account is restored",
