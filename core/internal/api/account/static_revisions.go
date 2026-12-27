@@ -100,6 +100,9 @@ func decodeStrictBody(w http.ResponseWriter, r *http.Request, dst any, optional 
 	if err == nil && optional && len(body) == 0 {
 		return true
 	}
+	if err == nil && (len(body) == 0 || body[0] != '{') {
+		err = errors.New("not a JSON object")
+	}
 	if err == nil {
 		dec := json.NewDecoder(bytes.NewReader(body))
 		dec.DisallowUnknownFields()

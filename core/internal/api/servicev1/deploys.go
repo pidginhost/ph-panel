@@ -170,7 +170,15 @@ func (h *Handler) changeRelease(w http.ResponseWriter, r *http.Request, s siteRe
 		respond(w, 204, nil)
 		return
 	}
-	result, err := h.sites.Activate(r.Context(), s.domain, id, input.AcceptIncomplete, func() { h.log(r, "service.release.activate") })
+	result, err := h.sites.Activate(r.Context(), s.domain, id, input.AcceptIncomplete, func() {
+		// The entry is written before the node answers, so it tells an accepted
+		// version from one that may be refused for the files it lacks.
+		var details any
+		if input.AcceptIncomplete {
+			details = map[string]bool{"accept_incomplete": true}
+		}
+		h.logDetails(r, "service.release.activate", details)
+	})
 	if err != nil {
 		siteError(w, err)
 		return

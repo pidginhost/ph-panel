@@ -302,7 +302,13 @@ func (h *Handler) ActivateStaticRelease(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	out, err := h.staticSites.ActivateWithToken(r.Context(), domain, release, mw.APITokenIDFromCtx(r.Context()), req.AcceptIncomplete, func() {
-		h.audit.Log(r, models.AuditActivate, "static_release", release.String(), map[string]string{"domain": domain.Name})
+		// The entry is written before the node answers, so it tells an accepted
+		// version from one that may be refused for the files it lacks.
+		details := map[string]any{"domain": domain.Name}
+		if req.AcceptIncomplete {
+			details["accept_incomplete"] = true
+		}
+		h.audit.Log(r, models.AuditActivate, "static_release", release.String(), details)
 	})
 	if err != nil {
 		respondStaticReleaseError(w, r, domain, err, "static_site_update_failed")

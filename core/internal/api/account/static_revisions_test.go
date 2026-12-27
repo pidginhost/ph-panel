@@ -149,7 +149,7 @@ func TestStaticSiteReleaseIncomplete(t *testing.T) {
 	})
 	refused("", `{"error":"revision_incomplete","data":{"message":"Marked.","line":0,"count":0,"paths":[]}}`)
 	f.requireAudited(t, models.AuditActivate, older, 4)
-	for _, body := range []string{`{"accept":true}`, `{"accept_incomplete":"yes"}`, `[]`, `{}{}`} {
+	for _, body := range []string{`{"accept":true}`, `{"accept_incomplete":"yes"}`, `[]`, `null`, `{}{}`} {
 		requireDeployError(t, f.do(t, http.MethodPost, path, body), http.StatusBadRequest, "invalid_request_body")
 	}
 	f.audit.Flush()
@@ -166,4 +166,9 @@ func TestStaticSiteReleaseIncomplete(t *testing.T) {
 	rec := bearerRequest(router, token, http.MethodPost, path, `{"accept_incomplete":true}`)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.Equal(t, older, *f.staticRow(t, f.site.ID).ActiveRelease)
+	f.requireAudited(t, models.AuditActivate, older, 5)
+	require.Equal(t, 1, countRows(t, f.db, `SELECT COUNT(*) FROM audit_logs WHERE resource_type='static_release'
+		AND resource_id=$1 AND details = jsonb_build_object('domain', $2::text, 'accept_incomplete', true)`, older.String(), f.site.Name))
+	require.Equal(t, 4, countRows(t, f.db, `SELECT COUNT(*) FROM audit_logs WHERE resource_type='static_release'
+		AND resource_id=$1 AND details = jsonb_build_object('domain', $2::text)`, older.String(), f.site.Name), "the refused ones")
 }

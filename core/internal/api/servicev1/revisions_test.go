@@ -45,6 +45,24 @@ func (f *siteFixture) audited(t *testing.T, prefix string) []string {
 	return actions
 }
 
+// activations lists the details of this client's logged activations.
+func (f *siteFixture) activations(t *testing.T) []string {
+	t.Helper()
+	f.handler.audit.Flush()
+	rows, err := f.db.QueryContext(t.Context(), `SELECT COALESCE(details::text,'') FROM audit_logs
+		WHERE actor_credential_id=$1 AND action='service.release.activate' ORDER BY created_at, id`, f.credential.ID)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, rows.Close()) }()
+	all := []string{}
+	for rows.Next() {
+		var details string
+		require.NoError(t, rows.Scan(&details))
+		all = append(all, details)
+	}
+	require.NoError(t, rows.Err())
+	return all
+}
+
 func (f *siteFixture) confirmRevisions(t *testing.T, account uuid.UUID) {
 	t.Helper()
 	_, err := f.db.ExecContext(t.Context(), `UPDATE static_revisions SET confirmed_version=version WHERE account_id=$1`, account)
@@ -162,13 +180,20 @@ func TestServiceIncompleteRelease(t *testing.T) {
 	require.JSONEq(t, `{"code":"revision_incomplete","message":"Marked.","count":0,"paths":[]}`, f.call(t, "POST", activate, "", 422).Body.String())
 	require.Equal(t, live, node.live.GetId())
 
-	started := len(f.audited(t, "service.release.activate"))
+	started := f.activations(t)
+	require.Len(t, started, 4)
 	for _, body := range []string{`{"accept":true}`, `{"accept_incomplete":"yes"}`, `[]`} {
 		require.Equal(t, "invalid_json", siteJSON(t, f.call(t, "POST", activate, body, 400))["code"])
 	}
 	require.Equal(t, "invalid_json", siteJSON(t, f.call(t, "DELETE", path+"/"+older, `{"accept_incomplete":true}`, 400))["code"])
-	require.Len(t, f.audited(t, "service.release.activate"), started)
+	require.Equal(t, started, f.activations(t))
 
 	require.Equal(t, older, siteJSON(t, f.call(t, "POST", activate, `{"accept_incomplete":true}`, 200))["id"])
 	require.Equal(t, older, node.live.GetId())
+	logged := f.activations(t)
+	require.Len(t, logged, 5)
+	for _, details := range logged[:4] {
+		require.NotContains(t, details, "accept_incomplete")
+	}
+	require.JSONEq(t, `{"accept_incomplete":true}`, logged[4])
 }

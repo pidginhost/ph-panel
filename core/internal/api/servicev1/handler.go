@@ -134,10 +134,12 @@ func client(r *http.Request) *models.ServiceClient {
 	c, _, _ := mw.ServiceClientFromCtx(r.Context())
 	return c
 }
-func ref(r *http.Request) string { return chi.URLParam(r, "ref") }
-func (h *Handler) log(r *http.Request, action string) {
+func ref(r *http.Request) string                      { return chi.URLParam(r, "ref") }
+func (h *Handler) log(r *http.Request, action string) { h.logDetails(r, action, nil) }
+
+func (h *Handler) logDetails(r *http.Request, action string, details any) {
 	if h.audit != nil {
-		h.audit.Log(r, action, "service_account", ref(r), nil)
+		h.audit.Log(r, action, "service_account", ref(r), details)
 	}
 }
 func (h *Handler) result(w http.ResponseWriter, r *http.Request, action string, v *serviceaccess.View, err error) {
