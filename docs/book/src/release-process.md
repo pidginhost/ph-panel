@@ -395,6 +395,73 @@ The rollback path is version pinning:
 3. Restore the database only if the new release ran an irreversible migration
    and the release notes explicitly require it.
 
+An older panel does not start on a newer schema. `phpanel-upgrade rollback`
+restores the database of before the upgrade. Otherwise undo the newer
+migrations first, with their `down` files from `core/migrations/` of the release
+that made them.
+
+### Rollback past migration 214
+
+Migration 214 (panel 1.11.0) holds the customers' choices to keep earlier
+versions of their static sites. Undoing it drops them. After the next upgrade
+the panel would choose again, and every account with a site would start with
+earlier versions on. Save the choices first and put them back before the
+upgraded panel starts.
+
+Do not go back with the agents of static nodes. Step 1 above does not apply to
+a node whose agent has reported `static_revisions_v1`. With an older panel it
+goes on with the choice it has.
+
+Use the panel's own `DATABASE_URL`, so that the panel owns the table. Take the
+two migration files from `core/migrations/` of the newer release.
+
+To go back:
+
+1. Stop every panel process. Take a [backup of the panel database](panel-db-backup.md).
+2. Check that this prints `214|f`. If the number is higher, undo the later
+   migrations first.
+
+   ```sh
+   psql "$DATABASE_URL" -XtAc "SELECT version, dirty FROM schema_migrations"
+   ```
+
+3. Save the choices, and keep the file until the next upgrade is done:
+
+   ```sh
+   psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 \
+     -c "\copy (SELECT account_id, enabled, changed_at FROM static_revisions) TO 'static-revisions.csv' CSV HEADER"
+   ```
+
+4. Undo the migration. Leave this out if you use `phpanel-upgrade rollback`,
+   which restores the whole database.
+
+   ```sh
+   psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 --single-transaction \
+     -f 000214_static_revisions.down.sql \
+     -c "UPDATE schema_migrations SET version = 213, dirty = false"
+   ```
+
+5. Install and start the older panel.
+
+At the next upgrade:
+
+1. Stop every panel process. The check of step 2 above must print `213|f`.
+2. Apply the migration and put the choices back. Accounts that were deleted
+   since are left out.
+
+   ```sh
+   psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 --single-transaction \
+     -f 000214_static_revisions.up.sql \
+     -c "CREATE TEMP TABLE saved (account_id uuid, enabled boolean, changed_at timestamptz)" \
+     -c "\copy saved FROM 'static-revisions.csv' CSV HEADER" \
+     -c "INSERT INTO static_revisions (account_id, enabled, changed_at) SELECT s.* FROM saved s JOIN accounts a ON a.id = s.account_id" \
+     -c "UPDATE schema_migrations SET version = 214, dirty = false"
+   ```
+
+3. Install and start the newer panel. Do not start the older one in between: it
+   refuses the schema. The panel sends each choice to its node again. If this
+   upgrade fails and you go back once more, start from "To go back".
+
 For release validation, set `PHPANEL_UPDATE_ROLLBACK_TARGET_VERSION` to a
 different agent package version available in the host package cache. The
 collector runs `scripts/smoke-test-update-rollback.sh` from the agent checkout,

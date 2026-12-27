@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Upgrade the agent of each static node with the panel or before it. Once a node offers the setting for earlier versions, never downgrade its agent.
+Paired with server agent 1.11.0. Upgrade the agents first, then the panel. Apply migration 214 during the upgrade. Once a node offers the setting for earlier versions, never downgrade its agent. Going back to an earlier panel needs migration 214 undone, which drops the customers' choices: save them first and put them back at the next upgrade, as "Rollback past migration 214" in the release process guide describes.
 
 ### Added
 

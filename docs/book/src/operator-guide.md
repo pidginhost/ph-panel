@@ -2276,7 +2276,9 @@ stored and the node keeps one previous version as before.
 
 **No downgrade.** Never install an older agent on a node that has reported the
 capability. It does not know how the versions are stored. If it happened,
-install the new agent again and delete nothing by hand.
+install the new agent again and delete nothing by hand. Going back to a panel
+from before 1.11.0 is possible, but drops the choices unless you save them:
+see [Rollback past migration 214](release-process.md#rollback-past-migration-214).
 
 **Remove the release volume.** A dedicated static node with
 `tenants.static_release_root` no longer needs that volume. The agent moves the
