@@ -2288,8 +2288,9 @@ of use only in this order:
    it. If instead each account has a mount of its own below the root, check each
    one with `findmnt --mountpoint <root>/<tenant-id>`. The tenant ID is the
    account's ID in the panel. The root itself can then be a plain folder. Stop
-   if one is missing: a volume that is not mounted looks empty, and so would its
-   backup.
+   if one that the node's configuration has is missing: a volume that is not
+   mounted looks empty, and so would its backup. An account that never had a
+   mount has none to check.
 2. Back up the homes and the volume together, outside the node.
 3. Upgrade the panel and the agent. The panel then sends the choice of every
    account, and no longer asks for room on the volume when it checks the
@@ -2306,13 +2307,16 @@ of use only in this order:
       AND (r.account_id IS NULL OR r.confirmed_version < r.version);
    ```
 
-   For an account that stays in the list, the panel's log has the last answer
-   and the agent's log the reason, for example too little quota. Where the root
+   An account that is suspended or on billing hold is never asked. It stays in
+   the list until it is active again, so do not go on before that. For any other
+   account that stays in the list, the panel's log has the last answer and the
+   agent's log the reason, for example too little quota. Where the root
    is a plain folder with a mount for each account, an account that never had a
    mount there stays in the list for ever. You can leave it out if the node's
    configuration has no mount for it and no `current` or `previous` of its sites
    leads to `managed/`.
-5. Check the mounts again as in step 1, and stop if one is missing. Right after
+5. Check the mounts again as in step 1, and stop if one that the node's
+   configuration has is missing. Right after
    that, run `find <root> -type f` as root. It must print nothing. Only an
    `aquota.user` file directly on the volume does not count, as it belongs to
    the volume's quotas. The query does not speak for domains that left their

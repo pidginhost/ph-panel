@@ -74,10 +74,10 @@ the setting starts with it on.
   deletes the earlier versions of all sites, after a confirmation with their
   number and the space they free. The live versions stay online.
 
-The setting is stored at once, and the page says so until the server confirms
-it. After turning it off, versions are still being deleted during that time. The
-API and your billing provider can change the setting also while the server is
-down. The page cannot, as **Static hosting** is hidden while the server does not
+The setting is stored at once. The page shows that it is not confirmed until the
+server confirms it. After turning it off, versions are still being deleted
+during that time. The API and your billing provider can change the setting also
+while the server is down. The page cannot, as **Static hosting** is hidden while the server does not
 answer. A suspended account cannot change the setting, and a deletion that was
 not finished waits until the account is active again.
 
