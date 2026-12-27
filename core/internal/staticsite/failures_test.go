@@ -481,7 +481,7 @@ func TestRunnerDoesNotDeadlockWithTheHandlers(t *testing.T) {
 				for i, id := range f.node.releasesOf(site.Name) {
 					release := uuid.MustParse(id)
 					if i == 0 {
-						_, err := f.svc.Activate(ctx, site, release, nil)
+						_, err := f.svc.Activate(ctx, site, release, false, nil)
 						deadlocked(err)
 						continue
 					}

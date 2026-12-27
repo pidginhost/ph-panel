@@ -1551,20 +1551,15 @@ func (h *AgentPushHooks) onAccountUpdated(ctx context.Context, e Event) {
 	if !ok {
 		return
 	}
-	if e.Account.PlanID == nil {
-		h.logger.Warn("agent push: account has no plan, skipping limits push",
-			"account_id", e.AccountID)
-		return
-	}
-	plan, err := h.plans.FindByID(ctx, *e.Account.PlanID)
-	if err != nil {
-		recordPushError(ctx, err)
-		h.logger.Warn("agent push: plan lookup failed",
-			"account_id", e.AccountID, "plan_id", *e.Account.PlanID, "error", err)
-		return
-	}
-	if plan == nil {
-		return
+	var plan *models.Plan
+	if e.Account.PlanID != nil {
+		var err error
+		if plan, err = h.plans.FindByID(ctx, *e.Account.PlanID); err != nil {
+			recordPushError(ctx, err)
+			h.logger.Warn("agent push: plan lookup failed",
+				"account_id", e.AccountID, "plan_id", *e.Account.PlanID, "error", err)
+			return
+		}
 	}
 	addrs, err := tenantAddresses(ctx, h.ips, e.Account)
 	if err != nil {
@@ -1578,6 +1573,13 @@ func (h *AgentPushHooks) onAccountUpdated(ctx context.Context, e Event) {
 		recordPushError(ctx, err)
 		h.logger.Warn("agent push: static revisions lookup failed",
 			"account_id", e.AccountID, "error", err)
+		return
+	}
+	// Without a plan there are no limits to send, and the node keeps those it
+	// has. Such an account is sent only for its choice of static revisions.
+	if plan == nil && revisions == nil {
+		h.logger.Warn("agent push: account has no plan, skipping limits push",
+			"account_id", e.AccountID)
 		return
 	}
 

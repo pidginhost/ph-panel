@@ -324,3 +324,23 @@ func TestRevisionsWaitForTheRestore(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, claimed())
 }
+
+// An account without a plan has no limits to send, but its choice still has to
+// reach the node. The node keeps limits that a message leaves out.
+func TestAccountWithoutAPlanSendsItsChoice(t *testing.T) {
+	f := newRevisionsPush(t)
+	_, err := f.db.Exec(`UPDATE accounts SET plan_id=NULL WHERE id=$1`, f.accountID)
+	require.NoError(t, err)
+	require.NoError(t, f.emit(t, f.events, service.EventAccountUpdated))
+	require.Empty(t, f.node.snapshotRequests(), "nothing to say without a choice")
+
+	f.choose(t, false)
+	require.NoError(t, f.emit(t, f.events, service.EventAccountUpdated))
+	sent := f.node.snapshotRequests()
+	require.Len(t, sent, 1)
+	assert.Equal(t, agentv1.ChangeType_UPDATE, sent[0].GetType())
+	assert.Nil(t, sent[0].GetTenant().GetLimits())
+	require.NotNil(t, sent[0].GetTenant().GetStaticRevisions())
+	assert.Zero(t, sent[0].GetTenant().GetStaticRevisions().GetKeep())
+	assert.True(t, f.node.locked[0], "sent under the account's lock")
+}

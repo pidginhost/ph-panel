@@ -94,6 +94,9 @@ const (
 	NodeUnavailableCode = "node_unavailable"
 	ReleaseMissingCode  = "release_missing"
 	InternalErrorCode   = "internal_error"
+	// RevisionIncompleteCode: an earlier version lacks files. Nothing was
+	// changed; it can be made live all the same.
+	RevisionIncompleteCode = "revision_incomplete"
 )
 
 // slicePlaces holds a place for each slice read into memory. It is shared
@@ -229,6 +232,13 @@ func (d *Deploys) WithWake(wake func()) *Deploys {
 	return d
 }
 
+// Wake makes the runner look for work now, when WithWake named one.
+func (d *Deploys) Wake() {
+	if d != nil && d.wake != nil {
+		d.wake()
+	}
+}
+
 // OpenInput is who opens a deploy of which domain.
 type OpenInput struct {
 	Domain *models.Domain
@@ -266,6 +276,10 @@ type DeployError struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
 	Line    int    `json:"line"`
+	// Paths are some of the files a version with RevisionIncompleteCode
+	// lacks, and Count is how many it lacks; it may be 0.
+	Paths []string `json:"paths,omitempty"`
+	Count int      `json:"count,omitempty"`
 }
 
 // newTicket returns a new ticket and its SHA-256.
@@ -897,8 +911,8 @@ func (d *Deploys) Finish(ctx context.Context, id uuid.UUID, sum []byte) (bool, e
 	if removed {
 		return false, &EndedError{Code: SiteRemovedCode}
 	}
-	if finished && d.wake != nil {
-		d.wake()
+	if finished {
+		d.Wake()
 	}
 	return finished, nil
 }
@@ -917,6 +931,11 @@ func loadAccount(ctx context.Context, db *sql.DB, d *models.Domain) (*models.Acc
 // nodeServesStaticSites reports whether the account's node reported the
 // capability on a heartbeat fresher than staleAfter. Any doubt reads as no.
 func nodeServesStaticSites(ctx context.Context, db *sql.DB, account *models.Account, now time.Time, staleAfter time.Duration) bool {
+	return nodeReports(ctx, db, account, models.StaticSitesCapability, now, staleAfter)
+}
+
+// nodeReports is nodeServesStaticSites for any capability.
+func nodeReports(ctx context.Context, db *sql.DB, account *models.Account, capability string, now time.Time, staleAfter time.Duration) bool {
 	if account.NodeID == nil {
 		return false
 	}
@@ -924,7 +943,7 @@ func nodeServesStaticSites(ctx context.Context, db *sql.DB, account *models.Acco
 	if err != nil || health.IsStale(now, staleAfter) {
 		return false
 	}
-	return health.HasCapability(models.StaticSitesCapability)
+	return health.HasCapability(capability)
 }
 
 func inTx(ctx context.Context, db *sql.DB, fn func(*sql.Tx) error) error {

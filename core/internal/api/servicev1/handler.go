@@ -42,7 +42,7 @@ func New(db *sql.DB, wiring *service.EventWiring, deploys *staticsite.Deploys, c
 		if wiring.Repair != nil {
 			wiring.Repair.Schedule(id)
 		}
-	})
+	}).WithWake(deploys.Wake)
 	return &Handler{db: db, accounts: &serviceaccess.Accounts{DB: db, Wake: wake}, sites: sites, deploys: deploys, events: wiring.Events, publicURL: strings.TrimRight(cfg.AccountPublicURL, "/"), audit: audit}
 }
 

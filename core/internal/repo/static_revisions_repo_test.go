@@ -376,3 +376,57 @@ func TestStaticRevisionsReopenOnNodeChange(t *testing.T) {
 	assert.True(t, s.Pending(), "a move")
 	assert.False(t, s.Enabled, "the choice goes with the account")
 }
+
+// Accounts of any kind and status get their first choice once their node
+// reports the capability on a fresh heartbeat; one that has a choice keeps it.
+func TestDecideMissing(t *testing.T) {
+	live := uuid.New()
+	since := time.Now().Add(-time.Minute)
+	capable := []string{models.StaticSitesCapability, models.StaticRevisionsCapability}
+	for _, tc := range []struct {
+		name   string
+		change string // of the account
+		caps   []string
+		beat   time.Time
+		live   bool
+		stored *bool
+		want   *bool
+	}{
+		{name: "no site", caps: capable, beat: time.Now(), want: new(false)},
+		{name: "live site", caps: capable, beat: time.Now(), live: true, want: new(true)},
+		{name: "suspended", change: `status='suspended'`, caps: capable, beat: time.Now(), live: true, want: new(true)},
+		{name: "deleted", change: `status='deleted'`, caps: capable, beat: time.Now(), live: true},
+		{name: "without a node", change: `node_id=NULL`, caps: capable, beat: time.Now(), live: true},
+		{name: "node without the capability", caps: capable[:1], beat: time.Now(), live: true},
+		{name: "node not heard of", caps: capable, beat: since.Add(-time.Second), live: true},
+		{name: "has a choice", caps: capable, beat: time.Now(), live: true, stored: new(false), want: new(false)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRevisionsFixture(t)
+			require.NoError(t, repo.NewNodeHealthRepo(f.db).Upsert(t.Context(), &models.NodeHealth{NodeID: f.nodeID, ReceivedAt: tc.beat, Capabilities: tc.caps}))
+			if tc.live {
+				require.NoError(t, repo.NewStaticSiteRepo(f.db).Upsert(t.Context(), &models.StaticSite{
+					DomainID: f.domain(t, models.DomainTypeAddon, "public_html/s").ID, SPAMode: models.StaticSPAModeAuto, ActiveRelease: &live}))
+			}
+			if tc.change != "" {
+				f.exec(t, `UPDATE accounts SET `+tc.change+` WHERE id=$1`, f.accountID)
+			}
+			if tc.stored != nil {
+				f.set(t, *tc.stored)
+			}
+			for range 2 { // the second changes nothing
+				require.NoError(t, f.r.DecideMissing(t.Context(), since))
+				got, err := f.r.Find(t.Context(), f.accountID)
+				require.NoError(t, err)
+				if tc.want == nil {
+					assert.Nil(t, got)
+					continue
+				}
+				require.NotNil(t, got)
+				assert.Equal(t, *tc.want, got.Enabled)
+				assert.EqualValues(t, 1, got.Version)
+				assert.True(t, got.Pending())
+			}
+		})
+	}
+}

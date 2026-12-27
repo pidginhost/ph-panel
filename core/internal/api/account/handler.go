@@ -178,6 +178,13 @@ func (h *Handler) WithJobs(jobs *service.BackgroundJobs) *Handler {
 	return h
 }
 
+// WithStaticWake sets what starts the static site runner on a choice of
+// earlier versions. Without it the runner finds the choice at its next tick.
+func (h *Handler) WithStaticWake(wake func()) *Handler {
+	h.staticSites.WithWake(wake)
+	return h
+}
+
 // WithRedis attaches the Redis store so session-management endpoints
 // can list / revoke active access tokens. Optional — deployments
 // without Redis (none ship today, but the field is optional for

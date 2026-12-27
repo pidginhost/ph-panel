@@ -74,8 +74,8 @@ func TestStaticSiteReleaseList(t *testing.T) {
 	rec := f.do(t, http.MethodGet, staticReleasesPath(f.site.ID), "")
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.JSONEq(t, `{"data":[
-		{"id":"`+live.String()+`","created_at":"2026-05-04T04:02:01Z","files":2,"bytes":20,"note":"","live":true,"previous":false},
-		{"id":"`+older.String()+`","created_at":"2026-05-04T03:02:01Z","files":1,"bytes":10,"note":"note","live":false,"previous":true}
+		{"id":"`+live.String()+`","created_at":"2026-05-04T04:02:01Z","files":2,"bytes":20,"note":"","live":true,"previous":false,"stored_bytes":0,"incomplete":false},
+		{"id":"`+older.String()+`","created_at":"2026-05-04T03:02:01Z","files":1,"bytes":10,"note":"note","live":false,"previous":true,"stored_bytes":0,"incomplete":false}
 	]}`, rec.Body.String())
 	assert.Equal(t, live, *f.staticRow(t, f.site.ID).ActiveRelease)
 
@@ -94,7 +94,7 @@ func TestStaticSiteReleaseActivate(t *testing.T) {
 	rec := f.activate(t, older.String())
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.JSONEq(t, `{"data":{"id":"`+older.String()+`","created_at":"2026-05-04T03:02:01Z","files":1,"bytes":10,
-		"note":"note","live":true,"previous":false,"notices":["a notice"]}}`, rec.Body.String())
+		"note":"note","live":true,"previous":false,"stored_bytes":0,"incomplete":false,"notices":["a notice"]}}`, rec.Body.String())
 	assert.Equal(t, older, *f.staticRow(t, f.site.ID).ActiveRelease)
 	f.requireAudited(t, models.AuditActivate, older, 1)
 	require.Equal(t, http.StatusOK, f.activate(t, older.String()).Code, "again")

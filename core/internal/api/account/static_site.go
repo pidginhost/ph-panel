@@ -294,7 +294,7 @@ func (h *Handler) ActivateStaticRelease(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	out, err := h.staticSites.ActivateWithToken(r.Context(), domain, release, mw.APITokenIDFromCtx(r.Context()), func() {
+	out, err := h.staticSites.ActivateWithToken(r.Context(), domain, release, mw.APITokenIDFromCtx(r.Context()), false, func() {
 		h.audit.Log(r, models.AuditActivate, "static_release", release.String(), map[string]string{"domain": domain.Name})
 	})
 	if err != nil {

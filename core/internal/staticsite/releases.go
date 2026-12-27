@@ -139,15 +139,17 @@ func liveOf(releases []Release) *Release {
 // answer is the version with Running set, and the list of versions tells the
 // outcome. The work does not depend on ctx, so a caller that goes away
 // leaves nothing half done, and a Runner finishes what a panel that stopped
-// left. accepted, if not nil, runs once the work is certain to start, before
-// the node is asked. The answer is the version the node serves in the end, which is
-// another one when somebody else changed it meanwhile.
-func (s *Service) Activate(ctx context.Context, d *models.Domain, release uuid.UUID, accepted func()) (*Activated, error) {
-	return s.ActivateWithToken(ctx, d, release, nil, accepted)
+// left. A version that lacks files is refused with RevisionIncompleteCode
+// unless acceptIncomplete is set. accepted, if not nil, runs once the work is
+// certain to start, before the node is asked. The answer is the version the
+// node serves in the end, which is another one when somebody else changed it
+// meanwhile.
+func (s *Service) Activate(ctx context.Context, d *models.Domain, release uuid.UUID, acceptIncomplete bool, accepted func()) (*Activated, error) {
+	return s.ActivateWithToken(ctx, d, release, nil, acceptIncomplete, accepted)
 }
 
 // ActivateWithToken checks the API token again under the same site lock as transfer.
-func (s *Service) ActivateWithToken(ctx context.Context, d *models.Domain, release uuid.UUID, token *uuid.UUID, accepted func()) (*Activated, error) {
+func (s *Service) ActivateWithToken(ctx context.Context, d *models.Domain, release uuid.UUID, token *uuid.UUID, acceptIncomplete bool, accepted func()) (*Activated, error) {
 	if !eligible(d) {
 		return nil, ErrNotEligible
 	}
@@ -171,7 +173,7 @@ func (s *Service) ActivateWithToken(ctx context.Context, d *models.Domain, relea
 	var answered atomic.Bool
 	go func() {
 		defer end()
-		out, err := s.activate(workCtx, d, release, holder, switched)
+		out, err := s.activate(workCtx, d, release, holder, acceptIncomplete, switched)
 		done <- outcome{out, err}
 		logActivation(workCtx, d, release, err, answered.Load())
 	}()
@@ -327,9 +329,9 @@ type switchedRelease struct {
 
 // activate carries out an activation that holder holds, ends it and
 // describes what is live. When ctx ends, it is given back to the next panel.
-func (s *Service) activate(ctx context.Context, d *models.Domain, release, holder uuid.UUID, switched chan<- switchedRelease) (out *Activated, err error) {
+func (s *Service) activate(ctx context.Context, d *models.Domain, release, holder uuid.UUID, acceptIncomplete bool, switched chan<- switchedRelease) (out *Activated, err error) {
 	defer recovered(ctx, d, &err)
-	on, err := s.makeLive(ctx, d, release, holder, switched)
+	on, err := s.makeLive(ctx, d, release, holder, acceptIncomplete, switched)
 	if err != nil && ctx.Err() != nil {
 		s.releaseSite(ctx, d, func(ctx context.Context, activations *repo.StaticActivationRepo) error {
 			return activations.GiveBack(ctx, d.ID, holder)
@@ -383,9 +385,9 @@ func recovered(ctx context.Context, d *models.Domain, err *error) {
 // makeLive has the node switch to release and records it, with the roots for
 // a site's first version. It returns what the node switched to, also with an
 // error of what came after.
-func (s *Service) makeLive(ctx context.Context, d *models.Domain, release, holder uuid.UUID, switched chan<- switchedRelease) (on *switchedRelease, err error) {
+func (s *Service) makeLive(ctx context.Context, d *models.Domain, release, holder uuid.UUID, acceptIncomplete bool, switched chan<- switchedRelease) (on *switchedRelease, err error) {
 	defer recovered(ctx, d, &err)
-	on, err = s.switchOnNode(ctx, d, release, holder)
+	on, err = s.switchOnNode(ctx, d, release, holder, acceptIncomplete)
 	if err == nil {
 		switched <- *on
 		err = s.publish(ctx, d.ID, release, publishSteps{
@@ -414,7 +416,7 @@ func (s *Service) makeLive(ctx context.Context, d *models.Domain, release, holde
 
 // switchOnNode has the node make release live. When the answer is lost, the
 // node is asked what it did.
-func (s *Service) switchOnNode(ctx context.Context, d *models.Domain, release, holder uuid.UUID) (*switchedRelease, error) {
+func (s *Service) switchOnNode(ctx context.Context, d *models.Domain, release, holder uuid.UUID, acceptIncomplete bool) (*switchedRelease, error) {
 	account, err := s.account(ctx, d)
 	if err != nil {
 		return nil, err
@@ -428,7 +430,9 @@ func (s *Service) switchOnNode(ctx context.Context, d *models.Domain, release, h
 		if notAsked = repo.NewStaticActivationRepo(s.db).Held(ctx, d.ID, holder); notAsked != nil {
 			return notAsked
 		}
-		resp, err = client.Activate(ctx, &agentv1.ActivateSiteRequest{TenantId: tenant, Domain: d.Name, ReleaseId: release.String()})
+		resp, err = client.Activate(ctx, &agentv1.ActivateSiteRequest{
+			TenantId: tenant, Domain: d.Name, ReleaseId: release.String(), AcceptIncomplete: acceptIncomplete,
+		})
 		return err
 	})
 	switch {
@@ -459,16 +463,19 @@ func (s *Service) switchOnNode(ctx context.Context, d *models.Domain, release, h
 // does not know becomes DeployRefusedCode.
 func refusedVersion(e *agentv1.SiteError) error {
 	why := refusal(e)
+	refused := &RefusedError{Why: DeployError{Code: why.Code, Message: why.Message, Line: why.Line}}
 	switch why.Code {
 	case ReleaseMissingCode:
 		return ErrReleaseMissing
 	case "release_live":
 		return ErrReleaseLive
 	case "config_invalid", "rules_rejected", "quota_exceeded", "path_conflict":
+	case RevisionIncompleteCode:
+		refused.Why.Paths, refused.Why.Count = cleanPaths(e.GetPaths()), clampInt32(e.GetCount())
 	default:
-		why.Code = DeployRefusedCode
+		refused.Why.Code = DeployRefusedCode
 	}
-	return &RefusedError{Why: DeployError{Code: why.Code, Message: why.Message, Line: why.Line}}
+	return refused
 }
 
 // suspended reports whether the account of d is known to be suspended.
@@ -643,7 +650,9 @@ func (s *Service) finishActivation(ctx context.Context, lost models.StaticActiva
 		return err
 	}
 	if !served {
-		_, err := s.activate(ctx, domain, lost.Release, holder, make(chan switchedRelease, 1))
+		// Whether the customer accepted missing files is not stored. The node
+		// refuses then, and the list of versions says why.
+		_, err := s.activate(ctx, domain, lost.Release, holder, false, make(chan switchedRelease, 1))
 		return err
 	}
 	_, err = s.Sync(ctx, domain)

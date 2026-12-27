@@ -579,7 +579,8 @@ func NewRouter(deps Deps) *chi.Mux {
 				WithBackups(deps.Backups, deps.BackupService).
 				WithJobs(deps.Jobs).
 				WithRedis(deps.Redis).
-				WithDelegation(deps.Delegation)
+				WithDelegation(deps.Delegation).
+				WithStaticWake(deps.WakeStaticDeploys)
 			accountHandler.Routes(r)
 			if deps.OnShutdown != nil {
 				deps.OnShutdown.Add(accountHandler.Shutdown)

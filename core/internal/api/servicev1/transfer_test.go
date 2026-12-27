@@ -38,7 +38,7 @@ func TestServiceTransferAtomic(t *testing.T) {
 	domain, err := repo.NewDomainRepo(f.db).FindActiveByName(t.Context(), f.domain)
 	require.NoError(t, err)
 	tokenID := uuid.MustParse(tok["id"].(string))
-	_, err = f.handler.sites.ActivateWithToken(t.Context(), domain, uuid.New(), &tokenID, nil)
+	_, err = f.handler.sites.ActivateWithToken(t.Context(), domain, uuid.New(), &tokenID, false, nil)
 	require.ErrorIs(t, err, staticsite.ErrInvalidIssuer)
 	require.Equal(t, "failed", siteJSON(t, f.call(t, "GET", path+"/deploys/"+id.String(), "", 200))["state"])
 	f.call(t, "DELETE", "/accounts/a", "{}", 202)

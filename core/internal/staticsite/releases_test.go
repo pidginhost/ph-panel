@@ -100,7 +100,7 @@ func (f *siteFixture) activateAsync(t *testing.T, site *models.Domain, release u
 	done := make(chan activated, 1)
 	ctx := context.WithoutCancel(t.Context())
 	go func() {
-		out, err := f.svc.Activate(ctx, site, release, nil)
+		out, err := f.svc.Activate(ctx, site, release, false, nil)
 		done <- activated{out, err}
 	}()
 	return done
@@ -118,7 +118,7 @@ func TestActivateReleaseOfAServedSite(t *testing.T) {
 	stop()
 	f.node.takeCalls()
 
-	got, err := f.svc.Activate(t.Context(), site, first.ID, nil)
+	got, err := f.svc.Activate(t.Context(), site, first.ID, false, nil)
 	require.NoError(t, err)
 	assert.False(t, got.Running)
 	assert.Equal(t, first.ID.String(), got.ID)
@@ -138,8 +138,8 @@ func TestActivateReleaseOfAServedSite(t *testing.T) {
 	require.NoError(t, err)
 	var keys map[string]any
 	require.NoError(t, json.Unmarshal(raw, &keys))
-	assert.Len(t, keys, 8)
-	for _, key := range []string{"id", "created_at", "files", "bytes", "note", "live", "previous", "notices"} {
+	assert.Len(t, keys, 10)
+	for _, key := range []string{"id", "created_at", "files", "bytes", "note", "live", "previous", "stored_bytes", "incomplete", "notices"} {
 		assert.Contains(t, keys, key)
 	}
 }
@@ -158,7 +158,7 @@ func TestActivateReleaseFollowsTheNode(t *testing.T) {
 			return next(ctx, node)
 		}
 	})
-	got, err := f.svc.Activate(t.Context(), site, first, nil)
+	got, err := f.svc.Activate(t.Context(), site, first, false, nil)
 	require.NoError(t, err)
 	assert.Equal(t, second.String(), got.ID)
 	assert.True(t, got.Live)
@@ -170,7 +170,7 @@ func TestActivateReleaseOfASiteWithNoneLive(t *testing.T) {
 	site, first, _ := f.kept(t)
 	parked := f.addDomain(t, models.DomainTypeParked, site.DocumentRoot, &site.ID)
 	assert.False(t, f.listed(t, site, first).Live)
-	got, err := f.svc.Activate(t.Context(), site, first, nil)
+	got, err := f.svc.Activate(t.Context(), site, first, false, nil)
 	require.NoError(t, err)
 	assert.Equal(t, first.String(), got.ID)
 	assert.True(t, got.Live)
@@ -198,7 +198,7 @@ func TestActivateReleaseGoesOnAfterTheAnswer(t *testing.T) {
 	f.node.set(func(n *deployNode) { n.neverLoads = true })
 	f.svc.WithConfirmTime(10*time.Second, 10*time.Millisecond).WithAnswerTime(200*time.Millisecond, 5*time.Second)
 	ctx, cancel := context.WithCancel(t.Context())
-	got, err := f.svc.Activate(ctx, site, first, nil)
+	got, err := f.svc.Activate(ctx, site, first, false, nil)
 	cancel()
 	require.NoError(t, err)
 	assert.True(t, got.Running)
@@ -232,7 +232,7 @@ func TestActivateReleaseThatIsNotServed(t *testing.T) {
 	parked := f.addDomain(t, models.DomainTypeParked, site.DocumentRoot, &site.ID)
 	f.node.set(func(n *deployNode) { n.neverLoads = true })
 	f.svc.WithConfirmTime(300*time.Millisecond, 10*time.Millisecond).WithAnswerTime(50*time.Millisecond, 5*time.Second)
-	got, err := f.svc.Activate(t.Context(), site, first, nil)
+	got, err := f.svc.Activate(t.Context(), site, first, false, nil)
 	require.NoError(t, err)
 	assert.True(t, got.Running)
 	require.Eventually(t, func() bool { a := f.activation(t, site); return a != nil && !a.Running }, 5*time.Second, 5*time.Millisecond)
@@ -249,7 +249,7 @@ func TestActivateReleaseThatIsNotServed(t *testing.T) {
 
 	// A quick failure is the answer itself, and in the list as well.
 	f.svc.WithAnswerTime(5*time.Second, 5*time.Second)
-	_, err = f.svc.Activate(t.Context(), site, second, nil)
+	_, err = f.svc.Activate(t.Context(), site, second, false, nil)
 	require.ErrorIs(t, err, staticsite.ErrVhostNotConfirmed)
 	assert.Nil(t, f.listed(t, site, first).Activation)
 	assert.Equal(t, staticsite.ActivationFailed, f.listed(t, site, second).Activation.State)
@@ -262,7 +262,7 @@ func TestActivateReleaseThatIsNotServed(t *testing.T) {
 	assert.NotNil(t, f.activation(t, site))
 	assert.Nil(t, f.listed(t, site, second).Activation)
 
-	_, err = f.svc.Activate(t.Context(), site, second, nil)
+	_, err = f.svc.Activate(t.Context(), site, second, false, nil)
 	require.NoError(t, err)
 	assert.Nil(t, f.activation(t, site))
 	assert.True(t, f.listed(t, site, second).Live)
@@ -288,7 +288,7 @@ func TestActivateReleaseTheNodeRefuses(t *testing.T) {
 			site    *models.Domain
 			release uuid.UUID
 		}{{site, first}, {other, unserved}} {
-			_, err := f.svc.Activate(t.Context(), c.site, c.release, nil)
+			_, err := f.svc.Activate(t.Context(), c.site, c.release, false, nil)
 			var refused *staticsite.RefusedError
 			require.ErrorAs(t, err, &refused, code)
 			assert.Equal(t, want, refused.Why.Code)
@@ -306,7 +306,7 @@ func TestActivateReleaseTheNodeRefuses(t *testing.T) {
 		assert.Equal(t, 7, now.Activation.Error.Line)
 	}
 	f.node.set(func(n *deployNode) { n.onActivate = nil })
-	_, err := f.svc.Activate(t.Context(), site, uuid.New(), nil)
+	_, err := f.svc.Activate(t.Context(), site, uuid.New(), false, nil)
 	require.ErrorIs(t, err, staticsite.ErrReleaseMissing)
 	f.requireLive(t, site, second)
 }
@@ -340,7 +340,7 @@ func TestActivateReleaseWhenAnAnswerIsLost(t *testing.T) {
 		t.Run(name+", switched", func(t *testing.T) {
 			f, site, release, _ := start(t)
 			lose(f, true)
-			got, err := f.svc.Activate(t.Context(), site, release, nil)
+			got, err := f.svc.Activate(t.Context(), site, release, false, nil)
 			require.NoError(t, err)
 			assert.True(t, got.Live)
 			assert.Equal(t, []string{}, got.Notices)
@@ -349,7 +349,7 @@ func TestActivateReleaseWhenAnAnswerIsLost(t *testing.T) {
 		t.Run(name+", not switched", func(t *testing.T) {
 			f, site, release, unchanged := start(t)
 			lose(f, false)
-			_, err := f.svc.Activate(t.Context(), site, release, nil)
+			_, err := f.svc.Activate(t.Context(), site, release, false, nil)
 			require.ErrorIs(t, err, staticsite.ErrNodeUnavailable)
 			unchanged()
 			if a := f.activation(t, site); served {
@@ -362,7 +362,7 @@ func TestActivateReleaseWhenAnAnswerIsLost(t *testing.T) {
 			f, site, release, _ := start(t)
 			lose(f, true)
 			f.node.set(func(n *deployNode) { n.listErr = down })
-			_, err := f.svc.Activate(t.Context(), site, release, nil)
+			_, err := f.svc.Activate(t.Context(), site, release, false, nil)
 			require.ErrorIs(t, err, staticsite.ErrNodeUnavailable)
 			_, err = f.svc.Releases(t.Context(), site)
 			require.ErrorIs(t, err, staticsite.ErrNodeUnavailable, "the panel alone calls nothing live")
@@ -375,17 +375,17 @@ func TestActivateReleaseWhenAnAnswerIsLost(t *testing.T) {
 		t.Run(name+", another answer", func(t *testing.T) {
 			f, site, release, unchanged := start(t)
 			f.node.set(func(n *deployNode) { n.activateAs = uuid.NewString() })
-			_, err := f.svc.Activate(t.Context(), site, release, nil)
+			_, err := f.svc.Activate(t.Context(), site, release, false, nil)
 			require.ErrorIs(t, err, staticsite.ErrNodeUnavailable)
 			f.node.set(func(n *deployNode) { n.activateAs, n.activateIdle = "", true })
-			_, err = f.svc.Activate(t.Context(), site, release, nil)
+			_, err = f.svc.Activate(t.Context(), site, release, false, nil)
 			require.ErrorIs(t, err, staticsite.ErrNodeUnavailable)
 			unchanged()
 		})
 		t.Run(name+", the list after it", func(t *testing.T) {
 			f, site, release, _ := start(t)
 			f.node.set(func(n *deployNode) { n.listErr = down })
-			got, err := f.svc.Activate(t.Context(), site, release, nil)
+			got, err := f.svc.Activate(t.Context(), site, release, false, nil)
 			require.NoError(t, err)
 			assert.Equal(t, release.String(), got.ID)
 			assert.True(t, got.Live, "the node said so when it switched")
@@ -416,7 +416,7 @@ func TestActivateReleaseWhenAnAnswerIsLost(t *testing.T) {
 				return nil, old
 			}
 		})
-		_, err := f.svc.Activate(t.Context(), site, release, nil)
+		_, err := f.svc.Activate(t.Context(), site, release, false, nil)
 		require.ErrorIs(t, err, staticsite.ErrNodeUnsupported)
 		_, err = f.svc.Releases(t.Context(), site)
 		require.ErrorIs(t, err, staticsite.ErrNodeUnsupported)
@@ -436,7 +436,7 @@ func TestActivateReleaseTwoAtOnce(t *testing.T) {
 		// Another panel process gets the same answer.
 		for _, svc := range []*staticsite.Service{f.svc, f.newService(f.db)} {
 			for _, release := range []uuid.UUID{first, second} {
-				_, err := svc.Activate(t.Context(), site, release, nil)
+				_, err := svc.Activate(t.Context(), site, release, false, nil)
 				require.ErrorIs(t, err, staticsite.ErrActivationRunning)
 			}
 		}
@@ -444,7 +444,7 @@ func TestActivateReleaseTwoAtOnce(t *testing.T) {
 		got := <-done
 		require.NoError(t, got.err)
 		f.requireLive(t, site, first)
-		_, err := f.svc.Activate(t.Context(), site, second, nil)
+		_, err := f.svc.Activate(t.Context(), site, second, false, nil)
 		require.NoError(t, err)
 		f.requireLive(t, site, second)
 	}
@@ -458,7 +458,7 @@ func TestActivateReleaseManyAtOnce(t *testing.T) {
 		var wg sync.WaitGroup
 		for _, release := range []uuid.UUID{first, second, first, second} {
 			wg.Go(func() {
-				_, err := f.svc.Activate(t.Context(), site, release, nil)
+				_, err := f.svc.Activate(t.Context(), site, release, false, nil)
 				if err != nil {
 					assert.ErrorIs(t, err, staticsite.ErrActivationRunning)
 				}
@@ -478,7 +478,7 @@ func TestActivateReleaseBesideADeploy(t *testing.T) {
 		f := setupSites(t)
 		site, first, second := f.served(t)
 		f.finish(t, site)
-		_, err := f.svc.Activate(t.Context(), site, first, nil)
+		_, err := f.svc.Activate(t.Context(), site, first, false, nil)
 		require.ErrorIs(t, err, staticsite.ErrDeployRunning)
 		assert.Empty(t, f.node.takeCalls())
 		f.requireLive(t, site, second)
@@ -574,7 +574,7 @@ func TestActivateReleaseOfARemovedDomain(t *testing.T) {
 		got := <-done
 		require.ErrorIs(t, got.err, staticsite.ErrDomainGone)
 		assert.Empty(t, f.node.takeCalls())
-		_, err := f.svc.Activate(t.Context(), site, first, nil)
+		_, err := f.svc.Activate(t.Context(), site, first, false, nil)
 		require.ErrorIs(t, err, staticsite.ErrDomainGone)
 		require.ErrorIs(t, f.svc.DeleteRelease(t.Context(), site, first, nil), staticsite.ErrDomainGone)
 		assert.Empty(t, f.node.takeCalls())
@@ -586,7 +586,7 @@ func TestActivateReleaseOfASuspendedAccount(t *testing.T) {
 	site, first, _ := f.kept(t)
 	setStatus := func(to string) { f.exec(t, `UPDATE accounts SET status=$2 WHERE id=$1`, f.account.ID, to) }
 	setStatus(models.StatusSuspended)
-	_, err := f.svc.Activate(t.Context(), site, first, nil)
+	_, err := f.svc.Activate(t.Context(), site, first, false, nil)
 	require.ErrorIs(t, err, staticsite.ErrAccountSuspended)
 	require.ErrorIs(t, f.svc.DeleteRelease(t.Context(), site, first, nil), staticsite.ErrAccountSuspended)
 	assert.Empty(t, f.node.takeCalls())
@@ -599,7 +599,7 @@ func TestActivateReleaseOfASuspendedAccount(t *testing.T) {
 			return nil, errors.Join(err, status.Error(codes.FailedPrecondition, "the account is suspended"))
 		}
 	})
-	_, err = f.svc.Activate(t.Context(), site, first, nil)
+	_, err = f.svc.Activate(t.Context(), site, first, false, nil)
 	require.ErrorIs(t, err, staticsite.ErrAccountSuspended)
 	f.requireTakenBack(t, site)
 	setStatus(models.StatusActive)
@@ -778,7 +778,7 @@ func TestActivateReleaseSurvivesAPanic(t *testing.T) {
 			panic("no such client")
 		}
 	})
-	_, err := f.svc.Activate(t.Context(), site, first, nil)
+	_, err := f.svc.Activate(t.Context(), site, first, false, nil)
 	require.ErrorContains(t, err, "no such client")
 	assert.Equal(t, "internal_error", f.activation(t, site).ErrorCode)
 	assert.Empty(t, f.activation(t, site).ErrorMessage, "nothing internal reaches the customer")
@@ -790,7 +790,7 @@ func TestReleasesOfADomainThatHasNone(t *testing.T) {
 	parked := f.addDomain(t, models.DomainTypeParked, site.DocumentRoot, &site.ID)
 	_, err := f.svc.Releases(t.Context(), parked)
 	require.ErrorIs(t, err, staticsite.ErrNotEligible, "its versions are those of its site")
-	_, err = f.svc.Activate(t.Context(), parked, first, nil)
+	_, err = f.svc.Activate(t.Context(), parked, first, false, nil)
 	require.ErrorIs(t, err, staticsite.ErrNotEligible)
 	require.ErrorIs(t, f.svc.DeleteRelease(t.Context(), parked, first, nil), staticsite.ErrNotEligible)
 
@@ -799,7 +799,7 @@ func TestReleasesOfADomainThatHasNone(t *testing.T) {
 	releases, err := f.svc.Releases(t.Context(), off)
 	require.NoError(t, err)
 	assert.Empty(t, releases)
-	_, err = f.svc.Activate(t.Context(), off, first, nil)
+	_, err = f.svc.Activate(t.Context(), off, first, false, nil)
 	require.ErrorIs(t, err, staticsite.ErrStaticSiteOff)
 	require.ErrorIs(t, f.svc.DeleteRelease(t.Context(), off, first, nil), staticsite.ErrStaticSiteOff)
 	assert.Empty(t, f.node.takeCalls())
@@ -915,7 +915,7 @@ func TestActivateReleaseWithoutTheDatabase(t *testing.T) {
 						}
 					})
 				}
-				_, err = svc.Activate(t.Context(), site, first, nil)
+				_, err = svc.Activate(t.Context(), site, first, false, nil)
 				require.Error(t, err)
 				require.NotErrorIs(t, err, staticsite.ErrNodeUnavailable)
 				if !asked {

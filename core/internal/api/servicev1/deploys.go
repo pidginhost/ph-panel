@@ -163,7 +163,7 @@ func (h *Handler) changeRelease(w http.ResponseWriter, r *http.Request, s siteRe
 		respond(w, 204, nil)
 		return
 	}
-	result, err := h.sites.Activate(r.Context(), s.domain, id, func() { h.log(r, "service.release.activate") })
+	result, err := h.sites.Activate(r.Context(), s.domain, id, false, func() { h.log(r, "service.release.activate") })
 	if err != nil {
 		siteError(w, err)
 		return
