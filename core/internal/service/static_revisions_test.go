@@ -303,7 +303,7 @@ func TestRevisionsWaitForTheRestore(t *testing.T) {
 		tx, err := f.db.BeginTx(t.Context(), nil)
 		require.NoError(t, err)
 		defer tx.Rollback() //nolint:errcheck
-		claims, err := repo.NewStaticRevisionsRepo(tx).Due(t.Context(), 1000, time.Hour)
+		claims, err := repo.NewStaticRevisionsRepo(tx).Due(t.Context(), 1000, 1000, time.Hour)
 		require.NoError(t, err)
 		for _, c := range claims {
 			if c.AccountID == f.accountID {

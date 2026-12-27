@@ -71,7 +71,7 @@ func (f *revisionsFixture) find(t *testing.T) *models.StaticRevisions {
 
 func (f *revisionsFixture) due(t *testing.T) []repo.StaticRevisionsClaim {
 	t.Helper()
-	claims, err := f.r.Due(t.Context(), 10, time.Hour)
+	claims, err := f.r.Due(t.Context(), 10, 10, time.Hour)
 	require.NoError(t, err)
 	return claims
 }
@@ -346,7 +346,7 @@ func TestStaticRevisionsDueLimit(t *testing.T) {
 	for range 8 {
 		conn := openCpanelTestDB(t)
 		wg.Go(func() {
-			got, err := repo.NewStaticRevisionsRepo(conn).Due(context.WithoutCancel(ctx), 3, time.Hour)
+			got, err := repo.NewStaticRevisionsRepo(conn).Due(context.WithoutCancel(ctx), 3, 3, time.Hour)
 			mu.Lock()
 			defer mu.Unlock()
 			assert.NoError(t, err)
@@ -363,10 +363,103 @@ func TestStaticRevisionsDueLimit(t *testing.T) {
 	confirmed, err := r.Confirm(ctx, claims[0])
 	require.NoError(t, err)
 	require.True(t, confirmed)
-	next, err := r.Due(ctx, 3, time.Hour)
+	next, err := r.Due(ctx, 3, 3, time.Hour)
 	require.NoError(t, err)
 	require.Len(t, next, 1)
 	assert.True(t, accounts[next[0].AccountID])
+}
+
+// more gives n further accounts of f's node a choice that is due from at on,
+// as version says a first one or one that was changed.
+func (f *revisionsFixture) more(t *testing.T, n int, node uuid.UUID, version int, at string) map[uuid.UUID]bool {
+	t.Helper()
+	ids := map[uuid.UUID]bool{}
+	for range n {
+		id := newStaticFixture(t, models.StatusActive).accountID
+		f.exec(t, `UPDATE accounts SET node_id=$2 WHERE id=$1`, id, node)
+		f.exec(t, `INSERT INTO static_revisions (account_id, enabled, version, next_attempt_at) VALUES ($1, true, $2, $3)`, id, version, at)
+		ids[id] = true
+	}
+	// Before the accounts go, which the transaction holds.
+	t.Cleanup(func() { _ = f.tx.Rollback() })
+	return ids
+}
+
+// A node that is slow to answer holds its places until the lease passes, also
+// when the process that claimed them is gone. The others are not kept waiting.
+func TestStaticRevisionsDuePerNode(t *testing.T) {
+	f := newRevisionsFixture(t)
+	busy := placeOnNode(t, newStaticFixture(t, models.StatusActive))
+	slow := f.more(t, 4, busy, 2, "2000-01-01")
+	f.set(t, true)
+	due := func(limit int) (ofSlow, others int) {
+		t.Helper()
+		claims, err := f.r.Due(t.Context(), limit, 2, time.Hour)
+		require.NoError(t, err)
+		for _, c := range claims {
+			if slow[c.AccountID] {
+				assert.Equal(t, busy, c.NodeID)
+				ofSlow++
+			} else {
+				assert.Equal(t, f.accountID, c.AccountID)
+				others++
+			}
+		}
+		return ofSlow, others
+	}
+	ofSlow, others := due(4)
+	assert.Equal(t, 2, ofSlow)
+	assert.Equal(t, 1, others)
+	ofSlow, others = due(4)
+	assert.Zero(t, ofSlow, "both places of the node are held")
+	assert.Zero(t, others)
+
+	// One of the claims was left by a killed process, and its time passes.
+	f.exec(t, `UPDATE static_revisions SET claimed_until=NOW(), next_attempt_at='infinity'
+		WHERE account_id=(SELECT account_id FROM static_revisions WHERE claimed_until > NOW() AND account_id<>$1 LIMIT 1)`, f.accountID)
+	ofSlow, others = due(4)
+	assert.Equal(t, 1, ofSlow)
+	assert.Zero(t, others)
+}
+
+// The places of a node are counted over all panel processes.
+func TestStaticRevisionsDuePerNodeTogether(t *testing.T) {
+	ctx := t.Context()
+	first := newStaticFixture(t, models.StatusActive)
+	node := placeOnNode(t, first)
+	for range 3 {
+		f := newStaticFixture(t, models.StatusActive)
+		_, err := f.db.Exec(`UPDATE accounts SET node_id=$2 WHERE id=$1`, f.accountID, node)
+		require.NoError(t, err)
+	}
+	_, err := first.db.Exec(`INSERT INTO static_revisions (account_id, enabled, next_attempt_at) SELECT id, true, '2000-01-01' FROM accounts WHERE node_id=$1`, node)
+	require.NoError(t, err)
+	var wg sync.WaitGroup
+	for range 6 {
+		conn := openCpanelTestDB(t)
+		wg.Go(func() {
+			_, err := repo.NewStaticRevisionsRepo(conn).Due(context.WithoutCancel(ctx), 4, 2, time.Hour)
+			assert.NoError(t, err)
+		})
+	}
+	wg.Wait()
+	var held int
+	require.NoError(t, first.db.QueryRow(`SELECT COUNT(*) FROM static_revisions s JOIN accounts a ON a.id=s.account_id
+		WHERE a.node_id=$1 AND s.claimed_until > NOW()`, node).Scan(&held))
+	assert.Equal(t, 2, held)
+}
+
+// After an upgrade every account of a node has a first choice to confirm. A
+// customer who changed theirs does not wait for all of them.
+func TestStaticRevisionsDueChangedFirst(t *testing.T) {
+	f := newRevisionsFixture(t)
+	f.more(t, 2, f.nodeID, 1, "2000-01-01")
+	f.set(t, false)
+	f.set(t, true)
+	claims, err := f.r.Due(t.Context(), 1, 2, time.Hour)
+	require.NoError(t, err)
+	require.Len(t, claims, 1)
+	assert.Equal(t, f.accountID, claims[0].AccountID)
 }
 
 func TestStaticRevisionsReopenOnNodeChange(t *testing.T) {
@@ -464,4 +557,51 @@ func TestDecideMissingLooksAtTheVersions(t *testing.T) {
 			assert.Equal(t, tc.want, f.find(t).Enabled)
 		})
 	}
+}
+
+// The removal of a deleted DNS zone locks its account like this while it calls
+// a node. The others get their choice, and nobody waits for them.
+func TestDecideMissingPassesALockedAccount(t *testing.T) {
+	ctx := t.Context()
+	since := time.Now().Add(-time.Minute)
+	var fixtures []*staticFixture
+	for range 3 {
+		f := newStaticFixture(t, models.StatusActive)
+		require.NoError(t, repo.NewNodeHealthRepo(f.db).Upsert(ctx, &models.NodeHealth{
+			NodeID: placeOnNode(t, f), ReceivedAt: time.Now(), Capabilities: []string{models.StaticRevisionsCapability}}))
+		fixtures = append(fixtures, f)
+	}
+	locked := fixtures[1]
+	tx, err := locked.db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer tx.Rollback() //nolint:errcheck
+	_, err = tx.Exec(`SELECT 1 FROM accounts WHERE id=$1 FOR UPDATE`, locked.accountID)
+	require.NoError(t, err)
+
+	short, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	choices := repo.NewStaticRevisionsRepo(locked.db)
+	require.NoError(t, choices.DecideMissing(short, since))
+	for _, f := range fixtures {
+		got, err := choices.Find(ctx, f.accountID)
+		require.NoError(t, err)
+		assert.Equal(t, f == locked, got == nil)
+	}
+	require.NoError(t, tx.Rollback())
+	require.NoError(t, choices.DecideMissing(ctx, since))
+	got, err := choices.Find(ctx, locked.accountID)
+	require.NoError(t, err)
+	assert.NotNil(t, got)
+}
+
+func TestDecideMissingInBatches(t *testing.T) {
+	f := newRevisionsFixture(t)
+	require.NoError(t, repo.NewNodeHealthRepo(f.db).Upsert(t.Context(), &models.NodeHealth{
+		NodeID: f.nodeID, ReceivedAt: time.Now(), Capabilities: []string{models.StaticRevisionsCapability}}))
+	f.exec(t, `INSERT INTO accounts SELECT (jsonb_populate_record(a, jsonb_build_object('id', gen_random_uuid()))).*
+		FROM accounts a, generate_series(1, 250) WHERE a.id=$1`, f.accountID)
+	require.NoError(t, f.r.DecideMissing(t.Context(), time.Now().Add(-time.Minute)))
+	var decided int
+	require.NoError(t, f.tx.QueryRow(`SELECT COUNT(*) FROM static_revisions s JOIN accounts a ON a.id=s.account_id WHERE a.node_id=$1`, f.nodeID).Scan(&decided))
+	assert.Equal(t, 251, decided)
 }

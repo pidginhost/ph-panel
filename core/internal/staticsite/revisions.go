@@ -24,6 +24,9 @@ const (
 	// revisionsAtOnce is how many accounts all panel processes together have
 	// confirmed at a time.
 	revisionsAtOnce = 4
+	// revisionsPerNode is how many of them are on one node, which may be slow
+	// or not answer at all.
+	revisionsPerNode = 2
 	// revisionsPushTime bounds the push of the choice, which may first wait
 	// for other work on the account.
 	revisionsPushTime = 2 * time.Minute
@@ -241,7 +244,7 @@ func (r *Runner) confirmRevisions(ctx context.Context, running *sync.WaitGroup) 
 	choices := repo.NewStaticRevisionsRepo(r.svc.db)
 	// Those that have a choice do not wait for the others.
 	decided := choices.DecideMissing(ctx, r.svc.now().Add(-r.svc.staleAfter))
-	claims, err := choices.Due(ctx, revisionsAtOnce, revisionsLease)
+	claims, err := choices.Due(ctx, revisionsAtOnce, revisionsPerNode, revisionsLease)
 	for _, claim := range claims {
 		running.Go(func() {
 			defer r.Wake() // a place is free

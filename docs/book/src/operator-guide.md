@@ -2260,7 +2260,9 @@ site, or with a site that was turned off and still has versions that were live,
 and off for all others. It then sends the choice and repeats it until the node
 confirms it. The wait between attempts grows to ten minutes. An account that is
 suspended or on billing hold waits until it is active again. After a move or a
-full restore the node has to confirm the choice again.
+full restore the node has to confirm the choice again. The panel works on four
+accounts at a time, at most two of them on one node, and takes changed choices
+before first ones.
 
 A publish and going back do not wait for the confirmation, but the node must
 have the choice first, as it would otherwise delete the version that is

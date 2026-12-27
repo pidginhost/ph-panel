@@ -74,20 +74,36 @@ const accountHasVersions = `(` + accountHasLiveSite + ` OR
 		EXISTS (SELECT 1 FROM static_deploys p JOIN domains d ON d.id = p.domain_id
 		         WHERE d.account_id = a.id AND d.status <> 'deleted' AND p.state IN ('active', 'kept')))`
 
+// decideBatch is how many accounts DecideMissing decides in one transaction,
+// which holds them until it ends.
+const decideBatch = 100
+
 // DecideMissing is Decide for every account that has no choice and whose node
 // reported at or after since that it keeps earlier versions. Deleted accounts
-// are left out.
+// are left out, and so are those whose row is locked against new references,
+// which can last as long as a call to a node: the next call decides them.
 func (r *StaticRevisionsRepo) DecideMissing(ctx context.Context, since time.Time) error {
-	if _, err := r.db.ExecContext(ctx, `
-		INSERT INTO static_revisions (account_id, enabled)
-		SELECT a.id, `+accountHasVersions+`
-		  FROM accounts a JOIN node_health h ON h.node_id = a.node_id
-		 WHERE $1 = ANY(h.capabilities) AND h.received_at >= $2 AND a.status <> 'deleted'
-		   AND NOT EXISTS (SELECT 1 FROM static_revisions r WHERE r.account_id = a.id)
-		ON CONFLICT (account_id) DO NOTHING`, models.StaticRevisionsCapability, since); err != nil {
-		return fmt.Errorf("decide the static revisions of accounts without a choice: %w", err)
+	for {
+		// The new rows lock their accounts for the foreign key. Done here, that
+		// waits for nobody.
+		res, err := r.db.ExecContext(ctx, `
+			INSERT INTO static_revisions (account_id, enabled)
+			SELECT a.id, `+accountHasVersions+`
+			  FROM accounts a JOIN node_health h ON h.node_id = a.node_id
+			 WHERE $1 = ANY(h.capabilities) AND h.received_at >= $2 AND a.status <> 'deleted'
+			   AND NOT EXISTS (SELECT 1 FROM static_revisions r WHERE r.account_id = a.id)
+			 LIMIT $3
+			   FOR KEY SHARE OF a SKIP LOCKED
+			ON CONFLICT (account_id) DO NOTHING`, models.StaticRevisionsCapability, since, decideBatch)
+		if err != nil {
+			return fmt.Errorf("decide the static revisions of accounts without a choice: %w", err)
+		}
+		// Fewer than a batch are the last ones, or others were decided at the
+		// same time; the next call finds what is left.
+		if n, err := res.RowsAffected(); err != nil || n < decideBatch {
+			return err
+		}
 	}
-	return nil
 }
 
 // Set stores the choice and reports whether it is a new one, which the node
@@ -122,47 +138,54 @@ func (r *StaticRevisionsRepo) Reopen(ctx context.Context, accountID uuid.UUID) e
 	return nil
 }
 
-// Due claims choices that the node has to confirm, those due longest first,
-// for lease. No more than limit are claimed at once by all panel processes
-// together, and an account only once. Those of an account that is not active
-// or is on billing hold wait: it may be in a restore or on its way to another
-// node. End each claim with Confirm or Postpone; one that is not ended can be
-// claimed again after lease.
-func (r *StaticRevisionsRepo) Due(ctx context.Context, limit int, lease time.Duration) ([]StaticRevisionsClaim, error) {
+// Due claims choices that the node has to confirm for lease: first those that
+// were changed or opened again, for which a customer may wait, then the first
+// choices, each due longest first. No more than limit are claimed at once by all panel
+// processes together, no more than perNode of them on one node, so that a slow
+// node does not keep the others waiting, and an account only once. Those of an
+// account that is not active or is on billing hold wait: it may be in a restore
+// or on its way to another node. End each claim with Confirm or Postpone; one
+// that is not ended can be claimed again after lease.
+func (r *StaticRevisionsRepo) Due(ctx context.Context, limit, perNode int, lease time.Duration) ([]StaticRevisionsClaim, error) {
 	var claims []StaticRevisionsClaim
 	holder := uuid.New()
 	err := inTx(ctx, r.db, func(db DBTX) error {
 		if _, err := db.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, staticRevisionsDueLock); err != nil {
 			return fmt.Errorf("lock: %w", err)
 		}
-		// The time is read from the clock, as the transaction may have
-		// waited for the lock.
-		rows, err := db.QueryContext(ctx, `
-			WITH due AS (
-			    SELECT s.account_id AS id, a.node_id
-			      FROM static_revisions s JOIN accounts a ON a.id = s.account_id
-			     WHERE s.confirmed_version < s.version AND s.next_attempt_at <= clock_timestamp()
-			       AND (s.claimed_until IS NULL OR s.claimed_until <= clock_timestamp())
-			       AND a.status = 'active' AND NOT a.billing_hold AND a.node_id IS NOT NULL
-			     ORDER BY s.next_attempt_at
-			       FOR UPDATE OF s SKIP LOCKED
-			     LIMIT GREATEST(0, $1 - (SELECT COUNT(*) FROM static_revisions WHERE claimed_until > clock_timestamp()))
-			)
-			UPDATE static_revisions SET claimed_by = $2, claimed_until = clock_timestamp() + $3::interval
-			  FROM due WHERE account_id = due.id
-			RETURNING `+staticRevisionsColumns+`, due.node_id, claimed_by`, limit, holder, intervalArg(lease))
-		if err != nil {
-			return err
-		}
-		defer rows.Close() //nolint:errcheck
-		for rows.Next() {
-			var c StaticRevisionsClaim
-			if err := rows.Scan(append(staticRevisionsFields(&c.StaticRevisions), &c.NodeID, &c.Holder)...); err != nil {
+		// One at a time, as each claim counts for the next one.
+		for {
+			c := StaticRevisionsClaim{Holder: holder}
+			// The time is read from the clock, as the transaction may have
+			// waited for the lock.
+			err := db.QueryRowContext(ctx, `
+				WITH held AS (
+				    SELECT a.node_id FROM static_revisions s JOIN accounts a ON a.id = s.account_id
+				     WHERE s.claimed_until > clock_timestamp()
+				), due AS (
+				    SELECT s.account_id AS id, a.node_id
+				      FROM static_revisions s JOIN accounts a ON a.id = s.account_id
+				     WHERE s.confirmed_version < s.version AND s.next_attempt_at <= clock_timestamp()
+				       AND (s.claimed_until IS NULL OR s.claimed_until <= clock_timestamp())
+				       AND a.status = 'active' AND NOT a.billing_hold AND a.node_id IS NOT NULL
+				       AND (SELECT COUNT(*) FROM held) < $1
+				       AND NOT EXISTS (SELECT 1 FROM held h WHERE h.node_id = a.node_id HAVING COUNT(*) >= $2)
+				     ORDER BY s.version = 1, s.next_attempt_at
+				       FOR UPDATE OF s SKIP LOCKED
+				     LIMIT 1
+				)
+				UPDATE static_revisions SET claimed_by = $3, claimed_until = clock_timestamp() + $4::interval
+				  FROM due WHERE account_id = due.id
+				RETURNING `+staticRevisionsColumns+`, due.node_id`, limit, perNode, holder, intervalArg(lease)).
+				Scan(append(staticRevisionsFields(&c.StaticRevisions), &c.NodeID)...)
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
 				return err
 			}
 			claims = append(claims, c)
 		}
-		return rows.Err()
 	})
 	if err != nil {
 		return nil, fmt.Errorf("claim due static revisions: %w", err)
