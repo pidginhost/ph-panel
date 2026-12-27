@@ -13,8 +13,8 @@ const (
 	staticRevisionsDown = "migrations/000214_static_revisions.down.sql"
 )
 
-// Accounts that exist before the migration have no choice after it, and
-// going back forgets the choices and nothing else.
+// Accounts that exist before the migration have no choice after it. Going back
+// removes nothing but the table.
 func TestStaticRevisionsMigration(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test")
@@ -54,6 +54,67 @@ func TestStaticRevisionsMigration(t *testing.T) {
 	assertMigrationCount(t, tx, `SELECT count(*) FROM accounts WHERE status = 'active'`, 1)
 	assertMigrationCount(t, tx, `SELECT count(*) FROM information_schema.tables
 		WHERE table_schema = 'static_revisions_test' AND table_name = 'static_revisions'`, 0)
+}
+
+// An operator who goes back to an earlier panel and upgrades again finds the
+// choices as they were, each one due, as the node may have changed meanwhile.
+func TestStaticRevisionsMigrationKeepsTheChoices(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	tx := beginMigrationTestTx(t)
+	mustMigrationExec(t, tx, `
+		CREATE SCHEMA static_revisions_test;
+		SET LOCAL search_path = static_revisions_test;
+		CREATE TABLE accounts (id uuid PRIMARY KEY);
+		INSERT INTO accounts (id) SELECT ('a0000000-0000-0000-0000-00000000000' || n)::uuid FROM generate_series(1, 4) n;`)
 	runEmbeddedMigration(t, tx, staticRevisionsUp)
-	assertMigrationCount(t, tx, `SELECT count(*) FROM static_revisions`, 0)
+	// The first is confirmed, the second waits after failures, the third is
+	// claimed, and the fourth has no choice.
+	mustMigrationExec(t, tx, `
+		INSERT INTO static_revisions VALUES
+			('a0000000-0000-0000-0000-000000000001', true, 3, 3, 0, '2026-01-01', '2026-01-01', NULL, NULL),
+			('a0000000-0000-0000-0000-000000000002', false, 2, 1, 5, 'infinity', '2026-01-02', NULL, NULL),
+			('a0000000-0000-0000-0000-000000000003', true, 1, 0, 1, 'infinity', '2026-01-03', gen_random_uuid(), 'infinity');`)
+	tables := func(want string) {
+		t.Helper()
+		var got string
+		require.NoError(t, tx.QueryRowContext(t.Context(), `SELECT string_agg(table_name, ' ' ORDER BY table_name)
+			FROM information_schema.tables WHERE table_schema = 'static_revisions_test'`).Scan(&got))
+		require.Equal(t, want, got)
+	}
+	choices := func(want string) {
+		t.Helper()
+		var got string
+		require.NoError(t, tx.QueryRowContext(t.Context(), `SELECT string_agg(
+			concat_ws(' ', right(account_id::text, 1), enabled, version, changed_at::date), ', ' ORDER BY account_id)
+			FROM static_revisions`).Scan(&got))
+		assert.Equal(t, want, got)
+		assertMigrationCount(t, tx, `SELECT count(*) FROM static_revisions WHERE NOT (confirmed_version = 0
+			AND attempts = 0 AND next_attempt_at <= NOW() AND claimed_by IS NULL AND claimed_until IS NULL)`, 0)
+	}
+
+	runEmbeddedMigration(t, tx, staticRevisionsDown)
+	tables("accounts static_revisions_saved")
+	runEmbeddedMigration(t, tx, staticRevisionsUp)
+	tables("accounts static_revisions")
+	choices("1 t 3 2026-01-01, 2 f 2 2026-01-02, 3 t 1 2026-01-03")
+
+	// Again, with a changed choice and an account that goes meanwhile.
+	mustMigrationExec(t, tx, `UPDATE static_revisions SET enabled = false, version = 4, confirmed_version = 4, changed_at = '2026-02-01'
+		WHERE account_id = 'a0000000-0000-0000-0000-000000000001'`)
+	runEmbeddedMigration(t, tx, staticRevisionsDown)
+	mustMigrationExec(t, tx, `DELETE FROM accounts WHERE id = 'a0000000-0000-0000-0000-000000000002'`)
+	runEmbeddedMigration(t, tx, staticRevisionsUp)
+	choices("1 f 4 2026-02-01, 3 t 1 2026-01-03")
+
+	// Restoring a backup over a database that went back can leave both tables.
+	// The choice in use wins over the saved one.
+	mustMigrationExec(t, tx, `
+		CREATE TABLE static_revisions_saved AS
+			SELECT account_id, NOT enabled AS enabled, 9::bigint AS version, '2025-01-01'::timestamptz AS changed_at FROM static_revisions;
+		ALTER TABLE static_revisions_saved ADD PRIMARY KEY (account_id);`)
+	runEmbeddedMigration(t, tx, staticRevisionsDown)
+	runEmbeddedMigration(t, tx, staticRevisionsUp)
+	choices("1 f 4 2026-02-01, 3 t 1 2026-01-03")
 }
