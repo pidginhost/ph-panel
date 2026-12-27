@@ -43,6 +43,8 @@ const (
 	maxErrorCodeBytes    = 64
 	maxNotices           = 100
 	maxNoticeBytes       = 500
+	maxIncompletePaths   = 20
+	maxPathBytes         = 4 << 10
 )
 
 // retryDelays are the waits after each attempt the node did not answer;
@@ -108,12 +110,15 @@ func (r *Runner) Start(ctx context.Context) {
 	ticker := time.NewTicker(r.cfg.Tick)
 	defer ticker.Stop()
 	places := make(chan struct{}, maxRunningDeploys)
-	finishing, removing := make(chan struct{}, 1), make(chan struct{}, 1)
+	finishing, removing, confirming := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{}, 1)
 	var running sync.WaitGroup
 	defer running.Wait()
 	for {
 		r.beside(ctx, finishing, &running, "finish abandoned switches", r.svc.FinishAbandoned)
 		r.beside(ctx, removing, &running, "delete the folders of removed domains", r.svc.RemoveFolders)
+		r.beside(ctx, confirming, &running, "confirm the choices of earlier versions", func(ctx context.Context) error {
+			return r.confirmRevisions(ctx, &running)
+		})
 		r.look(ctx, places, &running)
 		select {
 		case <-ctx.Done():
@@ -310,6 +315,9 @@ func (r *Runner) apply(ctx context.Context, dep *models.StaticDeploy) error {
 
 // makeLive is apply from the first call to the node on.
 func (r *Runner) makeLive(ctx context.Context, dep *models.StaticDeploy, domain *models.Domain, account *models.Account, limits Limits) error {
+	if err := r.svc.sendRevisions(ctx, account, revisionsPushTime); err != nil {
+		return err
+	}
 	resp, err := r.deploy(ctx, dep, domain, account, limits)
 	if status.Code(err) == codes.Unimplemented {
 		return r.fail(ctx, dep, NodeUnsupportedCode)
@@ -426,6 +434,11 @@ func (r *Runner) ensureLive(ctx context.Context, dep *models.StaticDeploy, domai
 		present = nil // a list without the version just made says nothing
 	} else if live != nil && *live == dep.ID {
 		return present, nil, nil
+	}
+	// This replaces another version, and the choice may be a new one since
+	// the Deploy.
+	if err := r.svc.sendRevisions(ctx, account, revisionsPushTime); err != nil {
+		return nil, nil, err
 	}
 	var resp *agentv1.ActivateSiteResponse
 	err = r.svc.onNode(ctx, node, activateTime, func(ctx context.Context, client agentv1.SiteServiceClient) (err error) {
@@ -659,6 +672,16 @@ func cleanNotices(notices []string) []string {
 	out := []string{}
 	for _, notice := range notices[:min(len(notices), maxNotices)] {
 		out = append(out, cleanText(notice, maxNoticeBytes))
+	}
+	return out
+}
+
+// cleanPaths makes the paths a version lacks storable and showable. File names
+// are the customer's and may hold any bytes.
+func cleanPaths(paths []string) []string {
+	out := []string{}
+	for _, p := range paths[:min(len(paths), maxIncompletePaths)] {
+		out = append(out, cleanText(p, maxPathBytes))
 	}
 	return out
 }

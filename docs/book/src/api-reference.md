@@ -458,6 +458,8 @@ Caller: Account user. Authentication: Session JWT, or an API token with one of t
 | GET | `/api/account/sessions` | session only | - |
 | DELETE | `/api/account/sessions/{id}` | session only | - |
 | DELETE | `/api/account/site-rules/{ruleID}` | `*` | Removes one rule by id, scoped to the caller. |
+| GET | `/api/account/static-revisions` | `*` | Reports whether the account keeps earlier versions of its static sites, and what they take. |
+| PUT | `/api/account/static-revisions` | `*` | Stores whether the account keeps earlier versions of its static sites. |
 | DELETE | `/api/account/subdomains/{subdomainID}` | `*` | Deletes a subdomain owned by the caller. |
 | POST | `/api/account/subdomains/{subdomainID}/apps/{slug}/install` | `*` | Is the generic one-click installer scoped to a subdomain. |
 | GET | `/api/account/usage` | `*`, `account:read` | Returns the account's resource usage vs plan limits. |
@@ -479,6 +481,8 @@ Caller: Service client. Authentication: Service credential (phsv_) from an allow
 | DELETE | `/api/service/v1/accounts/{ref}` | Queues permanent removal of this service account. |
 | POST | `/api/service/v1/accounts/{ref}/activate` | Lifts only the billing hold. |
 | PUT | `/api/service/v1/accounts/{ref}/limits` | Replaces the domain, storage and transfer limits. |
+| GET | `/api/service/v1/accounts/{ref}/revisions` | Reports whether an account keeps earlier versions of its sites. |
+| PUT | `/api/service/v1/accounts/{ref}/revisions` | Stores whether an account keeps earlier versions of its sites. |
 | GET | `/api/service/v1/accounts/{ref}/sites` | - |
 | GET | `/api/service/v1/accounts/{ref}/sites/{domain}` | - |
 | PUT | `/api/service/v1/accounts/{ref}/sites/{domain}` | - |

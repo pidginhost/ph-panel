@@ -46,6 +46,7 @@ type AgentPushHooks struct {
 	ipRules       *repo.DomainIPRuleRepo
 	dirIndexRules *repo.DomainDirectoryIndexRuleRepo
 	staticSites   *repo.StaticSiteRepo
+	revisions     *repo.StaticRevisionsRepo
 	forwarders    *repo.EmailForwarderRepo
 	plans         *repo.PlanRepo
 	ips           *repo.NodeIPRepo
@@ -126,6 +127,7 @@ func NewAgentPushHooks(pusher *ApplyChangePusher, db *sql.DB, keyring *crypto.Ke
 		ipRules:       repo.NewDomainIPRuleRepo(db),
 		dirIndexRules: repo.NewDomainDirectoryIndexRuleRepo(db),
 		staticSites:   repo.NewStaticSiteRepo(db),
+		revisions:     repo.NewStaticRevisionsRepo(db),
 		forwarders:    repo.NewEmailForwarderRepo(db),
 		plans:         repo.NewPlanRepo(db),
 		ips:           repo.NewNodeIPRepo(db),
@@ -547,6 +549,19 @@ func (h *AgentPushHooks) onAccountCreated(ctx context.Context, e Event) {
 			"account_id", e.AccountID, "error", err)
 		return
 	}
+	// Only an event that names its node is sure to be delivered under the
+	// account's lock (orderedSiteHandler), where the last message has the
+	// last choice. An account created without a node has nothing to send.
+	if e.NodeID != nil {
+		revisions, err := h.staticRevisions(ctx, e.AccountID)
+		if err != nil {
+			recordPushError(ctx, err)
+			h.logger.Warn("agent push: static revisions lookup failed",
+				"account_id", e.AccountID, "error", err)
+			return
+		}
+		req.GetTenant().StaticRevisions = revisions
+	}
 	h.dispatch(ctx, nodeID, req)
 }
 
@@ -562,6 +577,11 @@ func trafficPause(a *models.Account) bool {
 // error instead of a request: without its plan the tenant would be
 // created with no limits, and without its state the domain would land
 // on the agent stripped.
+//
+// It leaves the choice of static revisions out, and the node keeps the one
+// it has. Installers and the resync send the request later and without the
+// account's lock; an older choice arriving last would have the node remove
+// versions the customer now keeps.
 func (h *AgentPushHooks) TenantCreateRequest(ctx context.Context, accountID uuid.UUID, account *models.Account, username string, domain *models.Domain) (*agentv1.ChangeRequest, error) {
 	if username == "" {
 		return nil, fmt.Errorf("account %s has no tenant username", accountID)
@@ -618,6 +638,17 @@ func (h *AgentPushHooks) TenantCreateRequest(ctx context.Context, accountID uuid
 		Type:     agentv1.ChangeType_CREATE,
 		Change:   &agentv1.ChangeRequest_Tenant{Tenant: tenant},
 	}, nil
+}
+
+// staticRevisions is how many earlier versions of its static sites the
+// account keeps, or nil when it has no choice; the node then keeps the
+// setting it has. Only for a message sent under the account's lock.
+func (h *AgentPushHooks) staticRevisions(ctx context.Context, accountID uuid.UUID) (*agentv1.StaticRevisions, error) {
+	choice, err := h.revisions.Find(ctx, accountID)
+	if err != nil || choice == nil {
+		return nil, err
+	}
+	return &agentv1.StaticRevisions{Keep: choice.Keep()}, nil
 }
 
 // siteOfParked loads the message of the site a parked domain names.
@@ -1157,7 +1188,7 @@ func (h *AgentPushHooks) onEmailCreated(ctx context.Context, e Event) {
 	h.dispatch(pushCtx, nodeID, req)
 	if err := result(); err != nil {
 		recordPushError(ctx, err)
-		if !errors.Is(err, errAgentPushRejected) {
+		if !errors.Is(err, ErrAgentPushRejected) {
 			h.repairMailDNS(ctx, e.AccountID, mailDomain)
 		}
 		return
@@ -1508,10 +1539,9 @@ func (h *AgentPushHooks) subdomainFQDN(ctx context.Context, sub *models.Subdomai
 // + limits into its stored Tenant without touching domains, emails
 // or other sub-state.
 //
-// Skipped when the account has no assigned plan: we can't compute
-// limits without one, and sending a zero-limits Tenant UPDATE would
-// be worse than leaving the agent on the previous limits until the
-// plan is reassigned.
+// Without a plan there are no limits to compute. The message then has
+// none, which leaves the agent on the previous ones, and is sent only
+// when the account has a choice of static revisions to tell.
 func (h *AgentPushHooks) onAccountUpdated(ctx context.Context, e Event) {
 	if e.Account == nil {
 		return
@@ -1520,26 +1550,35 @@ func (h *AgentPushHooks) onAccountUpdated(ctx context.Context, e Event) {
 	if !ok {
 		return
 	}
-	if e.Account.PlanID == nil {
-		h.logger.Warn("agent push: account has no plan, skipping limits push",
-			"account_id", e.AccountID)
-		return
-	}
-	plan, err := h.plans.FindByID(ctx, *e.Account.PlanID)
-	if err != nil {
-		recordPushError(ctx, err)
-		h.logger.Warn("agent push: plan lookup failed",
-			"account_id", e.AccountID, "plan_id", *e.Account.PlanID, "error", err)
-		return
-	}
-	if plan == nil {
-		return
+	var plan *models.Plan
+	if e.Account.PlanID != nil {
+		var err error
+		if plan, err = h.plans.FindByID(ctx, *e.Account.PlanID); err != nil {
+			recordPushError(ctx, err)
+			h.logger.Warn("agent push: plan lookup failed",
+				"account_id", e.AccountID, "plan_id", *e.Account.PlanID, "error", err)
+			return
+		}
 	}
 	addrs, err := tenantAddresses(ctx, h.ips, e.Account)
 	if err != nil {
 		recordPushError(ctx, err)
 		h.logger.Warn("agent push: dedicated address lookup failed",
 			"account_id", e.AccountID, "error", err)
+		return
+	}
+	revisions, err := h.staticRevisions(ctx, e.AccountID)
+	if err != nil {
+		recordPushError(ctx, err)
+		h.logger.Warn("agent push: static revisions lookup failed",
+			"account_id", e.AccountID, "error", err)
+		return
+	}
+	// Without a plan there are no limits to send, and the node keeps those it
+	// has. Such an account is sent only for its choice of static revisions.
+	if plan == nil && revisions == nil {
+		h.logger.Warn("agent push: account has no plan, skipping limits push",
+			"account_id", e.AccountID)
 		return
 	}
 
@@ -1562,8 +1601,9 @@ func (h *AgentPushHooks) onAccountUpdated(ctx context.Context, e Event) {
 			// applyTenantChange compares and only restarts the runtime
 			// when the value actually differs from stored state, so
 			// status-only or limit-only updates are no-ops here.
-			Runtime:   buildRuntimeConfig(e.Account),
-			Addresses: addrs,
+			Runtime:         buildRuntimeConfig(e.Account),
+			Addresses:       addrs,
+			StaticRevisions: revisions,
 		}},
 	}
 	h.dispatch(ctx, nodeID, req)

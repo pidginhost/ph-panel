@@ -100,7 +100,7 @@ func TestDeleteReleaseTheLinkNames(t *testing.T) {
 	other, only := f.linkedOnly(t)
 	f.node.set(func(n *deployNode) { n.neverLoads = true })
 	f.svc.WithConfirmTime(50*time.Millisecond, 10*time.Millisecond)
-	_, err = f.svc.Activate(t.Context(), other, only, nil)
+	_, err = f.svc.Activate(t.Context(), other, only, false, nil)
 	require.ErrorIs(t, err, staticsite.ErrVhostNotConfirmed)
 	require.NoError(t, f.svc.DeleteRelease(t.Context(), other, only, nil))
 	assert.Equal(t, models.StaticDeployRemoved, f.stored(t, only).State)
@@ -113,7 +113,7 @@ func TestDeleteReleaseTheLinkNamesKeepsTheReason(t *testing.T) {
 	site, first, _ := f.kept(t)
 	f.node.set(func(n *deployNode) { n.neverLoads = true })
 	f.svc.WithConfirmTime(50*time.Millisecond, 10*time.Millisecond)
-	_, err := f.svc.Activate(t.Context(), site, first, nil)
+	_, err := f.svc.Activate(t.Context(), site, first, false, nil)
 	require.ErrorIs(t, err, staticsite.ErrVhostNotConfirmed)
 	require.ErrorIs(t, f.svc.DeleteRelease(t.Context(), site, first, nil), staticsite.ErrReleaseLinked)
 	require.NotNil(t, f.listed(t, site, first).Activation)
@@ -144,7 +144,7 @@ func TestDeleteReleaseTheLinkNamesBesideOthers(t *testing.T) {
 		assert.Nil(t, f.listed(t, site, only).Activation, "it is not being made live")
 		dep := f.finish(t, site)
 		f.start(t)
-		_, err := f.newService(f.db).Activate(t.Context(), site, only, nil)
+		_, err := f.newService(f.db).Activate(t.Context(), site, only, false, nil)
 		assert.Error(t, err)
 		time.Sleep(200 * time.Millisecond)
 		assert.Equal(t, before, f.node.deployCount(), "the deploy waits for the removal")
@@ -266,7 +266,7 @@ func TestActivateReleaseLogsWhatNobodyReads(t *testing.T) {
 				return &agentv1.ActivateSiteResponse{Error: &agentv1.SiteError{Code: "config_invalid", Message: "my-secret-option", Line: 3}}, nil
 			}
 		})
-		got, err := f.svc.Activate(t.Context(), site, first, nil)
+		got, err := f.svc.Activate(t.Context(), site, first, false, nil)
 		require.NoError(t, err)
 		require.True(t, got.Running)
 		require.Eventually(t, func() bool { return bytes.Contains([]byte(logs.String()), []byte("config_invalid")) }, 5*time.Second, 5*time.Millisecond)
@@ -282,7 +282,7 @@ func TestActivateReleaseLogsWhatNobodyReads(t *testing.T) {
 				return nil, nil
 			}
 		})
-		_, err := f.newService(db).Activate(t.Context(), site, first, nil)
+		_, err := f.newService(db).Activate(t.Context(), site, first, false, nil)
 		require.Error(t, err)
 		require.Eventually(t, func() bool {
 			return strings.Contains(logs.String(), `"static site: activation failed" domain=`+site.Name)
@@ -296,7 +296,7 @@ func TestActivateReleaseLogsWhatNobodyReads(t *testing.T) {
 				panic("no such client")
 			}
 		})
-		_, err := f.svc.Activate(t.Context(), site, first, nil)
+		_, err := f.svc.Activate(t.Context(), site, first, false, nil)
 		require.Error(t, err)
 		assert.Contains(t, logs.String(), "no such client")
 		assert.Contains(t, logs.String(), "releases_ends_test.go", "the stack names where")
@@ -316,7 +316,7 @@ func TestActivateReleaseSurvivesALatePanic(t *testing.T) {
 			return next(ctx, node)
 		}
 	})
-	_, err := f.svc.Activate(t.Context(), site, first, nil)
+	_, err := f.svc.Activate(t.Context(), site, first, false, nil)
 	require.ErrorContains(t, err, "no second client")
 	assert.Contains(t, logs.String(), "releases_ends_test.go")
 	f.requireLive(t, site, first)
@@ -330,7 +330,7 @@ func TestReleaseChangesAreAcceptedOnce(t *testing.T) {
 	site, first, _ := f.served(t)
 	calls := -1
 	accepted := func() { calls = len(f.node.takeCalls()) }
-	_, err := f.svc.Activate(t.Context(), site, first, accepted)
+	_, err := f.svc.Activate(t.Context(), site, first, false, accepted)
 	require.NoError(t, err)
 	assert.Equal(t, 0, calls, "before the node is asked")
 	calls = -1
@@ -339,7 +339,7 @@ func TestReleaseChangesAreAcceptedOnce(t *testing.T) {
 	assert.Equal(t, 0, calls)
 	calls = -1
 	f.finish(t, site)
-	_, err = f.svc.Activate(t.Context(), site, first, accepted)
+	_, err = f.svc.Activate(t.Context(), site, first, false, accepted)
 	require.ErrorIs(t, err, staticsite.ErrDeployRunning)
 	f.exec(t, `UPDATE accounts SET status='suspended' WHERE id=$1`, f.account.ID)
 	require.ErrorIs(t, f.svc.DeleteRelease(t.Context(), site, first, accepted), staticsite.ErrAccountSuspended)
@@ -354,7 +354,7 @@ func TestStopGivesActivationsBack(t *testing.T) {
 		site, first, second := f.kept(t)
 		f.node.set(func(n *deployNode) { n.neverLoads = true })
 		f.svc.WithConfirmTime(3*time.Second, 10*time.Millisecond).WithAnswerTime(50*time.Millisecond, 5*time.Second)
-		got, err := f.svc.Activate(t.Context(), site, first, nil)
+		got, err := f.svc.Activate(t.Context(), site, first, false, nil)
 		require.NoError(t, err)
 		require.True(t, got.Running)
 		f.waitStatic(t, site)
@@ -362,7 +362,7 @@ func TestStopGivesActivationsBack(t *testing.T) {
 		require.NoError(t, f.svc.Stop(t.Context()))
 		assert.Less(t, time.Since(start), 2*time.Second)
 		require.True(t, f.activation(t, site).Running, "not a failure")
-		_, err = f.svc.Activate(t.Context(), site, second, nil)
+		_, err = f.svc.Activate(t.Context(), site, second, false, nil)
 		require.Error(t, err, "a stopped panel starts nothing")
 
 		f.node.set(func(n *deployNode) { n.neverLoads = false })
@@ -641,7 +641,7 @@ func TestActivateReleasePushesLikeADeploy(t *testing.T) {
 		release := f.abandon(t, site, "1 minute")
 		f.node.set(func(n *deployNode) { n.neverLoads = true })
 		f.svc.WithConfirmTime(50*time.Millisecond, 10*time.Millisecond)
-		_, err := f.svc.Activate(t.Context(), site, release, nil)
+		_, err := f.svc.Activate(t.Context(), site, release, false, nil)
 		require.ErrorIs(t, err, staticsite.ErrVhostNotConfirmed)
 		f.requireTakenBack(t, site)
 	})

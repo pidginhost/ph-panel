@@ -288,14 +288,27 @@ func (h *Handler) ListStaticReleases(w http.ResponseWriter, r *http.Request) {
 // ActivateStaticRelease makes a version that is on the node the live one.
 // It answers the version the node serves in the end, or, when a site's
 // first version takes longer than a request may, 202 and the version with a
-// running activation; the list of versions tells the outcome.
+// running activation; the list of versions tells the outcome. A version that
+// lacks files is refused unless the optional body has accept_incomplete.
 func (h *Handler) ActivateStaticRelease(w http.ResponseWriter, r *http.Request) {
 	domain, release, ok := h.staticRelease(w, r)
 	if !ok {
 		return
 	}
-	out, err := h.staticSites.ActivateWithToken(r.Context(), domain, release, mw.APITokenIDFromCtx(r.Context()), func() {
-		h.audit.Log(r, models.AuditActivate, "static_release", release.String(), map[string]string{"domain": domain.Name})
+	var req struct {
+		AcceptIncomplete bool `json:"accept_incomplete"`
+	}
+	if !decodeStrictBody(w, r, &req, true) {
+		return
+	}
+	out, err := h.staticSites.ActivateWithToken(r.Context(), domain, release, mw.APITokenIDFromCtx(r.Context()), req.AcceptIncomplete, func() {
+		// The entry is written before the node answers, so it tells an accepted
+		// version from one that may be refused for the files it lacks.
+		details := map[string]any{"domain": domain.Name}
+		if req.AcceptIncomplete {
+			details["accept_incomplete"] = true
+		}
+		h.audit.Log(r, models.AuditActivate, "static_release", release.String(), details)
 	})
 	if err != nil {
 		respondStaticReleaseError(w, r, domain, err, "static_site_update_failed")
@@ -391,6 +404,9 @@ func respondRefusedRelease(w http.ResponseWriter, why staticsite.DeployError) {
 		httputil.RespondErrorData(w, status, "rules_rejected", data)
 	case "quota_exceeded":
 		httputil.RespondErrorData(w, status, "quota_exceeded", data)
+	case staticsite.RevisionIncompleteCode:
+		data["count"], data["paths"] = why.Count, why.Paths
+		httputil.RespondErrorData(w, status, "revision_incomplete", data)
 	case "path_conflict":
 		httputil.RespondErrorData(w, status, "path_conflict", data)
 	default:

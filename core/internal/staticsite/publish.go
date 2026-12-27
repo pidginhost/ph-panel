@@ -61,6 +61,10 @@ type Release struct {
 	Note      string    `json:"note"`
 	Live      bool      `json:"live"`
 	Previous  bool      `json:"previous"`
+	// StoredBytes is the space an earlier version takes by itself, and
+	// Incomplete marks one that lacks files.
+	StoredBytes uint64 `json:"stored_bytes"`
+	Incomplete  bool   `json:"incomplete"`
 	// Activation is set on the version that is being made live, or that
 	// could not be made the site's first one.
 	Activation *Activation `json:"activation,omitempty"`
@@ -772,6 +776,7 @@ func newRelease(r *agentv1.SiteRelease, note string, published bool) Release {
 	rel := Release{
 		ID: r.GetId(), Files: r.GetFiles(), Bytes: r.GetBytes(), Note: note,
 		Live: published && r.GetLive(), Previous: r.GetPrevious(),
+		StoredBytes: r.GetStoredBytes(), Incomplete: r.GetIncomplete(),
 	}
 	if r.GetCreatedAt() != nil {
 		rel.CreatedAt = r.GetCreatedAt().AsTime()

@@ -7,14 +7,16 @@ import (
 	"github.com/google/uuid"
 )
 
+// accountHasLiveSite is the condition that a live domain of the account a.id
+// has a static site with a live version.
+const accountHasLiveSite = `EXISTS (SELECT 1 FROM static_sites s JOIN domains d ON d.id = s.domain_id
+		                WHERE d.account_id = a.id AND d.status <> 'deleted' AND s.active_release IS NOT NULL)`
+
 // AccountHasLive reports whether a domain of accountID has a static site
 // with a live version.
 func (r *StaticSiteRepo) AccountHasLive(ctx context.Context, accountID uuid.UUID) (bool, error) {
 	var live bool
-	if err := r.db.QueryRowContext(ctx, `
-		SELECT EXISTS (SELECT 1 FROM static_sites s JOIN domains d ON d.id = s.domain_id
-		                WHERE d.account_id = $1 AND d.status <> 'deleted' AND s.active_release IS NOT NULL)`,
-		accountID).Scan(&live); err != nil {
+	if err := r.db.QueryRowContext(ctx, `SELECT `+accountHasLiveSite+` FROM (SELECT $1::uuid AS id) a`, accountID).Scan(&live); err != nil {
 		return false, fmt.Errorf("look up live static sites of account %s: %w", accountID, err)
 	}
 	return live, nil

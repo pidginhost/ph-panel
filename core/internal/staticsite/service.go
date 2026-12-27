@@ -123,8 +123,11 @@ type Service struct {
 	lookTime   time.Duration
 	switchTime time.Duration
 	folders    folderRemoval
-	now        func() time.Time
-	work       work
+	revisions  revisionsWork
+	// wake starts the runner's next look for work.
+	wake func()
+	now  func() time.Time
+	work work
 }
 
 // NewService builds the service. A nil dialer reads as a node that does not
@@ -147,6 +150,7 @@ func NewService(db *sql.DB, events *service.EventDispatcher, limits *service.Lim
 		lookTime:    defaultLookTime,
 		switchTime:  defaultSwitchTime,
 		folders:     folderRemoval{limit: defaultFolderTime, margin: defaultFolderMargin},
+		revisions:   revisionsWork{lookTime: defaultRevisionsLook, delays: revisionsDelays},
 		now:         time.Now,
 		work:        newWork(),
 	}

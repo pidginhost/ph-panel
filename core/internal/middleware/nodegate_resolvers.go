@@ -122,6 +122,11 @@ func NodeIDFromAccountCtx(db AccountLookup) NodeResolver {
 		if r.Method == http.MethodPost && r.URL.Path == "/api/account/domains" && AccountKindFromCtx(r.Context()) == models.KindStatic {
 			return uuid.Nil, ErrNodeGateSkip
 		}
+		// The choice of earlier versions is stored in the panel, and the node
+		// confirms it once it is back.
+		if r.Method == http.MethodPut && r.URL.Path == "/api/account/static-revisions" {
+			return uuid.Nil, ErrNodeGateSkip
+		}
 		acctID := AccountIDFromCtx(r.Context())
 		if acctID == uuid.Nil {
 			return uuid.Nil, ErrNodeGateSkip

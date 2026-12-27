@@ -326,8 +326,8 @@ probe uses the node identity in `/etc/phpanel/certs` and the default metrics
 port, 9100. Agent state and `agent.yaml` are not touched. Agent-managed
 service or package changes are outside this binary rollback.
 
-Upgrade the panel first, then the nodes: a bundle's panel and agent were
-built and tested together. Exit codes: 1 error before any change, 2 failed
+Upgrade the panel first, then the nodes, unless the changelog of the release
+says otherwise: a bundle's panel and agent were built and tested together. Exit codes: 1 error before any change, 2 failed
 and restored, 3 restore failed (the message names the backup directory),
 75 another upgrade is running. The script uses `flock` to serialize upgrades
 and rollbacks. The newest three releases and completed backups are kept

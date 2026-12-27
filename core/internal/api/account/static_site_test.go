@@ -80,6 +80,10 @@ type staticSiteAgent struct {
 	// linked is the version the node's link names on a site that serves
 	// none.
 	linked string
+	// revisions answers GetRevisions; nil is a node that has no setting yet.
+	revisions *agentv1.RevisionsState
+	// lacks is the refusal of a version without accept_incomplete.
+	lacks *agentv1.SiteError
 }
 
 func newStaticSiteAgent() *staticSiteAgent {
@@ -224,6 +228,9 @@ func (a *staticSiteAgent) Activate(_ context.Context, req *agentv1.ActivateSiteR
 	if a.refusal != nil {
 		return &agentv1.ActivateSiteResponse{Error: a.refusal}, nil
 	}
+	if a.lacks != nil && !req.GetAcceptIncomplete() {
+		return &agentv1.ActivateSiteResponse{Error: a.lacks}, nil
+	}
 	var found *agentv1.SiteRelease
 	for _, r := range a.releases {
 		if r.GetId() == req.GetReleaseId() {
@@ -240,6 +247,15 @@ func (a *staticSiteAgent) Activate(_ context.Context, req *agentv1.ActivateSiteR
 		found.Live = true
 	}
 	return &agentv1.ActivateSiteResponse{Release: proto.CloneOf(found), Notices: []string{"a notice"}}, nil
+}
+
+func (a *staticSiteAgent) GetRevisions(context.Context, *agentv1.GetRevisionsRequest) (*agentv1.RevisionsState, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.revisions == nil {
+		return &agentv1.RevisionsState{}, nil
+	}
+	return proto.CloneOf(a.revisions), nil
 }
 
 func (a *staticSiteAgent) DeleteRelease(_ context.Context, req *agentv1.DeleteSiteReleaseRequest) (*agentv1.DeleteSiteReleaseResponse, error) {
@@ -318,6 +334,7 @@ func (a *staticSiteAgent) installCount() int {
 type staticSiteFixture struct {
 	router    *chi.Mux
 	handler   *account.Handler
+	audit     *service.AuditLogger
 	db        *sql.DB
 	token     string
 	accountID uuid.UUID
@@ -381,7 +398,8 @@ func setupStaticSite(t *testing.T) *staticSiteFixture {
 	router.Use(mw.Authenticator([]string{testSecret}, repo.NewUserRepo(db), nil))
 	router.Use(mw.RequireRole(models.RoleOwner, models.RoleReseller, models.RoleAccount))
 	router.Use(mw.AccountScope(db))
-	f.handler = account.NewHandler(db, config.Load(), service.NewAuditLogger(db), events, pusher)
+	f.audit = service.NewAuditLogger(db)
+	f.handler = account.NewHandler(db, config.Load(), f.audit, events, pusher)
 	f.handler.Routes(router)
 	f.router = router
 

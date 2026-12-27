@@ -599,7 +599,7 @@ func TestMovedDomainCorrectionProtectsBothOwners(t *testing.T) {
 		})
 	})(other, Event{Type: EventDomainUpdated, AccountID: owner, Domain: moved})
 	release()
-	require.ErrorIs(t, failure(), errAgentPushRejected)
+	require.ErrorIs(t, failure(), ErrAgentPushRejected)
 
 	require.NoError(t, hooks.domains.Delete(ctx, moved.ID))
 	back := &models.Domain{AccountID: former, Name: old.Name, Type: old.Type, Status: models.DomainStatusActive}

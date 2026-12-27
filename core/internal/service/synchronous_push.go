@@ -13,7 +13,9 @@ import (
 
 var ErrAgentPush = errors.New("agent provisioning did not complete")
 
-var errAgentPushRejected = errors.New("agent rejected provisioning")
+// ErrAgentPushRejected: the agent answered that a change failed. It may have
+// stored the change all the same, when only one stage of it failed.
+var ErrAgentPushRejected = errors.New("agent rejected provisioning")
 
 // maxAgentRejectionMessage bounds the agent's text kept with a rejection.
 const maxAgentRejectionMessage = 512
@@ -37,9 +39,9 @@ func newAgentRejection(change agentv1.ChangeType, message string) *agentRejectio
 	return &agentRejection{change: change, message: message}
 }
 
-func (e *agentRejection) Error() string { return fmt.Sprintf("%s: %s", errAgentPushRejected, e.change) }
+func (e *agentRejection) Error() string { return fmt.Sprintf("%s: %s", ErrAgentPushRejected, e.change) }
 
-func (e *agentRejection) Unwrap() error { return errAgentPushRejected }
+func (e *agentRejection) Unwrap() error { return ErrAgentPushRejected }
 
 type pushErrorsKey struct{}
 type backgroundPushKey struct{}

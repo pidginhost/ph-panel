@@ -13,6 +13,14 @@ import (
 // StaticSitesCapability is the node capability for static site deploys.
 const StaticSitesCapability = "static_sites_v1"
 
+// StaticRevisionsCapability is the node capability for keeping earlier
+// versions of static sites in the account's home.
+const StaticRevisionsCapability = "static_revisions_v1"
+
+// StaticRevisionsKeep is how many earlier versions of each static site are
+// kept when the account keeps them. Otherwise none is.
+const StaticRevisionsKeep = 5
+
 // Client-side routing of a static site: "auto" follows the site's settings
 // file, "on" and "off" override it.
 const (
@@ -59,6 +67,33 @@ type StaticSite struct {
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
+
+// StaticRevisions is an account's choice to keep earlier versions of its
+// static sites.
+type StaticRevisions struct {
+	AccountID uuid.UUID
+	Enabled   bool
+	// Version grows with each change and each time the node has to confirm
+	// again. ConfirmedVersion is the last one the node confirmed.
+	Version          int64
+	ConfirmedVersion int64
+	// Attempts counts the attempts since then that the node did not confirm.
+	Attempts      int
+	NextAttemptAt time.Time
+	// ChangedAt is when the choice was made.
+	ChangedAt time.Time
+}
+
+// Keep is the number of earlier versions per site the node is told to keep.
+func (r *StaticRevisions) Keep() uint32 {
+	if r.Enabled {
+		return StaticRevisionsKeep
+	}
+	return 0
+}
+
+// Pending reports whether the node still has to confirm the choice.
+func (r *StaticRevisions) Pending() bool { return r.ConfirmedVersion < r.Version }
 
 // StaticActivation is a version that a customer asked to make live: still
 // running, or failed with an error.

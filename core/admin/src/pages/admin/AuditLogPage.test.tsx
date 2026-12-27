@@ -93,6 +93,21 @@ describe("AuditLogPage", () => {
     expect(screen.queryByText("db-1")).not.toBeInTheDocument();
   });
 
+  it("offers the choice of earlier versions, made in the panel or by billing", async () => {
+    const user = userEvent.setup();
+    render(<AuditLogPage />);
+    await waitFor(() => expect(mockList).toHaveBeenCalled());
+
+    await user.click(screen.getByLabelText("Action"));
+    expect(await screen.findByRole("option", { name: "Turn on earlier versions" })).toBeInTheDocument();
+    await user.click(screen.getByRole("option", { name: "Turn off earlier versions" }));
+    await waitFor(() => expect(lastParams()).toMatchObject({ action: "service.revisions.off" }));
+
+    await user.click(screen.getByLabelText("Resource"));
+    await user.click(await screen.findByRole("option", { name: "Earlier versions of static sites" }));
+    await waitFor(() => expect(lastParams()).toMatchObject({ resource_type: "static_revisions" }));
+  });
+
   it("labels every filter and names the pager buttons", async () => {
     mockList.mockResolvedValue({ data: [ENTRY], meta: { page: 1, per_page: 25, total: 60 } });
     render(<AuditLogPage />);
@@ -200,7 +215,7 @@ describe("AuditLogPage", () => {
 
     await user.click(screen.getByRole("combobox", { name: "Resource" }));
     const resources = (await screen.findAllByRole("option")).map((option) => option.textContent ?? "");
-    expect(resources).toHaveLength(77);
+    expect(resources).toHaveLength(78);
     expect(resources).toEqual(expect.arrayContaining(["Billing integration", "Billing credential", "Managed account"]));
     // Raw names are lower case; a translated one starts with a capital, a digit or a brand name.
     expect(resources.filter((label) => /^[a-z]/.test(label) && !/^cPanel/.test(label))).toEqual([]);

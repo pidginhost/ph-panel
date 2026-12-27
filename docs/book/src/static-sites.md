@@ -53,13 +53,48 @@ publishing only after confirming the destination.
    version in the order their uploads finish.
 
 Under **Versions**, choose **Make live** and confirm to roll back both files
-and rules. Check the result before deleting another version. The server keeps
-the live version and one previous version per site. On nodes with managed
-release storage, rollback and staging use separate storage. On standard
-nodes both versions count against your disk quota. Rolling back swaps the two. The next successful publish keeps
-the version it replaced and retires older history. **Turn off static hosting**
-restores the original folder. Versions stay in your account unless you select
-**Delete all versions**. A home backup includes the live site. Ask your provider about backups of separately stored versions.
+and rules. Check the result before deleting another version. Which versions
+there are depends on [Keep earlier versions](#earlier-versions).
+**Turn off static hosting** restores the original folder. Versions stay in
+your account unless you select **Delete all versions**.
+
+## Earlier versions
+
+**Keep earlier versions** is below the list of versions. It is one setting for
+all sites of the account, although each site shows it. It is off for a new
+account. An account that already had versions when its server began to support
+the setting starts with it on.
+
+- **On:** each publish keeps the version it replaces, at most five per site.
+  They use the account's disk space. Only the files that changed or were
+  deleted since are stored, so the list shows how much each version takes by
+  itself. When space runs out during a publish, the oldest are removed first,
+  and then those of the account's other sites.
+- **Off:** a publish keeps nothing to go back to. Turning the setting off
+  deletes the earlier versions of all sites, after a confirmation with their
+  number and the space they free. The live versions stay online.
+
+The setting is stored at once. The page shows that it is not confirmed until the
+server confirms it. After turning it off, versions are still being deleted
+during that time. The API and your billing provider can change the setting also
+while the server is down. The page cannot, as **Static hosting** is hidden while the server does not
+answer. A suspended account cannot change the setting, and a deletion that was
+not finished waits until the account is active again.
+
+When static hosting is off for a site, its page shows neither the versions nor
+the setting. Versions you did not delete still use space. Turn on static hosting
+to see or delete them.
+
+A version is marked **Incomplete** when files it needs were edited or deleted
+outside a publish. **Make live** then changes nothing and lists what is
+affected. If you confirm once more, changed files stay as they are now and
+missing files are left out. A version without the mark can be refused in the
+same way, as the files are only checked when you go back.
+
+Earlier versions are on the same disk as the site and do not replace a backup.
+
+Where the versions are shown without the setting, the server does not support it
+yet. It then keeps the live version and one previous version per site.
 
 ## Publish changes with phctl
 
@@ -73,13 +108,14 @@ to one large file uploads that whole file. Use `--full` to skip the
 inventory and upload the entire directory. Archives always upload in full.
 
 When phctl can verify the entire directory matches the live release,
-it skips the upload and keeps the existing rollback. Changing only the
+it skips the upload and leaves the versions as they are. Changing only the
 note does not create a release. Use `--full` to publish a new copy.
 
 The site stays live during reconstruction. Check the current version before
 retrying if the site changed while you uploaded. The complete result must
-fit the extraction limits and available disk quota. A small upload can still
-require a full copy on the server. Keep your own backup.
+fit the extraction limits and available disk quota. On a server without
+[earlier versions](#earlier-versions) a small upload can still require a full
+copy. Keep your own backup.
 
 ## Deploy with curl or CI
 
@@ -179,6 +215,23 @@ you can also set `spa` with `PUT`, switch off with
 | `GET /releases` | Versions still present on the server |
 | `POST /releases/{id}/activate` | Make live. If pending, poll versions until activation ends |
 
+In the list of versions, `stored_bytes` is the space an earlier version takes by
+itself, and `incomplete` marks one that lacks files. Making such a version live
+answers 422 `revision_incomplete`, with the number of files in `data.count` and
+up to 20 names in `data.paths`. Nothing changes. Both can be empty. Send
+`{"accept_incomplete": true}` to make it live anyway. The names come from the
+site's files: escape them before you show them.
+
+A session or a `*` token can read and change the setting for earlier versions
+at `/api/account/static-revisions`. A token for one site cannot. `PUT` takes
+`{"enabled": true}` or `{"enabled": false, "delete_versions": true}`. Without
+`delete_versions`, turning it off answers 422 `confirmation_required`. A
+suspended account gets 403 `account_suspended`, and an account whose server does
+not support the setting 409 `node_unsupported`. In the
+answer, `pending` is true until the server confirmed the setting, `versions` and
+`bytes` are null when the server does not answer, and `available` is false when
+it does not support the setting.
+
 A deploy goes from `pending` through `uploading` and `applying` to `active`.
 An unused upload can become `expired`. A `failed` deploy reports
 `error.code`, `error.message` and, for configuration errors, `error.line`.
@@ -186,8 +239,10 @@ Replaced versions become `kept` and deleted ones become `removed`.
 
 ## Archive and routing
 
-On dedicated Static nodes with managed releases, allow 1 GiB plus the
-account disk limit on the home volume. The release volume needs 1 GiB
+On dedicated Static nodes, allow 1 GiB plus the account disk limit on the
+home volume. A node that supports [earlier versions](#earlier-versions)
+needs no other volume. On older agents with managed releases, the release
+volume also needs 1 GiB
 plus twice the account disk limit and one incoming site, capped at the
 smaller of the account limit and 2.25 GiB. This includes 256 MiB for
 allocation overhead above the 2 GiB extraction limit. A 15 GiB plan
@@ -284,7 +339,9 @@ after percent-encoding. An escaped rule must fit a 4 KiB server line.
 | `invalid_sha256`, `checksum_mismatch`, `already_finished` | Send the 64 hexadecimal digits of the complete archive's hash. Never change it after finish. |
 | `bad_archive`, `missing_index` | Check format, paths, links and published `index.html`. |
 | `config_invalid`, `rules_rejected` | Inspect the line and message. Correct the settings and deploy again. |
-| `quota_exceeded`, `path_conflict` | Free disk space or check for conflicting files under `sites/<domain>`. |
+| `quota_exceeded`, `path_conflict` | Free disk space or check for conflicting files under `sites/<domain>`. Earlier versions are removed by themselves when space is short. |
+| `revision_incomplete` | Check the listed files. Make the version live anyway or publish the site again. |
+| `confirmation_required` | Confirm that the earlier versions of all sites are deleted. |
 | `deploy_running`, `activation_running` | Wait for the operation to finish. |
 | `release_live`, `release_linked`, `release_missing` | Refresh versions. Switch to another version before deleting the one in use. |
 | `node_unsupported`, `node_unavailable`, `node_unreachable`, `vhost_not_confirmed` | Check server support and availability with the operator. Verify the live version before retrying. |

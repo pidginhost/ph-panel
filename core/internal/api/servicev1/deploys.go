@@ -140,13 +140,20 @@ func (h *Handler) listReleases(w http.ResponseWriter, r *http.Request, s siteReq
 	}
 	out := make([]map[string]any, 0, len(releases))
 	for _, rel := range releases {
-		out = append(out, map[string]any{"id": rel.ID, "created_at": rel.CreatedAt, "size": rel.Bytes, "note": rel.Note, "live": rel.Live})
+		out = append(out, map[string]any{"id": rel.ID, "created_at": rel.CreatedAt, "size": rel.Bytes, "note": rel.Note, "live": rel.Live, "stored_bytes": rel.StoredBytes, "incomplete": rel.Incomplete})
 	}
 	respond(w, 200, out)
 }
 
 func (h *Handler) changeRelease(w http.ResponseWriter, r *http.Request, s siteRequest) {
-	if !emptyBody(w, r) {
+	var input struct {
+		AcceptIncomplete bool `json:"accept_incomplete"`
+	}
+	if r.Method == http.MethodDelete {
+		if !emptyBody(w, r) {
+			return
+		}
+	} else if !readObject(w, r, &input, true) {
 		return
 	}
 	id, err := uuid.Parse(chi.URLParam(r, "id"))
@@ -163,7 +170,15 @@ func (h *Handler) changeRelease(w http.ResponseWriter, r *http.Request, s siteRe
 		respond(w, 204, nil)
 		return
 	}
-	result, err := h.sites.Activate(r.Context(), s.domain, id, func() { h.log(r, "service.release.activate") })
+	result, err := h.sites.Activate(r.Context(), s.domain, id, input.AcceptIncomplete, func() {
+		// The entry is written before the node answers, so it tells an accepted
+		// version from one that may be refused for the files it lacks.
+		var details any
+		if input.AcceptIncomplete {
+			details = map[string]bool{"accept_incomplete": true}
+		}
+		h.logDetails(r, "service.release.activate", details)
+	})
 	if err != nil {
 		siteError(w, err)
 		return

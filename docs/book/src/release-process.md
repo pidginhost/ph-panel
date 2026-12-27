@@ -395,6 +395,50 @@ The rollback path is version pinning:
 3. Restore the database only if the new release ran an irreversible migration
    and the release notes explicitly require it.
 
+An older panel does not start on a newer schema. `phpanel-upgrade rollback`
+restores the database of before the upgrade. Otherwise undo the newer
+migrations first, with their `down` files from `core/migrations/` of the release
+that made them.
+
+### Rollback past migration 214
+
+Migration 214 (panel 1.11.0) holds the customers' choices to keep earlier
+versions of their static sites. Undoing it saves them in the database. The next
+upgrade puts them back by itself, and the panel sends each one to its node
+again.
+
+Do not go back with the agents of static nodes. Step 1 above does not apply to
+a node whose agent has reported `static_revisions_v1`. With an older panel it
+goes on with the choice it has.
+
+On a bare VM with `phpanel-upgrade`, run `phpanel-upgrade rollback`. It restores
+the programs and the database of before the upgrade. Everything written since is
+lost, the choices too. After the next upgrade the panel chooses for these
+accounts, and one that has versions to go back to starts with the setting on.
+Do not undo 214 by hand on such a host. A rollback replaces the database anyway,
+and an upgrade would back up programs that do not match the schema, so its
+automatic restore would fail.
+
+With containers:
+
+1. Stop every panel container. Take a
+   [backup of the panel database](panel-db-backup.md).
+2. Undo the migration. The file is in `core/migrations/` of the newer release.
+   Use the panel's own `DATABASE_URL`, so that the panel owns the saved choices.
+   The first command must print `214|f`. If the number is higher, undo the later
+   migrations first.
+
+   ```sh
+   psql "$DATABASE_URL" -XtAc "SELECT version, dirty FROM schema_migrations"
+   psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 --single-transaction \
+     -f 000214_static_revisions.down.sql \
+     -c "UPDATE schema_migrations SET version = 213, dirty = false"
+   ```
+
+3. Start the older image.
+
+To go forward again, upgrade as usual. Apply nothing by hand.
+
 For release validation, set `PHPANEL_UPDATE_ROLLBACK_TARGET_VERSION` to a
 different agent package version available in the host package cache. The
 collector runs `scripts/smoke-test-update-rollback.sh` from the agent checkout,

@@ -110,6 +110,69 @@ type deployNode struct {
 	// siteErr fails GetSite.
 	siteErr  error
 	requests []*agentv1.DeploySiteRequest
+
+	// keeps is the stored setting for earlier versions, nil until a tenant
+	// push has it. tenants are the tenant pushes; dropTenant fails one that
+	// changes nothing on the node.
+	keeps      *uint32
+	tenants    []*agentv1.ChangeRequest
+	dropTenant error
+	// refuseTenant applies a tenant push and reports a failure, as a stage of
+	// it that has nothing to do with static sites. onTenant runs once a tenant
+	// push was applied.
+	refuseTenant bool
+	onTenant     func()
+	// keptAt is the setting each Deploy and Activate found, -1 for none.
+	keptAt []int
+	// revisions and revisionBytes are what the earlier versions take.
+	revisions     uint32
+	revisionBytes uint64
+	// onRevisions runs before GetRevisions answers, and onApply before
+	// ApplyRevisions, in place of which an answer or an error counts.
+	onRevisions func(context.Context) error
+	onApply     func(context.Context) (*agentv1.RevisionsState, error)
+	applies     int
+}
+
+func (n *deployNode) state() *agentv1.RevisionsState {
+	if n.keeps == nil {
+		return &agentv1.RevisionsState{}
+	}
+	return &agentv1.RevisionsState{Set: true, Keep: *n.keeps, Revisions: n.revisions, Bytes: n.revisionBytes}
+}
+
+func (n *deployNode) GetRevisions(ctx context.Context, _ *agentv1.GetRevisionsRequest) (*agentv1.RevisionsState, error) {
+	n.mu.Lock()
+	hook := n.onRevisions
+	n.mu.Unlock()
+	if hook != nil {
+		if err := hook(ctx); err != nil {
+			return nil, err
+		}
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.state(), nil
+}
+
+func (n *deployNode) ApplyRevisions(ctx context.Context, _ *agentv1.ApplyRevisionsRequest) (*agentv1.RevisionsState, error) {
+	n.mu.Lock()
+	n.applies++
+	hook := n.onApply
+	n.mu.Unlock()
+	if hook != nil {
+		if resp, err := hook(ctx); resp != nil || err != nil {
+			return resp, err
+		}
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.keeps != nil && *n.keeps == 0 {
+		n.revisions, n.revisionBytes = 0, 0
+	}
+	state := n.state()
+	state.Settled = state.GetSet()
+	return state, nil
 }
 
 func newDeployNode() *deployNode {
@@ -153,8 +216,47 @@ func pushCall(d *models.Domain, root, site string) string {
 	return call
 }
 
+func (n *deployNode) applyTenant(req *agentv1.ChangeRequest) (*agentv1.ChangeResult, error) {
+	n.mu.Lock()
+	n.tenants = append(n.tenants, req)
+	if n.dropTenant != nil {
+		defer n.mu.Unlock()
+		return nil, n.dropTenant
+	}
+	if set := req.GetTenant().GetStaticRevisions(); set != nil {
+		n.keeps = new(set.GetKeep())
+	}
+	hook, refuse := n.onTenant, n.refuseTenant
+	n.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return &agentv1.ChangeResult{Success: !refuse, Message: "an unrelated stage"}, nil
+}
+
+// noteKeep records the setting a call that makes a version live finds. The
+// caller holds n.mu.
+func (n *deployNode) noteKeep() {
+	keep := -1
+	if n.keeps != nil {
+		keep = int(*n.keeps)
+	}
+	n.keptAt = append(n.keptAt, keep)
+}
+
+func (n *deployNode) takeKept() []int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	out := n.keptAt
+	n.keptAt = nil
+	return out
+}
+
 func (n *deployNode) ApplyChange(_ context.Context, req *agentv1.ChangeRequest) (*agentv1.ChangeResult, error) {
 	d := req.GetDomain()
+	if req.GetTenant() != nil {
+		return n.applyTenant(req)
+	}
 	if d == nil {
 		return &agentv1.ChangeResult{Success: true}, nil
 	}
@@ -210,6 +312,7 @@ func (n *deployNode) Deploy(ctx context.Context, req *agentv1.DeploySiteRequest)
 	n.mu.Lock()
 	n.calls = append(n.calls, "Deploy "+req.GetDomain())
 	n.requests = append(n.requests, req)
+	n.noteKeep()
 	hook := n.onDeploy
 	n.mu.Unlock()
 	if hook != nil {
@@ -371,6 +474,7 @@ func (n *deployNode) Activate(ctx context.Context, req *agentv1.ActivateSiteRequ
 	site, id := req.GetDomain(), req.GetReleaseId()
 	n.mu.Lock()
 	n.calls = append(n.calls, "Activate "+site)
+	n.noteKeep()
 	hook := n.onActivate
 	n.mu.Unlock()
 	if hook != nil {
@@ -547,6 +651,14 @@ func (f *siteFixture) newService(db *sql.DB) *staticsite.Service {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.notices = append(f.notices, e.Domain.Name)
+	})
+	events.On(service.EventAccountUpdated, func(_ context.Context, e service.Event) {
+		if e.Replay {
+			return
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.notices = append(f.notices, "account")
 	})
 	sites := func(context.Context, uuid.UUID) (agentv1.SiteServiceClient, func() error, error) {
 		conn, err := f.dial()

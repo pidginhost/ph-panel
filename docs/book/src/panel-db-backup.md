@@ -79,6 +79,8 @@ systemctl start phpanel
 
 `restore-panel-db` prompts for confirmation because it is destructive; pass `--yes` to skip the prompt in automation. The target database named in `DATABASE_URL` must already exist and the connecting role must be allowed to drop and recreate the objects it contains.
 
+The restore drops only what the backup contains. It fails halfway when the database has a table that the backup lacks and that points to one it contains, for example after an upgrade or after [going back past migration 214](release-process.md#rollback-past-migration-214). Restore a backup from before that into an empty database.
+
 ## Verifying backups
 
 A backup you have never restored is a guess. `verify-panel-db-backup` proves the chain end to end without touching the live panel:

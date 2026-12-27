@@ -51,3 +51,10 @@ func (s *Service) WithLookTime(d time.Duration) *Service {
 func (s *Service) FinishActivations(ctx context.Context, lost []models.StaticActivation) error {
 	return s.finishActivations(ctx, lost)
 }
+
+// WithRevisionsTimes sets how long the node has to say what earlier versions
+// take, and the waits after an attempt it did not confirm.
+func (s *Service) WithRevisionsTimes(look time.Duration, delays ...time.Duration) *Service {
+	s.revisions.lookTime, s.revisions.delays = look, delays
+	return s
+}

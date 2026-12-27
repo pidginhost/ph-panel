@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Paired with server agent 1.11.0. Upgrade the agents first, then the panel. The panel applies migration 214 when it starts. Once a node offers the setting for earlier versions, never downgrade its agent. To go back to an earlier panel, follow "Rollback past migration 214" in the release process guide.
+
+### Added
+
+- Customers can keep up to 5 earlier versions of each static site in their own disk space, storing only the files that changed. One setting covers all sites of the account, and turning it off asks before it deletes the versions. It is off for new accounts and on for accounts that already have versions to go back to.
+- The list of versions shows the time of each version, the space it takes, and whether some of its files are gone. Going back to such a version lists the files and asks again.
+- Billing integrations can read and change the setting for earlier versions, and see which versions are incomplete.
+- The audit log can be filtered by changes to the setting for earlier versions.
+
+### Changed
+
+- Static nodes with the new agent need no separate release volume. Orders check the space for homes only, and versions on an existing volume move into the homes. The operator guide has the steps for taking the volume out of use.
+
 ## [1.10.0] - 2026-12-26
 
 Paired with server agent 1.10.0. This release has no database migration.

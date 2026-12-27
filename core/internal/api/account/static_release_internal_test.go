@@ -21,7 +21,7 @@ func TestStaticSiteReleaseActivateStillRunning(t *testing.T) {
 	respondActivated(rec, out)
 	require.Equal(t, http.StatusAccepted, rec.Code)
 	require.JSONEq(t, `{"data":{"id":"a","created_at":"0001-01-01T00:00:00Z","files":0,"bytes":0,"note":"","live":false,
-		"previous":false,"activation":{"state":"running"},"notices":[]}}`, rec.Body.String())
+		"previous":false,"stored_bytes":0,"incomplete":false,"activation":{"state":"running"},"notices":[]}}`, rec.Body.String())
 	out.Running, out.Activation, out.Live = false, nil, true
 	rec = httptest.NewRecorder()
 	respondActivated(rec, out)
