@@ -425,11 +425,18 @@ With containers:
    [backup of the panel database](panel-db-backup.md).
 2. Undo the migration. The file is in `core/migrations/` of the newer release.
    Use the panel's own `DATABASE_URL`, so that the panel owns the saved choices.
-   The first command must print `214|f`. If the number is higher, undo the later
-   migrations first.
+   Run the commands where `psql` is installed and the database's host name
+   resolves, for example in a `postgres` container on the same network with the
+   file mounted.
 
    ```sh
    psql "$DATABASE_URL" -XtAc "SELECT version, dirty FROM schema_migrations"
+   ```
+
+   This must print `214|f`. If the number is higher, undo the later migrations
+   first. Then:
+
+   ```sh
    psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 --single-transaction \
      -f 000214_static_revisions.down.sql \
      -c "UPDATE schema_migrations SET version = 213, dirty = false"

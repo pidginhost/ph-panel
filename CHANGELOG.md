@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-27
+
 Paired with server agent 1.11.0. Upgrade the agents first, then the panel. The panel applies migration 214 when it starts. Once a node offers the setting for earlier versions, never downgrade its agent. To go back to an earlier panel, follow "Rollback past migration 214" in the release process guide.
 
 ### Added
