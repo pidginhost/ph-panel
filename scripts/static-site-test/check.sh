@@ -1,20 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
-export PHCTL_NO_UPDATE_CHECK=1
-site() {
-    /fixture/phctl static --deploy-url "$DEPLOY_URL" --ca-file /tmp/test-ca.pem -o json --timeout 8m --force "$@"
-}
-check() {
-    for _ in {1..30}; do
-        if [[ "$(curl -fsS -H 'Host: demo.example.test' "http://127.0.0.1/$1")" == "$2" ]]; then
-            echo "nginx /$1 returned $2"
-            return
-        fi
-        sleep 0.1
-    done
-    echo "Expected /$1 to return $2" >&2
-    exit 1
-}
+. /fixture/lib.sh
+# With the switch for earlier versions on, a version stays until five others
+# replaced it. A node or a panel from before it keeps the version before.
+if [[ "$PHCTL_TEST_SWITCH" == 1 ]]; then
+    revisions GET
+    expect 200 '.available and (.enabled | not) and .keep == 0'
+    revisions PUT '{"enabled":true}'
+    expect 200 '.enabled and .pending and .keep == 5'
+    confirmed
+    echo 'Turned on earlier versions before the first deployment.'
+fi
 if [[ "${PHCTL_TEST_CONCURRENT:-0}" == 1 ]]; then
     # Keep credentials, build directories, release IDs and probes independent.
     export -n SITE_TOKEN SECOND_TOKEN
@@ -115,11 +111,17 @@ delta="$(jq -er 'select(.state=="active") | .id' delta.json)"
 check '' delta
 check deep/link delta
 verify_pair() {
-    site releases | jq -e --arg active "$1" --arg previous "$2" \
-        'length == 2 and any(.[]; .live and .id == $active) and any(.[]; .live == false and .id == $previous)'
+    local want=2
+    if [[ "$PHCTL_TEST_SWITCH" == 1 ]]; then want=3; fi
+    site releases | jq -e --arg active "$1" --arg previous "$2" --argjson want "$want" \
+        'length == $want and any(.[]; .live and .id == $active) and any(.[]; .live == false and .id == $previous) and all(.[]; .incomplete == false)'
 }
 verify_pair "$delta" "$first"
-site status "$second" | jq -e '.state == "removed"'
+if [[ "$PHCTL_TEST_SWITCH" == 1 ]]; then
+    site releases | jq -e --arg v "$second" 'any(.[]; .id == $v and (.live | not) and .stored_bytes > 0)'
+else
+    site status "$second" | jq -e '.state == "removed"'
+fi
 site deploy dist --note identical | jq -e --arg v "$delta" '.unchanged == true and .id == $v and .state == "active"'
 verify_pair "$delta" "$first"
 echo 'Repeated build kept the live ID and the original rollback.'
@@ -150,4 +152,25 @@ fi
 grep -q 'config_invalid' bad.log
 check '' first
 verify_pair "$first" "$delta"
+if [[ "$PHCTL_TEST_SWITCH" != 1 ]]; then
+    # An older panel does not have the call, a newer one asks its node.
+    revisions GET
+    if [[ "$code" != 404 ]]; then
+        expect 200 '. == {available:false,enabled:false,keep:0,pending:false,versions:null,bytes:null}'
+        revisions PUT '{"enabled":true}'
+        expect 409 '.code == "node_unsupported"'
+        [[ "$(sql 'SELECT count(*) FROM static_revisions')" == 0 ]]
+    else
+        expect 404 '.code == "not_found"'
+    fi
+    account revisions | grep -Eq 'Earlier versions: +not available for this service'
+    if account revisions on 2>on.log; then fail 'the switch was turned on'; fi
+    grep -q 'its hosting server does not support them' on.log
+    if [[ -d /fixture/python ]]; then
+        python /fixture/client_check.py unavailable
+    fi
+    site releases | jq -c '.[] | {live, stored_bytes, incomplete}'
+    [[ ! -e "$folder/revisions" && ! -e "$folder/assets" ]]
+    echo "The switch is not offered (GET answered $code) and nothing is stored."
+fi
 echo 'PASS: deploy, update, rollback and rejected version'
