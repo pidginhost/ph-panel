@@ -52,3 +52,46 @@ func TestStorageAdmission(t *testing.T) {
 		})
 	}
 }
+
+// A node that keeps earlier versions in the homes puts nothing new on the
+// release volume, so orders do not depend on it, present or not.
+func TestCapacityWithoutReleaseVolume(t *testing.T) {
+	now := time.Now()
+	const disk = 25600
+	enough := uint64(disk)<<20 + 1<<30
+	for _, tc := range []struct {
+		name    string
+		homes   uint64
+		release *models.StorageVolume
+		with    bool // allowed with the capability
+		without bool // and without it
+		paused  bool // without the capability
+	}{
+		{name: "no volume", homes: enough, with: true},
+		{name: "no volume, homes short by one byte", homes: enough - 1},
+		{name: "free volume", homes: enough, release: &models.StorageVolume{AvailableBytes: 100 << 30, FreeInodes: 5}, with: true, without: true},
+		{name: "full volume", homes: enough, release: &models.StorageVolume{UsedBytes: 1 << 30}, with: true, paused: true},
+		{name: "volume without inodes", homes: enough, release: &models.StorageVolume{AvailableBytes: 100 << 30, UsedInodes: 5}, with: true, paused: true},
+		{name: "unavailable volume", homes: enough, release: &models.StorageVolume{Unavailable: true}, with: true},
+		{name: "releases beside the homes", homes: enough, release: &models.StorageVolume{Roles: []string{"homes"}}, with: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			homes := models.StorageVolume{Roles: []string{"homes"}, AvailableBytes: tc.homes, FreeInodes: 5}
+			volumes := []models.StorageVolume{{Roles: []string{"system", "uploads"}, AvailableBytes: 1 << 30, FreeInodes: 5}}
+			if tc.release != nil && tc.release.Roles != nil {
+				homes.Roles = append(homes.Roles, "releases")
+			} else if tc.release != nil {
+				tc.release.Roles = []string{"releases"}
+				volumes = append(volumes, *tc.release)
+			}
+			h := &models.NodeHealth{ReceivedAt: now, StorageObservedAt: &now, Storage: append(volumes, homes)}
+			require.Equal(t, tc.without, fitsStaticStorage(h, disk, now), "without the capability")
+			require.Equal(t, tc.paused, h.StaticOrdersPaused())
+			h.Capabilities = []string{models.StaticRevisionsCapability}
+			require.Equal(t, tc.with, fitsStaticStorage(h, disk, now), "with the capability")
+			require.False(t, h.StaticOrdersPaused())
+			h.Storage[len(h.Storage)-1].UsedBytes = 100 * tc.homes
+			require.True(t, h.StaticOrdersPaused(), "full homes")
+		})
+	}
+}

@@ -85,7 +85,9 @@ func fitsStaticStorage(h *models.NodeHealth, mb int64, now time.Time) bool {
 	}
 	disk := uint64(mb) << 20
 	seen := map[string]bool{}
-	for _, v := range h.Storage {
+	// Earlier versions are in the homes there, and count as the customer's.
+	inHomes := h.HasCapability(models.StaticRevisionsCapability)
+	for _, v := range h.OrderVolumes() {
 		if v.Unavailable || (v.UsedInodes > 0 && v.FreeInodes == 0) {
 			return false
 		}
@@ -97,6 +99,9 @@ func fitsStaticStorage(h *models.NodeHealth, mb int64, now time.Time) bool {
 			seen[role] = true
 			switch role {
 			case "releases":
+				if inHomes {
+					continue
+				}
 				if len(v.Roles) != 1 {
 					return false
 				}
@@ -116,5 +121,5 @@ func fitsStaticStorage(h *models.NodeHealth, mb int64, now time.Time) bool {
 			return false
 		}
 	}
-	return seen["system"] && seen["homes"] && seen["uploads"] && seen["releases"]
+	return seen["system"] && seen["homes"] && seen["uploads"] && (inHomes || seen["releases"])
 }
