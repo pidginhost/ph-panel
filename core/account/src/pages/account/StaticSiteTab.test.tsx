@@ -211,6 +211,46 @@ describe("earlier versions", () => {
     ).toBeVisible();
   });
 
+  it.each([0, null])("does not speak of a deletion when off is not confirmed and the number is %s", async (versions) => {
+    api.earlierVersions.mockResolvedValue({ data: { ...off, versions, bytes: versions, pending: true } });
+    setup();
+    expect(await screen.findByText("The server has not confirmed this setting yet.")).toBeVisible();
+    expect(screen.queryByText(/being deleted/)).not.toBeInTheDocument();
+  });
+
+  it("confirms a deletion only with numbers read after it was asked for", async () => {
+    api.earlierVersions.mockResolvedValue({ data: { ...on, versions: 0, bytes: 0 } });
+    setup();
+    const choice = await setting();
+    let answer!: (value: unknown) => void;
+    api.earlierVersions.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    fireEvent.click(choice);
+    const modal = within(await screen.findByRole("alertdialog"));
+    expect(modal.getByText(/^All earlier versions of all sites/)).toBeVisible();
+    expect(modal.getByRole("button", { name: "Turn off and delete" })).toBeEnabled();
+
+    await act(async () => answer({ data: on }));
+    expect(modal.getByText("12 earlier versions are deleted and 1 MB of space is freed.")).toBeVisible();
+  });
+
+  it("says that versions made meanwhile are deleted too when there are none now", async () => {
+    api.earlierVersions.mockResolvedValue({ data: { ...on, versions: 0, bytes: 0 } });
+    setup();
+    fireEvent.click(await setting());
+    const modal = within(await screen.findByRole("alertdialog"));
+    expect(
+      await modal.findByText("There are no earlier versions right now. Any that exist when you confirm are deleted."),
+    ).toBeVisible();
+    expect(modal.getByRole("button", { name: "Turn off and delete" })).toBeEnabled();
+  });
+
+  it("says where versions are when hosting is off for the site", () => {
+    setup({ enabled: false });
+    expect(
+      screen.getByText("Earlier versions of this site may still use space. Turn on static hosting to see or delete them."),
+    ).toBeVisible();
+  });
+
   it("does not show an old number in the confirmation", async () => {
     api.earlierVersions.mockResolvedValueOnce({ data: on });
     setup();

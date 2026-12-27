@@ -252,6 +252,7 @@ export function StaticSiteTab({ id, status, onChange }: Props) {
           {!enabled ? (
             <>
               <p>{t("static.explain")}</p>
+              <p className="text-muted-foreground">{t("static.earlierHidden")}</p>
               <Button
                 disabled={busy}
                 onClick={() =>

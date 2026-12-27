@@ -25,6 +25,9 @@ type Props = {
   onConfirmed: () => void;
 };
 
+// Old numbers must not stand in the confirmation of a deletion.
+const withoutNumbers = (known?: EarlierVersions) => known && { ...known, versions: null, bytes: null };
+
 /** The choice to keep earlier versions. It is one for all sites of the account. */
 export function StaticEarlierVersions({ refresh, onConfirmed }: Props) {
   const { t } = useTranslation();
@@ -57,8 +60,7 @@ export function StaticEarlierVersions({ refresh, onConfirmed }: Props) {
       } catch {
         if (closed) return;
         setLoadFailed(true);
-        // Old numbers must not stand in the confirmation of a deletion.
-        setState((known) => known && { ...known, versions: null, bytes: null });
+        setState(withoutNumbers);
       }
       // A server that is down can take days to confirm.
       if (pending.current) timer = setTimeout(() => void read(), pollDelay(waits++));
@@ -121,6 +123,7 @@ export function StaticEarlierVersions({ refresh, onConfirmed }: Props) {
               onCheckedChange={(keep) => {
                 if (keep) return void save(staticSites.keepEarlierVersions);
                 setAsking(true);
+                setState(withoutNumbers);
                 setLook((n) => n + 1);
               }}
             />
@@ -135,7 +138,8 @@ export function StaticEarlierVersions({ refresh, onConfirmed }: Props) {
             enabled && <p>{versions === null ? t("static.earlierUnknown") : t("static.earlierNone")}</p>
           )}
           <div role="status">
-            {state.pending && <p>{enabled ? t("static.earlierUnconfirmed") : t("static.earlierDeleting")}</p>}
+            {/* The first choice of an account is off and unconfirmed too, with nothing to delete. */}
+            {state.pending && <p>{!enabled && versions ? t("static.earlierDeleting") : t("static.earlierUnconfirmed")}</p>}
           </div>
           <AlertDialog open={asking} onOpenChange={setAsking}>
             <AlertDialogContent>
@@ -153,7 +157,7 @@ export function StaticEarlierVersions({ refresh, onConfirmed }: Props) {
               <AlertDialogFooter>
                 <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
                 <AlertDialogAction variant="destructive" onClick={() => void save(staticSites.deleteEarlierVersions)}>
-                  {versions === 0 ? t("static.earlierOff") : t("static.earlierOffDelete")}
+                  {t("static.earlierOffDelete")}
                 </AlertDialogAction>
               </AlertDialogFooter>
             </AlertDialogContent>

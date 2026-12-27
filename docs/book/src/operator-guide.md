@@ -2276,11 +2276,18 @@ versions into the homes. If the files that differ do not fit in an account's
 quota, that site stays on the volume and works as before. Take the volume out
 of use only in this order:
 
-1. Check that the volume is mounted with `findmnt --mountpoint <root>`. One
-   that is not mounted looks empty.
+1. Check that the volume is mounted: `findmnt --mountpoint <root>` must print
+   it. If instead each account has a mount of its own below the root, check each
+   one with `findmnt --mountpoint <root>/<tenant-id>`. The tenant ID is the
+   account's ID in the panel. The root itself can then be a plain folder. Stop
+   if one is missing: a volume that is not mounted looks empty, and so would its
+   backup.
 2. Back up the homes and the volume together, outside the node.
-3. Upgrade the panel and the agent. Check the sites and that you can go back
-   to an earlier version.
+3. Upgrade the panel and the agent. The panel then sends the choice of every
+   account, and no longer asks for room on the volume when it checks the
+   capacity of this node. Check the sites and that you can go back to an earlier
+   version. While a site is moved, turning earlier versions off deletes the
+   version before the live one for good.
 4. Wait until every account of the node is confirmed. This query on the panel's
    database lists those that are not:
 
@@ -2292,17 +2299,27 @@ of use only in this order:
    ```
 
    For an account that stays in the list, the panel's log has the last answer
-   and the agent's log the reason, for example too little quota.
-5. Check the mount again. Right after that, run `find <root> -type f` as root.
-   It must print nothing but the `aquota.user` file of the volume's quotas. The
-   query does not speak for domains that left their account.
-6. Remove `static_release_root` and `static_release_quotas` from the agent's
-   configuration and restart it.
-7. Remove the mount from the requirements of the agent's systemd unit before
-   you unmount the volume.
+   and the agent's log the reason, for example too little quota. Where the root
+   is a plain folder with a mount for each account, an account that never had a
+   mount there stays in the list for ever. You can leave it out if the node's
+   configuration has no mount for it and no `current` or `previous` of its sites
+   leads to `managed/`.
+5. Check the mounts again as in step 1, and stop if one is missing. Right after
+   that, run `find <root> -type f` as root. It must print nothing. Only an
+   `aquota.user` file directly on the volume does not count, as it belongs to
+   the volume's quotas. The query does not speak for domains that left their
+   account, nor for accounts that are not on the node, so this check is needed
+   too. If it prints anything else, stop and delete nothing. Follow "Files left
+   on the volume" in the agent's provisioners guide.
+6. Only then remove `static_release_root` and `static_release_quotas` from the
+   agent's configuration and restart it. Without them the agent takes it that
+   there is no volume, so versions that are still there can be lost. If they
+   were removed too early, back up the volume before you put them back.
+7. Before you unmount the volume, remove its mount from the requirements of the
+   agent's systemd unit, or the agent may not start.
+8. Keep the volume and its backup until the owner of the node decides about them.
 
-The agent's provisioners guide has the details, and what to do with files that
-are left on the volume.
+"Move off the release volume" in the agent's provisioners guide has the details.
 
 ### Validate a static site
 
@@ -2334,29 +2351,28 @@ system settings API (`PUT /api/admin/settings`) with
 is 1,153,433,600 bytes (1,100 MiB). The other maxima equal their defaults.
 Invalid settings return `422 invalid_setting_value`. Upgrade every receiving
 node before raising the archive limit. Budget for concurrent staging slots,
-full extracted releases, including per-account quotas. The live version and
-its replacement have to fit in the account's quota together, apart from the
-files they share.
+full extracted releases, including per-account quotas.
 
 A node whose agent reports `static_revisions_v1` keeps everything in the homes,
 see [Earlier versions of static sites](#earlier-versions-of-static-sites). The
-rest of this section is about older agents. Their releases need space for
-rollback copies too. On dedicated nodes such an agent can use `tenants.static_release_root` on a
-separate filesystem. Prepare per-tenant directories and quotas there or
+live version and its replacement have to fit in the account's quota together,
+apart from the files they share.
+
+An older agent also needs space for rollback copies. On dedicated nodes it can
+use `tenants.static_release_root` on a separate filesystem. Prepare per-tenant directories and quotas there or
 enable `tenants.static_release_quotas` on an agent with automatic quota
 support and a dedicated ext4 mount with user quotas already enforced.
 The agent sets a release cap of four times the plan disk allowance.
 It never purchases additional capacity.
 The live tree stays in the home. Back up the second volume to keep rollback
 history across moves. See the agent guide on managed release storage.
-Before upgrading, back up any additional history you want to keep. The
+Before upgrading, back up any additional history you want to keep. Such an
 agent keeps one rollback for each live site and prunes surplus versions
 on successful switches and hourly cleanup. Allow space for both versions
 plus the incoming release until the switch succeeds.
 
-The opening answer
-and the state of each deploy show the limits in force. To let a billing
-portal upload from the customer's browser, list its origin in
+With every agent, the opening answer and the state of each deploy show the
+limits in force. To let a billing portal upload from the customer's browser, list its origin in
 `PHPANEL_UPLOAD_ORIGINS` (see [Security](security.md)).
 
 ## Delete a Git repository

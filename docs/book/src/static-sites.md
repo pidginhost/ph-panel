@@ -74,9 +74,16 @@ the setting starts with it on.
   deletes the earlier versions of all sites, after a confirmation with their
   number and the space they free. The live versions stay online.
 
-The setting is stored at once, also while the server is down. Until the server
-confirms it, the page says so. After turning it off, versions are still being
-deleted during that time.
+The setting is stored at once, and the page says so until the server confirms
+it. After turning it off, versions are still being deleted during that time. The
+API and your billing provider can change the setting also while the server is
+down. The page cannot, as **Static hosting** is hidden while the server does not
+answer. A suspended account cannot change the setting, and a deletion that was
+not finished waits until the account is active again.
+
+When static hosting is off for a site, its page shows neither the versions nor
+the setting. Versions you did not delete still use space. Turn on static hosting
+to see or delete them.
 
 A version is marked **Incomplete** when files it needs were edited or deleted
 outside a publish. **Make live** then changes nothing and lists what is
@@ -86,8 +93,8 @@ same way, as the files are only checked when you go back.
 
 Earlier versions are on the same disk as the site and do not replace a backup.
 
-Where the setting is not shown, the server does not support it yet. It then
-keeps the live version and one previous version per site.
+Where the versions are shown without the setting, the server does not support it
+yet. It then keeps the live version and one previous version per site.
 
 ## Publish changes with phctl
 
@@ -218,7 +225,9 @@ site's files: escape them before you show them.
 A session or a `*` token can read and change the setting for earlier versions
 at `/api/account/static-revisions`. A token for one site cannot. `PUT` takes
 `{"enabled": true}` or `{"enabled": false, "delete_versions": true}`. Without
-`delete_versions`, turning it off answers 422 `confirmation_required`. In the
+`delete_versions`, turning it off answers 422 `confirmation_required`. A
+suspended account gets 403 `account_suspended`, and an account whose server does
+not support the setting 409 `node_unsupported`. In the
 answer, `pending` is true until the server confirmed the setting, `versions` and
 `bytes` are null when the server does not answer, and `available` is false when
 it does not support the setting.
