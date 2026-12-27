@@ -84,36 +84,58 @@ func (f *revisionsFixture) claim(t *testing.T) repo.StaticRevisionsClaim {
 	return claims[0]
 }
 
+// firstChoices are the sites of an account, and what its first choice is.
+var firstChoices = []struct {
+	name    string
+	on      bool     // the domain has a static_sites row
+	release bool     // and that has a live version
+	deploys []string // states of the domain's finished deploys
+	removed bool     // the domain
+	want    bool
+}{
+	{name: "no site"},
+	{name: "never published", on: true},
+	{name: "live site", on: true, release: true, want: true},
+	{name: "live site of a removed domain", on: true, release: true, removed: true},
+	{name: "turned off with its versions kept", deploys: []string{models.StaticDeployKept, models.StaticDeployKept}, want: true},
+	{name: "off and on again", on: true, deploys: []string{models.StaticDeployKept}, want: true},
+	{name: "turned off with its versions deleted", deploys: []string{models.StaticDeployRemoved, models.StaticDeployRemoved}},
+	{name: "removed domain with kept versions", deploys: []string{models.StaticDeployKept, models.StaticDeployActive}, removed: true},
+	{name: "live version whose row is not updated yet", on: true, deploys: []string{models.StaticDeployActive}, want: true},
+	{name: "first version under way", on: true, deploys: []string{models.StaticDeployFailed, models.StaticDeployApplying}},
+}
+
+// publish gives f the sites of the case i of firstChoices.
+func (f *staticFixture) publish(t *testing.T, i int) {
+	t.Helper()
+	tc := firstChoices[i]
+	d := f.domain(t, models.DomainTypeAddon, "public_html/s")
+	if tc.on {
+		site := &models.StaticSite{DomainID: d.ID, SPAMode: models.StaticSPAModeAuto}
+		if tc.release {
+			site.ActiveRelease = new(uuid.New())
+		}
+		require.NoError(t, repo.NewStaticSiteRepo(f.db).Upsert(t.Context(), site))
+	}
+	for _, state := range tc.deploys {
+		_, err := f.db.ExecContext(t.Context(), `UPDATE static_deploys SET state=$2 WHERE id=$1`, f.applying(t, d.ID).ID, state)
+		require.NoError(t, err)
+	}
+	if tc.removed {
+		_, err := f.db.ExecContext(t.Context(), `UPDATE domains SET status='deleted' WHERE id=$1`, d.ID)
+		require.NoError(t, err)
+	}
+}
+
 func TestDecide(t *testing.T) {
-	live := uuid.New()
-	for _, tc := range []struct {
-		name    string
-		site    bool
-		release *uuid.UUID
-		deleted bool
-		want    bool
-	}{
-		{"no site", false, nil, false, false},
-		{"never published", true, nil, false, false},
-		{"live site", true, &live, false, true},
-		{"live site of a removed domain", true, &live, true, false},
-	} {
+	for i, tc := range firstChoices {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newStaticFixture(t, models.StatusActive)
 			r := repo.NewStaticRevisionsRepo(f.db)
 			none, err := r.Find(t.Context(), f.accountID)
 			require.NoError(t, err)
 			require.Nil(t, none, "no choice yet")
-			var domainID uuid.UUID
-			if tc.site {
-				domainID = f.domain(t, models.DomainTypeAddon, "public_html/s").ID
-				require.NoError(t, repo.NewStaticSiteRepo(f.db).Upsert(t.Context(), &models.StaticSite{
-					DomainID: domainID, SPAMode: models.StaticSPAModeAuto, ActiveRelease: tc.release}))
-			}
-			if tc.deleted {
-				_, err := f.db.Exec(`UPDATE domains SET status='deleted' WHERE id=$1`, domainID)
-				require.NoError(t, err)
-			}
+			f.publish(t, i)
 			first, err := r.Decide(t.Context(), f.accountID)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, first.Enabled)
@@ -427,6 +449,19 @@ func TestDecideMissing(t *testing.T) {
 				assert.EqualValues(t, 1, got.Version)
 				assert.True(t, got.Pending())
 			}
+		})
+	}
+}
+
+func TestDecideMissingLooksAtTheVersions(t *testing.T) {
+	for i, tc := range firstChoices {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRevisionsFixture(t)
+			require.NoError(t, repo.NewNodeHealthRepo(f.db).Upsert(t.Context(), &models.NodeHealth{
+				NodeID: f.nodeID, ReceivedAt: time.Now(), Capabilities: []string{models.StaticRevisionsCapability}}))
+			f.publish(t, i)
+			require.NoError(t, f.r.DecideMissing(t.Context(), time.Now().Add(-time.Minute)))
+			assert.Equal(t, tc.want, f.find(t).Enabled)
 		})
 	}
 }

@@ -572,6 +572,7 @@ func TestRunnerClearsAVersionThatCrossedTheTurningOff(t *testing.T) {
 					older = dep.ID.String()
 				}
 				entered, leave := make(chan struct{}), make(chan struct{})
+				var call context.Context // of the Deploy, set before entered
 				wait := func() {
 					close(entered)
 					<-leave
@@ -580,10 +581,12 @@ func TestRunnerClearsAVersionThatCrossedTheTurningOff(t *testing.T) {
 					n.refuseDeletes = tc.busy
 					if tc.extracts {
 						n.onExtract = wait
-						return
 					}
-					n.onDeploy = func(context.Context, *agentv1.DeploySiteRequest) (*agentv1.DeploySiteResponse, error) {
-						wait()
+					n.onDeploy = func(ctx context.Context, _ *agentv1.DeploySiteRequest) (*agentv1.DeploySiteResponse, error) {
+						call = ctx
+						if !tc.extracts {
+							wait()
+						}
 						return nil, nil
 					}
 				})
@@ -598,8 +601,16 @@ func TestRunnerClearsAVersionThatCrossedTheTurningOff(t *testing.T) {
 				if tc.onAgain {
 					f.turnOn(t, site)
 				}
-				time.Sleep(60 * time.Millisecond) // a short refresh gives the call up
+				givenUp := true
+				if refresh < time.Second {
+					select {
+					case <-call.Done():
+					case <-time.After(10 * time.Second):
+						givenUp = false
+					}
+				}
 				close(leave)
+				require.True(t, givenUp, "a refresh gives the call up")
 				assert.Equal(t, "site_removed", f.waitState(t, crossed.ID, models.StaticDeployFailed).ErrorCode)
 
 				var want []string

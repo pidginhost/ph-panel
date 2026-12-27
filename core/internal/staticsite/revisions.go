@@ -44,6 +44,14 @@ var revisionsDelays = []time.Duration{15 * time.Second, 30 * time.Second, time.M
 // the customer has to confirm.
 var ErrConfirmationRequired = errors.New("turning earlier versions off deletes them and has to be confirmed")
 
+var (
+	// errRevisionsUnsupported: the choice waits for a node that reports the
+	// capability, which may take for ever.
+	errRevisionsUnsupported = errors.New("the node does not report that it keeps earlier versions")
+	// errChoiceChanged: the newer choice is due at once.
+	errChoiceChanged = errors.New("the choice changed meanwhile")
+)
+
 // revisionsWork are the times of the work on earlier versions.
 type revisionsWork struct {
 	lookTime time.Duration
@@ -155,6 +163,9 @@ func (s *Service) viewRevisions(ctx context.Context, account *models.Account, ch
 		slog.WarnContext(ctx, "static sites: read what earlier versions take", "account_id", account.ID, "error", err)
 		return view
 	}
+	if !state.GetSet() {
+		return view // it did not look
+	}
 	versions, size := state.GetRevisions(), state.GetBytes()
 	view.Versions, view.Bytes = &versions, &size
 	return view
@@ -216,7 +227,11 @@ func (r *Runner) confirmChoice(ctx context.Context, claim repo.StaticRevisionsCl
 	delay := time.Duration(0) // for the next panel when this one is stopping
 	if ctx.Err() == nil {
 		delay = r.svc.revisions.delays[min(claim.Attempts, len(r.svc.revisions.delays)-1)]
-		log.WarnContext(ctx, "static sites: the choice of earlier versions is not confirmed, trying again",
+		level := slog.LevelWarn
+		if errors.Is(err, errRevisionsUnsupported) || errors.Is(err, errChoiceChanged) {
+			level = slog.LevelDebug // nothing is wrong
+		}
+		log.Log(ctx, level, "static sites: the choice of earlier versions is not confirmed, trying again",
 			"attempt", claim.Attempts+1, "error", err)
 	}
 	if err := choices.Postpone(endCtx, claim, delay); err != nil {
@@ -241,7 +256,7 @@ func (s *Service) applyRevisions(ctx context.Context, claim repo.StaticRevisions
 		return errors.New("the account is no longer on the node")
 	}
 	if !nodeReports(ctx, s.db, account, models.StaticRevisionsCapability, s.now(), s.staleAfter) {
-		return errors.New("the node does not report that it keeps earlier versions")
+		return errRevisionsUnsupported
 	}
 	// A node that has the setting, as after an attempt that left a site
 	// unsettled, is not sent the account again. No answer reads as without.
@@ -251,7 +266,16 @@ func (s *Service) applyRevisions(ctx context.Context, claim repo.StaticRevisions
 			return fmt.Errorf("send the account: %w", err)
 		}
 	}
-	if err := s.onNode(ctx, claim.NodeID, applyRevisionsTime, func(ctx context.Context, client agentv1.SiteServiceClient) (err error) {
+	if err := s.onNode(ctx, claim.NodeID, applyRevisionsTime, func(ctx context.Context, client agentv1.SiteServiceClient) error {
+		// The node may have an earlier setting than the customer's now, and
+		// would delete versions for it.
+		choice, err := repo.NewStaticRevisionsRepo(s.db).Find(ctx, claim.AccountID)
+		if err != nil {
+			return err
+		}
+		if choice == nil || choice.Version != claim.Version {
+			return errChoiceChanged
+		}
 		state, err = client.ApplyRevisions(ctx, &agentv1.ApplyRevisionsRequest{TenantId: claim.AccountID.String()})
 		return err
 	}); err != nil {

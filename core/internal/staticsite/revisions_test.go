@@ -1,9 +1,13 @@
 package staticsite_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"log/slog"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -11,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -23,11 +28,13 @@ import (
 const revisionsWait = 10 * time.Second
 
 // setupRevisions is a static account whose node keeps earlier versions, with
-// short waits between attempts. No other account's choice is due.
+// short waits between attempts. No other account has a choice or gets one, as
+// the fake node has one setting for all.
 func setupRevisions(t *testing.T, kind string) *siteFixture {
 	t.Helper()
 	f := setupSitesForKind(t, kind)
 	f.exec(t, `DELETE FROM static_revisions`)
+	f.exec(t, `UPDATE node_health SET capabilities='{}' WHERE node_id<>$1`, *f.account.NodeID)
 	f.beat(t, time.Now(), models.StaticSitesCapability, models.StaticRevisionsCapability)
 	f.svc.WithRevisionsTimes(200*time.Millisecond, 10*time.Millisecond)
 	return f
@@ -304,6 +311,10 @@ func TestRevisionsView(t *testing.T) {
 	f.waitConfirmed(t)
 	assert.JSONEq(t, `{"available":true,"enabled":true,"keep":5,"pending":false,"versions":12,"bytes":1048576}`, show())
 
+	// One that does not have the choice has counted nothing.
+	f.node.set(func(n *deployNode) { n.keeps = nil })
+	assert.JSONEq(t, `{"available":true,"enabled":true,"keep":5,"pending":false,"versions":null,"bytes":null}`, show())
+
 	// A node that does not answer in time leaves the numbers out.
 	f.node.set(func(n *deployNode) {
 		n.onRevisions = func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
@@ -438,4 +449,165 @@ func TestActivateIncomplete(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, first.ID.String(), out.ID)
 	assert.Equal(t, []bool{false, true}, asked)
+}
+
+// Turning a site off keeps its versions on the node, so an account without a
+// site at that moment does not lose them to its first choice.
+func TestTurnedOffSiteStartsOn(t *testing.T) {
+	for _, again := range []bool{false, true} {
+		t.Run(fmt.Sprintf("on again %t", again), func(t *testing.T) {
+			f := setupRevisions(t, models.KindHosting)
+			f.beat(t, time.Now(), models.StaticSitesCapability)
+			site := f.addSite(t)
+			f.start(t)
+			for range 2 {
+				f.waitState(t, f.finish(t, site).ID, models.StaticDeployActive)
+			}
+			require.NoError(t, f.svc.Disable(t.Context(), site, false))
+			if again {
+				f.turnOn(t, site)
+			}
+			f.beat(t, time.Now(), models.StaticSitesCapability, models.StaticRevisionsCapability)
+			assert.True(t, f.waitConfirmed(t).Enabled)
+			assert.EqualValues(t, 5, *f.node.keepSetting())
+		})
+	}
+}
+
+// The version of a first deploy whose answer was lost, or whose panel
+// stopped, is no site the account had, even when the node began to keep
+// earlier versions in between.
+func TestRepeatedFirstDeployDecidesOff(t *testing.T) {
+	for _, stopped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stopped %t", stopped), func(t *testing.T) {
+			f := setupRevisions(t, models.KindHosting)
+			f.beat(t, time.Now(), models.StaticSitesCapability)
+			site := f.addSite(t)
+			entered, leave := make(chan struct{}), make(chan struct{})
+			var calls atomic.Int32
+			f.node.set(func(n *deployNode) {
+				n.onDeploy = func(ctx context.Context, req *agentv1.DeploySiteRequest) (*agentv1.DeploySiteResponse, error) {
+					if calls.Add(1) > 1 {
+						return nil, nil
+					}
+					n.mu.Lock()
+					n.releases[site.Name], n.live[site.Name] = []string{req.GetReleaseId()}, req.GetReleaseId()
+					n.mu.Unlock()
+					close(entered)
+					select {
+					case <-leave:
+					case <-ctx.Done():
+					}
+					return nil, status.Error(codes.Unavailable, "answer lost")
+				}
+			})
+			dep := f.finish(t, site)
+			_, stop := f.start(t)
+			<-entered
+			if stopped {
+				stop()
+			}
+			f.beat(t, time.Now(), models.StaticSitesCapability, models.StaticRevisionsCapability)
+			close(leave)
+			if stopped {
+				f.start(t)
+			} else {
+				require.Eventually(t, func() bool { return f.stored(t, dep.ID).Attempts == 1 }, revisionsWait, 5*time.Millisecond)
+				f.exec(t, `UPDATE static_deploys SET next_attempt_at=NOW() WHERE id=$1`, dep.ID)
+			}
+			f.waitState(t, dep.ID, models.StaticDeployActive)
+			assert.EqualValues(t, 2, calls.Load())
+			got := f.waitConfirmed(t)
+			assert.False(t, got.Enabled)
+			assert.EqualValues(t, 1, got.Version)
+		})
+	}
+}
+
+// The node may still have the earlier setting when the choice changes, and
+// would delete versions for it: it is not told to settle then.
+func TestSetBeforeApply(t *testing.T) {
+	f := setupRevisions(t, models.KindStatic)
+	f.choose(t, false)
+	var once sync.Once
+	var settled []uint32
+	f.node.set(func(n *deployNode) {
+		n.keeps = new(uint32(0))
+		n.onRevisions = func(ctx context.Context) error {
+			var err error
+			once.Do(func() { _, err = repo.NewStaticRevisionsRepo(f.db).Set(ctx, f.account.ID, true) })
+			return err
+		}
+		n.onApply = func(context.Context) (*agentv1.RevisionsState, error) {
+			n.mu.Lock()
+			defer n.mu.Unlock()
+			settled = append(settled, *n.keeps)
+			return nil, nil
+		}
+	})
+	_, stop := f.start(t)
+	assert.True(t, f.waitConfirmed(t).Enabled)
+	stop()
+	assert.Equal(t, []uint32{5}, settled)
+}
+
+// A panic is one failed attempt: the claim is given back long before its
+// lease ends, and the runner goes on.
+func TestPanicDuringApply(t *testing.T) {
+	f := setupRevisions(t, models.KindStatic)
+	f.choose(t, true)
+	var panics atomic.Int32
+	dial := f.dial
+	f.dial = func() (*grpc.ClientConn, error) {
+		if panics.Add(1) == 1 {
+			panic("while the node is called")
+		}
+		return dial()
+	}
+	f.svc.WithRevisionsTimes(200*time.Millisecond, 300*time.Millisecond)
+	f.start(t)
+	require.Eventually(t, func() bool { return f.choice(t).Attempts == 1 }, revisionsWait, 5*time.Millisecond)
+	assert.True(t, f.choice(t).Pending())
+	f.waitConfirmed(t)
+}
+
+// Deploys have places of their own, also when every confirmation waits for
+// its node.
+func TestDeploysBesideBusyConfirmations(t *testing.T) {
+	f := setupRevisions(t, models.KindHosting)
+	for range 4 {
+		other := setupSitesForKind(t, models.KindStatic)
+		other.beat(t, time.Now(), models.StaticSitesCapability, models.StaticRevisionsCapability)
+		_, err := repo.NewStaticRevisionsRepo(f.db).Set(t.Context(), other.account.ID, true)
+		require.NoError(t, err)
+	}
+	leave := make(chan struct{})
+	defer close(leave)
+	f.node.set(func(n *deployNode) {
+		n.onApply = func(ctx context.Context) (*agentv1.RevisionsState, error) {
+			select {
+			case <-leave:
+			case <-ctx.Done():
+			}
+			return nil, ctx.Err()
+		}
+	})
+	f.start(t)
+	busy := func() bool { _, applies := f.node.seen(); return applies == 4 }
+	require.Eventually(t, busy, revisionsWait, 5*time.Millisecond)
+	f.waitState(t, f.finish(t, f.addSite(t)).ID, models.StaticDeployActive)
+	assert.True(t, busy())
+	assert.True(t, f.choice(t).Pending(), "no place for it")
+}
+
+// A choice can wait for the capability for ever, which is no news.
+func TestWaitingForTheCapabilityIsQuiet(t *testing.T) {
+	f := setupRevisions(t, models.KindStatic)
+	f.choose(t, true)
+	f.beat(t, time.Now(), models.StaticSitesCapability)
+	var out bytes.Buffer
+	_, stop := f.start(t, func(c *staticsite.RunnerConfig) { c.Logger = slog.New(slog.NewTextHandler(&out, nil)) })
+	require.Eventually(t, func() bool { return f.choice(t).Attempts > 1 }, revisionsWait, 5*time.Millisecond)
+	stop()
+	assert.NotContains(t, out.String(), "earlier versions")
 }

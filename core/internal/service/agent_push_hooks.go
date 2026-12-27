@@ -1539,10 +1539,9 @@ func (h *AgentPushHooks) subdomainFQDN(ctx context.Context, sub *models.Subdomai
 // + limits into its stored Tenant without touching domains, emails
 // or other sub-state.
 //
-// Skipped when the account has no assigned plan: we can't compute
-// limits without one, and sending a zero-limits Tenant UPDATE would
-// be worse than leaving the agent on the previous limits until the
-// plan is reassigned.
+// Without a plan there are no limits to compute. The message then has
+// none, which leaves the agent on the previous ones, and is sent only
+// when the account has a choice of static revisions to tell.
 func (h *AgentPushHooks) onAccountUpdated(ctx context.Context, e Event) {
 	if e.Account == nil {
 		return

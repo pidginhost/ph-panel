@@ -55,17 +55,24 @@ func (r *StaticRevisionsRepo) Find(ctx context.Context, accountID uuid.UUID) (*m
 }
 
 // Decide makes the first choice for an account that has none and returns the
-// one in force: on when the account has a live static site, whose rollback an
-// upgrade must not take away, otherwise off.
+// one in force: on when the account has versions of a static site, whose
+// rollback an upgrade must not take away, otherwise off.
 func (r *StaticRevisionsRepo) Decide(ctx context.Context, accountID uuid.UUID) (*models.StaticRevisions, error) {
 	if _, err := r.db.ExecContext(ctx, `
 		INSERT INTO static_revisions (account_id, enabled)
-		SELECT a.id, `+accountHasLiveSite+` FROM (SELECT $1::uuid AS id) a
+		SELECT a.id, `+accountHasVersions+` FROM (SELECT $1::uuid AS id) a
 		ON CONFLICT (account_id) DO NOTHING`, accountID); err != nil {
 		return nil, fmt.Errorf("decide the static revisions of %s: %w", accountID, err)
 	}
 	return r.Find(ctx, accountID)
 }
+
+// accountHasVersions is the condition that a live domain of the account a.id
+// has a live version, or one that was live and is still on the node: turning
+// a site off keeps them, with nothing but the deploys to tell of them.
+const accountHasVersions = `(` + accountHasLiveSite + ` OR
+		EXISTS (SELECT 1 FROM static_deploys p JOIN domains d ON d.id = p.domain_id
+		         WHERE d.account_id = a.id AND d.status <> 'deleted' AND p.state IN ('active', 'kept')))`
 
 // DecideMissing is Decide for every account that has no choice and whose node
 // reported at or after since that it keeps earlier versions. Deleted accounts
@@ -73,7 +80,7 @@ func (r *StaticRevisionsRepo) Decide(ctx context.Context, accountID uuid.UUID) (
 func (r *StaticRevisionsRepo) DecideMissing(ctx context.Context, since time.Time) error {
 	if _, err := r.db.ExecContext(ctx, `
 		INSERT INTO static_revisions (account_id, enabled)
-		SELECT a.id, `+accountHasLiveSite+`
+		SELECT a.id, `+accountHasVersions+`
 		  FROM accounts a JOIN node_health h ON h.node_id = a.node_id
 		 WHERE $1 = ANY(h.capabilities) AND h.received_at >= $2 AND a.status <> 'deleted'
 		   AND NOT EXISTS (SELECT 1 FROM static_revisions r WHERE r.account_id = a.id)
