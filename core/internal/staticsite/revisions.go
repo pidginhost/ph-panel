@@ -27,6 +27,9 @@ const (
 	// revisionsPushTime bounds the push of the choice, which may first wait
 	// for other work on the account.
 	revisionsPushTime = 2 * time.Minute
+	// activatePushTime bounds that push before an Activate, which needs most
+	// of the time the two share. It is one attempt of a push.
+	activatePushTime = 10 * time.Second
 	// applyRevisionsTime bounds ApplyRevisions. Only a call that gets through
 	// all sites of the account says that they are settled.
 	applyRevisionsTime = 15 * time.Minute
@@ -180,12 +183,53 @@ func (s *Service) readRevisions(ctx context.Context, node, account uuid.UUID, li
 	return state, err
 }
 
-// decideRevisions makes the first choice of an account whose node keeps
-// earlier versions, before a deploy: the site it publishes is not one the
-// account had.
-func (s *Service) decideRevisions(ctx context.Context, account *models.Account) error {
-	if _, err := s.revisionsChoice(ctx, account); !errors.Is(err, ErrNodeUnsupported) {
+// sendRevisions has the node store the account's choice before a call that
+// makes a version live, in at most limit. With an earlier choice the node
+// would delete the version that is replaced, and without any it would use its
+// release volume. A choice the node confirmed is not sent, nor is one to a node
+// that does not keep earlier versions. An account without a choice gets its
+// first one here, while the site it publishes is not yet one it had.
+//
+// After an error the caller must not go on. It is ErrNodeUnavailable when the
+// node did not take the choice.
+func (s *Service) sendRevisions(ctx context.Context, account *models.Account, limit time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	var sent int64
+	for {
+		// Read again after each push: the customer may have changed the
+		// choice since the push read it.
+		choice, err := s.revisionsChoice(ctx, account)
+		if errors.Is(err, ErrNodeUnsupported) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !choice.Pending() || choice.Version == sent {
+			return nil
+		}
+		if err := s.pushChoice(ctx, account, choice.Keep()); err != nil {
+			return fmt.Errorf("%w: send the choice of earlier versions: %w", ErrNodeUnavailable, err)
+		}
+		sent = choice.Version
+	}
+}
+
+// pushChoice sends the account and returns nil once the node has the setting
+// keep. The node is not asked first whether it has it: a push that timed out
+// may still wait there with an earlier choice, and only one sent after it is
+// applied after it.
+func (s *Service) pushChoice(ctx context.Context, account *models.Account, keep uint32) error {
+	err := s.pushAccount(ctx, account)
+	if !errors.Is(err, service.ErrAgentPushRejected) {
 		return err
+	}
+	// A push also fails for a stage that has nothing to do with static sites,
+	// and the node stores the setting all the same.
+	state, asked := s.readRevisions(ctx, nodeOf(account), account.ID, s.nodeTimeout)
+	if asked != nil || !state.GetSet() || state.GetKeep() != keep {
+		return errors.Join(err, asked)
 	}
 	return nil
 }

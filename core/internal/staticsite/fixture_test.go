@@ -117,6 +117,13 @@ type deployNode struct {
 	keeps      *uint32
 	tenants    []*agentv1.ChangeRequest
 	dropTenant error
+	// refuseTenant applies a tenant push and reports a failure, as a stage of
+	// it that has nothing to do with static sites. onTenant runs once a tenant
+	// push was applied.
+	refuseTenant bool
+	onTenant     func()
+	// keptAt is the setting each Deploy and Activate found, -1 for none.
+	keptAt []int
 	// revisions and revisionBytes are what the earlier versions take.
 	revisions     uint32
 	revisionBytes uint64
@@ -209,19 +216,46 @@ func pushCall(d *models.Domain, root, site string) string {
 	return call
 }
 
+func (n *deployNode) applyTenant(req *agentv1.ChangeRequest) (*agentv1.ChangeResult, error) {
+	n.mu.Lock()
+	n.tenants = append(n.tenants, req)
+	if n.dropTenant != nil {
+		defer n.mu.Unlock()
+		return nil, n.dropTenant
+	}
+	if set := req.GetTenant().GetStaticRevisions(); set != nil {
+		n.keeps = new(set.GetKeep())
+	}
+	hook, refuse := n.onTenant, n.refuseTenant
+	n.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return &agentv1.ChangeResult{Success: !refuse, Message: "an unrelated stage"}, nil
+}
+
+// noteKeep records the setting a call that makes a version live finds. The
+// caller holds n.mu.
+func (n *deployNode) noteKeep() {
+	keep := -1
+	if n.keeps != nil {
+		keep = int(*n.keeps)
+	}
+	n.keptAt = append(n.keptAt, keep)
+}
+
+func (n *deployNode) takeKept() []int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	out := n.keptAt
+	n.keptAt = nil
+	return out
+}
+
 func (n *deployNode) ApplyChange(_ context.Context, req *agentv1.ChangeRequest) (*agentv1.ChangeResult, error) {
 	d := req.GetDomain()
-	if tenant := req.GetTenant(); tenant != nil {
-		n.mu.Lock()
-		defer n.mu.Unlock()
-		n.tenants = append(n.tenants, req)
-		if n.dropTenant != nil {
-			return nil, n.dropTenant
-		}
-		if tenant.GetStaticRevisions() != nil {
-			keep := tenant.GetStaticRevisions().GetKeep()
-			n.keeps = &keep
-		}
+	if req.GetTenant() != nil {
+		return n.applyTenant(req)
 	}
 	if d == nil {
 		return &agentv1.ChangeResult{Success: true}, nil
@@ -278,6 +312,7 @@ func (n *deployNode) Deploy(ctx context.Context, req *agentv1.DeploySiteRequest)
 	n.mu.Lock()
 	n.calls = append(n.calls, "Deploy "+req.GetDomain())
 	n.requests = append(n.requests, req)
+	n.noteKeep()
 	hook := n.onDeploy
 	n.mu.Unlock()
 	if hook != nil {
@@ -439,6 +474,7 @@ func (n *deployNode) Activate(ctx context.Context, req *agentv1.ActivateSiteRequ
 	site, id := req.GetDomain(), req.GetReleaseId()
 	n.mu.Lock()
 	n.calls = append(n.calls, "Activate "+site)
+	n.noteKeep()
 	hook := n.onActivate
 	n.mu.Unlock()
 	if hook != nil {

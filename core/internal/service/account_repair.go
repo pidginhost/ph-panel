@@ -176,7 +176,7 @@ func (r *AccountRepairer) attempt(accountID uuid.UUID, attempt int) {
 		owed.mu.Unlock()
 	}
 	next := attempt + 1
-	finished := err == nil || errors.Is(err, errAgentPushRejected) || next == len(r.delays)
+	finished := err == nil || errors.Is(err, ErrAgentPushRejected) || next == len(r.delays)
 	if state.dirty && finished {
 		next = 0
 	} else if finished {
@@ -201,7 +201,7 @@ func (r *AccountRepairer) attempt(accountID uuid.UUID, attempt int) {
 		r.logger.Info("account state repaired", "account_id", accountID, "attempt", attempt+1)
 		return
 	}
-	if errors.Is(err, errAgentPushRejected) {
+	if errors.Is(err, ErrAgentPushRejected) {
 		r.logger.Warn("account state repair rejected; stopping retries",
 			"account_id", accountID, "attempt", attempt+1, "error", err)
 		return

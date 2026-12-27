@@ -2262,6 +2262,12 @@ confirms it. The wait between attempts grows to ten minutes. An account that is
 suspended or on billing hold waits until it is active again. After a move or a
 full restore the node has to confirm the choice again.
 
+A publish and going back do not wait for the confirmation, but the node must
+have the choice first, as it would otherwise delete the version that is
+replaced. The panel sends a choice that is not confirmed right before them. If
+the node does not take it, the publish is tried again like for a node that does
+not answer, and going back fails with the node as unavailable.
+
 **Upgrade order.** Upgrade the agent of a node with the panel or before it.
 Until the agent reports the capability the setting is not shown, no choice is
 stored and the node keeps one previous version as before.

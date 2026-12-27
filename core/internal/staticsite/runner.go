@@ -315,7 +315,7 @@ func (r *Runner) apply(ctx context.Context, dep *models.StaticDeploy) error {
 
 // makeLive is apply from the first call to the node on.
 func (r *Runner) makeLive(ctx context.Context, dep *models.StaticDeploy, domain *models.Domain, account *models.Account, limits Limits) error {
-	if err := r.svc.decideRevisions(ctx, account); err != nil {
+	if err := r.svc.sendRevisions(ctx, account, revisionsPushTime); err != nil {
 		return err
 	}
 	resp, err := r.deploy(ctx, dep, domain, account, limits)
@@ -434,6 +434,11 @@ func (r *Runner) ensureLive(ctx context.Context, dep *models.StaticDeploy, domai
 		present = nil // a list without the version just made says nothing
 	} else if live != nil && *live == dep.ID {
 		return present, nil, nil
+	}
+	// This replaces another version, and the choice may be a new one since
+	// the Deploy.
+	if err := r.svc.sendRevisions(ctx, account, revisionsPushTime); err != nil {
+		return nil, nil, err
 	}
 	var resp *agentv1.ActivateSiteResponse
 	err = r.svc.onNode(ctx, node, activateTime, func(ctx context.Context, client agentv1.SiteServiceClient) (err error) {

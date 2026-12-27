@@ -414,7 +414,8 @@ func (s *Service) makeLive(ctx context.Context, d *models.Domain, release, holde
 	return on, err
 }
 
-// switchOnNode has the node make release live. When the answer is lost, the
+// switchOnNode has the node make release live, once it has the account's
+// choice of earlier versions. When the answer is lost, the
 // node is asked what it did.
 func (s *Service) switchOnNode(ctx context.Context, d *models.Domain, release, holder uuid.UUID, acceptIncomplete bool) (*switchedRelease, error) {
 	account, err := s.account(ctx, d)
@@ -422,9 +423,18 @@ func (s *Service) switchOnNode(ctx context.Context, d *models.Domain, release, h
 		return nil, err
 	}
 	node, tenant := nodeOf(account), account.ID.String()
+	// The choice of earlier versions and the switch share the time.
+	switchCtx, cancel := context.WithTimeout(ctx, s.switchTime)
+	defer cancel()
+	if err := s.sendRevisions(switchCtx, account, activatePushTime); err != nil {
+		if errors.Is(err, ErrNodeUnavailable) && s.suspended(ctx, d) {
+			return nil, ErrAccountSuspended
+		}
+		return nil, err
+	}
 	var resp *agentv1.ActivateSiteResponse
 	var notAsked error
-	err = s.onNode(ctx, node, s.switchTime, func(ctx context.Context, client agentv1.SiteServiceClient) (err error) {
+	err = s.onNode(switchCtx, node, s.switchTime, func(ctx context.Context, client agentv1.SiteServiceClient) (err error) {
 		// Turning the site off removes the activation with it, so this
 		// answers both whether the site is on and whether it is still ours.
 		if notAsked = repo.NewStaticActivationRepo(s.db).Held(ctx, d.ID, holder); notAsked != nil {

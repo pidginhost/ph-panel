@@ -1188,7 +1188,7 @@ func (h *AgentPushHooks) onEmailCreated(ctx context.Context, e Event) {
 	h.dispatch(pushCtx, nodeID, req)
 	if err := result(); err != nil {
 		recordPushError(ctx, err)
-		if !errors.Is(err, errAgentPushRejected) {
+		if !errors.Is(err, ErrAgentPushRejected) {
 			h.repairMailDNS(ctx, e.AccountID, mailDomain)
 		}
 		return

@@ -114,7 +114,7 @@ func TestAccountRepairerKeepsFailuresDuringAttempt(t *testing.T) {
 					case "success":
 						return nil
 					case "rejected":
-						return errAgentPushRejected
+						return ErrAgentPushRejected
 					}
 				}
 				if calls <= len(accountRepairDelays) {
@@ -209,7 +209,7 @@ func TestAccountRepairerRemembersMailDNSAfterStopping(t *testing.T) {
 				owed = append(owed, []bool{repairOwesMailDNS(ctx, "old.example"), repairOwesMailDNS(ctx, "new.example")})
 				if fail {
 					if rejected {
-						return errAgentPushRejected
+						return ErrAgentPushRejected
 					}
 					return errors.New("mail DNS unavailable")
 				}
