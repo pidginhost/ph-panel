@@ -549,6 +549,19 @@ func (h *AgentPushHooks) onAccountCreated(ctx context.Context, e Event) {
 			"account_id", e.AccountID, "error", err)
 		return
 	}
+	// Only an event that names its node is sure to be delivered under the
+	// account's lock (orderedSiteHandler), where the last message has the
+	// last choice. An account created without a node has nothing to send.
+	if e.NodeID != nil {
+		revisions, err := h.staticRevisions(ctx, e.AccountID)
+		if err != nil {
+			recordPushError(ctx, err)
+			h.logger.Warn("agent push: static revisions lookup failed",
+				"account_id", e.AccountID, "error", err)
+			return
+		}
+		req.GetTenant().StaticRevisions = revisions
+	}
 	h.dispatch(ctx, nodeID, req)
 }
 
@@ -564,6 +577,11 @@ func trafficPause(a *models.Account) bool {
 // error instead of a request: without its plan the tenant would be
 // created with no limits, and without its state the domain would land
 // on the agent stripped.
+//
+// It leaves the choice of static revisions out, and the node keeps the one
+// it has. Installers and the resync send the request later and without the
+// account's lock; an older choice arriving last would have the node remove
+// versions the customer now keeps.
 func (h *AgentPushHooks) TenantCreateRequest(ctx context.Context, accountID uuid.UUID, account *models.Account, username string, domain *models.Domain) (*agentv1.ChangeRequest, error) {
 	if username == "" {
 		return nil, fmt.Errorf("account %s has no tenant username", accountID)
@@ -582,9 +600,6 @@ func (h *AgentPushHooks) TenantCreateRequest(ctx context.Context, accountID uuid
 		return nil, fmt.Errorf("look up dedicated addresses: %w", err)
 	}
 	tenant.Addresses = addrs
-	if tenant.StaticRevisions, err = h.staticRevisions(ctx, accountID); err != nil {
-		return nil, err
-	}
 	if account.PlanID != nil {
 		plan, err := h.plans.FindByID(ctx, *account.PlanID)
 		if err != nil {
@@ -627,7 +642,7 @@ func (h *AgentPushHooks) TenantCreateRequest(ctx context.Context, accountID uuid
 
 // staticRevisions is how many earlier versions of its static sites the
 // account keeps, or nil when it has no choice; the node then keeps the
-// setting it has.
+// setting it has. Only for a message sent under the account's lock.
 func (h *AgentPushHooks) staticRevisions(ctx context.Context, accountID uuid.UUID) (*agentv1.StaticRevisions, error) {
 	choice, err := h.revisions.Find(ctx, accountID)
 	if err != nil || choice == nil {

@@ -3,10 +3,15 @@ package service_test
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"os"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -17,84 +22,122 @@ import (
 	"github.com/pidginhost/ph-panel/core/internal/service"
 )
 
-// Every message with the whole account carries the choice. Without one the
-// field is absent, so that the node keeps what it has.
-func TestTenantCarriesRevisions(t *testing.T) {
+// lockProbe records the messages and whether the account row was locked while
+// the node handled each.
+type lockProbe struct {
+	recordingProvisioning
+	db     *sql.DB
+	mu     sync.Mutex
+	locked []bool
+}
+
+func (p *lockProbe) ApplyChange(ctx context.Context, req *agentv1.ChangeRequest) (*agentv1.ChangeResult, error) {
+	var id string
+	err := p.db.QueryRow(`SELECT id FROM accounts WHERE id=$1 FOR UPDATE NOWAIT`, req.TenantId).Scan(&id)
+	var pgErr *pq.Error
+	p.mu.Lock()
+	p.locked = append(p.locked, errors.As(err, &pgErr) && pgErr.Code == "55P03")
+	p.mu.Unlock()
+	return p.recordingProvisioning.ApplyChange(ctx, req)
+}
+
+// revisionsPush is an account on a node, with the hooks that push to it.
+type revisionsPush struct {
+	*staticPushFixture
+	node   *lockProbe
+	pusher *service.ApplyChangePusher
+	events *service.EventDispatcher
+	resync *service.NodePushService
+}
+
+func newRevisionsPush(t *testing.T) *revisionsPush {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("skipping integration test")
 	}
 	db := openPusherTestDB(t)
-	f := newStaticPushFixture(t, db)
+	f := &revisionsPush{staticPushFixture: newStaticPushFixture(t, db), node: &lockProbe{db: db}, events: service.NewEventDispatcher()}
 	planID := seedPlan(t, 1024, 100, 5, 128, 2048)
 	t.Cleanup(func() { _, _ = db.Exec(`UPDATE accounts SET plan_id=NULL WHERE id=$1`, f.accountID) })
 	_, err := db.Exec(`UPDATE accounts SET plan_id=$2 WHERE id=$1`, f.accountID, planID)
 	require.NoError(t, err)
+	f.pusher = service.NewApplyChangePusher(db, quietLogger(), nil)
+	f.pusher.WithDialer(startRecordingStub(t, f.node))
+	service.RegisterAgentPushHooks(f.events, service.NewAgentPushHooks(f.pusher, db, nil, quietLogger()))
+	f.resync = service.NewNodePushService(db, nil, f.events).WithPusher(f.pusher)
+	return f
+}
 
-	stub := &recordingProvisioning{}
-	pusher := service.NewApplyChangePusher(db, quietLogger(), nil)
-	pusher.WithDialer(startRecordingStub(t, stub))
-	hooks := service.NewAgentPushHooks(pusher, db, nil, quietLogger())
-	events := service.NewEventDispatcher()
-	service.RegisterAgentPushHooks(events, hooks)
-	resync := service.NewNodePushService(db, nil, events).WithPusher(pusher)
-	account := func() *models.Account {
-		a, err := repo.NewAccountRepo(db).FindByID(t.Context(), f.accountID)
-		require.NoError(t, err)
-		return a
+func (f *revisionsPush) account(t *testing.T) *models.Account {
+	t.Helper()
+	a, err := repo.NewAccountRepo(f.db).FindByID(t.Context(), f.accountID)
+	require.NoError(t, err)
+	return a
+}
+
+func (f *revisionsPush) choose(t *testing.T, enabled bool) {
+	t.Helper()
+	_, err := repo.NewStaticRevisionsRepo(f.db).Set(t.Context(), f.accountID, enabled)
+	require.NoError(t, err)
+}
+
+// emit sends an event the way account creation and account edits do.
+func (f *revisionsPush) emit(t *testing.T, events *service.EventDispatcher, typ service.EventType) error {
+	t.Helper()
+	e := service.Event{Type: typ, AccountID: f.accountID, Account: f.account(t), User: &models.User{Username: "alice"}}
+	if typ == service.EventAccountCreated {
+		e.NodeID = &f.nodeID
 	}
-	emit := func(typ service.EventType) func(context.Context) error {
-		return func(ctx context.Context) error {
-			ctx, result := service.SynchronousAgentPushes(ctx)
-			events.Emit(ctx, service.Event{Type: typ, AccountID: f.accountID, Account: account(), User: &models.User{Username: "alice"}})
-			return result()
-		}
-	}
+	ctx, result := service.SynchronousAgentPushes(t.Context())
+	events.Emit(ctx, e)
+	return result()
+}
+
+// Every push event with the whole account carries the choice, while the
+// account is locked, so that the last message has the last choice. Without a
+// choice the field is absent and the node keeps what it has. So it is in the
+// first message of a full sync, which is built and sent without the lock.
+func TestTenantCarriesRevisions(t *testing.T) {
+	f := newRevisionsPush(t)
+	wiring := service.WireEvents(f.db, f.pusher, nil, "", quietLogger())
 	senders := []struct {
-		name string
-		sent int
-		send func(context.Context) error
+		name     string
+		unlocked int // messages before the one with the choice
+		send     func(*testing.T) error
 	}{
-		{"create", 1, emit(service.EventAccountCreated)},
-		{"update", 1, emit(service.EventAccountUpdated)},
-		// The first message of a replay and the event that follows it.
-		{"full sync of the node", 2, func(ctx context.Context) error { return resync.PushNodeState(ctx, f.nodeID) }},
-		{"full sync of the account", 2, func(ctx context.Context) error { return resync.PushAccountState(ctx, f.accountID) }},
+		{"create", 0, func(t *testing.T) error { return f.emit(t, f.events, service.EventAccountCreated) }},
+		{"update", 0, func(t *testing.T) error { return f.emit(t, f.events, service.EventAccountUpdated) }},
+		{"full sync of the node", 1, func(t *testing.T) error { return f.resync.PushNodeState(t.Context(), f.nodeID) }},
+		{"full sync of the account", 1, func(t *testing.T) error { return f.resync.PushAccountState(t.Context(), f.accountID) }},
+		{"repair", 0, func(t *testing.T) error { return wiring.Replay.PushAccountState(t.Context(), f.accountID) }},
 	}
 	keep := func(n uint32) *uint32 { return &n }
 	for _, tc := range []struct {
 		name string
 		want *uint32
-		set  func() error
+		set  func()
 	}{
-		{"no choice", nil, func() error { return nil }},
-		{"on", keep(5), func() error {
-			_, err := repo.NewStaticRevisionsRepo(db).Set(t.Context(), f.accountID, true)
-			return err
-		}},
-		{"off", keep(0), func() error {
-			_, err := repo.NewStaticRevisionsRepo(db).Set(t.Context(), f.accountID, false)
-			return err
-		}},
+		{"no choice", nil, func() {}},
+		{"on", keep(5), func() { f.choose(t, true) }},
+		{"off", keep(0), func() { f.choose(t, false) }},
 	} {
-		require.NoError(t, tc.set())
+		tc.set()
 		for _, s := range senders {
 			t.Run(tc.name+"/"+s.name, func(t *testing.T) {
-				before := len(stub.snapshotRequests())
-				require.NoError(t, s.send(t.Context()))
-				var tenants []*agentv1.Tenant
-				for _, req := range stub.snapshotRequests()[before:] {
-					if req.GetTenant() != nil {
-						tenants = append(tenants, req.GetTenant())
-					}
-				}
-				require.Len(t, tenants, s.sent)
-				for _, tenant := range tenants {
-					if tc.want == nil {
-						assert.Nil(t, tenant.GetStaticRevisions())
+				before := len(f.node.snapshotRequests())
+				require.NoError(t, s.send(t))
+				sent := f.node.snapshotRequests()[before:]
+				require.Len(t, sent, s.unlocked+1)
+				for i, req := range sent {
+					require.NotNil(t, req.GetTenant())
+					got := req.GetTenant().GetStaticRevisions()
+					if i < s.unlocked || tc.want == nil {
+						assert.Nil(t, got)
 						continue
 					}
-					require.NotNil(t, tenant.GetStaticRevisions())
-					assert.Equal(t, *tc.want, tenant.GetStaticRevisions().GetKeep())
+					require.NotNil(t, got)
+					assert.Equal(t, *tc.want, got.GetKeep())
+					assert.True(t, f.node.locked[before+i], "sent under the account's lock")
 				}
 			})
 		}
@@ -104,24 +147,15 @@ func TestTenantCarriesRevisions(t *testing.T) {
 // A resync reads every account of the node before it sends the first. A
 // choice made in between must not be undone on the node.
 func TestResyncSendsTheChoiceMadeMeanwhile(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping integration test")
-	}
-	db := openPusherTestDB(t)
-	f := newStaticPushFixture(t, db)
-	second := seedAccountOnNode(t, f.nodeID)
-	accounts := []uuid.UUID{f.accountID, second}
-	revisions := repo.NewStaticRevisionsRepo(db)
+	f := newRevisionsPush(t)
+	accounts := []uuid.UUID{f.accountID, seedAccountOnNode(t, f.nodeID)}
+	revisions := repo.NewStaticRevisionsRepo(f.db)
 	for _, id := range accounts {
 		_, err := revisions.Set(t.Context(), id, false)
 		require.NoError(t, err)
 	}
-	stub := &recordingProvisioning{}
-	pusher := service.NewApplyChangePusher(db, quietLogger(), nil)
-	pusher.WithDialer(startRecordingStub(t, stub))
-	events := service.NewEventDispatcher()
-	// Runs between the first account's message and the second's.
-	events.On(service.EventAccountCreated, func(ctx context.Context, e service.Event) {
+	// Runs after the first account's messages and before the second's.
+	f.events.On(service.EventAccountCreated, func(ctx context.Context, e service.Event) {
 		for _, id := range accounts {
 			if id != e.AccountID {
 				_, err := revisions.Set(ctx, id, true)
@@ -129,30 +163,67 @@ func TestResyncSendsTheChoiceMadeMeanwhile(t *testing.T) {
 			}
 		}
 	})
-	require.NoError(t, service.NewNodePushService(db, nil, events).WithPusher(pusher).PushNodeState(t.Context(), f.nodeID))
-	reqs := stub.snapshotRequests()
-	require.Len(t, reqs, 2)
-	assert.EqualValues(t, 0, reqs[0].GetTenant().GetStaticRevisions().GetKeep())
-	assert.EqualValues(t, 5, reqs[1].GetTenant().GetStaticRevisions().GetKeep())
+	require.NoError(t, f.resync.PushNodeState(t.Context(), f.nodeID))
+	reqs := f.node.snapshotRequests()
+	require.Len(t, reqs, 4)
+	require.Equal(t, reqs[0].TenantId, reqs[1].TenantId)
+	require.Equal(t, reqs[2].TenantId, reqs[3].TenantId)
+	for _, i := range []int{0, 2} {
+		assert.Nil(t, reqs[i].GetTenant().GetStaticRevisions())
+	}
+	for i, want := range map[int]uint32{1: 0, 3: 5} {
+		require.NotNil(t, reqs[i].GetTenant().GetStaticRevisions())
+		assert.Equal(t, want, reqs[i].GetTenant().GetStaticRevisions().GetKeep())
+	}
 }
 
-// A choice that cannot be read fails the message like any other state.
-func TestTenantCreateFailsWithoutTheRevisionsChoice(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping integration test")
+// Installers and the resync send this request later and without the
+// account's lock, when the choice may be another one.
+func TestTenantCreateRequestLeavesRevisionsOut(t *testing.T) {
+	f := newRevisionsPush(t)
+	hooks := service.NewAgentPushHooks(nil, f.db, nil, quietLogger())
+	for _, set := range []func(){func() {}, func() { f.choose(t, true) }, func() { f.choose(t, false) }} {
+		set()
+		req, err := hooks.TenantCreateRequest(t.Context(), f.accountID, f.account(t), "alice", nil)
+		require.NoError(t, err)
+		assert.Nil(t, req.GetTenant().GetStaticRevisions())
 	}
-	db := openPusherTestDB(t)
-	f := newStaticPushFixture(t, db)
-	account, err := repo.NewAccountRepo(db).FindByID(t.Context(), f.accountID)
+}
+
+// An account created without a node is not delivered under the lock, so its
+// message has no choice, should the account have a node by then.
+func TestCreateWithoutANodeLeavesRevisionsOut(t *testing.T) {
+	f := newRevisionsPush(t)
+	f.choose(t, true)
+	ctx, result := service.SynchronousAgentPushes(t.Context())
+	f.events.Emit(ctx, service.Event{Type: service.EventAccountCreated, AccountID: f.accountID, Account: f.account(t), User: &models.User{Username: "alice"}})
+	require.NoError(t, result())
+	reqs := f.node.snapshotRequests()
+	require.Len(t, reqs, 1)
+	assert.Nil(t, reqs[0].GetTenant().GetStaticRevisions())
+}
+
+// A choice that cannot be read fails the push like any other state.
+func TestRevisionsReadFailureFailsThePush(t *testing.T) {
+	f := newRevisionsPush(t)
+	hidden := "hidden_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	_, err := f.db.Exec(`CREATE SCHEMA ` + hidden + `; CREATE TABLE ` + hidden + `.static_revisions (unrelated int)`)
 	require.NoError(t, err)
-	// A table of this connection only hides the real one.
-	broken := openPusherTestDB(t)
-	broken.SetMaxOpenConns(1)
-	_, err = broken.Exec(`CREATE TEMP TABLE static_revisions (unrelated int)`)
+	t.Cleanup(func() { _, _ = f.db.Exec(`DROP SCHEMA ` + hidden + ` CASCADE`) })
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		dsn = "postgres://phpanel:phpanel@localhost:5432/phpanel?sslmode=disable"
+	}
+	// Every connection finds that table first.
+	broken, err := sql.Open("postgres", dsn+"&search_path="+hidden+",public")
 	require.NoError(t, err)
-	req, err := service.NewAgentPushHooks(nil, broken, nil, quietLogger()).TenantCreateRequest(t.Context(), f.accountID, account, "alice", nil)
-	require.ErrorContains(t, err, "static revisions")
-	require.Nil(t, req)
+	t.Cleanup(func() { _ = broken.Close() })
+	events := service.NewEventDispatcher()
+	service.RegisterAgentPushHooks(events, service.NewAgentPushHooks(f.pusher, broken, nil, quietLogger()))
+	for _, typ := range []service.EventType{service.EventAccountCreated, service.EventAccountUpdated} {
+		require.ErrorContains(t, f.emit(t, events, typ), "static revisions", typ)
+	}
+	assert.Empty(t, f.node.snapshotRequests())
 }
 
 // confirmedChoice stores a choice that the account's node confirmed.

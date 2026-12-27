@@ -2792,3 +2792,55 @@ func TestInstallWordPressRejectsMissingUser(t *testing.T) {
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM databases WHERE account_id=$1`, accountID).Scan(&count))
 	require.Zero(t, count, "a missing user must fail before storing an install database")
 }
+
+// Both installers build the account's message before they connect to the node
+// and send it without the account's lock. A choice of static revisions made
+// in between must not be overwritten on the node with the one before.
+func TestInstallersLeaveTheRevisionsChoiceOut(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	for _, installer := range []string{"app", "wordpress"} {
+		t.Run(installer, func(t *testing.T) {
+			_, db, userID, accountID := setupAccountRouter(t)
+			t.Cleanup(func() { _ = db.Close() })
+			placeAccountOnAgentNode(t, db, accountID)
+			revisions := repo.NewStaticRevisionsRepo(db)
+			_, err := revisions.Set(t.Context(), accountID, false)
+			require.NoError(t, err)
+
+			stub := &installAgentStub{installStatusState: agentv1.InstallJobState_SUCCEEDED, installStatusFound: true}
+			dial := startInstallAgentStub(t, stub)
+			changed := false
+			router := accountRouterWithInstallDialer(t, db, func(id uuid.UUID, url string) (*agentclient.Client, error) {
+				if !changed {
+					changed = true
+					if _, err := revisions.Set(t.Context(), accountID, true); err != nil {
+						return nil, err
+					}
+				}
+				return dial(id, url)
+			})
+			domainID, token := mainDomainID(t, db, accountID), accountToken(t, userID)
+			if installer == "app" {
+				slug := "rev-test-" + uuid.NewString()[:8]
+				seedInstallCatalogEntry(t, db, slug, makeNoDBManifest(slug), true)
+				rec := doInstall(t, router, token, domainID, slug, installBody(map[string]string{"site_title": "My Site"}, "/rev", ""))
+				require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+			} else {
+				// This node cannot install WordPress, which it is asked last.
+				doJSON(t, router, token, "POST", "/domains/"+domainID+"/install/wordpress",
+					`{"path":"/","title":"Blog","admin_user":"admin","admin_email":"admin@example.com","admin_password":"correct-horse-battery"}`)
+			}
+			require.True(t, changed)
+			var tenants []*agentv1.Tenant
+			for _, req := range stub.snapApplyReqs() {
+				if req.GetTenant() != nil {
+					tenants = append(tenants, req.GetTenant())
+				}
+			}
+			require.Len(t, tenants, 1)
+			require.Nil(t, tenants[0].GetStaticRevisions())
+		})
+	}
+}

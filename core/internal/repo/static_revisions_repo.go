@@ -60,8 +60,7 @@ func (r *StaticRevisionsRepo) Find(ctx context.Context, accountID uuid.UUID) (*m
 func (r *StaticRevisionsRepo) Decide(ctx context.Context, accountID uuid.UUID) (*models.StaticRevisions, error) {
 	if _, err := r.db.ExecContext(ctx, `
 		INSERT INTO static_revisions (account_id, enabled)
-		VALUES ($1, EXISTS (SELECT 1 FROM static_sites s JOIN domains d ON d.id = s.domain_id
-		                     WHERE d.account_id = $1 AND d.status <> 'deleted' AND s.active_release IS NOT NULL))
+		VALUES ($1, `+accountHasLiveSite+`)
 		ON CONFLICT (account_id) DO NOTHING`, accountID); err != nil {
 		return nil, fmt.Errorf("decide the static revisions of %s: %w", accountID, err)
 	}
