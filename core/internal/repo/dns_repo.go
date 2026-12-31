@@ -41,8 +41,18 @@ func (r *DnsZoneRepo) FindByDomainID(ctx context.Context, domainID uuid.UUID) (*
 
 // FindByDomainIDTx is FindByDomainID in the caller's transaction.
 func (r *DnsZoneRepo) FindByDomainIDTx(ctx context.Context, q DBTX, domainID uuid.UUID) (*models.DnsZone, error) {
+	return findZoneByDomainID(ctx, q, domainID, "")
+}
+
+// LockByDomainIDTx is FindByDomainIDTx, taking the row lock that record
+// changes in the zone hold until tx ends.
+func (r *DnsZoneRepo) LockByDomainIDTx(ctx context.Context, tx *sql.Tx, domainID uuid.UUID) (*models.DnsZone, error) {
+	return findZoneByDomainID(ctx, tx, domainID, " FOR UPDATE")
+}
+
+func findZoneByDomainID(ctx context.Context, q DBTX, domainID uuid.UUID, lock string) (*models.DnsZone, error) {
 	row := q.QueryRowContext(ctx,
-		`SELECT `+zoneColumns+` FROM dns_zones WHERE domain_id=$1`, domainID)
+		`SELECT `+zoneColumns+` FROM dns_zones WHERE domain_id=$1`+lock, domainID)
 	z, err := scanZone(row)
 	if err == sql.ErrNoRows {
 		return nil, nil

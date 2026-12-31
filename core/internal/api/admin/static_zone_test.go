@@ -183,6 +183,52 @@ func TestAdminEnableStaticZoneRepeatAddsCAA(t *testing.T) {
 	assert.False(t, f.pushed[1].Replay)
 }
 
+// The nameserver that joined the fleet after the zone gets its address, and
+// the change is published and audited as one.
+func TestAdminEnableStaticZoneAddsNameserver(t *testing.T) {
+	f := newStaticZoneAPI(t)
+	fleet := func(names ...string) {
+		t.Helper()
+		nodes := map[string]uuid.UUID{"ns1": f.web.ID, "ns2": f.ns2.ID}
+		entries := []service.FleetNameserver{}
+		for _, name := range names {
+			entries = append(entries, service.FleetNameserver{Name: name + "." + f.site.Name, NodeID: nodes[name]})
+		}
+		raw, err := json.Marshal(map[string]any{"version": 1, "revision": 1, "entries": entries})
+		require.NoError(t, err)
+		f.exec(t, `UPDATE system_settings SET value = $2 WHERE key = $1`, service.FleetNameserversKey, string(raw))
+	}
+	fleet("ns2")
+	require.Equal(t, http.StatusCreated, f.enable(t, f.site.ID.String()).Code)
+	fleet("ns1", "ns2")
+
+	rec := f.enable(t, f.site.ID.String())
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Contains(t, f.records(t), "ns1 A 192.0.2.10")
+	require.Len(t, f.pushed, 2)
+	assert.False(t, f.pushed[1].Replay)
+	path := "/domains/" + f.site.ID.String() + "/dns"
+	assert.Equal(t, zoneData(t, nodeTypeRequest(t, f.router, f.token, http.MethodGet, path, "")), zoneData(t, rec))
+
+	require.Equal(t, http.StatusOK, f.enable(t, f.site.ID.String()).Code)
+	require.Len(t, f.pushed, 3)
+	assert.True(t, f.pushed[2].Replay)
+	f.audit.Flush()
+	var details []string
+	rows, err := f.db.Query(`SELECT a.details->>'nameservers' FROM audit_logs a JOIN dns_zones z ON a.resource_id = z.id::text
+		WHERE a.resource_type = 'dns_zone' AND a.action = 'update' AND z.domain_id = $1`, f.site.ID)
+	require.NoError(t, err)
+	defer rows.Close() //nolint:errcheck
+	for rows.Next() {
+		var d string
+		require.NoError(t, rows.Scan(&d))
+		details = append(details, d)
+	}
+	require.NoError(t, rows.Err())
+	require.Equal(t, []string{"ns1." + f.site.Name}, details)
+	assert.Equal(t, 1, f.audits(t))
+}
+
 func TestAdminEnableStaticZoneRefusals(t *testing.T) {
 	for name, tc := range map[string]struct {
 		status int

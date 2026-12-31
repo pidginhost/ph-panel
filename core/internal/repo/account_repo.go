@@ -183,8 +183,19 @@ func (r *AccountRepo) FindByID(ctx context.Context, id uuid.UUID) (*models.Accou
 // enough for both and still lets other transactions insert rows that
 // reference the account.
 func (r *AccountRepo) FindByIDForUpdate(ctx context.Context, id uuid.UUID) (*models.Account, error) {
+	return r.findByIDLocked(ctx, id, "FOR NO KEY UPDATE")
+}
+
+// FindByIDForShare loads the account and holds off its edits, plan changes
+// and jobs until the caller's transaction ends, without excluding others that
+// only need it unchanged.
+func (r *AccountRepo) FindByIDForShare(ctx context.Context, id uuid.UUID) (*models.Account, error) {
+	return r.findByIDLocked(ctx, id, "FOR SHARE")
+}
+
+func (r *AccountRepo) findByIDLocked(ctx context.Context, id uuid.UUID, lock string) (*models.Account, error) {
 	row := r.db.QueryRowContext(ctx,
-		fmt.Sprintf(`SELECT %s FROM accounts WHERE id = $1 FOR NO KEY UPDATE`, accountColumns), id,
+		fmt.Sprintf(`SELECT %s FROM accounts WHERE id = $1 %s`, accountColumns, lock), id,
 	)
 	a, err := scanAccount(row)
 	if err == sql.ErrNoRows {

@@ -72,6 +72,12 @@ func (f *staticZoneFixture) staticAccount(t *testing.T) uuid.UUID {
 	return account
 }
 
+func (f *staticZoneFixture) exec(t *testing.T, query string, args ...any) {
+	t.Helper()
+	_, err := f.db.Exec(query, args...)
+	require.NoError(t, err)
+}
+
 // addSite creates the site the way the account API does.
 func (f *staticZoneFixture) addSite(t *testing.T, name string) *models.Domain {
 	t.Helper()
@@ -134,9 +140,9 @@ func TestEnableStaticZone(t *testing.T) {
 	require.NoError(t, f.names.AddName(t.Context(), f.site, other))
 	require.Zero(t, zoneCount(t, f.db, f.site.ID), "adding a static site creates no zone")
 
-	zone, created, err := f.creator.EnableStaticZone(t.Context(), f.site.ID)
+	zone, change, err := f.creator.EnableStaticZone(t.Context(), f.site.ID)
 	require.NoError(t, err)
-	require.True(t, created)
+	require.Equal(t, service.StaticZoneChange{Created: true}, change)
 	require.Equal(t, f.site.ID, zone.DomainID)
 	require.Equal(t, models.DnsZoneStatusActive, zone.Status)
 	require.Equal(t, []string{"ns1." + f.site.Name + ".", "ns2." + f.site.Name + "."}, []string(zone.Nameservers))
@@ -148,39 +154,214 @@ func TestEnableStaticZone(t *testing.T) {
 }
 
 // Without a www name on the site nothing answers there, so it gets no
-// address. An IPv6 address of the site's node is published for every name.
+// address. The node answers for sites on a dedicated IPv6 address only, so
+// its own is published for nameserver names alone.
 func TestEnableStaticZoneNamesAndIPv6(t *testing.T) {
 	f := newStaticZoneFixture(t, "a.shop.")
-	_, err := f.db.Exec(`UPDATE nodes SET ipv6_address = '2001:db8::10' WHERE id = $1`, f.web.ID)
-	require.NoError(t, err)
-	// Nameservers outside the zone get no address in it.
-	f.bindFleet(t, service.FleetNameserver{Name: "ns1.fleet.test", NodeID: f.web.ID}, service.FleetNameserver{Name: "ns2.fleet.test", NodeID: uuid.New()})
+	f.exec(t, `UPDATE nodes SET ipv6_address = '2001:db8::10' WHERE id = $1`, f.web.ID)
+	// A nameserver outside the zone gets no address in it.
+	f.bindFleet(t, f.fleet()[0], service.FleetNameserver{Name: "ns2.fleet.test", NodeID: uuid.New()})
 
-	_, created, err := f.creator.EnableStaticZone(t.Context(), f.site.ID)
+	_, change, err := f.creator.EnableStaticZone(t.Context(), f.site.ID)
 	require.NoError(t, err)
-	require.True(t, created)
+	require.Equal(t, service.StaticZoneChange{Created: true}, change)
 	require.Equal(t, []string{
 		"@ 3600 A 192.0.2.10",
-		"@ 3600 AAAA 2001:db8::10",
-		"@ 3600 NS ns1.fleet.test.",
+		"@ 3600 NS ns1." + f.site.Name + ".",
 		"@ 3600 NS ns2.fleet.test.",
 		"a.shop 3600 A 192.0.2.10",
-		"a.shop 3600 AAAA 2001:db8::10",
+		"ns1 3600 A 192.0.2.10",
+		"ns1 3600 AAAA 2001:db8::10",
 	}, f.records(t, f.site.ID))
+}
+
+// A nameserver can join the fleet after the zone was made. Nobody may write
+// its record by hand then, so the same request adds it.
+func TestEnableStaticZoneAddsNewNameservers(t *testing.T) {
+	f := newStaticZoneFixture(t)
+	fleet := f.fleet()
+	f.bindFleet(t, fleet[1])
+	first, _, err := f.creator.EnableStaticZone(t.Context(), f.site.ID)
+	require.NoError(t, err)
+	before := f.records(t, f.site.ID)
+	require.NotContains(t, before, "ns1 3600 A 192.0.2.10")
+
+	f.bindFleet(t, fleet...)
+	// The address an existing nameserver has is not this request's to change.
+	f.exec(t, `UPDATE nodes SET ip_address = '192.0.2.21', ipv6_address = '' WHERE id = $1`, f.ns2.ID)
+	f.exec(t, `UPDATE nodes SET ip_address = '' WHERE id = $1`, f.web.ID)
+	_, _, err = f.creator.EnableStaticZone(t.Context(), f.site.ID)
+	require.ErrorIs(t, err, service.ErrNodeAddressMissing)
+	require.Equal(t, before, f.records(t, f.site.ID))
+
+	f.exec(t, `UPDATE nodes SET ip_address = '192.0.2.10', ipv6_address = '2001:db8::10' WHERE id = $1`, f.web.ID)
+	second, change, err := f.creator.EnableStaticZone(t.Context(), f.site.ID)
+	require.NoError(t, err)
+	require.Equal(t, service.StaticZoneChange{AddedNameservers: []string{"ns1." + f.site.Name}}, change)
+	require.Equal(t, first.ID, second.ID)
+	require.Equal(t, first.Serial+1, second.Serial, "two new records raise the serial once")
+	want := append(before, "ns1 3600 A 192.0.2.10", "ns1 3600 AAAA 2001:db8::10")
+	sort.Strings(want)
+	require.Equal(t, want, f.records(t, f.site.ID))
+
+	third, change, err := f.creator.EnableStaticZone(t.Context(), f.site.ID)
+	require.NoError(t, err)
+	require.Zero(t, change)
+	require.Equal(t, second, third)
+	require.Equal(t, want, f.records(t, f.site.ID))
+
+	// A complete zone needs neither the nameservers' nodes nor a fleet.
+	fleet[1].NodeID = uuid.New()
+	f.bindFleet(t, fleet...)
+	_, change, err = f.creator.EnableStaticZone(t.Context(), f.site.ID)
+	require.NoError(t, err)
+	require.Zero(t, change)
+	setNameservers(t, f.db)
+	_, change, err = f.creator.EnableStaticZone(t.Context(), f.site.ID)
+	require.NoError(t, err)
+	require.Zero(t, change)
+}
+
+// dedicate returns a plan with dedicated addresses, which the pool of the
+// site's node has.
+func (f *staticZoneFixture) dedicate(t *testing.T) *models.Plan {
+	t.Helper()
+	for _, addr := range []string{"192.0.2.99", "2001:db8::99"} {
+		_, err := repo.NewNodeIPRepo(f.db).Add(t.Context(), f.web.ID, addr, "")
+		require.NoError(t, err)
+	}
+	return f.plan(t, true)
+}
+
+func (f *staticZoneFixture) plan(t *testing.T, dedicated bool) *models.Plan {
+	t.Helper()
+	plan := &models.Plan{Name: "Static " + uuid.NewString()[:8], Kind: models.KindStatic, MaxDomains: 10, DedicatedIP: dedicated}
+	require.NoError(t, repo.NewPlanRepo(f.db).Create(t.Context(), plan))
+	t.Cleanup(func() {
+		f.exec(t, `UPDATE accounts SET plan_id = NULL WHERE plan_id = $1`, plan.ID)
+		f.exec(t, `UPDATE users SET plan_id = NULL WHERE plan_id = $1`, plan.ID)
+		f.exec(t, `DELETE FROM plans WHERE id = $1`, plan.ID)
+	})
+	return plan
+}
+
+// A plan change that gives the account its own addresses either comes first
+// and is in the zone, or comes after the zone and updates it.
+func TestEnableStaticZoneWaitsForAddressChange(t *testing.T) {
+	f := newStaticZoneFixture(t, "www.")
+	plan := f.dedicate(t)
+	tx, err := f.db.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	defer tx.Rollback() //nolint:errcheck
+	account, err := service.LockAccountForChange(t.Context(), tx, f.accountID)
+	require.NoError(t, err)
+	account.PlanID = &plan.ID
+	_, err = service.SyncDedicatedIPs(t.Context(), tx, account, true)
+	require.NoError(t, err)
+	var pid int
+	require.NoError(t, tx.QueryRow(`SELECT pg_backend_pid()`).Scan(&pid))
+
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := f.creator.EnableStaticZone(t.Context(), f.site.ID)
+		done <- err
+	}()
+	finished := false
+	require.Eventually(t, func() bool {
+		select {
+		case err := <-done:
+			finished = true
+			done <- err
+			return true
+		default:
+		}
+		var blocked bool
+		err := f.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))`, pid).Scan(&blocked)
+		return err == nil && blocked
+	}, 10*time.Second, 10*time.Millisecond)
+	require.False(t, finished, "the zone must wait for the account's change")
+	require.NoError(t, tx.Commit())
+	require.NoError(t, <-done)
+	got := f.records(t, f.site.ID)
+	for _, want := range []string{"@ 3600 A 192.0.2.99", "@ 3600 AAAA 2001:db8::99", "www 3600 A 192.0.2.99", "www 3600 AAAA 2001:db8::99", "ns1 3600 A 192.0.2.10"} {
+		require.Contains(t, got, want)
+	}
+}
+
+// The DNS pass after an address change locks the zone, the domain and the
+// account, in that order, and holds them while it works.
+func TestEnableStaticZoneBesideDNSPass(t *testing.T) {
+	f := newStaticZoneFixture(t)
+	zone, _, err := f.creator.EnableStaticZone(t.Context(), f.site.ID)
+	require.NoError(t, err)
+	done := make(chan error, 1)
+	err = repo.NewDnsRecordRepo(f.db).WithZoneLock(t.Context(), zone.ID, func(records *repo.DnsRecordRepo) error {
+		var pid int
+		if err := records.Query().QueryRowContext(t.Context(), `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+			return err
+		}
+		go func() {
+			_, _, err := f.creator.EnableStaticZone(t.Context(), f.site.ID)
+			done <- err
+		}()
+		require.Eventually(t, func() bool {
+			var blocked bool
+			err := f.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))`, pid).Scan(&blocked)
+			return err == nil && blocked
+		}, 10*time.Second, 10*time.Millisecond)
+		if _, err := records.LockDomain(t.Context()); err != nil {
+			return err
+		}
+		_, err := records.LockAccountDNSNode(t.Context(), f.accountID)
+		return err
+	})
+	require.NoError(t, err)
+	require.NoError(t, <-done)
+}
+
+// The site's names follow the account to its own addresses and back.
+func TestStaticZoneFollowsDedicatedAddresses(t *testing.T) {
+	f := newStaticZoneFixture(t, "www.")
+	_, _, err := f.creator.EnableStaticZone(t.Context(), f.site.ID)
+	require.NoError(t, err)
+	// A name added later gets its records by hand; this one has none yet.
+	require.NoError(t, f.names.AddName(t.Context(), f.site, "later."+f.site.Name))
+	want := f.wantRecords()
+
+	events := service.NewEventDispatcher()
+	service.RegisterDNSHooks(events, repo.NewDnsZoneRepo(f.db), repo.NewDnsRecordRepo(f.db), repo.NewDomainRepo(f.db),
+		repo.NewNodeRepo(f.db), repo.NewAccountRepo(f.db), f.creator)
+	accounts := service.NewAccountService(f.db, nil, events)
+	ctx, _ := service.SynchronousAgentPushes(t.Context())
+
+	_, _, _, err = accounts.ChangeAccountPlan(ctx, f.accountID, f.dedicate(t).ID)
+	require.NoError(t, err)
+	dedicated := []string{
+		"@ 3600 A 192.0.2.99", "@ 3600 AAAA 2001:db8::99",
+		"@ 3600 NS ns1." + f.site.Name + ".", "@ 3600 NS ns2." + f.site.Name + ".",
+		"ns1 3600 A 192.0.2.10", "ns2 3600 A 192.0.2.20", "ns2 3600 AAAA 2001:db8::20",
+		"www 3600 A 192.0.2.99", "www 3600 AAAA 2001:db8::99",
+	}
+	sort.Strings(dedicated)
+	require.Equal(t, dedicated, f.records(t, f.site.ID))
+
+	_, _, _, err = accounts.ChangeAccountPlan(ctx, f.accountID, f.plan(t, false).ID)
+	require.NoError(t, err)
+	require.Equal(t, want, f.records(t, f.site.ID))
 }
 
 func TestEnableStaticZoneTwice(t *testing.T) {
 	t.Run("one after the other", func(t *testing.T) {
 		f := newStaticZoneFixture(t, "www.")
-		first, created, err := f.creator.EnableStaticZone(t.Context(), f.site.ID)
+		first, change, err := f.creator.EnableStaticZone(t.Context(), f.site.ID)
 		require.NoError(t, err)
-		require.True(t, created)
+		require.Equal(t, service.StaticZoneChange{Created: true}, change)
 		// Names added later get their records by hand.
 		require.NoError(t, f.names.AddName(t.Context(), f.site, "later."+f.site.Name))
 
-		again, created, err := f.creator.EnableStaticZone(t.Context(), f.site.ID)
+		again, change, err := f.creator.EnableStaticZone(t.Context(), f.site.ID)
 		require.NoError(t, err)
-		require.False(t, created)
+		require.Zero(t, change)
 		require.Equal(t, first, again)
 		require.Equal(t, f.wantRecords(), f.records(t, f.site.ID))
 	})
@@ -188,14 +369,14 @@ func TestEnableStaticZoneTwice(t *testing.T) {
 		f := newStaticZoneFixture(t, "www.")
 		const callers = 8
 		zones := make([]*models.DnsZone, callers)
-		created := make([]bool, callers)
+		changes := make([]service.StaticZoneChange, callers)
 		errs := make([]error, callers)
 		start := make(chan struct{})
 		var wg sync.WaitGroup
 		for i := range callers {
 			wg.Go(func() {
 				<-start
-				zones[i], created[i], errs[i] = f.creator.EnableStaticZone(t.Context(), f.site.ID)
+				zones[i], changes[i], errs[i] = f.creator.EnableStaticZone(t.Context(), f.site.ID)
 			})
 		}
 		close(start)
@@ -204,7 +385,7 @@ func TestEnableStaticZoneTwice(t *testing.T) {
 		for i := range callers {
 			require.NoError(t, errs[i])
 			require.Equal(t, zones[0], zones[i])
-			if created[i] {
+			if changes[i].Created {
 				creators++
 			}
 		}
@@ -215,11 +396,6 @@ func TestEnableStaticZoneTwice(t *testing.T) {
 }
 
 func TestEnableStaticZoneRefusals(t *testing.T) {
-	exec := func(t *testing.T, f *staticZoneFixture, query string, args ...any) {
-		t.Helper()
-		_, err := f.db.Exec(query, args...)
-		require.NoError(t, err)
-	}
 	for name, tc := range map[string]struct {
 		want error
 		// prepare returns the domain to turn on when it is not the site.
@@ -227,7 +403,7 @@ func TestEnableStaticZoneRefusals(t *testing.T) {
 	}{
 		"hosting account": {service.ErrNotStaticAccount, func(t *testing.T, f *staticZoneFixture) uuid.UUID {
 			d := seedZoneCreatorDomain(t, f.db)
-			exec(t, f, `UPDATE domains SET name = $2 WHERE id = $1`, d.ID, "host-"+uuid.NewString()[:8]+".example")
+			f.exec(t, `UPDATE domains SET name = $2 WHERE id = $1`, d.ID, "host-"+uuid.NewString()[:8]+".example")
 			return d.ID
 		}},
 		"alias": {service.ErrDomainIsAlias, func(t *testing.T, f *staticZoneFixture) uuid.UUID {
@@ -241,7 +417,7 @@ func TestEnableStaticZoneRefusals(t *testing.T) {
 			return f.addSite(t, "shop."+f.site.Name).ID
 		}},
 		"node without DNS": {service.ErrNodeDNSDisabled, func(t *testing.T, f *staticZoneFixture) uuid.UUID {
-			exec(t, f, `UPDATE nodes SET dns_enabled = false WHERE id = $1`, f.web.ID)
+			f.exec(t, `UPDATE nodes SET dns_enabled = false WHERE id = $1`, f.web.ID)
 			return uuid.Nil
 		}},
 		"no fleet nameservers": {service.ErrFleetNameserversUnset, func(t *testing.T, f *staticZoneFixture) uuid.UUID {
@@ -255,19 +431,19 @@ func TestEnableStaticZoneRefusals(t *testing.T) {
 			return uuid.Nil
 		}},
 		"nameserver without an address": {service.ErrNodeAddressMissing, func(t *testing.T, f *staticZoneFixture) uuid.UUID {
-			exec(t, f, `UPDATE nodes SET ip_address = '', ipv6_address = '' WHERE id = $1`, f.ns2.ID)
+			f.exec(t, `UPDATE nodes SET ip_address = '', ipv6_address = '' WHERE id = $1`, f.ns2.ID)
 			return uuid.Nil
 		}},
 		"nameserver with an invalid address": {service.ErrNodeAddressMissing, func(t *testing.T, f *staticZoneFixture) uuid.UUID {
-			exec(t, f, `UPDATE nodes SET ip_address = 'ns2.example.net' WHERE id = $1`, f.ns2.ID)
+			f.exec(t, `UPDATE nodes SET ip_address = 'ns2.example.net' WHERE id = $1`, f.ns2.ID)
 			return uuid.Nil
 		}},
 		"removed domain": {service.ErrDomainRemoved, func(t *testing.T, f *staticZoneFixture) uuid.UUID {
-			exec(t, f, `UPDATE domains SET status = 'deleted' WHERE id = $1`, f.site.ID)
+			f.exec(t, `UPDATE domains SET status = 'deleted' WHERE id = $1`, f.site.ID)
 			return uuid.Nil
 		}},
 		"zone still being removed": {service.ErrZoneDeletionPending, func(t *testing.T, f *staticZoneFixture) uuid.UUID {
-			exec(t, f, `INSERT INTO dns_cluster_tombstones (deletion_id, zone, node_id, account_id, is_primary, tenant_deleted, primary_delete)
+			f.exec(t, `INSERT INTO dns_cluster_tombstones (deletion_id, zone, node_id, account_id, is_primary, tenant_deleted, primary_delete)
 				VALUES ($1, $2, $3, $4, false, false, 'none')`, uuid.New(), f.site.Name, f.ns2.ID, f.accountID)
 			t.Cleanup(func() { _, _ = f.db.Exec(`DELETE FROM dns_cluster_tombstones WHERE zone = $1`, f.site.Name) })
 			return uuid.Nil
@@ -279,10 +455,10 @@ func TestEnableStaticZoneRefusals(t *testing.T) {
 			if id == uuid.Nil {
 				id = f.site.ID
 			}
-			zone, created, err := f.creator.EnableStaticZone(t.Context(), id)
+			zone, change, err := f.creator.EnableStaticZone(t.Context(), id)
 			require.ErrorIs(t, err, tc.want)
 			require.Nil(t, zone)
-			require.False(t, created)
+			require.Zero(t, change)
 			require.Zero(t, zoneCount(t, f.db, id))
 		})
 	}

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -15,21 +16,27 @@ import (
 
 // EnableStaticZone turns DNS on for one static site: the panel creates the
 // site's zone, with the addresses of its names and of the fleet nameservers
-// inside it, and sends it to the node. Repeating the request changes no
-// records; it completes a request that was cut short and sends the zone again.
+// inside it, and sends it to the node. Repeating the request completes one that
+// was cut short, adds nameservers that joined the fleet since, and sends the
+// zone again.
 func (h *Handler) EnableStaticZone(w http.ResponseWriter, r *http.Request) {
 	domainID, err := uuid.Parse(chi.URLParam(r, "domainID"))
 	if err != nil {
 		httputil.RespondError(w, http.StatusBadRequest, "invalid_domain_id")
 		return
 	}
-	zone, created, err := h.zoneCreator.EnableStaticZone(r.Context(), domainID)
+	zone, change, err := h.zoneCreator.EnableStaticZone(r.Context(), domainID)
 	if err != nil {
 		respondStaticZoneError(w, domainID, err)
 		return
 	}
-	if created {
+	if change.Created {
 		h.audit.Log(r, models.AuditCreate, "dns_zone", zone.ID.String(), map[string]string{"domain_id": domainID.String()})
+	}
+	if len(change.AddedNameservers) > 0 {
+		h.audit.Log(r, models.AuditUpdate, "dns_zone", zone.ID.String(), map[string]string{
+			"domain_id": domainID.String(), "nameservers": strings.Join(change.AddedNameservers, ","),
+		})
 	}
 	// As for a hosting domain, the zone is served without CAA records if
 	// this fails, and the CAA worker or a repeated request adds them.
@@ -51,10 +58,10 @@ func (h *Handler) EnableStaticZone(w http.ResponseWriter, r *http.Request) {
 	}
 	h.events.Emit(r.Context(), service.Event{
 		Type: service.EventDomainDnsChanged, AccountID: domain.AccountID, Domain: domain,
-		Replay: !created && !changed,
+		Replay: !change.Created && len(change.AddedNameservers) == 0 && !changed,
 	})
 	status := http.StatusOK
-	if created {
+	if change.Created {
 		status = http.StatusCreated
 	}
 	h.respondDomainDNSZone(w, r, status, domain, zone)

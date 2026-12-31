@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/pidginhost/ph-panel/core/internal/domainname"
 	"github.com/pidginhost/ph-panel/core/internal/models"
 	"github.com/pidginhost/ph-panel/core/internal/repo"
 )
@@ -261,8 +263,8 @@ func (h *DNSHooks) onDomainCreated(ctx context.Context, e Event) {
 // aimed anywhere else are left alone. The default @ and www records are
 // then filled in where the name has no address or CNAME record yet (the
 // "account had no node" case), and the mail DNS pass reruns so the
-// panel-managed mail records follow the node too. A static account's zone
-// gets no default or mail records.
+// panel-managed mail records follow the node too. In a static account's zone
+// only the site's own names are filled in, and there is no mail.
 func (h *DNSHooks) onAccountNodeChanged(ctx context.Context, e Event) {
 	if e.NodeID == nil {
 		// Unassigned: there is no node to point anything at.
@@ -341,9 +343,9 @@ func (h *DNSHooks) onAccountNodeChanged(ctx context.Context, e Event) {
 				}
 			}
 			if static {
-				// EnableStaticZone wrote the addresses of the site's own
-				// names; www is one only when the customer added it.
-				owners = nil
+				if owners, err = staticAddressOwners(ctx, records, zone.ID, d); err != nil {
+					return err
+				}
 			}
 			created, err := createDefaultAddresses(ctx, records, zone.ID, d.Name, owners, addrs)
 			if err != nil {
@@ -635,6 +637,28 @@ func createDefaultAddresses(ctx context.Context, records *repo.DnsRecordRepo, zo
 		changed = changed || created
 	}
 	return changed, nil
+}
+
+// staticAddressOwners returns the names of a static site that follow the
+// account's addresses: the domain itself, and the aliases in its zone that
+// have an A record. An alias added after the zone gets its first by hand, and
+// www is a name of the site only when the customer added it.
+func staticAddressOwners(ctx context.Context, records *repo.DnsRecordRepo, zoneID uuid.UUID, site *models.Domain) ([]string, error) {
+	aliases, err := aliasesInZone(ctx, records.Query(), site)
+	if err != nil {
+		return nil, err
+	}
+	current, err := records.ListByZone(ctx, zoneID)
+	if err != nil {
+		return nil, fmt.Errorf("list static site address records: %w", err)
+	}
+	owners := []string{"@"}
+	for _, rec := range current {
+		if dnsRecordType(rec.Type) == "A" && slices.Contains(aliases, domainname.RecordName(rec.Name, site.Name)) {
+			owners = append(owners, rec.Name)
+		}
+	}
+	return owners, nil
 }
 
 func createOwnerAddresses(ctx context.Context, records *repo.DnsRecordRepo, zoneID uuid.UUID, owner string, addrs siteAddresses, current []models.DnsRecord) (bool, error) {
