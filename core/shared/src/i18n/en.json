@@ -4152,7 +4152,7 @@
   "errors.too_many_names": "A site can have up to ten extra names.",
   "errors.invalid_canonical_name": "Choose a name assigned to this site.",
   "errors.public_suffix": "Use a domain name below the public suffix.",
-  "errors.agent_too_old": "Update the agent installer before adding a static node.",
+  "errors.agent_too_old": "Update the agent. A static node needs a current agent installer, and its DNS server needs an up-to-date agent that is online.",
   "errors.invalid_plan_kind": "Invalid plan type.",
   "static.siteTab": "Site",
   "static.names": "Names",

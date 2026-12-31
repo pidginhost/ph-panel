@@ -138,6 +138,10 @@ type AgentInstallerInputs struct {
 	// that runs only DNS (and CSM): no tenants, runtimes, dav or ssl
 	// sections, and every non-DNS provisioner off. "" means hosting.
 	NodeType string
+
+	// DNS runs Knot on a static node, whose agent leaves DNS off unless
+	// agent.yaml names it. Other node types ignore it.
+	DNS bool
 }
 
 type AgentInstallerCSMConfig struct {
@@ -506,7 +510,8 @@ observability:
   dns: "knot"
   mail: { smtp: "", imap: "", spam: "" }
 {{ else if eq .NodeType "static" }}  web: "nginx"
-{{ else }}  web: "nginx"
+{{ if .DNS }}  dns: "knot"
+{{ end }}{{ else }}  web: "nginx"
   dns: "knot"
   db: ["mariadb", "postgresql"]
   mail: { smtp: "postfix", imap: "dovecot", spam: "rspamd" }

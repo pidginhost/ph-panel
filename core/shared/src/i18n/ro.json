@@ -4191,7 +4191,7 @@
   "errors.too_many_names": "Un site poate avea cel mult zece nume suplimentare.",
   "errors.invalid_canonical_name": "Alegeți un nume atribuit acestui site.",
   "errors.public_suffix": "Folosiți un nume de domeniu sub sufixul public.",
-  "errors.agent_too_old": "Actualizați programul de instalare a agentului înainte de a adăuga un nod static.",
+  "errors.agent_too_old": "Actualizați agentul. Un nod static are nevoie de un program de instalare actual, iar serverul său DNS de un agent actualizat și online.",
   "errors.invalid_plan_kind": "Tip de plan nevalid.",
   "static.siteTab": "Site",
   "static.names": "Nume",

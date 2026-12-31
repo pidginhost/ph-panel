@@ -445,16 +445,59 @@ describe("NodeFormPage node type and IPv6", () => {
     api.get.mockResolvedValue({ data: { node, services: [] } });
   });
 
-  it("offers static when supported and drops hosting capabilities", async () => {
+  const otherServices = [
+    "nodeForm.mailEnabled", "nodeForm.appsEnabled", "nodeForm.mysqlEnabled",
+    "nodeForm.postgresqlEnabled", "nodeForm.redisEnabled",
+  ];
+  const noOtherService = {
+    mail_enabled: false, apps_enabled: false, mysql_enabled: false,
+    postgresql_enabled: false, redis_enabled: false,
+  };
+
+  it("offers static when supported and keeps only DNS of the services", async () => {
     const user = userEvent.setup();
     api.update.mockResolvedValue({ data: node });
     renderNodeForm();
     await user.click(await screen.findByRole("combobox", { name: "Node type" }));
     await user.click(await screen.findByRole("option", { name: "Static" }));
-    expect(screen.queryByText(i18n.t("nodeForm.dnsEnabled"))).not.toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: /DNS server/ })).toBeChecked();
+    for (const key of otherServices) expect(screen.queryByText(i18n.t(key))).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Update node" }));
     await waitFor(() => expect(api.update).toHaveBeenCalledWith(node.id, expect.objectContaining({
-      node_type: "static", dns_enabled: false, mail_enabled: false, apps_enabled: false,
+      node_type: "static", dns_enabled: true, ...noOtherService,
+    })));
+  });
+
+  it("shows only the DNS switch of a static node and saves its value", async () => {
+    const user = userEvent.setup();
+    api.get.mockResolvedValue({ data: { node: { ...node, node_type: "static", dns_enabled: false, mail_enabled: true }, services: [] } });
+    api.update.mockResolvedValue({ data: node });
+    renderNodeForm();
+
+    const dns = await screen.findByRole("switch", { name: /DNS server/ });
+    expect(dns).not.toBeChecked();
+    for (const key of otherServices) expect(screen.queryByText(i18n.t(key))).not.toBeInTheDocument();
+    await user.click(dns);
+    await user.click(screen.getByRole("button", { name: "Update node" }));
+    await waitFor(() => expect(api.update).toHaveBeenCalledWith(node.id, expect.objectContaining({
+      node_type: "static", dns_enabled: true, ...noOtherService,
+    })));
+  });
+
+  it("offers no DNS switch for a new static node", async () => {
+    const user = userEvent.setup();
+    api.create.mockResolvedValue({ data: { id: "node-3" } });
+    renderNodeForm();
+    await screen.findByRole("switch", { name: /DNS server/ });
+    await user.click(screen.getByRole("link", { name: "New node" }));
+    // Switched on as a hosting node, then changed to static.
+    await user.click(await screen.findByRole("switch", { name: /DNS server/ }));
+    await user.click(screen.getByRole("combobox", { name: "Node type" }));
+    await user.click(await screen.findByRole("option", { name: "Static" }));
+    expect(screen.queryByRole("switch", { name: /DNS server/ })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Create node" }));
+    await waitFor(() => expect(api.create).toHaveBeenCalledWith(expect.objectContaining({
+      node_type: "static", dns_enabled: false, ...noOtherService,
     })));
   });
 

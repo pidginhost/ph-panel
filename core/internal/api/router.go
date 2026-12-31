@@ -350,6 +350,7 @@ func NewRouter(deps Deps) *chi.Mux {
 					ACMEEmail:          strings.TrimSpace(acmeEmail),
 					CSM:                csmCfg,
 					NodeType:           node.NodeType,
+					DNS:                node.DNSEnabled,
 				})
 				if rerr != nil {
 					http.Error(w, "render: "+rerr.Error(), http.StatusInternalServerError)
