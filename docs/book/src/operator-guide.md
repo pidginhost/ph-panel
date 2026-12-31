@@ -2014,10 +2014,15 @@ account moves, address replacement and publisher retirement ship, the panel
 refuses the changes the cluster cannot follow yet with 409 and a reason:
 
 - Moving an account to another node, by migration or by changing the node
-  on the account form: `dns_cluster_move_unavailable`. A move that started
-  before the cluster became active stops before it points the account at
-  the new node. One that has already copied the account stops before it
-  deletes the source, and a failure after that point does not roll back:
+  on the account form: `dns_cluster_move_unavailable`. The exception is a
+  static account without a DNS zone, which can move while the cluster is
+  active. All other accounts are refused. A static account with a zone on
+  any domain, a removed one included, is refused too, and an unconfirmed
+  zone removal answers `dns_zone_deletion_pending`. For a refused account, a
+  move that started before the cluster became active stops before it points
+  the account at the new node. One that has already copied the account stops
+  before it deletes the source, and a failure after that point does not roll
+  back:
   both copies stay, the new one suspended, for you to resolve. Nothing is
   deleted on a node that may already serve the zones. To recover, the account
   stays suspended on the new node with its backup attached: run the restore
@@ -2201,6 +2206,10 @@ stop a move. A dedicated static account always requires a ready static
 destination, including before the first deployment. Check the names that
 still resolve to the old node, verify unresolved names manually and update
 external DNS or the load balancer after the move.
+
+A static account without a DNS zone can move while the
+[DNS cluster is active](#changes-refused-while-the-cluster-is-active). All
+other accounts are refused then.
 
 A full restore brings back the versions and the live one of the snapshot. The
 panel then reads from the server which version is live. When the snapshot has

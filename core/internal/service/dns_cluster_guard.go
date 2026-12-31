@@ -16,8 +16,9 @@ import (
 
 var (
 	// ErrClusterMoveUnavailable refuses changing an account's node while
-	// the DNS cluster is active or any of its zones was published, until
-	// account moves get transfer barriers.
+	// the DNS cluster is active, except for a static account without a
+	// zone, or once any of its zones was published, until account moves
+	// get transfer barriers.
 	ErrClusterMoveUnavailable = errors.New("moving this account to another node requires the later DNS account move feature")
 	// ErrClusterNodeInUse refuses deleting a node the cluster depends on,
 	// or changing its addresses, DNS setting or type.
@@ -72,10 +73,11 @@ func clusterPublishers(ctx context.Context, tx *sql.Tx) ([]uuid.UUID, error) {
 }
 
 // CheckAccountMove takes the fleet lock in tx and refuses changing
-// accountID's node while the cluster is active, while any of its zones
-// was ever confirmed on its primary (publishers may hold it, and the
-// confirmation cannot follow a move before 2C), or while a deletion of
-// one of its zones is unconfirmed. Call it before locking the account
+// accountID's node while the cluster is active (a static account without
+// a zone excepted), while any of its zones was ever confirmed on its
+// primary (publishers may hold it, and the confirmation cannot follow a
+// move before 2C), or while a deletion of one of its zones is
+// unconfirmed. Call it before locking the account
 // row: activation takes the fleet lock before reading accounts.
 func (g *DNSClusterGuard) CheckAccountMove(ctx context.Context, tx *sql.Tx, accountID uuid.UUID) error {
 	if err := repo.LockDNSFleetActivation(ctx, tx); err != nil {
@@ -86,7 +88,15 @@ func (g *DNSClusterGuard) CheckAccountMove(ctx context.Context, tx *sql.Tx, acco
 		return err
 	}
 	if active {
-		return ErrClusterMoveUnavailable
+		// Zones are created under the fleet lock and never for a static
+		// account, so the answer holds until tx ends.
+		exempt, err := staticWithoutZones(ctx, tx, accountID)
+		if err != nil {
+			return err
+		}
+		if !exempt {
+			return ErrClusterMoveUnavailable
+		}
 	}
 	var confirmed bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM dns_zones z JOIN domains d ON d.id = z.domain_id
@@ -104,6 +114,19 @@ func (g *DNSClusterGuard) CheckAccountMove(ctx context.Context, tx *sql.Tx, acco
 		return ErrZoneDeletionPending
 	}
 	return nil
+}
+
+// staticWithoutZones reports whether accountID is a static account with no
+// zone on any of its domains, removed domains included: publishers may
+// still hold those.
+func staticWithoutZones(ctx context.Context, tx *sql.Tx, accountID uuid.UUID) (bool, error) {
+	var ok bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM accounts a WHERE a.id = $1 AND a.kind = 'static'
+		AND NOT EXISTS (SELECT 1 FROM dns_zones z JOIN domains d ON d.id = z.domain_id WHERE d.account_id = a.id))`,
+		accountID).Scan(&ok); err != nil {
+		return false, fmt.Errorf("check DNS zones of static account %s: %w", accountID, err)
+	}
+	return ok, nil
 }
 
 // CheckNodeChange refuses changing the addresses, DNS setting or type of

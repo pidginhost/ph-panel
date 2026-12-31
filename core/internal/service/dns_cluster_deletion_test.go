@@ -486,6 +486,35 @@ func TestClusterDeletionBlocksRecreationUntilEveryHolderAcked(t *testing.T) {
 	assert.Empty(t, h.pushes, "an acknowledged deletion never runs again")
 }
 
+// A static account without a zone moves while the cluster is active, but not
+// while the removal of a zone it once had is unconfirmed.
+func TestStaticAccountMoveWaitsForZoneDeletion(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	db := clusterTestDB(t)
+	clearStages(t, db)
+	p1, p2, _ := twoPublishers(t, db)
+	useClusterFleet(t, db, 1, p1, p2)
+	user, account := uuid.New(), uuid.New()
+	_, err := db.Exec(`INSERT INTO users (id, username, email, password_hash, role) VALUES ($1, $2, $2, 'x', 'account')`, user, user.String())
+	require.NoError(t, err)
+	t.Cleanup(func() { _, _ = db.Exec(`DELETE FROM users WHERE id = $1`, user) })
+	_, err = db.Exec(`INSERT INTO accounts (id, user_id, reseller_id, main_domain, home_dir, status, kind, runtime_name, runtime_version)
+		VALUES ($1, $2, $2, $3, '/home/test', 'active', 'static', 'static', '')`, account, user, uniqueZoneName("static"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _, _ = db.Exec(`DELETE FROM accounts WHERE id = $1`, account) })
+	_, err = db.Exec(`INSERT INTO dns_cluster_tombstones (deletion_id, zone, node_id, account_id, is_primary, tenant_deleted, primary_delete)
+		VALUES ($1, $2, $3, $4, false, false, 'none')`, uuid.New(), uniqueZoneName("held"), p2, account)
+	require.NoError(t, err)
+	t.Cleanup(func() { _, _ = db.Exec(`DELETE FROM dns_cluster_tombstones WHERE account_id = $1`, account) })
+
+	tx := mustTx(t, db)
+	err = (&DNSClusterGuard{}).CheckAccountMove(t.Context(), tx, account)
+	require.NoError(t, tx.Rollback())
+	require.ErrorIs(t, err, ErrZoneDeletionPending)
+}
+
 func TestClusterDeletionKeepsHolderNodes(t *testing.T) {
 	h := newDeletionHarness(t)
 	h.deleteDomain(t)

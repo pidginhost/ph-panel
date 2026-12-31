@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -137,6 +138,45 @@ func TestAdminClusterGuardRefusesDirectAccountNodeChange(t *testing.T) {
 	require.Equalf(t, http.StatusConflict, rec.Code, "body: %s", rec.Body.String())
 	code, _ = guardErrorBody(t, rec.Body.Bytes())
 	assert.Equal(t, "dns_cluster_move_unavailable", code)
+}
+
+func TestAdminClusterGuardAllowsStaticAccountNodeChange(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	router, db, ownerID := setupTestRouter(t)
+	token := ownerToken(t, ownerID)
+	p1, p2 := guardNode(t, db, "203.0.113.81"), guardNode(t, db, "203.0.113.82")
+	from, to := guardNode(t, db, "203.0.113.83"), guardNode(t, db, "203.0.113.84")
+	guardFleet(t, db, p1, p2)
+	for _, node := range []uuid.UUID{from, to} {
+		_, err := db.Exec(`UPDATE nodes SET node_type = 'static' WHERE id = $1`, node)
+		require.NoError(t, err)
+		require.NoError(t, repo.NewNodeHealthRepo(db).Upsert(t.Context(), &models.NodeHealth{
+			NodeID: node, ReceivedAt: time.Now().UTC(),
+			Capabilities: []string{models.StaticSitesCapability, models.StaticProfileCapability},
+		}))
+	}
+
+	userID, accountID := uuid.New(), uuid.New()
+	_, err := db.Exec(`INSERT INTO users (id, username, email, password_hash, role, status) VALUES ($1, $2, $3, 'x', 'account', 'active')`,
+		userID, "guard-u-"+uuid.NewString()[:8], "guard-"+uuid.NewString()[:8]+"@example.test")
+	require.NoError(t, err)
+	t.Cleanup(func() { _, _ = db.Exec(`DELETE FROM users WHERE id = $1`, userID) })
+	_, err = db.Exec(`INSERT INTO accounts (id, user_id, reseller_id, status, main_domain, node_id, kind, runtime_name, runtime_version)
+		VALUES ($1, $2, $3, 'active', $4, $5, 'static', 'static', '')`,
+		accountID, userID, ownerID, "guard-"+uuid.NewString()[:8]+".example.com", from)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = db.Exec(`DELETE FROM audit_logs WHERE resource_type = 'account' AND resource_id = $1`, accountID.String())
+		_, _ = db.Exec(`DELETE FROM accounts WHERE id = $1`, accountID)
+	})
+
+	rec := nodeTypeRequest(t, router, token, "PUT", "/accounts/"+accountID.String(), `{"node_id":"`+to.String()+`"}`)
+	require.Equalf(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+	var node uuid.UUID
+	require.NoError(t, db.QueryRow(`SELECT node_id FROM accounts WHERE id = $1`, accountID).Scan(&node))
+	assert.Equal(t, to, node)
 }
 
 func TestAdminClusterGuardProtectsPublisherNodes(t *testing.T) {

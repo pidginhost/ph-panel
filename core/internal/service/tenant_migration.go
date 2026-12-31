@@ -126,8 +126,8 @@ func (s *TenantMigrationService) checkDedicatedIP(ctx context.Context, acct *mod
 	return nil
 }
 
-// checkClusterMove refuses changing accountID's node while the DNS
-// cluster is active. The transaction only holds the fleet lock for the
+// checkClusterMove refuses a change of accountID's node that the DNS
+// cluster cannot follow. The transaction only holds the fleet lock for the
 // check; the move itself goes through moveOwnership.
 func (s *TenantMigrationService) checkClusterMove(ctx context.Context, accountID uuid.UUID) error {
 	tx, err := s.db.BeginTx(ctx, nil)
