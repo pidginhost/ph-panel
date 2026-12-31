@@ -460,9 +460,10 @@ func (s *TenantMigrationService) Run(ctx context.Context, migration *models.Acco
 		return rollback(models.AccountMigrationPhaseDeprovisioningSource, err)
 	}
 
-	// The destination may already serve DNS to publishers, so a cluster
-	// that became active since keeps both copies: no source delete and no
-	// rollback that would purge the destination.
+	// The destination may already serve DNS to publishers. When the guard
+	// refuses the account because a cluster became active since, both copies
+	// are kept: no source delete and no rollback that would purge the
+	// destination.
 	if err := s.checkClusterMove(runCtx, acct.ID); err != nil {
 		return finish(models.AccountMigrationPhaseDeprovisioningSource,
 			fmt.Errorf("migration: %w; both copies are kept for operator recovery", err))
@@ -590,11 +591,11 @@ func (s *TenantMigrationService) rollbackAfterMigrationFailure(
 		return nil, fmt.Errorf("load account; copies retained for operator recovery: %w", err)
 	}
 	// Once the destination was provisioned it may serve the zones to
-	// publishers if the cluster became active meanwhile. Handing the zones
-	// back or deleting that copy needs the later move feature: keep both
-	// copies, the destination suspended. The check and the pointer move
-	// share one transaction under the fleet lock, so no stage starts
-	// between them.
+	// publishers if the cluster became active meanwhile. For an account the
+	// guard then refuses, handing the zones back or deleting that copy needs
+	// the later move feature: keep both copies, the destination suspended.
+	// The check and the pointer move share one transaction under the fleet
+	// lock, so no stage starts between them.
 	switch {
 	case acct.NodeID != nil && *acct.NodeID == sourceNodeID:
 		if destinationProvisioned {

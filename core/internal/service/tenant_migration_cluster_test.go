@@ -177,6 +177,32 @@ func TestClusterGuardStaticMigrationRuns(t *testing.T) {
 	}
 }
 
+// The rollback of a static account without a zone is not held back by an
+// active cluster: the destination is deleted and the source serves again.
+func TestClusterGuardStaticMigrationRollsBack(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	r := newMigrationGuardRun(t)
+	r.makeStatic(t)
+	restoreErr := errors.New("restore repo unavailable")
+	r.backups.restoreHook = func(context.Context) error {
+		r.activate(t)
+		return restoreErr
+	}
+	m, err := r.svc.Start(t.Context(), service.TenantMigrationInput{AccountID: r.accountID, ToNodeID: r.dest})
+	require.NoError(t, err)
+	m, err = r.svc.Run(t.Context(), m)
+	require.ErrorIs(t, err, restoreErr)
+	assert.NotErrorIs(t, err, service.ErrClusterMoveUnavailable)
+	assert.Equal(t, models.AccountMigrationStatusFailed, m.Status)
+	assert.Equal(t, r.source, r.accountNode(t))
+	var status string
+	require.NoError(t, r.db.QueryRow(`SELECT status FROM accounts WHERE id = $1`, r.accountID).Scan(&status))
+	assert.Equal(t, models.StatusActive, status)
+	assert.Equal(t, []uuid.UUID{r.dest}, r.tenantDeletes)
+}
+
 // A zone of a removed domain may still be held by publishers.
 func TestClusterGuardStaticAccountWithZoneRefused(t *testing.T) {
 	if testing.Short() {
