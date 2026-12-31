@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"testing"
 	"time"
@@ -420,4 +421,60 @@ func TestAdminDNSNameserversPutStagesNewPublishers(t *testing.T) {
 	rec = nodeTypeRequest(t, router, token, "GET", "/dns/nameservers", ``)
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.NotContains(t, rec.Body.String(), "ns2.stage.example.test", "the active list is unchanged while staging")
+}
+
+// The node wipes the account on the tenant event, so a refused termination
+// sends none.
+func TestAdminNameserverZoneCannotBeTerminated(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	router, db, ownerID, events := setupTestRouterWithEvents(t)
+	node := guardNode(t, db, "203.0.113.66")
+	guardFleet(t, db, node)
+	sent := 0
+	events.On(service.EventTenantDeleted, func(context.Context, service.Event) { sent++ })
+
+	userID, accountID, domainID := uuid.New(), uuid.New(), uuid.New()
+	_, err := db.Exec(`INSERT INTO users (id, username, email, password_hash, role, status) VALUES ($1, $2, $3, 'x', 'account', 'active')`,
+		userID, "guard-u-"+uuid.NewString()[:8], "guard-"+uuid.NewString()[:8]+"@example.test")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = db.Exec(`DELETE FROM accounts WHERE id = $1`, accountID)
+		_, _ = db.Exec(`DELETE FROM users WHERE id = $1`, userID)
+	})
+	name := "guard-" + uuid.NewString()[:8] + ".example.net"
+	_, err = db.Exec(`INSERT INTO accounts (id, user_id, reseller_id, status, main_domain, node_id) VALUES ($1, $2, $3, 'active', $4, $5)`,
+		accountID, userID, ownerID, name, node)
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO domains (id, account_id, name, document_root) VALUES ($1, $2, $3, '/home/x/public_html')`, domainID, accountID, name)
+	require.NoError(t, err)
+	_, err = db.Exec(`WITH z AS (INSERT INTO dns_zones (domain_id) VALUES ($1) RETURNING id)
+		INSERT INTO dns_records (zone_id, type, name, content, ttl) SELECT id, 'A', 'ns1', '203.0.113.66', 3600 FROM z`, domainID)
+	require.NoError(t, err)
+	_, err = db.Exec(`UPDATE system_settings SET value = replace(value, 'ns1.example.com', $2) WHERE key = $1`,
+		service.FleetNameserversKey, "ns1."+name)
+	require.NoError(t, err)
+
+	terminate := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodDelete, "/accounts/"+accountID.String(), nil)
+		req.Header.Set("Authorization", "Bearer "+ownerToken(t, ownerID))
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	rec := terminate()
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	code, _ := guardErrorBody(t, rec.Body.Bytes())
+	assert.Equal(t, "zone_holds_nameservers", code)
+	assert.Zero(t, sent, "the node was told to remove a kept account")
+	records := 0
+	require.NoError(t, db.QueryRow(`SELECT count(*) FROM accounts a JOIN domains d ON d.account_id = a.id AND d.status = 'active'
+		JOIN dns_zones z ON z.domain_id = d.id JOIN dns_records r ON r.zone_id = z.id WHERE a.id = $1`, accountID).Scan(&records))
+	assert.Equal(t, 1, records)
+
+	guardFleet(t, db, node)
+	rec = terminate()
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, 1, sent)
 }

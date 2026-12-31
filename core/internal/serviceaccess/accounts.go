@@ -36,6 +36,8 @@ const (
 	Mismatch      Refusal = "owner_mismatch"
 	RemovalLimit  Refusal = "removal_limit"
 	Busy          Refusal = "busy"
+	// HoldsNameservers refuses removing the zone of the fleet nameservers.
+	HoldsNameservers Refusal = "zone_holds_nameservers"
 )
 
 type Limits struct {

@@ -421,6 +421,43 @@ func TestImporter_ImportDNSUpdatesExistingRecordTTL(t *testing.T) {
 	}
 }
 
+// A cPanel archive cannot change the address of a fleet nameserver.
+func TestImporter_ImportDNSKeepsNameserverRecords(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	db := openImportTestDB(t)
+	defer db.Close() //nolint:errcheck
+	cleanupJdoe(t, db)
+	ownerID, nodeID, cleanup := seedImportOwnerAndNode(t, db)
+	defer cleanup()
+	useFleetNameservers(t, "ns1.example.com")
+
+	im := NewImporter(db, service.NewEventDispatcher(), service.NewDomainNamePolicy(db, nil))
+	res, err := im.Import(t.Context(), &MigrationPlan{
+		Username: "jdoe", MainDomain: "example.com",
+		Domains: []DomainEntry{{Name: "example.com", Type: DomainMain}},
+	}, ImportOptions{ResellerID: ownerID, NodeID: &nodeID, Apply: true})
+	require.NoError(t, err)
+	domainIDs := map[string]uuid.UUID{}
+	require.NoError(t, im.loadDomainIDs(t.Context(), *res.AccountID, domainIDs))
+	zone, err := im.zoneCreator.EnsureZone(t.Context(), &models.Domain{ID: domainIDs["example.com"], Name: "example.com"})
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO dns_records (zone_id, type, name, content, ttl) VALUES ($1, 'A', 'ns1', '203.0.113.1', 3600)`, zone.ID)
+	require.NoError(t, err)
+
+	got := &ImportResult{Summary: map[string]int{}}
+	im.importDNS(t.Context(), &MigrationPlan{DNSRecords: []DNSRecordEntry{
+		{Zone: "example.com", Name: "NS1", Type: "A", Content: "203.0.113.1", TTL: 60},
+		{Zone: "example.com", Name: "NS1.example.com.", Type: "A", Content: "203.0.113.99", TTL: 300},
+		{Zone: "example.com", Name: "blog", Type: "A", Content: "203.0.113.5", TTL: 300},
+	}}, *res.AccountID, got, domainIDs)
+	require.Equal(t, 2, got.Summary["skip"], "%+v", got.Actions)
+	require.Equal(t, 1, got.Summary["create"], "%+v", got.Actions)
+	require.Equal(t, 1, countRows(t, db, `SELECT count(*) FROM dns_records WHERE zone_id=$1 AND name='ns1'`, zone.ID))
+	require.Equal(t, 1, countRows(t, db, `SELECT count(*) FROM dns_records WHERE zone_id=$1 AND name='ns1' AND content='203.0.113.1' AND ttl=3600`, zone.ID))
+}
+
 // A cPanel zone with its own apex CAA replaces the panel's CAA rows, and a
 // CAA record the node would refuse is left out.
 func TestImporter_ImportDNSTenantApexCAA(t *testing.T) {

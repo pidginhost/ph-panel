@@ -126,7 +126,7 @@ func TestImportableDNSRecordPreservesContentQualification(t *testing.T) {
 			if len(parsed) != 1 {
 				t.Fatalf("ParseZoneFile() = %+v, want one record", parsed)
 			}
-			got, reason := importableDNSRecord(parsed[0], "example.com")
+			got, reason := importableDNSRecord(parsed[0], "example.com", nil)
 			if reason != "" || got != tc.want {
 				t.Fatalf("importableDNSRecord() = %+v, %q, want %+v", got, reason, tc.want)
 			}

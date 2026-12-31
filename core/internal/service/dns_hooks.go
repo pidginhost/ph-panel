@@ -360,7 +360,8 @@ func (h *DNSHooks) onAccountNodeChanged(ctx context.Context, e Event) {
 // zone whose address is in old to siteIP, or removes it when siteIP is
 // empty. The mail and MTA-STS hosts answer on the node, never on a
 // dedicated address: they go to mailIP instead, and are left alone when it
-// is empty. When the same name already has a record for the target the old
+// is empty. A fleet nameserver's address belongs to its own node and is left
+// alone too. When the same name already has a record for the target the old
 // row is dropped instead, since the pair would otherwise collide on the
 // record identity. Returns true if any row changed.
 func repointAddresses(ctx context.Context, records *repo.DnsRecordRepo, zoneID uuid.UUID, domain, rtype string, old map[string]bool, siteIP, mailIP string) (bool, error) {
@@ -378,6 +379,10 @@ func repointAddresses(ctx context.Context, records *repo.DnsRecordRepo, zoneID u
 		}
 		return siteIP, true
 	}
+	nameservers, err := FleetNameserverOwners(ctx, records.Query(), domain)
+	if err != nil {
+		return false, err
+	}
 	hasNew := make(map[string]bool)
 	for i := range current {
 		rec := &current[i]
@@ -389,7 +394,8 @@ func repointAddresses(ctx context.Context, records *repo.DnsRecordRepo, zoneID u
 	for i := range current {
 		rec := &current[i]
 		newIP, move := target(rec)
-		if !move || dnsRecordType(rec.Type) != rtype || rec.Content == newIP || !old[rec.Content] {
+		if !move || dnsRecordType(rec.Type) != rtype || rec.Content == newIP || !old[rec.Content] ||
+			IsNameserverRecord(nameservers, rec.Name, domain) {
 			continue
 		}
 		key := rec.Name + "\x00" + strconv.Itoa(rec.Priority)
@@ -484,16 +490,20 @@ func (h *DNSHooks) onSubdomainDeleted(ctx context.Context, e Event) {
 		return
 	}
 	// Resource delivery already holds the account lock. Keep custom
-	// addresses at the same owner intact.
+	// addresses at the same owner intact, and those of a fleet nameserver.
 	addrs, err := lookupAccountAddresses(ctx, h.nodes, e.AccountID, h.accountNodeID(ctx, e.AccountID))
 	if err == nil {
 		err = h.dnsRecords.WithZoneLock(ctx, zone.ID, func(records *repo.DnsRecordRepo) error {
+			nameservers, err := FleetNameserverOwners(ctx, records.Query(), parent.Name)
+			if err != nil {
+				return err
+			}
 			current, err := records.ListByZone(ctx, zone.ID)
 			if err != nil {
 				return err
 			}
 			for _, rec := range current {
-				if rec.Name != e.Subdomain.Prefix {
+				if rec.Name != e.Subdomain.Prefix || IsNameserverRecord(nameservers, rec.Name, parent.Name) {
 					continue
 				}
 				if (rec.Type == "A" && rec.Content == addrs.v4) || (rec.Type == "AAAA" && rec.Content == addrs.v6) {
@@ -578,11 +588,16 @@ func (h *DNSHooks) ensureDefaultAddresses(ctx context.Context, zoneID uuid.UUID,
 // IPv6 address unless the name has an AAAA or CNAME record or an A record
 // for another address. A name the tenant pointed elsewhere (a CDN, another
 // host) keeps its records, and no address is ever added next to a CNAME
-// (RFC 1034 3.6.2). Returns true when a row was added.
+// (RFC 1034 3.6.2). A fleet nameserver that has records gets none either.
+// Returns true when a row was added.
 func createDefaultAddresses(ctx context.Context, records *repo.DnsRecordRepo, zoneID uuid.UUID, domain string, owners []string, addrs siteAddresses) (bool, error) {
 	current, err := records.ListByZone(ctx, zoneID)
 	if err != nil {
 		return false, fmt.Errorf("list default address records: %w", err)
+	}
+	nameservers, err := FleetNameserverOwners(ctx, records.Query(), domain)
+	if err != nil {
+		return false, err
 	}
 	byName := make(map[string][]models.DnsRecord)
 	for _, rec := range current {
@@ -597,6 +612,9 @@ func createDefaultAddresses(ctx context.Context, records *repo.DnsRecordRepo, zo
 			continue
 		}
 		seen[key] = true
+		if len(byName[key]) > 0 && IsNameserverRecord(nameservers, owner, domain) {
+			continue
+		}
 		created, err := createOwnerAddresses(ctx, records, zoneID, owner, addrs, byName[key])
 		if err != nil {
 			return false, err

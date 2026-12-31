@@ -22,9 +22,10 @@ import (
 // zone pushes a request triggers.
 type caaFixture struct {
 	*apexDNSFixture
-	mux    *chi.Mux
-	mu     sync.Mutex
-	pushes int
+	mux        *chi.Mux
+	dispatcher *service.EventDispatcher
+	mu         sync.Mutex
+	pushes     int
 }
 
 func newCAAFixture(t *testing.T) *caaFixture {
@@ -33,7 +34,7 @@ func newCAAFixture(t *testing.T) *caaFixture {
 	router, db, userID, accountID := setupAccountRouterWithEvents(t, events)
 	t.Cleanup(func() { _ = db.Close() })
 	useFleetNameservers(t, "ns1.fleet.test")
-	f := &caaFixture{mux: router, apexDNSFixture: &apexDNSFixture{
+	f := &caaFixture{mux: router, dispatcher: events, apexDNSFixture: &apexDNSFixture{
 		router:   router,
 		db:       db,
 		token:    accountToken(t, userID),

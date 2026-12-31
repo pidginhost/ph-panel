@@ -957,12 +957,18 @@ func (h *Handler) RemoveDomain(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	static, err := h.staticSites.RemoveDomain(r.Context(), tx, domain, keepFiles)
+	if respondZoneAdmission(w, err) {
+		return
+	}
 	if err != nil {
 		slog.ErrorContext(r.Context(), "domain delete: static site", "domain_id", domain.ID, "error", err)
 		httputil.RespondError(w, http.StatusInternalServerError, "domain_delete_failed")
 		return
 	}
 	if err := domains.Delete(r.Context(), domain.ID); err != nil {
+		if respondZoneAdmission(w, err) {
+			return
+		}
 		httputil.RespondError(w, http.StatusInternalServerError, "domain_delete_failed")
 		return
 	}

@@ -15,6 +15,10 @@ import (
 // that held it.
 var ErrZoneDeletionPending = errors.New("this DNS zone is still being removed from the nameservers; try again once the removal completes")
 
+// ErrZoneHoldsNameservers refuses deleting a zone that a fleet nameserver's
+// name is in: every domain that uses the nameserver would stop resolving.
+var ErrZoneHoldsNameservers = errors.New("this DNS zone holds the panel's nameservers; move the nameservers to other names first")
+
 // primary_delete values of a tombstone.
 const (
 	TombstonePrimaryPending = "pending"
@@ -36,6 +40,33 @@ type DNSClusterTombstone struct {
 	Attempts         int
 }
 
+// CheckNameserverZones returns ErrZoneHoldsNameservers when the zone of
+// domainID, or a zone of accountID (pass uuid.Nil for the other), is or
+// contains the name of a fleet nameserver. RecordZoneDeletions runs it for
+// every deletion; a caller that tells the node, or queues work for it, before
+// that must run it first.
+func CheckNameserverZones(ctx context.Context, q DBTX, domainID, accountID uuid.UUID) error {
+	var held bool
+	if err := q.QueryRowContext(ctx, `
+		WITH nameservers AS (
+			SELECT '.' || lower(rtrim(e->>'name', '.')) AS name FROM system_settings s,
+				jsonb_array_elements(COALESCE(NULLIF(s.value, '')::jsonb->'entries', '[]'::jsonb)) e
+				WHERE s.key = 'dns.nameservers'
+		), gone AS (
+			SELECT '.' || lower(rtrim(d.name, '.')) AS zone
+			FROM dns_zones z JOIN domains d ON d.id = z.domain_id
+			WHERE d.id = $1 OR d.account_id = $2
+		)
+		SELECT EXISTS (SELECT 1 FROM nameservers n JOIN gone g ON right(n.name, length(g.zone)) = g.zone)`,
+		domainID, accountID).Scan(&held); err != nil {
+		return fmt.Errorf("check nameserver zones: %w", err)
+	}
+	if held {
+		return ErrZoneHoldsNameservers
+	}
+	return nil
+}
+
 // RecordZoneDeletions records a tombstone for every node that may hold
 // the zones about to be deleted: the zone of domainID, or every zone of
 // accountID (pass uuid.Nil for the other). Holders are the DNS-enabled
@@ -44,9 +75,13 @@ type DNSClusterTombstone struct {
 // canceled stage finished only after its candidates applied their
 // withdrawal) that were ever sent a snapshot: a node never enrolled cannot
 // hold a copy. A fleet without cluster history records nothing; its
-// deletion stays event driven. Call it in the deleting transaction,
-// before the rows go.
+// deletion stays event driven. It refuses with ErrZoneHoldsNameservers,
+// writing nothing, when one of the zones holds a fleet nameserver's name.
+// Call it in the deleting transaction, before the rows go.
 func RecordZoneDeletions(ctx context.Context, q DBTX, domainID, accountID uuid.UUID, tenantDeleted bool) error {
+	if err := CheckNameserverZones(ctx, q, domainID, accountID); err != nil {
+		return err
+	}
 	_, err := q.ExecContext(ctx, `
 		WITH history AS (
 			SELECT 1 FROM dns_cluster_node_state WHERE desired_generation > 0

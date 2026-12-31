@@ -268,6 +268,8 @@ func siteError(w http.ResponseWriter, err error) {
 		fail(w, 409, "domain_overlap")
 	case repo.IsDomainNameConflict(err):
 		fail(w, 409, "domain_taken")
+	case errors.Is(err, repo.ErrZoneHoldsNameservers):
+		fail(w, 409, string(serviceaccess.HoldsNameservers))
 	case errors.As(err, &refused):
 		why := refused.Why
 		switch why.Code {
