@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - A static node can also be a nameserver: turn on "DNS server" for it, with a server agent newer than 1.11.0 that has DNS enabled.
-- An owner can turn on a DNS zone for one static site with "Turn on DNS", and the account then edits its records in the DNS tab.
+- An owner can turn on a DNS zone for one static site with "Turn on DNS", and the account then edits its records in the DNS tab, which a later resend of the account to its node does not add to.
 
 ### Changed
 

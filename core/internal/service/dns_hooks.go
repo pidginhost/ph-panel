@@ -166,7 +166,10 @@ func (h *DNSHooks) onAccountCreated(ctx context.Context, e Event) {
 // the default @ and www A records for nodeID's address and starts the
 // mail-DNS seed. An unplaced account (uuid.Nil) gets the zone and CAA
 // records only; onAccountNodeChanged fills in the rest once a node is
-// assigned. It reports whether the zone exists.
+// assigned. A static site's zone gets the CAA records only:
+// EnableStaticZone writes its addresses, and a replay of the domain's
+// creation must not add a name the site lacks or restore a record the
+// customer deleted. It reports whether the zone exists.
 func (h *DNSHooks) seedDomain(ctx context.Context, accountID uuid.UUID, domain *models.Domain, nodeID uuid.UUID) bool {
 	zone := h.ensureZone(ctx, domain)
 	if zone == nil {
@@ -179,6 +182,15 @@ func (h *DNSHooks) seedDomain(ctx context.Context, accountID uuid.UUID, domain *
 		}
 	}
 	if nodeID == uuid.Nil {
+		return true
+	}
+	account, err := h.accounts.FindByID(ctx, accountID)
+	if err != nil {
+		recordPushError(ctx, err)
+		slog.Warn("dns hooks: account lookup failed, no default addresses", "account_id", accountID, "error", err)
+		return true
+	}
+	if account != nil && account.Kind == models.KindStatic {
 		return true
 	}
 	addrs := h.accountAddresses(ctx, accountID, nodeID)

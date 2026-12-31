@@ -618,3 +618,59 @@ func TestStaticAccountWithZoneCannotMove(t *testing.T) {
 	require.NoError(t, err)
 	require.ErrorIs(t, check(), service.ErrClusterMoveUnavailable)
 }
+
+// A node resync replays the domain's creation. A static site's zone holds
+// what turning DNS on wrote and what the customer did since, so the replay
+// adds no default address to it; a hosting domain still gets its defaults.
+func TestResyncAddsNoAddressToStaticZone(t *testing.T) {
+	resync := func(t *testing.T, f *staticZoneFixture, accountID uuid.UUID) {
+		t.Helper()
+		events := service.NewEventDispatcher()
+		hooks := service.RegisterDNSHooks(events, repo.NewDnsZoneRepo(f.db), repo.NewDnsRecordRepo(f.db),
+			repo.NewDomainRepo(f.db), repo.NewNodeRepo(f.db), repo.NewAccountRepo(f.db), f.creator)
+		hooks.WithCAA(service.NewCAAService(f.db, events))
+		require.NoError(t, service.NewNodePushService(f.db, nil, events).PushAccountState(t.Context(), accountID))
+	}
+	for _, tc := range []struct {
+		name       string
+		deleteApex bool
+	}{
+		{name: "a site without www"},
+		{name: "the customer deleted the apex address", deleteApex: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newStaticZoneFixture(t)
+			zone, _, err := f.creator.EnableStaticZone(t.Context(), f.site.ID)
+			require.NoError(t, err)
+			// Turning DNS on publishes the CAA records too.
+			_, _, err = service.NewCAAService(f.db, service.NewEventDispatcher()).Reconcile(t.Context(), zone.ID)
+			require.NoError(t, err)
+			if tc.deleteApex {
+				f.exec(t, `DELETE FROM dns_records WHERE zone_id = $1 AND name = '@' AND type = 'A'`, zone.ID)
+			}
+			zones := repo.NewDnsZoneRepo(f.db)
+			before, err := zones.FindByDomainID(t.Context(), f.site.ID)
+			require.NoError(t, err)
+			records := f.records(t, f.site.ID)
+
+			resync(t, f, f.accountID)
+
+			require.Equal(t, records, f.records(t, f.site.ID))
+			after, err := zones.FindByDomainID(t.Context(), f.site.ID)
+			require.NoError(t, err)
+			require.Equal(t, before.Serial, after.Serial)
+		})
+	}
+	t.Run("a hosting domain", func(t *testing.T) {
+		f := newStaticZoneFixture(t)
+		f.exec(t, `UPDATE nodes SET node_type = 'hosting' WHERE id = $1`, f.ns2.ID)
+		f.accountID = seedBandwidthAccountOnNode(t, f.db, f.ns2.ID, 1000, nil)
+		domain := f.addSite(t, "hosted-"+uuid.NewString()[:8]+".example")
+
+		resync(t, f, f.accountID)
+
+		records := f.records(t, domain.ID)
+		require.Contains(t, records, "@ 3600 A 192.0.2.20")
+		require.Contains(t, records, "www 3600 A 192.0.2.20")
+	})
+}
