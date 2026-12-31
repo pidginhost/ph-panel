@@ -516,7 +516,9 @@ func (h *Handler) DeleteDNSRecord(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if service.IsNameserverRecord(nameservers, rec.Name, domain.Name) {
+	// A CNAME written before its name joined the fleet takes the place of the
+	// nameserver's address, so removing it is the way to repair the zone.
+	if service.IsNameserverRecord(nameservers, rec.Name, domain.Name) && !strings.EqualFold(rec.Type, "CNAME") {
 		respondNameserverRecord(w)
 		return
 	}

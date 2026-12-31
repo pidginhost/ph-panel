@@ -3436,6 +3436,7 @@
   "errors.alerts_list_failed": "Could not load alerts",
   "errors.apex_managed": "The zone's nameserver and SOA records are managed by the panel",
   "errors.nameserver_record": "This name is one of the panel's nameservers. Its records cannot be changed here.",
+  "errors.nameserver_record_conflict": "A CNAME record is at the name of one of the panel's nameservers. Delete the CNAME, then turn on DNS again.",
   "errors.zone_holds_nameservers": "The DNS zone holds the panel's nameservers, so the domain and its account cannot be deleted",
   "errors.bind_data_required": "Paste the zone file to import.",
   "errors.bind_parse_failed": "The zone file could not be read. Check that it is in BIND format.",

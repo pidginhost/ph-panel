@@ -222,6 +222,102 @@ func TestEnableStaticZoneAddsNewNameservers(t *testing.T) {
 	require.Zero(t, change)
 }
 
+func (f *staticZoneFixture) addRecord(t *testing.T, zone *models.DnsZone, recType, name, content string) *models.DnsRecord {
+	t.Helper()
+	rec := &models.DnsRecord{ZoneID: zone.ID, Type: recType, Name: name, Content: content, TTL: 3600}
+	require.NoError(t, repo.NewDnsRecordRepo(f.db).Create(t.Context(), rec))
+	return rec
+}
+
+// A CNAME written before its name joined the fleet leaves no room for the
+// nameserver's address, so the owner must hear about it.
+func TestEnableStaticZoneNameserverCNAME(t *testing.T) {
+	f := newStaticZoneFixture(t)
+	third := service.FleetNameserver{Name: "a." + f.site.Name, NodeID: f.web.ID}
+	fleet := f.fleet()
+	f.bindFleet(t, fleet[1])
+	zone, _, err := f.creator.EnableStaticZone(t.Context(), f.site.ID)
+	require.NoError(t, err)
+	cname := f.addRecord(t, zone, "CNAME", "NS1."+f.site.Name+".", "elsewhere.example.")
+	before := f.records(t, f.site.ID)
+
+	// The nameserver a has no records either; it must not be added alone.
+	f.bindFleet(t, third, fleet[0], fleet[1])
+	got, change, err := f.creator.EnableStaticZone(t.Context(), f.site.ID)
+	require.ErrorIs(t, err, service.ErrNameserverRecordConflict)
+	require.ErrorContains(t, err, "ns1."+f.site.Name)
+	require.Nil(t, got)
+	require.Zero(t, change)
+	require.Equal(t, before, f.records(t, f.site.ID))
+	kept, err := repo.NewDnsZoneRepo(f.db).FindByDomainID(t.Context(), f.site.ID)
+	require.NoError(t, err)
+	require.Equal(t, zone.Serial, kept.Serial)
+
+	require.NoError(t, repo.NewDnsRecordRepo(f.db).Delete(t.Context(), cname.ID))
+	_, change, err = f.creator.EnableStaticZone(t.Context(), f.site.ID)
+	require.NoError(t, err)
+	require.Equal(t, []string{"a." + f.site.Name, "ns1." + f.site.Name}, change.AddedNameservers)
+	require.Contains(t, f.records(t, f.site.ID), "ns1 3600 A 192.0.2.10")
+}
+
+// A nameserver with one of its node's two addresses gets the other, unless
+// the one it has is not the node's.
+func TestEnableStaticZoneCompletesNameserverAddresses(t *testing.T) {
+	const v4, v6 = "192.0.2.10", "2001:db8::10"
+	for name, tc := range map[string]struct {
+		have   map[string][]string
+		nodeV6 string
+		added  bool
+	}{
+		"A only":                      {map[string][]string{"A": {v4}}, v6, true},
+		"AAAA only":                   {map[string][]string{"AAAA": {v6}}, v6, true},
+		"AAAA in another spelling":    {map[string][]string{"AAAA": {"2001:0DB8:0::10"}}, v6, true},
+		"A of another host":           {map[string][]string{"A": {"192.0.2.77"}}, v6, false},
+		"AAAA of another host":        {map[string][]string{"AAAA": {"2001:db8::77"}}, v6, false},
+		"A of the node and another":   {map[string][]string{"A": {v4, "192.0.2.77"}}, v6, false},
+		"A only, node without IPv6":   {map[string][]string{"A": {v4}}, "", false},
+		"both, one from another host": {map[string][]string{"A": {v4}, "AAAA": {"2001:db8::77"}}, v6, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newStaticZoneFixture(t)
+			f.exec(t, `UPDATE nodes SET ipv6_address = $2 WHERE id = $1`, f.web.ID, tc.nodeV6)
+			fleet := f.fleet()
+			f.bindFleet(t, fleet[1])
+			zone, _, err := f.creator.EnableStaticZone(t.Context(), f.site.ID)
+			require.NoError(t, err)
+			for recType, contents := range tc.have {
+				for _, content := range contents {
+					f.addRecord(t, zone, recType, "ns1", content)
+				}
+			}
+			before := f.records(t, f.site.ID)
+			f.bindFleet(t, fleet...)
+
+			got, change, err := f.creator.EnableStaticZone(t.Context(), f.site.ID)
+			require.NoError(t, err)
+			if !tc.added {
+				require.Zero(t, change)
+				require.Equal(t, before, f.records(t, f.site.ID))
+				require.Equal(t, zone.Serial, got.Serial)
+				return
+			}
+			require.Equal(t, []string{"ns1." + f.site.Name}, change.AddedNameservers)
+			require.Equal(t, zone.Serial+1, got.Serial)
+			added := "ns1 3600 AAAA " + v6
+			if _, hasA := tc.have["A"]; !hasA {
+				added = "ns1 3600 A " + v4
+			}
+			want := append(before, added)
+			sort.Strings(want)
+			require.Equal(t, want, f.records(t, f.site.ID))
+
+			_, change, err = f.creator.EnableStaticZone(t.Context(), f.site.ID)
+			require.NoError(t, err)
+			require.Zero(t, change)
+		})
+	}
+}
+
 // dedicate returns a plan with dedicated addresses, which the pool of the
 // site's node has.
 func (f *staticZoneFixture) dedicate(t *testing.T) *models.Plan {

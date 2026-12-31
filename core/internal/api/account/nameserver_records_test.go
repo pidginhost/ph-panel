@@ -84,6 +84,51 @@ func TestNameserverRecordsRefuseChanges(t *testing.T) {
 	requireStatus(t, f.do(t, http.MethodDelete, "/dns/records/"+ns3, ""), http.StatusNoContent)
 }
 
+// A CNAME at a nameserver's name keeps the panel from adding the address, so
+// it may be deleted, and only that.
+func TestNameserverCNAMECanOnlyBeDeleted(t *testing.T) {
+	f := newNameserverZoneFixture(t)
+	add := func(recType, name, content string) models.DnsRecord {
+		t.Helper()
+		rec := models.DnsRecord{ZoneID: f.zone.ID, Type: recType, Name: name, Content: content, TTL: 3600}
+		require.NoError(t, f.records.Create(t.Context(), &rec))
+		return rec
+	}
+	path := func(rec models.DnsRecord) string { return "/dns/records/" + rec.ID.String() }
+	for recType, content := range map[string]string{"AAAA": "2001:db8::2", "TXT": `"hello"`, "CAA": `0 issue "ca.test"`, "MX": "mail.example."} {
+		rec := f.do(t, http.MethodDelete, path(add(recType, "ns1", content)), "")
+		requireStatus(t, rec, http.StatusConflict)
+		requireErrorCode(t, rec.Body.Bytes(), "nameserver_record")
+	}
+	cname := add("CNAME", "ns2", "elsewhere.example.")
+	for _, body := range []string{`{"content":"other.example."}`, `{"name":"old-ns2"}`, `{"ttl":60}`} {
+		rec := f.do(t, http.MethodPut, path(cname), body)
+		requireStatus(t, rec, http.StatusConflict)
+		requireErrorCode(t, rec.Body.Bytes(), "nameserver_record")
+	}
+	// An import replaces the zone's other records, not those at a nameserver.
+	before, err := f.records.ListByZone(t.Context(), f.zone.ID)
+	require.NoError(t, err)
+	body, err := json.Marshal(map[string]string{"bind_data": "www." + f.domainName + ". 300 IN A 192.0.2.5"})
+	require.NoError(t, err)
+	requireStatus(t, f.do(t, http.MethodPost, "/dns/import", string(body)), http.StatusOK)
+	after, err := f.records.ListByZone(t.Context(), f.zone.ID)
+	require.NoError(t, err)
+	kept := 0
+	for _, rec := range before {
+		if rec.Name == "ns1" || rec.Name == "ns2" {
+			require.Contains(t, after, rec)
+			kept++
+		}
+	}
+	require.Equal(t, 6, kept)
+
+	requireStatus(t, f.do(t, http.MethodDelete, path(cname), ""), http.StatusNoContent)
+	rec := f.do(t, http.MethodPost, "/dns/records", `{"type":"CNAME","name":"ns2","content":"elsewhere.example."}`)
+	requireStatus(t, rec, http.StatusConflict)
+	requireErrorCode(t, rec.Body.Bytes(), "nameserver_record")
+}
+
 func TestImportKeepsNameserverRecords(t *testing.T) {
 	f := newNameserverZoneFixture(t)
 	f.createRecord(t, "A", "old", "192.0.2.4")

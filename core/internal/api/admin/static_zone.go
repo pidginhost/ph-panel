@@ -77,6 +77,7 @@ func respondStaticZoneError(w http.ResponseWriter, domainID uuid.UUID, err error
 		{service.ErrDomainIsAlias, http.StatusConflict, "domain_is_alias"},
 		{service.ErrDomainNotRegistrable, http.StatusConflict, "domain_not_registrable"},
 		{service.ErrNodeDNSDisabled, http.StatusConflict, "node_dns_disabled"},
+		{service.ErrNameserverRecordConflict, http.StatusConflict, "nameserver_record_conflict"},
 		{service.ErrZoneDeletionPending, http.StatusConflict, "dns_zone_deletion_pending"},
 		{service.ErrDNSClusterCapacity, http.StatusConflict, "dns_cluster_capacity"},
 		{service.ErrFleetNameserversUnset, http.StatusServiceUnavailable, "dns_setup_required"},

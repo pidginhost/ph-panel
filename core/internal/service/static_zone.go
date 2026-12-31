@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/netip"
 	"slices"
 	"strings"
 
@@ -26,13 +27,17 @@ var (
 	// ErrNodeAddressMissing refuses a zone that would lack the address of
 	// the site or of a fleet nameserver.
 	ErrNodeAddressMissing = errors.New("no node address for a name in the zone")
+	// ErrNameserverRecordConflict refuses to go on while a CNAME takes the
+	// name of a fleet nameserver: no address may stand next to it (RFC 1034
+	// 3.6.2).
+	ErrNameserverRecordConflict = errors.New("a CNAME record is at the name of a panel nameserver; delete it, then turn DNS on again")
 )
 
 // StaticZoneChange is what EnableStaticZone changed.
 type StaticZoneChange struct {
 	Created bool
-	// AddedNameservers are the fleet nameservers whose addresses an existing
-	// zone lacked.
+	// AddedNameservers are the fleet nameservers that got an address an
+	// existing zone lacked.
 	AddedNameservers []string
 }
 
@@ -41,9 +46,9 @@ const staticZoneAddressTTL = 3600
 // EnableStaticZone gives the static site domainID its own DNS zone, with
 // address records for the site, its aliases inside the zone and the fleet
 // nameservers inside the zone. It is the only path that gives a static
-// account a zone. A zone that exists only gets the addresses of nameservers
-// that joined the fleet since. The caller adds the CAA records and publishes
-// the domain.
+// account a zone. A zone that exists only gets the nameserver addresses it
+// lacks, such as those of one that joined the fleet since. The caller adds
+// the CAA records and publishes the domain.
 func (c *ZoneCreator) EnableStaticZone(ctx context.Context, domainID uuid.UUID) (zone *models.DnsZone, change StaticZoneChange, err error) {
 	err = repo.WithDNSFleetActivationLock(ctx, c.db, func(tx *sql.Tx) error {
 		domain, node, err := lockStaticZoneSite(ctx, tx, domainID)
@@ -84,7 +89,9 @@ func (c *ZoneCreator) EnableStaticZone(ctx context.Context, domainID uuid.UUID) 
 // locked before the domain, as other site changes do, so its addresses and
 // node stay as read until tx ends. Both locks are shared because the DNS
 // passes take the same two in the other order while they hold the zone, which
-// the caller locks next.
+// the caller locks next. CAAService.SetEnabled also updates the domain while
+// it holds the zone, which could deadlock with this, but its route serves only
+// hosting accounts.
 func lockStaticZoneSite(ctx context.Context, tx *sql.Tx, domainID uuid.UUID) (*models.Domain, *models.Node, error) {
 	domains := repo.NewDomainRepo(tx)
 	domain, err := domains.FindByID(ctx, domainID)
@@ -161,37 +168,95 @@ func addStaticZoneAddresses(ctx context.Context, tx *sql.Tx, zone *models.DnsZon
 	return nil
 }
 
-// addMissingNameservers adds the addresses of the current fleet nameservers
-// that have none in the zone and returns their names. Nobody may write those
+// addMissingNameservers adds the addresses that the current fleet nameservers
+// lack in the zone and returns the names it changed. Nobody may write those
 // records by hand once the nameserver is in the fleet. An address that is
-// there stays, and none is added next to a CNAME (RFC 1034 3.6.2).
+// there stays.
 func addMissingNameservers(ctx context.Context, records *repo.DnsRecordRepo, zone *models.DnsZone, domain *models.Domain) ([]string, error) {
 	origin := domainname.LookupNames([]string{domain.Name})[0]
-	missing, err := nameserversInZone(ctx, records.Query(), origin)
-	if err != nil || len(missing) == 0 {
+	nameservers, err := nameserversInZone(ctx, records.Query(), origin)
+	if err != nil || len(nameservers) == 0 {
 		return nil, err
 	}
 	current, err := records.ListByZone(ctx, zone.ID)
 	if err != nil {
 		return nil, fmt.Errorf("list the zone's records: %w", err)
 	}
+	have := map[string]*struct{ v4, v6 []string }{}
+	for name := range nameservers {
+		have[name] = &struct{ v4, v6 []string }{}
+	}
 	for _, rec := range current {
+		name := domainname.RecordName(rec.Name, origin)
+		at := have[name]
+		if at == nil {
+			continue
+		}
 		switch dnsRecordType(rec.Type) {
-		case "A", "AAAA", "CNAME":
-			delete(missing, domainname.RecordName(rec.Name, origin))
+		case "A":
+			at.v4 = append(at.v4, rec.Content)
+		case "AAAA":
+			at.v6 = append(at.v6, rec.Content)
+		case "CNAME":
+			return nil, fmt.Errorf("%w: %s", ErrNameserverRecordConflict, name)
 		}
 	}
-	added := slices.Sorted(maps.Keys(missing))
-	for _, name := range added {
-		addrs, err := nameserverAddresses(ctx, records.Query(), name, missing[name])
+	var changed []string
+	for _, name := range slices.Sorted(maps.Keys(nameservers)) {
+		at := have[name]
+		var add siteAddresses
+		switch {
+		case len(at.v4) == 0 && len(at.v6) == 0:
+			add, err = nameserverAddresses(ctx, records.Query(), name, nameservers[name])
+		case len(at.v4) == 0 || len(at.v6) == 0:
+			add, err = otherNodeAddress(ctx, records.Query(), nameservers[name], at.v4, at.v6)
+			if err == nil && add == (siteAddresses{}) {
+				continue
+			}
+		default:
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
-		if err := createZoneAddresses(ctx, records, zone.ID, origin, name, addrs); err != nil {
+		if err := createZoneAddresses(ctx, records, zone.ID, origin, name, add); err != nil {
 			return nil, err
 		}
+		changed = append(changed, name)
 	}
-	return added, nil
+	return changed, nil
+}
+
+// otherNodeAddress returns the node's address of the family a nameserver has
+// no record of. It is empty when the node has none, or when the records of
+// the other family are not exactly the node's address: then someone chose
+// where the name points.
+func otherNodeAddress(ctx context.Context, q repo.DBTX, nodeID uuid.UUID, v4, v6 []string) (siteAddresses, error) {
+	node, err := repo.FindNodeByIDTx(ctx, q, nodeID)
+	if err != nil {
+		return siteAddresses{}, fmt.Errorf("read a nameserver's node: %w", err)
+	}
+	if node == nil {
+		return siteAddresses{}, nil
+	}
+	other := func(address string) func(string) bool {
+		return func(content string) bool { return !sameAddress(content, address) }
+	}
+	if node.IPAddress == "" || node.IPv6Address == "" ||
+		slices.ContainsFunc(v4, other(node.IPAddress)) || slices.ContainsFunc(v6, other(node.IPv6Address)) {
+		return siteAddresses{}, nil
+	}
+	if len(v4) == 0 {
+		return siteAddresses{v4: node.IPAddress}, nil
+	}
+	return siteAddresses{v6: node.IPv6Address}, nil
+}
+
+// sameAddress reports whether a and b are one address, however it is spelled.
+func sameAddress(a, b string) bool {
+	x, errX := netip.ParseAddr(a)
+	y, errY := netip.ParseAddr(b)
+	return errX == nil && errY == nil && x == y
 }
 
 // createZoneAddresses adds the A and AAAA records of name, a full name in the

@@ -17,8 +17,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/pidginhost/ph-panel/core/internal/api"
+	"github.com/pidginhost/ph-panel/core/internal/api/account"
 	"github.com/pidginhost/ph-panel/core/internal/auth"
 	"github.com/pidginhost/ph-panel/core/internal/config"
+	mw "github.com/pidginhost/ph-panel/core/internal/middleware"
 	"github.com/pidginhost/ph-panel/core/internal/models"
 	"github.com/pidginhost/ph-panel/core/internal/repo"
 	"github.com/pidginhost/ph-panel/core/internal/service"
@@ -71,6 +73,19 @@ func (f *staticZoneAPI) exec(t *testing.T, query string, args ...any) {
 	t.Helper()
 	_, err := f.db.Exec(query, args...)
 	require.NoError(t, err)
+}
+
+// bindFleet makes the named ones, ns1 or ns2, the fleet nameservers.
+func (f *staticZoneAPI) bindFleet(t *testing.T, names ...string) {
+	t.Helper()
+	nodes := map[string]uuid.UUID{"ns1": f.web.ID, "ns2": f.ns2.ID}
+	entries := []service.FleetNameserver{}
+	for _, name := range names {
+		entries = append(entries, service.FleetNameserver{Name: name + "." + f.site.Name, NodeID: nodes[name]})
+	}
+	raw, err := json.Marshal(map[string]any{"version": 1, "revision": 1, "entries": entries})
+	require.NoError(t, err)
+	f.exec(t, `UPDATE system_settings SET value = $2 WHERE key = $1`, service.FleetNameserversKey, string(raw))
 }
 
 func (f *staticZoneAPI) addSite(t *testing.T, name string) *models.Domain {
@@ -187,20 +202,9 @@ func TestAdminEnableStaticZoneRepeatAddsCAA(t *testing.T) {
 // the change is published and audited as one.
 func TestAdminEnableStaticZoneAddsNameserver(t *testing.T) {
 	f := newStaticZoneAPI(t)
-	fleet := func(names ...string) {
-		t.Helper()
-		nodes := map[string]uuid.UUID{"ns1": f.web.ID, "ns2": f.ns2.ID}
-		entries := []service.FleetNameserver{}
-		for _, name := range names {
-			entries = append(entries, service.FleetNameserver{Name: name + "." + f.site.Name, NodeID: nodes[name]})
-		}
-		raw, err := json.Marshal(map[string]any{"version": 1, "revision": 1, "entries": entries})
-		require.NoError(t, err)
-		f.exec(t, `UPDATE system_settings SET value = $2 WHERE key = $1`, service.FleetNameserversKey, string(raw))
-	}
-	fleet("ns2")
+	f.bindFleet(t, "ns2")
 	require.Equal(t, http.StatusCreated, f.enable(t, f.site.ID.String()).Code)
-	fleet("ns1", "ns2")
+	f.bindFleet(t, "ns1", "ns2")
 
 	rec := f.enable(t, f.site.ID.String())
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
@@ -227,6 +231,41 @@ func TestAdminEnableStaticZoneAddsNameserver(t *testing.T) {
 	require.NoError(t, rows.Err())
 	require.Equal(t, []string{"ns1." + f.site.Name}, details)
 	assert.Equal(t, 1, f.audits(t))
+}
+
+// What the refusal tells the owner to do works: delete the CNAME, then turn
+// DNS on again. The delete handler is called without the account router, whose
+// record routes do not serve static accounts yet.
+func TestAdminEnableStaticZoneNameserverConflict(t *testing.T) {
+	f := newStaticZoneAPI(t)
+	f.bindFleet(t, "ns2")
+	require.Equal(t, http.StatusCreated, f.enable(t, f.site.ID.String()).Code)
+	zone, err := repo.NewDnsZoneRepo(f.db).FindByDomainID(t.Context(), f.site.ID)
+	require.NoError(t, err)
+	cname := models.DnsRecord{ZoneID: zone.ID, Type: "CNAME", Name: "ns1", Content: "elsewhere.example.", TTL: 3600}
+	require.NoError(t, repo.NewDnsRecordRepo(f.db).Create(t.Context(), &cname))
+	f.bindFleet(t, "ns1", "ns2")
+	pushed := len(f.pushed)
+
+	rec := f.enable(t, f.site.ID.String())
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	require.Equal(t, "nameserver_record_conflict", errorCode(t, rec))
+	require.Contains(t, rec.Body.String(), "ns1."+f.site.Name)
+	require.Len(t, f.pushed, pushed)
+	require.NotContains(t, f.records(t), "ns1 A 192.0.2.10")
+
+	tenant := account.NewHandler(f.db, config.Load(), f.audit, service.NewEventDispatcher(), nil)
+	r := chi.NewRouter()
+	r.Delete("/domains/{domainID}/dns/records/{recordID}", tenant.DeleteDNSRecord)
+	req := httptest.NewRequest(http.MethodDelete, "/domains/"+f.site.ID.String()+"/dns/records/"+cname.ID.String(), nil)
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, req.WithContext(context.WithValue(req.Context(), mw.CtxAccountID, f.accountID)))
+	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+
+	rec = f.enable(t, f.site.ID.String())
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Contains(t, f.records(t), "ns1 A 192.0.2.10")
+	require.NotContains(t, f.records(t), "ns1 CNAME elsewhere.example.")
 }
 
 func TestAdminEnableStaticZoneRefusals(t *testing.T) {

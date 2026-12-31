@@ -3234,6 +3234,7 @@
   "errors.alerts_list_failed": "Alertele nu au putut fi încărcate",
   "errors.apex_managed": "Înregistrările NS și SOA ale zonei sunt gestionate de panou",
   "errors.nameserver_record": "Numele este unul dintre nameserverele panoului. Înregistrările lui nu se pot modifica aici.",
+  "errors.nameserver_record_conflict": "O înregistrare CNAME ocupă numele unuia dintre nameserverele panoului. Ștergeți înregistrarea CNAME, apoi porniți din nou DNS-ul.",
   "errors.zone_holds_nameservers": "Zona DNS conține nameserverele panoului, așa că domeniul și contul lui nu pot fi șterse",
   "errors.bind_data_required": "Lipiți conținutul fișierului de zonă de importat.",
   "errors.bind_parse_failed": "Fișierul de zonă nu a putut fi citit. Verificați că este în format BIND.",
