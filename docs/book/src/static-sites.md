@@ -18,7 +18,8 @@ for the node to come back before publishing.
 
 Set the A and, when available, AAAA records at your DNS provider. Use the
 addresses shown on the site, or the addresses your operator supplies for
-a load balancer. Check every name before requesting a certificate.
+a load balancer. Check every name before requesting a certificate. If
+the site has a **DNS** tab, see [DNS on our servers](#dns-on-our-servers).
 
 Static hosting is already on. Start at step 3 below. To publish from CI,
 create a site-scoped token, save it as a masked `SITE_TOKEN` environment
@@ -33,6 +34,21 @@ phctl static activate "$RELEASE_ID" --deploy-url "$DEPLOY_URL"
 
 Set `RELEASE_ID` to a version from the list. Add `--force` for unattended
 publishing only after confirming the destination.
+
+## DNS on our servers
+
+Your operator can turn on DNS for a site. The site's page then has a **DNS**
+tab, where you edit its records, and names the nameservers to set at your
+registrar. Sites without the tab keep their records at your DNS provider.
+
+- The zone starts with the addresses of the domain and of its names inside it.
+- A name you add later under **Names** gets no record. Add it in the **DNS**
+  tab. A name you remove keeps its records until you delete them.
+- The site has no IPv6 (AAAA) record unless your account has a dedicated IPv6
+  address.
+- No mail records are created.
+- You cannot change the records of the panel's own nameserver names, or delete
+  a domain whose zone holds them.
 
 ## Publish from the panel
 

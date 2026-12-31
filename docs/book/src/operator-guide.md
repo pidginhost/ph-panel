@@ -1563,7 +1563,7 @@ set the list by hand.
 While no list is saved, no domain gets a DNS zone: a domain added in that
 window has no zone and no default records, and the admin dashboard and the
 Nameservers card say so. Saving a list, and starting an apply job, gives every
-such domain the zone and records it would have got when it was added (the
+such domain, static sites excepted, the zone and records it would have got when it was added (the
 published NS records, `@` and `www` A records for the account's node, live
 subdomains' default A records, and the mail records) and pushes them to its
 node. Existing address records and aliases are kept. Running either again
@@ -1576,6 +1576,9 @@ that node is upgraded. If they are still pending after the upgrade, cancel the
 job and start a new one.
 
 ### Setting the nameservers from the admin panel
+
+A static node needs more before it can serve a name; see
+[DNS on static nodes](#dns-on-static-nodes).
 
 Until a list is saved, the panel refuses to create a new zone with
 `dns_setup_required`. To set the list and move every zone onto it:
@@ -1852,6 +1855,8 @@ a time, so two changes that each fit cannot together go over the limit. The
 limit is a message size, not a supported zone count: leave room for growth.
 With nameservers configured, adding a domain also creates its DNS zone in
 the same transaction, reserving capacity before another domain can be added.
+A [static site](#dns-on-static-nodes) gets a zone only when an owner turns DNS
+on for it.
 
 Tested scale, from the 1.2.0 lab acceptance with one hosting primary and one
 DNS-only nameserver:
@@ -2182,7 +2187,8 @@ database-owner rotations.
    in its allocation. Leave the account on the same kind of plan when
    changing limits. Hosting and DNS-only nodes cannot receive this account.
 5. Add a test domain and a second name under **Names**. Follow the
-   [static site guide](static-sites.md) to set external DNS, publish twice
+   [static site guide](static-sites.md) to set external DNS (or see
+   [DNS on static nodes](#dns-on-static-nodes)), publish twice
    and activate the earlier version. Check the placeholder first, then
    HTTP and HTTPS, the redirect path and query, asset bytes and a nested
    route. Test restoration from a backup on a second compatible host.
@@ -2191,6 +2197,186 @@ If a load balancer fronts the pilot, send only the pilot names to that
 site's owning node. Preserve the Host header and route ACME challenges
 to that node. A second node does not share the release directory. Check
 the origin directly before changing DNS or admitting customer traffic.
+
+## DNS on static nodes
+
+A static node can also serve DNS, so that it is one of the
+[published nameservers](#published-nameservers). DNS is off on a static node
+until you turn it on, and a static site has no DNS zone until an owner turns
+one on for it. Without a zone the account sees no **DNS** tab.
+
+### Turn DNS on for the node
+
+Do the steps in this order.
+
+1. Run a panel and an agent that support DNS on static nodes (newer than
+   1.11.0). The node needs what every
+   [cluster nameserver](https://github.com/pidginhost/ph-panel-agent/blob/main/docs/book/src/dns-clustering.md#prerequisites-and-heartbeat-identity)
+   needs, Knot 3.4 or newer included.
+2. On the node, set the CSM firewall ports. Keep a second SSH session open and
+   a copy of the old `/etc/csm/csm.yaml`. `firewall.tcp_in`, and
+   `firewall.tcp6_in` if you use it, must list every TCP port the node serves,
+   such as your SSH port, 53, 80 and 443. Leave TCP 853 out: only the other
+   cluster servers may reach it. Keep UDP 53 open and the firewall enabled.
+3. Add to `/etc/phpanel/agent.yaml`, then restart the agent:
+
+   ```yaml
+   provisioners:
+     dns: "knot"
+   ```
+
+4. Check from another host that Knot answers on UDP and TCP. A refusal is
+   an answer: the node has no zone yet.
+
+   ```sh
+   dig @192.0.2.10 phost.example SOA
+   dig @192.0.2.10 phost.example SOA +tcp
+   ```
+
+5. In **Nodes**, edit the node, turn on **DNS server** and save. The switch is
+   there only when editing. While the agent is offline or does not report that
+   it can serve DNS, the save is refused with "Update the agent installer before
+   adding a static node. For DNS on a static node, set provisioners.dns: "knot"
+   in its agent.yaml and restart the agent. The agent must be up to date and
+   online." An install command issued after this writes the setting into
+   `agent.yaml`, so a reinstall keeps it.
+6. Name the node in [Settings, Fleet, Nameservers](#setting-the-nameservers-from-the-admin-panel).
+   Read [Before you name a nameserver](#before-you-name-a-nameserver) first.
+
+To turn DNS off again, follow the order in the agent's
+[configuration guide](https://github.com/pidginhost/ph-panel-agent/blob/main/docs/book/src/configuration.md#dns-on-a-static-node).
+
+### Before you name a nameserver
+
+- Check that no hosted domain equals a new nameserver name or is below it, such
+  as `ns1.phost.example` itself. Once a name is in the list such a domain cannot
+  be added, but one that is already there stays.
+- Each name must already resolve in public DNS to exactly its node's IPv4 and
+  IPv6 addresses. See [Adding nameservers](#adding-nameservers).
+- If a hosting account is to hold the domain with the nameserver names, add the
+  domain and the address records of those names before the names join the list.
+  Afterwards nobody can add them, and nothing adds them by itself. A static site
+  gets them when its zone is turned on.
+
+### Turn on DNS for one site
+
+Owners only. In the admin panel open **Domains**, open the site's domain and
+select **Turn on DNS**, then confirm.
+
+The panel creates the zone with the published nameservers and sends it to the
+node. The zone gets:
+
+- an A record for the domain and for each of its other names inside it;
+- an AAAA record for those names only when the account has a dedicated IPv6
+  address;
+- an A record, and an AAAA record when the node has an IPv6 address, for each
+  nameserver name inside the zone, with the address of that nameserver's node;
+- the panel's [CAA records](#certificate-authority-caa-records).
+
+No mail records are added. The account then has a **DNS** tab for this site and
+edits the records there. Other sites of the account are not affected. DNS
+cannot be turned off again for a site; removing the domain removes its zone.
+
+**Complete the zone**, on the same page, adds the nameserver addresses the zone
+lacks, for example after a nameserver joined the list, adds missing CAA records
+except those the customer deleted, and sends the zone again. It changes no
+address that is already there and adds none for the site or its other names.
+
+| Message | What to do |
+|---|---|
+| "This name follows another site. Turn on DNS for the site's own domain." | Open the site's own domain. |
+| "DNS can be turned on only for a registered domain, not for a name below one." | `phost.example` can have a zone, `shop.phost.example` cannot. |
+| "DNS is off on the server of this account. Turn it on for the server first." | [Turn DNS on for the node](#turn-dns-on-for-the-node). |
+| "DNS is not set up on this server yet" | Save the nameserver list, and check the IP addresses of the nodes. |
+| "A CNAME record is at the name of one of the panel's nameservers. Delete the CNAME in the DNS tab of the account, then select 'Complete the zone'." | Do that. |
+| "DNS zone deletion still pending" | A former zone of this name is still being removed. Try later. |
+| "The DNS service has no room for this change" | See the capacity limit under [DNS publication](#dns-publication). |
+
+While the account has a zone and the
+[DNS cluster is active](#changes-refused-while-the-cluster-is-active), it
+cannot move to another server.
+
+### Records at the nameserver names
+
+In every zone, for hosting and static accounts alike, the records at a current
+nameserver name are protected, because every domain that uses the nameserver
+depends on them:
+
+- They cannot be created, changed or deleted: "This name is one of the panel's
+  nameservers. Its records cannot be changed here." A zone import and a cPanel
+  import leave them as they are and list what they skipped. The one exception:
+  a CNAME there can be deleted.
+- A domain or an account whose zone holds such a record cannot be deleted: "The
+  DNS zone holds the panel's nameservers, so the domain and its account cannot
+  be deleted". Move the nameservers to other names first.
+
+Suspending the account leaves the zone served.
+
+### Move the domain that holds the nameservers
+
+This moves `phost.example`, with nameservers `ns1.phost.example` on a static
+node (`192.0.2.10`) and `ns2.phost.example` on a second node (`192.0.2.20`),
+from another DNS provider to these two.
+
+1. Export the zone at the old provider and keep the file. If the domain has
+   DNSSEC there, remove its DS record at the registrar and wait for it to expire.
+2. At the old provider add A records, and AAAA records where the node has an
+   IPv6 address, for both nameserver names, with the exact node addresses and no
+   proxy in front.
+3. [Turn DNS on](#turn-dns-on-for-the-node) for both nodes, then name them
+   `ns1.phost.example` and `ns2.phost.example`. Wait until the list is active.
+4. Create the static site `phost.example` in an account on the static node, add
+   `www.phost.example` under **Names**, publish it and check it on the node.
+5. At the old provider point the site's records at the static node and check
+   that the certificate is issued.
+6. [Turn on DNS](#turn-on-dns-for-one-site) for the site.
+7. Import the exported records. The import replaces the zone's records with
+   those of the file, except the apex NS and SOA records and the nameserver
+   names, so the file must also hold the site's A records with the node's
+   address. The **DNS** tab has no import, and DNS Manager does not work for a
+   static account. Use the account API, signed in to that account: create a
+   token with **Full access (all scopes)** under **API tokens** and revoke it
+   afterwards. Read the preview before you import.
+
+   ```sh
+   jq -Rs '{bind_data: .}' phost.example.zone > import.json
+   api=https://panel.example.com/api/account/domains/$DOMAIN_ID/dns
+   post() {
+     printf 'Authorization: Bearer %s\n' "$TOKEN" |
+       curl -fsS -H @- -H 'Content-Type: application/json' \
+         --data-binary @import.json "$api/$1"
+   }
+   post import/preview   # changes nothing
+   post import
+   ```
+
+8. Compare every name of the exported file on both nameservers with the old
+   provider, for example `dig @192.0.2.20 www.phost.example A +norecurse`.
+9. At the registrar set the nameservers to `ns1.phost.example` and
+   `ns2.phost.example`, with glue records for both. The names are inside the
+   zone they serve, so without glue nothing resolves. Check the glue at the
+   servers of the parent zone.
+10. Keep the old provider's zone, nameserver names included, unchanged for at
+    least 48 hours. To go back, set the old nameservers at the registrar.
+
+### Limits
+
+- **A node's address changes.** The panel does not rewrite zone records when you
+  change a node's IP address. While the cluster is active, or once it has
+  published the node's zones, the change is refused. Otherwise you can change
+  it, but the nameserver name's own record is protected. To correct it, rename
+  the nameserver to a temporary name in **Settings, Fleet, Nameservers**, fix
+  the record in the account's **DNS** tab, then restore the name. Add no domains
+  in between: their zones would get the temporary name.
+- **Other names of a site.** A name added after DNS was turned on gets no
+  records; add them in the **DNS** tab. A removed name leaves its records in the
+  zone.
+- **IPv6.** Turning DNS on does not give a site IPv6 unless the account has a
+  dedicated IPv6 address.
+- **Account moves.** Do not turn DNS on while the account is being moved. With
+  the cluster active the move then stops and rolls back, or ends as failed
+  with both copies kept; if it fails after the destination was set up, the way
+  back is refused and the account stays suspended until you repair it.
 
 ## Static sites in moves, restores and imports
 
