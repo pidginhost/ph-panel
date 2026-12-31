@@ -453,6 +453,11 @@ func TestImporter_ImportDNSKeepsNameserverRecords(t *testing.T) {
 		{Zone: "example.com", Name: "blog", Type: "A", Content: "203.0.113.5", TTL: 300},
 	}}, *res.AccountID, got, domainIDs)
 	require.Equal(t, 2, got.Summary["skip"], "%+v", got.Actions)
+	for _, action := range got.Actions {
+		if action.Status == "skip" {
+			require.Equal(t, "nameserver address managed by the panel", action.Detail)
+		}
+	}
 	require.Equal(t, 1, got.Summary["create"], "%+v", got.Actions)
 	require.Equal(t, 1, countRows(t, db, `SELECT count(*) FROM dns_records WHERE zone_id=$1 AND name='ns1'`, zone.ID))
 	require.Equal(t, 1, countRows(t, db, `SELECT count(*) FROM dns_records WHERE zone_id=$1 AND name='ns1' AND content='203.0.113.1' AND ttl=3600`, zone.ID))

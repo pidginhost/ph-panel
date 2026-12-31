@@ -62,7 +62,9 @@ func TestServiceNameserverZoneCannotBeRemoved(t *testing.T) {
 	require.Zero(t, removals, "a refusal does not use up the removal limit")
 
 	f.call(t, "DELETE", "/accounts/ns/sites/other-"+f.domain, "", 204)
-	setFleet("ns1.elsewhere.test")
+	// The parent of a nameserver's name alone can go.
+	_, err = f.db.Exec(`DELETE FROM dns_records WHERE name='ns1' AND zone_id=(SELECT z.id FROM dns_zones z JOIN domains d ON d.id=z.domain_id WHERE d.name=$1)`, f.domain)
+	require.NoError(t, err)
 	f.call(t, "DELETE", site, "", 204)
 	require.Equal(t, 2, removed)
 	f.call(t, "DELETE", "/accounts/ns", "", 202)

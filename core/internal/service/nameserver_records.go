@@ -3,10 +3,14 @@ package service
 import (
 	"context"
 	"errors"
-	"strings"
 
+	"github.com/pidginhost/ph-panel/core/internal/domainname"
 	"github.com/pidginhost/ph-panel/core/internal/repo"
 )
+
+// NameserverRecordSkipped is why an import leaves out a record at a fleet
+// nameserver's name.
+const NameserverRecordSkipped = "nameserver address managed by the panel"
 
 // FleetNameserverOwners returns the names of the current fleet nameservers
 // inside zone, absolute, in lower case and without the trailing dot. It is
@@ -20,11 +24,14 @@ func FleetNameserverOwners(ctx context.Context, q repo.DBTX, zone string) (map[s
 	if err != nil {
 		return nil, err
 	}
-	zone = lowerWithoutDot(zone)
-	owners := map[string]bool{}
+	parent := domainname.LookupNames([]string{zone})
+	names := make([]string, 0, len(fleet.Entries))
 	for _, e := range fleet.Entries {
-		name := lowerWithoutDot(e.Name)
-		if name == zone || strings.HasSuffix(name, "."+zone) {
+		names = append(names, e.Name)
+	}
+	owners := map[string]bool{}
+	for _, name := range domainname.LookupNames(names) {
+		if domainname.Covers(parent, name) {
 			owners[name] = true
 		}
 	}
@@ -32,47 +39,7 @@ func FleetNameserverOwners(ctx context.Context, q repo.DBTX, zone string) (map[s
 }
 
 // IsNameserverRecord reports whether a record named name in zone is at one of
-// owners, as FleetNameserverOwners returns them. The name is read as
-// NormalizeDNSRecordName reads it: one that ends in the zone's name is a full
-// name, with or without the final dot.
+// owners, as FleetNameserverOwners returns them.
 func IsNameserverRecord(owners map[string]bool, name, zone string) bool {
-	if len(owners) == 0 {
-		return false
-	}
-	zone = lowerWithoutDot(zone)
-	name = strings.ToLower(unescapeDNSName(DNSOwnerName(name)))
-	switch {
-	case name == "" || name == "@":
-		name = zone
-	case strings.HasSuffix(name, "."):
-		name = strings.TrimSuffix(name, ".")
-	case name != zone && !strings.HasSuffix(name, "."+zone):
-		name += "." + zone
-	}
-	return owners[name]
-}
-
-func lowerWithoutDot(name string) string {
-	return strings.TrimSuffix(strings.ToLower(name), ".")
-}
-
-// unescapeDNSName resolves the zone file escapes in name, since \110s1 is
-// served as ns1. An escaped dot is part of a label and stays escaped.
-func unescapeDNSName(name string) string {
-	var out strings.Builder
-	for i := 0; i < len(name); i++ {
-		if name[i] == '\\' {
-			ch, n, err := readDNSEscape(name[i+1:])
-			if err == nil {
-				i += n
-				if ch == '.' {
-					out.WriteByte('\\')
-				}
-				out.WriteByte(ch)
-				continue
-			}
-		}
-		out.WriteByte(name[i])
-	}
-	return out.String()
+	return len(owners) > 0 && owners[domainname.RecordName(name, zone)]
 }

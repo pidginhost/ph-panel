@@ -59,6 +59,12 @@ func TestIsNameserverRecord(t *testing.T) {
 		assert.False(t, service.IsNameserverRecord(owners, name, zone), name)
 	}
 	assert.False(t, service.IsNameserverRecord(nil, "ns1", zone), "fleet unset")
+	// Domain rows that predate name validation.
+	assert.True(t, service.IsNameserverRecord(owners, "ns1", " phost.example "), "zone with whitespace")
+	idn := map[string]bool{"ns1.xn--bcher-kva.example": true}
+	for _, name := range []string{"ns1", "ns1.bücher.example.", "ns1.xn--bcher-kva.example."} {
+		assert.True(t, service.IsNameserverRecord(idn, name, "Bücher.example"), name)
+	}
 	assert.True(t, service.IsNameserverRecord(map[string]bool{zone: true}, "@", zone), "a nameserver named as the zone")
 }
 
@@ -78,6 +84,14 @@ func TestFleetNameserverOwners(t *testing.T) {
 	owners, err = service.FleetNameserverOwners(t.Context(), db, "PHOST.example.")
 	require.NoError(t, err)
 	require.Equal(t, map[string]bool{"ns1.phost.example": true, "ns2.phost.example": true}, owners)
+	owners, err = service.FleetNameserverOwners(t.Context(), db, " phost.example ")
+	require.NoError(t, err)
+	require.Len(t, owners, 2, "zone with whitespace")
+
+	setNameservers(t, db, "ns1.xn--bcher-kva.example")
+	owners, err = service.FleetNameserverOwners(t.Context(), db, "Bücher.example")
+	require.NoError(t, err)
+	require.Equal(t, map[string]bool{"ns1.xn--bcher-kva.example": true}, owners)
 }
 
 // The panel's own address automation follows the account, while a
@@ -131,7 +145,9 @@ func TestNameserverZoneTerminationSendsNothing(t *testing.T) {
 	require.NotNil(t, f.account(t))
 	require.Len(t, f.owner(t, "ns1"), 1)
 
-	setNameservers(t, f.db, "ns1.elsewhere.example")
+	// The parent of a nameserver's name alone keeps nobody.
+	_, err := f.db.Exec(`DELETE FROM dns_records WHERE zone_id=$1 AND name='ns1'`, f.zone.ID)
+	require.NoError(t, err)
 	require.NoError(t, svc.TerminateRecords(t.Context(), f.accountID, f.oldNodeID))
 	acct, err := f.accounts.FindByID(t.Context(), f.accountID)
 	require.NoError(t, err)

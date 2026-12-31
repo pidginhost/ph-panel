@@ -180,7 +180,9 @@ func TestNameserverZoneCannotBeDeleted(t *testing.T) {
 	require.NoError(t, err)
 	requireStatus(t, doJSON(t, f.mux, f.token, http.MethodDelete, "/domains/"+second.ID.String(), ""), http.StatusOK)
 
-	useFleetNameservers(t, "ns1.elsewhere.test")
+	// The parent of a nameserver's name alone can go.
+	_, err = f.db.Exec(`DELETE FROM dns_records WHERE id=$1`, f.ns1.ID)
+	require.NoError(t, err)
 	requireStatus(t, f.do(t, http.MethodDelete, "", ""), http.StatusOK)
 	require.Equal(t, 2, removed)
 }

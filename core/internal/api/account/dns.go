@@ -736,7 +736,7 @@ func importableDNSRecord(p cpanel.ParsedZoneRecord, zone string, nameservers map
 	case isPanelManagedRecord(p.Type, p.Name, zone):
 		return rec, "apex NS/SOA managed by the panel"
 	case service.IsNameserverRecord(nameservers, name, zone):
-		return rec, "nameserver address managed by the panel"
+		return rec, service.NameserverRecordSkipped
 	case p.Problem != "":
 		return rec, p.Problem
 	case !supportedRecordTypes[p.Type]:

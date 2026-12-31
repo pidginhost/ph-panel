@@ -26,30 +26,12 @@ func (e *DNSRecordError) Error() string { return e.Detail }
 // DNSNameIsAbsolute distinguishes a root dot from an escaped label byte.
 func DNSNameIsAbsolute(name string) bool {
 	before, dot := strings.CutSuffix(name, ".")
-	return dot && !endsWithEscape(before)
+	return dot && !domainname.EndsWithEscape(before)
 }
 
-func endsWithEscape(s string) bool {
-	return (len(s)-len(strings.TrimRight(s, "\\")))%2 != 0
-}
-
-// DNSOwnerName maps the labels of a record owner to the form DNS uses. Owner
-// labels may contain underscores or wildcards, so each label is mapped on its
-// own, without hosted-domain syntax for the whole name. IDNA separators are
-// split first, so that service labels do not prevent the mapping and the root
-// label still tells absolute from relative owners.
-func DNSOwnerName(name string) string {
-	name = strings.NewReplacer("。", ".", "．", ".", "｡", ".").Replace(name)
-	labels := strings.Split(name, ".")
-	mapped := domainname.LookupNames(labels)
-	for i, label := range labels {
-		// LookupNames trims each label. A final escaped blank is data.
-		if strings.HasSuffix(label, " ") && endsWithEscape(label[:len(label)-1]) {
-			mapped[i] = strings.ToLower(label)
-		}
-	}
-	return strings.Join(mapped, ".")
-}
+// DNSOwnerName maps the labels of a record owner to the form DNS uses; see
+// domainname.OwnerName.
+func DNSOwnerName(name string) string { return domainname.OwnerName(name) }
 
 // NormalizeDNSRecord checks a new record as a whole and brings its name and
 // content into the form the panel stores.
@@ -165,7 +147,7 @@ func validateDNSRecordData(rec *models.DnsRecord, zone string) error {
 
 func checkRelativeDNSName(name, zone string) error {
 	// A dangling escape would consume the separator we add below.
-	if endsWithEscape(name) {
+	if domainname.EndsWithEscape(name) {
 		return errors.New("backslash at the end of the name")
 	}
 	return checkDNSName(name + "." + zone + ".")
@@ -195,7 +177,7 @@ func checkDNSName(name string) error {
 			label = 0
 			continue
 		case ch == '\\':
-			_, n, err := readDNSEscape(name[i+1:])
+			_, n, err := domainname.ReadEscape(name[i+1:])
 			if err != nil {
 				return err
 			}

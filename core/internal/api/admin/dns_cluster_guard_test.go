@@ -473,7 +473,9 @@ func TestAdminNameserverZoneCannotBeTerminated(t *testing.T) {
 		JOIN dns_zones z ON z.domain_id = d.id JOIN dns_records r ON r.zone_id = z.id WHERE a.id = $1`, accountID).Scan(&records))
 	assert.Equal(t, 1, records)
 
-	guardFleet(t, db, node)
+	// The parent of a nameserver's name alone keeps nobody.
+	_, err = db.Exec(`DELETE FROM dns_records r USING dns_zones z WHERE z.id = r.zone_id AND z.domain_id = $1`, domainID)
+	require.NoError(t, err)
 	rec = terminate()
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Equal(t, 1, sent)

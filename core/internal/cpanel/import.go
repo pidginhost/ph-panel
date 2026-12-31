@@ -876,7 +876,7 @@ func (im *Importer) importDNS(ctx context.Context, plan *MigrationPlan, accountI
 		for _, rec := range byZone[zoneName] {
 			label := rec.Type + " " + rec.Name
 			if service.IsNameserverRecord(nameservers, rec.Name, zoneName) {
-				res.record("dns", label, "skip", "nameserver address is panel-managed")
+				res.record("dns", label, "skip", service.NameserverRecordSkipped)
 				continue
 			}
 			if reason, skip := skipImportedDNSRecord(rec); skip {

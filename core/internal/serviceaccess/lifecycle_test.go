@@ -208,8 +208,9 @@ func TestRunnerKeepsNameserverZone(t *testing.T) {
 	v, _, err := s.Ensure(ctx, c, "ns", "user1", Limits{2, 512, 1024})
 	require.NoError(t, err)
 	zone := "z" + uuid.NewString()[:8] + ".test"
-	_, err = s.DB.Exec(`WITH d AS (INSERT INTO domains (account_id, name, document_root) VALUES ($1, $2, 'x') RETURNING id)
-		INSERT INTO dns_zones (domain_id) SELECT id FROM d`, v.ID, zone)
+	_, err = s.DB.Exec(`WITH d AS (INSERT INTO domains (account_id, name, document_root) VALUES ($1, $2, 'x') RETURNING id),
+		z AS (INSERT INTO dns_zones (domain_id) SELECT id FROM d RETURNING id)
+		INSERT INTO dns_records (zone_id, type, name, content, ttl) SELECT id, 'A', 'ns1', '192.0.2.10', 3600 FROM z`, v.ID, zone)
 	require.NoError(t, err)
 	prev, err := repo.NewSystemSettingsRepo(s.DB).Get(ctx, service.FleetNameserversKey)
 	require.NoError(t, err)
