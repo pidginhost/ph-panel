@@ -617,6 +617,7 @@ func (h *Handler) GetDomainDNSZone(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) respondDomainDNSZone(w http.ResponseWriter, r *http.Request, status int, domain *models.Domain, zone *models.DnsZone) {
 	account, err := h.accounts.FindByID(r.Context(), domain.AccountID)
 	if err != nil || account == nil {
+		slog.ErrorContext(r.Context(), "look up the account of a domain", "domain_id", domain.ID, "account_id", domain.AccountID, "error", err)
 		httputil.RespondError(w, http.StatusInternalServerError, "account_lookup_failed")
 		return
 	}

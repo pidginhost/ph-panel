@@ -340,7 +340,7 @@ Caller: Account user. Authentication: Session JWT, or an API token with one of t
 | GET | `/api/account/dns/zones` | `*`, `dns:read`, `dns:write`, `dns:domain:<id>` | Returns all DNS zones for the account's domains. |
 | GET | `/api/account/domains` | `*`, `account:read` | Returns domains for the authenticated account. |
 | POST | `/api/account/domains` | `*` | Adds a domain to the account. |
-| GET | `/api/account/domains/{domainID}` | `*`, `account:read` | Returns a single domain with its subdomains and email counts. |
+| GET | `/api/account/domains/{domainID}` | `*`, `account:read` | Returns a single domain with its subdomains, mailboxes, forwarders and redirects, whether its node serves DNS (dns_supported) and whether it has a DNS zone (has_dns_zone). |
 | DELETE | `/api/account/domains/{domainID}` | `*` | Deletes a domain and cascades to all attached resources: its forwarders, mailboxes and subdomains, and, when no other live site of the account serves its document root, the document_root files on the agent and the databases linked via domain_id. |
 | GET | `/api/account/domains/{domainID}/analytics` | `*`, `account:read` | Returns parsed visitor analytics for a domain by asking the tenant's node agent to aggregate its access log. |
 | GET | `/api/account/domains/{domainID}/apps` | `*`, `account:read` | Returns the apps installed on a domain owned by the authenticated account. |

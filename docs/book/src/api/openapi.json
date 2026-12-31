@@ -1624,7 +1624,7 @@
             "APIToken": []
           }
         ],
-        "summary": "Returns a single domain with its subdomains and email counts.",
+        "summary": "Returns a single domain with its subdomains, mailboxes, forwarders and redirects, whether its node serves DNS (dns_supported) and whether it has a DNS zone (has_dns_zone).",
         "tags": [
           "Account"
         ],

@@ -33,6 +33,7 @@ import (
 type staticDNSFixture struct {
 	db      *sql.DB
 	router  *chi.Mux
+	handler *account.Handler
 	token   string
 	site    models.Domain
 	agent   *staticSiteAgent
@@ -55,7 +56,7 @@ func newStaticDNSFixture(t *testing.T) *staticDNSFixture {
 	require.NoError(t, repo.NewNodeHealthRepo(db).Upsert(ctx, &models.NodeHealth{
 		NodeID: node.ID, ReceivedAt: time.Now(), Capabilities: []string{"static_sites_v1", "node_profile_static_v1", "dns_cluster_v1"},
 	}))
-	plan := &models.Plan{Name: marker, Kind: "static", MaxDomains: 1}
+	plan := &models.Plan{Name: marker, Kind: "static", MaxDomains: 2}
 	require.NoError(t, repo.NewPlanRepo(db).Create(ctx, plan))
 	owner, err := repo.NewUserRepo(db).FindByUsername(ctx, "test-acc-owner")
 	require.NoError(t, err)
@@ -97,7 +98,8 @@ func newStaticDNSFixture(t *testing.T) *staticDNSFixture {
 	f.router.Use(mw.APITokenAuthenticator(repo.NewAPITokenRepo(db), repo.NewUserRepo(db), []string{testSecret}, nil))
 	f.router.Use(mw.RequireRole(models.RoleAccount))
 	f.router.Use(mw.AccountScope(db))
-	account.NewHandler(db, config.Load(), service.NewAuditLogger(db), events, pusher).WithDelegation(delegation).Routes(f.router)
+	f.handler = account.NewHandler(db, config.Load(), service.NewAuditLogger(db), events, pusher).WithDelegation(delegation)
+	f.handler.Routes(f.router)
 	return f
 }
 
@@ -301,4 +303,108 @@ func TestHostingImportPreviewWithoutZone(t *testing.T) {
 	assert.Equal(t, 1, preview.Import)
 	assert.Zero(t, preview.Replace)
 	assert.Zero(t, countRows(t, db, `SELECT count(*) FROM dns_zones WHERE domain_id = $1`, id))
+}
+
+// One account may have a site with a zone next to one without.
+func TestStaticAccountZoneIsPerSite(t *testing.T) {
+	f := newStaticDNSFixture(t)
+	f.enableDNS(t)
+	alias := &models.Domain{AccountID: f.site.AccountID, Name: "alias-" + f.site.Name, Type: models.DomainTypeParked,
+		Status: models.DomainStatusActive, DocumentRoot: f.site.DocumentRoot, AliasTargetDomainID: &f.site.ID,
+		MailRouting: models.DomainMailRoutingRemote, MTASTSMode: models.MTASTSModeNone}
+	other := &models.Domain{AccountID: f.site.AccountID, Name: "other-" + f.site.Name, Type: models.DomainTypeAddon,
+		Status: models.DomainStatusActive, DocumentRoot: f.site.DocumentRoot + "-other",
+		MailRouting: models.DomainMailRoutingRemote, MTASTSMode: models.MTASTSModeNone}
+	for _, d := range []*models.Domain{alias, other} {
+		require.NoError(t, repo.NewDomainRepo(f.db).Create(t.Context(), d))
+	}
+	hasZone := func(id uuid.UUID) bool {
+		t.Helper()
+		rec := doJSON(t, f.router, f.token, http.MethodGet, "/domains/"+id.String(), "")
+		requireStatus(t, rec, http.StatusOK)
+		var detail struct {
+			HasDNSZone *bool `json:"has_dns_zone"`
+		}
+		requireData(t, rec, &detail)
+		require.NotNil(t, detail.HasDNSZone, rec.Body.String())
+		return *detail.HasDNSZone
+	}
+	assert.True(t, hasZone(f.site.ID))
+	assert.False(t, hasZone(other.ID))
+
+	for _, route := range []dnsRoute{
+		{http.MethodGet, "/dns", ""},
+		{http.MethodGet, "/dns/records", ""},
+		{http.MethodPost, "/dns/records", `{"type":"A","name":"shop","content":"192.0.2.5"}`},
+		{http.MethodPost, "/dns/import", importBody(t, "shop 300 IN A 192.0.2.5")},
+		{http.MethodGet, "/dns/export", ""},
+		{http.MethodGet, "/delegation", ""},
+	} {
+		for id, want := range map[uuid.UUID]string{other.ID: "dns_not_enabled", alias.ID: "domain_not_found"} {
+			rec := doJSON(t, f.router, f.token, route.method, "/domains/"+id.String()+route.path, route.body)
+			assert.Equal(t, http.StatusNotFound, rec.Code, "%s %s: %s", route.method, route.path, rec.Body.String())
+			assert.JSONEq(t, `{"error":"`+want+`"}`, rec.Body.String(), "%s %s", route.method, route.path)
+		}
+	}
+	assert.Equal(t, 1, countRows(t, f.db, `SELECT count(*) FROM dns_zones z JOIN domains d ON d.id = z.domain_id WHERE d.account_id = $1`, f.site.AccountID))
+	requireStatus(t, f.do(t, http.MethodGet, "/dns/records", ""), http.StatusOK)
+}
+
+// The panel's own records are as closed to a static site as to a hosting one.
+func TestStaticAccountCannotChangeNameserverRecords(t *testing.T) {
+	f := newStaticDNSFixture(t)
+	f.enableDNS(t)
+	// From here on the site's own zone holds the name of a panel nameserver.
+	useFleetNameservers(t, "ns1."+f.site.Name, "ns2.fleet.test")
+	zone, err := repo.NewDnsZoneRepo(f.db).FindByDomainID(t.Context(), f.site.ID)
+	require.NoError(t, err)
+	address := &models.DnsRecord{ZoneID: zone.ID, Type: "A", Name: "ns1", Content: "192.0.2.10", TTL: 3600}
+	require.NoError(t, repo.NewDnsRecordRepo(f.db).Create(t.Context(), address))
+	before, err := repo.NewDnsRecordRepo(f.db).ListByZone(t.Context(), zone.ID)
+	require.NoError(t, err)
+	apex := slices.IndexFunc(before, func(r models.DnsRecord) bool { return r.Type == "NS" })
+	require.GreaterOrEqual(t, apex, 0)
+
+	for _, tc := range []struct {
+		dnsRoute
+		status int
+		code   string
+	}{
+		{dnsRoute{http.MethodPost, "/dns/records", `{"type":"NS","name":"@","content":"ns1.elsewhere.example"}`}, 422, "apex_managed"},
+		{dnsRoute{http.MethodPut, "/dns/records/" + before[apex].ID.String(), `{"content":"ns1.elsewhere.example"}`}, 422, "apex_managed"},
+		{dnsRoute{http.MethodDelete, "/dns/records/" + before[apex].ID.String(), ""}, 422, "apex_managed"},
+		{dnsRoute{http.MethodPost, "/dns/records", `{"type":"A","name":"ns1","content":"192.0.2.66"}`}, 409, "nameserver_record"},
+		{dnsRoute{http.MethodPut, "/dns/records/" + address.ID.String(), `{"content":"192.0.2.66"}`}, 409, "nameserver_record"},
+		{dnsRoute{http.MethodDelete, "/dns/records/" + address.ID.String(), ""}, 409, "nameserver_record"},
+	} {
+		rec := f.do(t, tc.method, tc.path, tc.body)
+		assert.Equal(t, tc.status, rec.Code, "%s %s: %s", tc.method, tc.path, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), `"error":"`+tc.code+`"`, "%s %s", tc.method, tc.path)
+	}
+	after, err := repo.NewDnsRecordRepo(f.db).ListByZone(t.Context(), zone.ID)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+	f.agent.mu.Lock()
+	defer f.agent.mu.Unlock()
+	assert.Empty(t, f.agent.pushedDomains)
+}
+
+func TestGetDomainWithoutZoneLookup(t *testing.T) {
+	f := newStaticDNSFixture(t)
+	f.enableDNS(t)
+	closed, err := sql.Open("postgres", "postgres://invalid")
+	require.NoError(t, err)
+	require.NoError(t, closed.Close())
+	f.handler.UseZoneReader(closed)
+
+	rec := f.do(t, http.MethodGet, "", "")
+	requireStatus(t, rec, http.StatusOK)
+	var detail struct {
+		Domain     models.Domain `json:"domain"`
+		HasDNSZone *bool         `json:"has_dns_zone"`
+	}
+	requireData(t, rec, &detail)
+	assert.Equal(t, f.site.Name, detail.Domain.Name)
+	require.NotNil(t, detail.HasDNSZone)
+	assert.False(t, *detail.HasDNSZone, "an unknown zone counts as none")
 }

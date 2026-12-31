@@ -242,7 +242,8 @@ describe("DomainDetailPage DNS of a static site", () => {
     expect(button).toHaveAccessibleDescription(/Adds the missing addresses of the panel's nameservers/);
     await user.click(button);
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("Delete the CNAME");
+    expect(button).toHaveAccessibleDescription(/except those the customer deleted/);
+    expect(alert).toHaveTextContent("Delete the CNAME in the DNS tab of the account, then select 'Complete the zone'.");
     expect(alert).toHaveTextContent("ns2.example.test");
     expect(screen.getByText("192.0.2.1")).toBeInTheDocument();
 
@@ -250,7 +251,19 @@ describe("DomainDetailPage DNS of a static site", () => {
     await user.dblClick(screen.getByRole("button", { name: "Complete the zone" }));
     expect(await screen.findByText("192.0.2.2")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(toast.success).toHaveBeenCalledWith("The zone of site.example.test is complete and is being sent to the server");
+    expect(toast.success).toHaveBeenCalledWith("The zone of site.example.test was checked and is being sent to the server");
+  });
+
+  it("names the button in the Romanian text of a refused completion", async () => {
+    api.getDnsZone.mockResolvedValue({ data: { ...site, zone, record_count: 1 } });
+    await i18n.changeLanguage("ro");
+    try {
+      renderPage();
+      const button = await screen.findByRole("button", { name: "Completați zona" });
+      expect(translateError("nameserver_record_conflict")).toContain(`apăsați „${button.textContent}”`);
+    } finally {
+      await i18n.changeLanguage("en");
+    }
   });
 
   it.each([
@@ -271,7 +284,7 @@ describe("DomainDetailPage DNS of a static site", () => {
     try {
       const user = userEvent.setup();
       renderPage();
-      await user.click(await screen.findByRole("button", { name: "Pornește DNS" }));
+      await user.click(await screen.findByRole("button", { name: "Porniți DNS-ul" }));
       expect(screen.getByRole("alertdialog")).toHaveTextContent(
         "Se creează zona DNS a domeniului pe serverele noastre. Contul nu mai poate fi mutat pe alt server cât timp are zona.",
       );

@@ -30,7 +30,7 @@ var (
 	// ErrNameserverRecordConflict refuses to go on while a CNAME takes the
 	// name of a fleet nameserver: no address may stand next to it (RFC 1034
 	// 3.6.2).
-	ErrNameserverRecordConflict = errors.New("a CNAME record is at the name of a panel nameserver; delete it, then turn DNS on again")
+	ErrNameserverRecordConflict = errors.New("a CNAME record is at the name of a panel nameserver; delete it in the account's DNS tab, then complete the zone")
 )
 
 // StaticZoneChange is what EnableStaticZone changed.

@@ -448,6 +448,24 @@ export function DomainDetailPage() {
       .finally(() => setErrorLogLoading(false));
   }
 
+  function loadStaticZone(domainID: string, hasZone: boolean) {
+    setStaticZone(hasZone);
+    if (!hasZone) {
+      setDnsRecords([]);
+      setSectionError("dns");
+      return;
+    }
+    const records = dnsApi.listRecords(domainID).then((r) => r.data || []).catch((err: unknown) => {
+      // The zone was removed after the page asked about it.
+      if (apiErrorCode(err) === "dns_not_enabled") return null;
+      throw err;
+    });
+    void loadSection("dns", records, (found) => {
+      setDnsRecords(found ?? []);
+      setStaticZone(found !== null);
+    });
+  }
+
   function fetchData() {
     if (!id) return;
     const domainID = id;
@@ -473,6 +491,7 @@ export function DomainDetailPage() {
         setForwarders(r.data.forwarders || []);
         setRedirects(r.data.redirects || []);
         setDnsSupported(r.data.dns_supported);
+        if (staticAccount) loadStaticZone(domainID, r.data.has_dns_zone);
       }
       setLoading(false);
     }).catch((err: unknown) => {
@@ -489,19 +508,8 @@ export function DomainDetailPage() {
     void loadSection("ipRules", ipRulesApi.list(id), (r) => setIpRulesList(r.data || []));
     loadWAFMode(domainID);
     loadErrorLog();
-    const records = dnsApi.listRecords(id).then((r) => r.data || []);
-    if (staticAccount) {
-      const zoneRecords = records.catch((err: unknown) => {
-        if (apiErrorCode(err) === "dns_not_enabled") return null;
-        throw err;
-      });
-      void loadSection("dns", zoneRecords, (found) => {
-        setDnsRecords(found ?? []);
-        setStaticZone(found !== null);
-      });
-      return;
-    }
-    void loadSection("dns", records, setDnsRecords);
+    if (staticAccount) return;
+    void loadSection("dns", dnsApi.listRecords(id), (r) => setDnsRecords(r.data || []));
     void loadSection("directoryIndex", directoryIndexApi.get(id), (r) => setDirectoryIndexMode(r.data?.mode || "default"));
     const phpInfoRequest = ++phpInfoRequestRef.current;
     domainPhpVersionApi.get(id).then((r) => {
@@ -1335,7 +1343,6 @@ export function DomainDetailPage() {
       </>}
 
       {sectionError("staticSite", refreshSite)}
-      {staticAccount && sectionError("dns")}
       <Tabs value={!staticAccount && activeTab === "static" && !staticStatus?.available ? "subdomains" : shownTab} onValueChange={setActiveTab}>
         <TabsList className="h-auto group-data-[orientation=horizontal]/tabs:h-auto flex-wrap justify-start">
           {staticAccount ? <>
@@ -1345,7 +1352,7 @@ export function DomainDetailPage() {
             <TabsTrigger value="redirects">{t("domainDetail.redirects")}</TabsTrigger>
             <TabsTrigger value="site-controls">{t("static.protection")}</TabsTrigger>
             <TabsTrigger value="logs">{t("domainDetail.logs")}</TabsTrigger>
-            {staticZone && <TabsTrigger value="dns">{t("domainDetail.dns")} ({dnsRecords.length})</TabsTrigger>}
+            {staticZone && <TabsTrigger value="dns">{t("domainDetail.dns")}{tabCount("dns", dnsRecords.length)}</TabsTrigger>}
           </> : <>
             <TabsTrigger value="subdomains">{t("domainDetail.subdomains")} ({subs.length})</TabsTrigger>
             <TabsTrigger value="redirects">{t("domainDetail.redirects")} ({redirects.length})</TabsTrigger>
@@ -1362,7 +1369,7 @@ export function DomainDetailPage() {
         </TabsList>
 
         {staticAccount && <>
-          <StaticNames key={domain.id} id={domain.id} domain={domain.name} showDNS={shownTab === "static" || shownTab === "names"} />
+          <StaticNames key={domain.id} id={domain.id} domain={domain.name} hasZone={staticZone} showDNS={shownTab === "static" || shownTab === "names"} />
           <TabsContent value="ssl" className="mt-4">
             <CustomSSLCard domain={domain} onUpdated={setDomain} />
           </TabsContent>

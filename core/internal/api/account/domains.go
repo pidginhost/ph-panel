@@ -210,7 +210,9 @@ func (h *Handler) guardStaticDomain(w http.ResponseWriter, r *http.Request) bool
 	return true
 }
 
-// GetDomain returns a single domain with its subdomains and email counts.
+// GetDomain returns a single domain with its subdomains, mailboxes, forwarders
+// and redirects, whether its node serves DNS (dns_supported) and whether it has
+// a DNS zone (has_dns_zone).
 func (h *Handler) GetDomain(w http.ResponseWriter, r *http.Request) {
 	domainID, err := uuid.Parse(chi.URLParam(r, "domainID"))
 	if err != nil {
@@ -249,6 +251,14 @@ func (h *Handler) GetDomain(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// The page asks for the records of a static site only when it has a zone.
+	// The rest of the page does not depend on it, so a failed lookup counts
+	// as no zone.
+	zone, err := h.dnsZones.FindByDomainID(r.Context(), domainID)
+	if err != nil {
+		slog.Error("dns zone lookup failed", "domain_id", domainID, "error", err)
+	}
+
 	httputil.RespondJSON(w, http.StatusOK, map[string]interface{}{
 		"domain":        domain,
 		"subdomains":    subs,
@@ -256,6 +266,7 @@ func (h *Handler) GetDomain(w http.ResponseWriter, r *http.Request) {
 		"forwarders":    fwds,
 		"redirects":     redirects,
 		"dns_supported": dnsSupported,
+		"has_dns_zone":  err == nil && zone != nil,
 	})
 }
 
