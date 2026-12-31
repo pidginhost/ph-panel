@@ -10,12 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - A static node can also be a nameserver: turn on "DNS server" for it, with a server agent newer than 1.11.0 that has DNS enabled.
-- An owner can turn on a DNS zone for one static site with "Turn on DNS", and the account then edits its records in the DNS tab, which a later resend of the account to its node does not add to.
+- An owner can turn on a DNS zone for one static site with "Turn on DNS", and the account then edits its records in the DNS tab; resending the account to its node adds no address to that zone.
 
 ### Changed
 
 - The records at the panel's nameserver names can no longer be changed from an account or an import, and a domain or account whose zone holds them cannot be deleted.
-
+- After going back to an earlier panel, every edit of a static node turns its DNS switch off, and the edit is refused once the node is an active nameserver.
 - Static accounts without a DNS zone can move to another node while the DNS cluster is active.
 
 ## [1.11.0] - 2026-12-27

@@ -2243,10 +2243,28 @@ Do the steps in this order.
 6. Name the node in [Settings, Fleet, Nameservers](#setting-the-nameservers-from-the-admin-panel).
    Read [Before you name a nameserver](#before-you-name-a-nameserver) first.
 
+A hosting node with DNS on can be changed to static, and **DNS server** stays
+on in the panel. Its agent, however, leaves DNS off under `profile: "static"`
+until `agent.yaml` names `provisioners.dns`. Add the setting of step 3 when you
+set the profile.
+
 To turn DNS off again, follow the order in the agent's
 [configuration guide](https://github.com/pidginhost/ph-panel-agent/blob/main/docs/book/src/configuration.md#dns-on-a-static-node).
 
 ### Before you name a nameserver
+
+A nameserver is hard to take back, so decide first whether a node with
+customers' sites should be one:
+
+- The list cannot drop the node: removing its nameserver, or binding the name to
+  another node, is refused.
+- The node cannot be deleted.
+- While the cluster is active, its IP addresses, its type and its **DNS server**
+  switch cannot be changed. The same holds without a cluster once it has
+  published zones.
+
+See [Changes refused while the cluster is active](#changes-refused-while-the-cluster-is-active).
+Then check the names:
 
 - Check that no hosted domain equals a new nameserver name or is below it, such
   as `ns1.phost.example` itself. Once a name is in the list such a domain cannot
@@ -2318,8 +2336,9 @@ This moves `phost.example`, with nameservers `ns1.phost.example` on a static
 node (`192.0.2.10`) and `ns2.phost.example` on a second node (`192.0.2.20`),
 from another DNS provider to these two.
 
-1. Export the zone at the old provider and keep the file. If the domain has
-   DNSSEC there, remove its DS record at the registrar and wait for it to expire.
+1. Export the zone at the old provider and keep the file as the record of how
+   it was. If the domain has DNSSEC there, remove its DS record at the registrar
+   and wait for it to expire.
 2. At the old provider add A records, and AAAA records where the node has an
    IPv6 address, for both nameserver names, with the exact node addresses and no
    proxy in front.
@@ -2327,16 +2346,29 @@ from another DNS provider to these two.
    `ns1.phost.example` and `ns2.phost.example`. Wait until the list is active.
 4. Create the static site `phost.example` in an account on the static node, add
    `www.phost.example` under **Names**, publish it and check it on the node.
-5. At the old provider point the site's records at the static node and check
-   that the certificate is issued.
+5. At the old provider point the site's records at the static node, with no
+   proxy in front, and check that the certificate is issued.
 6. [Turn on DNS](#turn-on-dns-for-one-site) for the site.
-7. Import the exported records. The import replaces the zone's records with
-   those of the file, except the apex NS and SOA records and the nameserver
-   names, so the file must also hold the site's A records with the node's
-   address. The **DNS** tab has no import, and DNS Manager does not work for a
-   static account. Use the account API, signed in to that account: create a
-   token with **Full access (all scopes)** under **API tokens** and revoke it
-   afterwards. Read the preview before you import.
+7. Bring over the other records. With few of them, add them by hand in the
+   site's **DNS** tab: MX, TXT and other names. Step 6 already made the address
+   records of the site.
+
+   With many, import a zone file. Export the zone at the old provider again, now
+   that step 5 repointed the site, and use that file: the one from step 1 still
+   holds the old addresses. A provider that proxies a site may export the
+   proxy's addresses or the origin's, so check every address in the file,
+   `@` and `www` first: they must lead to `192.0.2.10`.
+
+   An import replaces the zone, it does not merge. It deletes every record,
+   those of step 6 and those added by hand included, and adds those of the file.
+   Only the apex NS and SOA records and the records at the nameserver names
+   stay, and the panel then applies its CAA setting again. The preview gives how
+   many records would be added and deleted and lists those it skips, not the
+   addresses it would add.
+
+   The **DNS** tab has no import, and DNS Manager does not work for a static
+   account. Use the account API, signed in to that account: create a token with
+   **Full access (all scopes)** under **API tokens** and revoke it afterwards.
 
    ```sh
    jq -Rs '{bind_data: .}' phost.example.zone > import.json
@@ -2350,7 +2382,8 @@ from another DNS provider to these two.
    post import
    ```
 
-8. Compare every name of the exported file on both nameservers with the old
+8. In the **DNS** tab check that `@` and `www` still hold the node's address.
+   Then compare every name on both nameservers with the old
    provider, for example `dig @192.0.2.20 www.phost.example A +norecurse`.
 9. At the registrar set the nameservers to `ns1.phost.example` and
    `ns2.phost.example`, with glue records for both. The names are inside the
