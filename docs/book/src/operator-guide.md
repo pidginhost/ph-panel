@@ -2357,7 +2357,8 @@ from another DNS provider to these two.
    that step 5 repointed the site, and use that file: the one from step 1 still
    holds the old addresses. A provider that proxies a site may export the
    proxy's addresses or the origin's, so check every address in the file,
-   `@` and `www` first: they must lead to `192.0.2.10`.
+   `@` and `www` first: they must lead to `192.0.2.10`. Correct a wrong one in
+   the file before you import.
 
    An import replaces the zone, it does not merge. It deletes every record,
    those of step 6 and those added by hand included, and adds those of the file.
@@ -2379,6 +2380,11 @@ from another DNS provider to these two.
          --data-binary @import.json "$api/$1"
    }
    post import/preview   # changes nothing
+   ```
+
+   Read the preview, then import:
+
+   ```sh
    post import
    ```
 
