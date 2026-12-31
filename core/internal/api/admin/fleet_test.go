@@ -6,8 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -16,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/pidginhost/ph-panel/core/internal/agentstub"
 	"github.com/pidginhost/ph-panel/core/internal/api/admin"
 	"github.com/pidginhost/ph-panel/core/internal/models"
 	"github.com/pidginhost/ph-panel/core/internal/repo"
@@ -523,26 +522,6 @@ func TestFleetEvents_HidesLegacyTelemetryRows(t *testing.T) {
 	assert.Equal(t, "l-4", resp.Events[0].EventID)
 }
 
-// fakeStaticAgent builds a stub carrying the build metadata of a released
-// Linux amd64 agent, which is all the panel reads before it accepts a node
-// as static.
-func fakeStaticAgent(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	require.NoError(t, os.MkdirAll(filepath.Join(dir, "cmd", "agent"), 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"),
-		[]byte("module github.com/pidginhost/ph-panel-agent\n\ngo 1.22\n"), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "cmd", "agent", "main.go"),
-		[]byte("package main\n\nvar version string\n\nfunc main() { _ = version }\n"), 0o600))
-	out := filepath.Join(dir, "phpanel-agent")
-	cmd := exec.Command("go", "build", "-p", "4", "-ldflags", "-X main.version=1.11.0", "-o", out, "./cmd/agent")
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH=amd64", "CGO_ENABLED=0", "GOWORK=off", "GOFLAGS=")
-	output, err := cmd.CombinedOutput()
-	require.NoError(t, err, string(output))
-	return out
-}
-
 func staticDNSBeat(t *testing.T, db *sql.DB, node uuid.UUID, age time.Duration, capabilities ...string) {
 	t.Helper()
 	require.NoError(t, repo.NewNodeHealthRepo(db).Upsert(t.Context(), &models.NodeHealth{
@@ -554,7 +533,7 @@ func TestStaticNodeDNS(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test")
 	}
-	agent := fakeStaticAgent(t)
+	agent := agentstub.Build(t)
 	router, db, ownerID, _, _ := setupTestRouterWith(t, func(h *admin.Handler) { h.WithAgentBinary(agent) })
 	token := ownerToken(t, ownerID)
 	nodes := repo.NewNodeRepo(db)
