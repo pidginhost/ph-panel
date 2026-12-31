@@ -355,8 +355,8 @@ Caller: Account user. Authentication: Session JWT, or an API token with one of t
 | PUT | `/api/account/domains/{domainID}/directory-index` | `*` | Sets the whole-site autoindex mode. |
 | GET | `/api/account/domains/{domainID}/directory-index-rules` | `*`, `account:read` | Returns the domain's per-directory listing overrides ordered by path. |
 | POST | `/api/account/domains/{domainID}/directory-index-rules` | `*` | Adds a per-directory listing override. |
-| GET | `/api/account/domains/{domainID}/dns` | `*`, `dns:read`, `dns:write`, `dns:domain:{domainID}` | Returns or auto-creates the zone for a domain. |
-| GET | `/api/account/domains/{domainID}/dns/` | `*`, `dns:read`, `dns:write`, `dns:domain:{domainID}` | Returns or auto-creates the zone for a domain. |
+| GET | `/api/account/domains/{domainID}/dns` | `*`, `dns:read`, `dns:write`, `dns:domain:{domainID}` | Returns the zone of a domain. |
+| GET | `/api/account/domains/{domainID}/dns/` | `*`, `dns:read`, `dns:write`, `dns:domain:{domainID}` | Returns the zone of a domain. |
 | GET | `/api/account/domains/{domainID}/dns/export` | `*`, `dns:read`, `dns:write`, `dns:domain:{domainID}` | Exports all records in BIND zone file format. |
 | POST | `/api/account/domains/{domainID}/dns/import` | `*`, `dns:write`, `dns:domain:{domainID}` | Imports records from BIND zone file format. |
 | POST | `/api/account/domains/{domainID}/dns/import/preview` | `*`, `dns:write`, `dns:domain:{domainID}` | Tells what an import would add, delete and skip, and changes nothing. |

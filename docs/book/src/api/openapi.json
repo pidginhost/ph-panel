@@ -2174,7 +2174,7 @@
             "APIToken": []
           }
         ],
-        "summary": "Returns or auto-creates the zone for a domain.",
+        "summary": "Returns the zone of a domain.",
         "tags": [
           "Account"
         ],
@@ -2214,7 +2214,7 @@
             "APIToken": []
           }
         ],
-        "summary": "Returns or auto-creates the zone for a domain.",
+        "summary": "Returns the zone of a domain.",
         "tags": [
           "Account"
         ],

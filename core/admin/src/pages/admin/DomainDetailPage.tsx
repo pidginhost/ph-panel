@@ -1,9 +1,20 @@
 import { useEffect, useState } from "react";
 import { useParams, Link } from "react-router";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 import { domains as api } from "../../lib/api/admin";
 import type { DnsZoneDetail, DnsRecord } from "../../lib/api/admin";
 import { NO_VALUE } from "@phpanel/core-shared/lib/format";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@phpanel/ui/components/alert-dialog";
 import { Badge } from "@phpanel/ui/components/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@phpanel/ui/components/card";
 import {
@@ -28,6 +39,9 @@ export function DomainDetailPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
+  const [confirmEnable, setConfirmEnable] = useState(false);
+  const [enabling, setEnabling] = useState(false);
+  const [enableError, setEnableError] = useState("");
 
   useEffect(() => {
     if (!id) return;
@@ -49,7 +63,27 @@ export function DomainDetailPage() {
     return () => { stale = true; };
   }, [id, attempt, t]);
 
+  // Turns DNS on, or completes the zone when there is one.
+  async function enableDns() {
+    if (!id || enabling) return;
+    setEnabling(true);
+    setEnableError("");
+    try {
+      await api.enableDns(id);
+      toast.success(t(zone?.zone ? "domainDns.completed" : "domainDns.enabled", { domain: zone?.domain_name }));
+      setAttempt((n) => n + 1);
+    } catch (err) {
+      setEnableError(err instanceof Error && err.message ? err.message : t("domainDns.enableFailed"));
+    } finally {
+      setEnabling(false);
+      setConfirmEnable(false);
+    }
+  }
+
   if (loading) return <PageLoader />;
+
+  // An alias has no zone of its own, and a hosting domain gets one by itself.
+  const canEnableDns = zone?.account_kind === "static" && zone.domain_type !== "parked";
 
   if (error) {
     return (
@@ -88,6 +122,7 @@ export function DomainDetailPage() {
           <CardTitle className="text-base">{t("domainDns.zoneInfo")}</CardTitle>
         </CardHeader>
         <CardContent>
+          {enableError && <ErrorBanner message={enableError} />}
           {zone?.zone ? (
             <div className="space-y-4">
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
@@ -145,9 +180,29 @@ export function DomainDetailPage() {
                   </div>
                 </div>
               </div>
+
+              {canEnableDns && (
+                <div className="flex flex-wrap items-center gap-3">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={enabling}
+                    aria-describedby="complete-zone-hint"
+                    onClick={() => void enableDns()}
+                  >
+                    {t("domainDns.complete")}
+                  </Button>
+                  <p id="complete-zone-hint" className="text-xs text-muted-foreground">{t("domainDns.completeHint")}</p>
+                </div>
+              )}
             </div>
           ) : (
-            <p className="text-sm text-muted-foreground">{t("domainDns.noZone")}</p>
+            <div className="space-y-3">
+              <p className="text-sm text-muted-foreground">{t("domainDns.noZone")}</p>
+              {canEnableDns && (
+                <Button size="sm" onClick={() => setConfirmEnable(true)}>{t("domainDns.enable")}</Button>
+              )}
+            </div>
           )}
         </CardContent>
       </Card>
@@ -207,6 +262,28 @@ export function DomainDetailPage() {
           )}
         </CardContent>
       </Card>
+
+      <AlertDialog open={confirmEnable} onOpenChange={(open) => !open && !enabling && setConfirmEnable(false)}>
+        <AlertDialogContent size="sm">
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("domainDns.enableTitle", { domain: zone?.domain_name })}</AlertDialogTitle>
+            <AlertDialogDescription>{t("domainDns.enableDescription")}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={enabling}>{t("common.cancel")}</AlertDialogCancel>
+            {/* preventDefault keeps the dialog open until the request ends. */}
+            <AlertDialogAction
+              disabled={enabling}
+              onClick={(e) => {
+                e.preventDefault();
+                void enableDns();
+              }}
+            >
+              {t("domainDns.enable")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

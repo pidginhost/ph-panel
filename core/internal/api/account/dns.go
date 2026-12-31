@@ -247,7 +247,8 @@ func (h *Handler) ListDNSZones(w http.ResponseWriter, r *http.Request) {
 	httputil.RespondJSON(w, http.StatusOK, result)
 }
 
-// GetDNSZone returns or auto-creates the zone for a domain.
+// GetDNSZone returns the zone of a domain. A hosting domain gets one on first
+// use, a static site only from an owner.
 func (h *Handler) GetDNSZone(w http.ResponseWriter, r *http.Request) {
 	domain, ok := h.loadDomainForDNS(w, r, false)
 	if !ok {
@@ -772,7 +773,8 @@ func (h *Handler) emitDnsChanged(ctx context.Context, domain *models.Domain) {
 // Helpers
 // ---------------------------------------------------------------------------
 
-// loadDomainForDNS parses domainID, verifies ownership, checks scope.
+// loadDomainForDNS parses domainID, verifies ownership, checks scope. A
+// static site must also have a zone.
 func (h *Handler) loadDomainForDNS(w http.ResponseWriter, r *http.Request, write bool) (*models.Domain, bool) {
 	accountID := mw.AccountIDFromCtx(r.Context())
 	if accountID == uuid.Nil {
@@ -800,8 +802,31 @@ func (h *Handler) loadDomainForDNS(w http.ResponseWriter, r *http.Request, write
 		httputil.RespondError(w, http.StatusNotFound, "domain_not_found")
 		return nil, false
 	}
+	if !h.requireStaticZone(w, r, domainID) {
+		return nil, false
+	}
 
 	return domain, true
+}
+
+// requireStaticZone answers dns_not_enabled and returns false for a static
+// site without a zone: only an owner gives it one. A hosting domain passes,
+// as it gets its zone on first use.
+func (h *Handler) requireStaticZone(w http.ResponseWriter, r *http.Request, domainID uuid.UUID) bool {
+	if mw.AccountKindFromCtx(r.Context()) != models.KindStatic {
+		return true
+	}
+	zone, err := h.dnsZones.FindByDomainID(r.Context(), domainID)
+	if err != nil {
+		slog.Error("dns zone lookup failed", "domain_id", domainID, "error", err)
+		httputil.RespondError(w, http.StatusInternalServerError, "zone_lookup_failed")
+		return false
+	}
+	if zone == nil {
+		httputil.RespondError(w, http.StatusNotFound, "dns_not_enabled")
+		return false
+	}
+	return true
 }
 
 // bumpSerial increments the zone SOA serial after a record change. The
@@ -816,8 +841,8 @@ func (h *Handler) bumpSerial(ctx context.Context, zoneID uuid.UUID) {
 	}
 }
 
-// getOrCreateZone returns the domain's zone, creating it when missing. On
-// failure it writes the error response and returns false.
+// getOrCreateZone returns the domain's zone, creating it when missing, except
+// for a static site. On failure it writes the error response and returns false.
 func (h *Handler) getOrCreateZone(w http.ResponseWriter, r *http.Request, domain *models.Domain) (*models.DnsZone, bool) {
 	zone, err := h.zoneCreator.EnsureZone(r.Context(), domain)
 	if errors.Is(err, service.ErrFleetNameserversUnset) {
@@ -838,6 +863,10 @@ func (h *Handler) getOrCreateZone(w http.ResponseWriter, r *http.Request, domain
 	if err != nil {
 		slog.Error("dns zone get or create failed", "domain", domain.Name, "error", err)
 		httputil.RespondError(w, http.StatusInternalServerError, "zone_get_failed")
+		return nil, false
+	}
+	if zone == nil {
+		httputil.RespondError(w, http.StatusNotFound, "dns_not_enabled")
 		return nil, false
 	}
 	if h.caa != nil && r.Method == http.MethodGet {

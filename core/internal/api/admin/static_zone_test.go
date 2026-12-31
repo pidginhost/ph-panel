@@ -143,6 +143,40 @@ func (f *staticZoneAPI) audits(t *testing.T) int {
 	return n
 }
 
+// The page offers DNS by these two fields, with and without a zone.
+func TestAdminDomainDNSNamesKindAndType(t *testing.T) {
+	f := newStaticZoneAPI(t)
+	hosting, domain := uuid.New(), models.Domain{Name: "hosting-" + uuid.NewString()[:8] + ".example", Type: models.DomainTypeMain, Status: models.DomainStatusActive}
+	user := uuid.New()
+	f.exec(t, `INSERT INTO users (id, username, email, password_hash, role, status) VALUES ($1, $2, $2, 'x', 'account', 'active')`, user, user.String())
+	t.Cleanup(func() { _, _ = f.db.Exec(`DELETE FROM users WHERE id = $1`, user) })
+	f.exec(t, `INSERT INTO accounts (id, user_id, reseller_id, main_domain, status) VALUES ($1, $2, $3, $4, 'active')`, hosting, user, f.ownerID, domain.Name)
+	t.Cleanup(func() { _, _ = f.db.Exec(`DELETE FROM accounts WHERE id = $1`, hosting) })
+	domain.AccountID = hosting
+	domains := repo.NewDomainRepo(f.db)
+	require.NoError(t, domains.Create(t.Context(), &domain))
+	alias, err := domains.FindByName(t.Context(), "www."+f.site.Name)
+	require.NoError(t, err)
+
+	for id, want := range map[uuid.UUID][2]string{
+		f.site.ID: {models.KindStatic, models.DomainTypeAddon},
+		alias.ID:  {models.KindStatic, models.DomainTypeParked},
+		domain.ID: {models.KindHosting, models.DomainTypeMain},
+	} {
+		rec := nodeTypeRequest(t, f.router, f.token, http.MethodGet, "/domains/"+id.String()+"/dns", "")
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		data := zoneData(t, rec)
+		require.Contains(t, data, "zone")
+		assert.Nil(t, data["zone"])
+		assert.EqualValues(t, 0, data["record_count"])
+		assert.Equal(t, want, [2]string{fmt.Sprint(data["account_kind"]), fmt.Sprint(data["domain_type"])})
+	}
+
+	data := zoneData(t, f.enable(t, f.site.ID.String()))
+	assert.Equal(t, models.KindStatic, data["account_kind"])
+	assert.Equal(t, models.DomainTypeAddon, data["domain_type"])
+}
+
 func zoneData(t *testing.T, rec *httptest.ResponseRecorder) map[string]any {
 	t.Helper()
 	var body struct {
@@ -234,8 +268,7 @@ func TestAdminEnableStaticZoneAddsNameserver(t *testing.T) {
 }
 
 // What the refusal tells the owner to do works: delete the CNAME, then turn
-// DNS on again. The delete handler is called without the account router, whose
-// record routes do not serve static accounts yet.
+// DNS on again.
 func TestAdminEnableStaticZoneNameserverConflict(t *testing.T) {
 	f := newStaticZoneAPI(t)
 	f.bindFleet(t, "ns2")
@@ -254,12 +287,13 @@ func TestAdminEnableStaticZoneNameserverConflict(t *testing.T) {
 	require.Len(t, f.pushed, pushed)
 	require.NotContains(t, f.records(t), "ns1 A 192.0.2.10")
 
-	tenant := account.NewHandler(f.db, config.Load(), f.audit, service.NewEventDispatcher(), nil)
-	r := chi.NewRouter()
-	r.Delete("/domains/{domainID}/dns/records/{recordID}", tenant.DeleteDNSRecord)
-	req := httptest.NewRequest(http.MethodDelete, "/domains/"+f.site.ID.String()+"/dns/records/"+cname.ID.String(), nil)
-	rec = httptest.NewRecorder()
-	r.ServeHTTP(rec, req.WithContext(context.WithValue(req.Context(), mw.CtxAccountID, f.accountID)))
+	tenant := chi.NewRouter()
+	tenant.Use(mw.Authenticator([]string{"test-secret"}, repo.NewUserRepo(f.db), nil))
+	tenant.Use(mw.AccountScope(f.db))
+	account.NewHandler(f.db, config.Load(), f.audit, service.NewEventDispatcher(), nil).Routes(tenant)
+	token, err := auth.GenerateAccessToken("test-secret", time.Minute, f.userID, f.userID.String(), f.userID.String(), models.RoleAccount, 0)
+	require.NoError(t, err)
+	rec = nodeTypeRequest(t, tenant, token, http.MethodDelete, "/domains/"+f.site.ID.String()+"/dns/records/"+cname.ID.String(), "")
 	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
 
 	rec = f.enable(t, f.site.ID.String())

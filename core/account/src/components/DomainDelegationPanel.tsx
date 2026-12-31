@@ -5,18 +5,29 @@ import { RefreshCw } from "lucide-react";
 import { Button } from "@phpanel/ui/components/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@phpanel/ui/components/card";
 import { ErrorBanner } from "@phpanel/core-shared/components/ui/error-banner";
-import { nameservers as nameserversApi } from "../lib/api/account";
+import { useAccountKind } from "@phpanel/core-shared/lib/account-kind";
+import { dns as dnsApi, nameservers as nameserversApi } from "../lib/api/account";
 import type { DelegationView, NameserversResponse } from "../lib/api/account";
 import { DelegationStatusBadge } from "./DelegationStatusBadge";
 import { NameserverList } from "./NameserversCard";
 import { pollDelay } from "../hooks/useNameservers";
+
+type Fleet = Pick<NameserversResponse, "configured" | "nameservers">;
+
+// A static account cannot read the list for all its domains, but the zone of
+// its site names the same servers.
+async function zoneNameservers(domainId: string): Promise<{ data?: Fleet }> {
+  const { data } = await dnsApi.zone(domainId);
+  return { data: data && { configured: true, nameservers: data.nameservers.map((name) => name.replace(/\.$/, "")) } };
+}
 
 // DomainDelegationPanel tells the owner of domainId which nameservers to
 // set at the registrar and whether the domain already points there. Mount
 // it with key={domainId} so a switch to another domain starts clean.
 export function DomainDelegationPanel({ domainId }: { domainId: string }) {
   const { t } = useTranslation();
-  const [fleet, setFleet] = useState<NameserversResponse | null>(null);
+  const staticAccount = useAccountKind() === "static";
+  const [fleet, setFleet] = useState<Fleet | null>(null);
   const [view, setView] = useState<DelegationView | null>(null);
   const [checking, setChecking] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -24,7 +35,8 @@ export function DomainDelegationPanel({ domainId }: { domainId: string }) {
 
   useEffect(() => {
     let active = true;
-    nameserversApi.list()
+    const load: Promise<{ data?: Fleet }> = staticAccount ? zoneNameservers(domainId) : nameserversApi.list();
+    load
       .then((r) => {
         if (!active) return;
         if (!r.data) {
@@ -44,7 +56,7 @@ export function DomainDelegationPanel({ domainId }: { domainId: string }) {
     return () => {
       active = false;
     };
-  }, [domainId, attempt]);
+  }, [domainId, attempt, staticAccount]);
 
   useEffect(() => {
     if (!view?.stale || checking) return;

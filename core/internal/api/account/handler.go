@@ -392,23 +392,25 @@ func (h *Handler) Routes(r chi.Router) *mw.ScopedRouter {
 	// Fleet nameserver names and each domain's parent delegation. The
 	// list drops domains outside a per-domain token's scope.
 	s.Get("/dns/nameservers", hostingOnly(tokenDNSZones), h.ListNameservers)
-	s.Get("/domains/{domainID}/delegation", hostingOnly(tokenDNSRead), h.GetDomainDelegation)
-	s.Post("/domains/{domainID}/delegation/check", hostingOnly(tokenDNSWrite), h.CheckDomainDelegation)
+	s.Get("/domains/{domainID}/delegation", bothKinds(tokenDNSRead), h.GetDomainDelegation)
+	s.Post("/domains/{domainID}/delegation/check", bothKinds(tokenDNSWrite), h.CheckDomainDelegation)
 	// Ownership verification: until verified the domain's mail stays off.
 	s.Get("/domains/{domainID}/ownership", hostingOnly(tokenDNSRead), h.GetDomainOwnership)
 	s.Post("/domains/{domainID}/ownership/check", hostingOnly(tokenDNSWrite), h.CheckDomainOwnership)
 
 	// DNS per domain. The zone endpoint answers with and without the
-	// trailing slash, as it did when these routes sat on a sub-router.
-	s.Get("/domains/{domainID}/dns", hostingOnly(tokenDNSRead), h.GetDNSZone)
-	s.Get("/domains/{domainID}/dns/", hostingOnly(tokenDNSRead), h.GetDNSZone)
-	s.Get("/domains/{domainID}/dns/records", hostingOnly(tokenDNSRead), h.ListDNSRecords)
-	s.Post("/domains/{domainID}/dns/records", hostingOnly(tokenDNSWrite), h.CreateDNSRecord)
-	s.Put("/domains/{domainID}/dns/records/{recordID}", hostingOnly(tokenDNSWrite), h.UpdateDNSRecord)
-	s.Delete("/domains/{domainID}/dns/records/{recordID}", hostingOnly(tokenDNSWrite), h.DeleteDNSRecord)
-	s.Get("/domains/{domainID}/dns/export", hostingOnly(tokenDNSRead), h.ExportDNSZone)
-	s.Post("/domains/{domainID}/dns/import", hostingOnly(tokenDNSWrite), h.ImportDNSZone)
-	s.Post("/domains/{domainID}/dns/import/preview", hostingOnly(tokenDNSWrite), h.PreviewDNSImport)
+	// trailing slash, as it did when these routes sat on a sub-router. For a
+	// static account these and the delegation routes answer dns_not_enabled
+	// until an owner turns DNS on for the site.
+	s.Get("/domains/{domainID}/dns", bothKinds(tokenDNSRead), h.GetDNSZone)
+	s.Get("/domains/{domainID}/dns/", bothKinds(tokenDNSRead), h.GetDNSZone)
+	s.Get("/domains/{domainID}/dns/records", bothKinds(tokenDNSRead), h.ListDNSRecords)
+	s.Post("/domains/{domainID}/dns/records", bothKinds(tokenDNSWrite), h.CreateDNSRecord)
+	s.Put("/domains/{domainID}/dns/records/{recordID}", bothKinds(tokenDNSWrite), h.UpdateDNSRecord)
+	s.Delete("/domains/{domainID}/dns/records/{recordID}", bothKinds(tokenDNSWrite), h.DeleteDNSRecord)
+	s.Get("/domains/{domainID}/dns/export", bothKinds(tokenDNSRead), h.ExportDNSZone)
+	s.Post("/domains/{domainID}/dns/import", bothKinds(tokenDNSWrite), h.ImportDNSZone)
+	s.Post("/domains/{domainID}/dns/import/preview", bothKinds(tokenDNSWrite), h.PreviewDNSImport)
 
 	// Agent database and file-ops proxies, used by the panel-side
 	// db-manager and file-manager services to forward per-tenant

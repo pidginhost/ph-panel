@@ -37,6 +37,7 @@ const apiMocks = vi.hoisted(() => ({
   errorPagesDelete: vi.fn(),
   domainLogsErrors: vi.fn(),
   domainLogsDownloadAccess: vi.fn(),
+  dnsZone: vi.fn(),
   dnsListRecords: vi.fn(),
   dnsCreateRecord: vi.fn(),
   dnsDeleteRecord: vi.fn(),
@@ -131,6 +132,7 @@ vi.mock("../../lib/api/account", () => ({
     downloadAccess: apiMocks.domainLogsDownloadAccess,
   },
   dns: {
+    zone: apiMocks.dnsZone,
     listRecords: apiMocks.dnsListRecords,
     createRecord: apiMocks.dnsCreateRecord,
     deleteRecord: apiMocks.dnsDeleteRecord,
@@ -210,7 +212,7 @@ import { toast } from "sonner";
 import i18n from "@phpanel/core-shared/i18n";
 import en from "@phpanel/core-shared/i18n/en.json";
 import ro from "@phpanel/core-shared/i18n/ro.json";
-import { ApiError } from "@phpanel/core-shared/lib/api/client";
+import { ApiError, translateError } from "@phpanel/core-shared/lib/api/client";
 
 import { TooltipProvider } from "@phpanel/ui/components/tooltip";
 import {
@@ -3349,12 +3351,105 @@ it("lets a parked domain follow another website and closes its editor when the d
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
 });
 
+function dnsNotEnabled() {
+  return new ApiError(translateError("dns_not_enabled"), "dns_not_enabled", 404);
+}
+
+describe("DNS zone of a static site", () => {
+  const record = { id: "r1", zone_id: "z1", type: "A", name: "shop", content: "192.0.2.5", ttl: 3600, priority: 0 };
+  const names = { names: [], canonical: "", ipv4: "192.0.2.1", ipv6: "" };
+
+  beforeEach(() => {
+    vi.mocked(toast.error).mockClear();
+    apiMocks.siteNames.mockResolvedValue({ data: names });
+    apiMocks.nameserversList.mockClear();
+    apiMocks.dnsZone.mockResolvedValue({ data: { id: "domain-1", name: "example.com", nameservers: ["ns1.host.test.", "ns2.host.test."] } });
+    apiMocks.nameserversGet.mockResolvedValue({ data: {
+      domain_id: "domain-1", name: "example.com", status: "not_pointed", observed_ns: [], sole_parent: false,
+      checked_at: "2026-12-01T00:00:00Z", stale: false, error: "",
+    } });
+  });
+
+  it("says nothing about a zone the site does not have", async () => {
+    apiMocks.dnsListRecords.mockRejectedValue(dnsNotEnabled());
+    renderDomainDetailPage({ kind: "static" });
+    expect(await screen.findByText("192.0.2.1")).toBeVisible();
+    await waitFor(() => expect(apiMocks.dnsListRecords).toHaveBeenCalledWith("domain-1"));
+    await act(() => Promise.resolve());
+
+    expect(screen.queryByRole("tab", { name: /DNS/ })).not.toBeInTheDocument();
+    // The site itself is what the mocks report as unavailable.
+    for (const alert of screen.queryAllByRole("alert")) expect(alert).not.toHaveTextContent(/DNS/);
+    expect(document.body).not.toHaveTextContent(/zone|DNS is not turned on/i);
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(apiMocks.dnsZone).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a server error", () => new ApiError(translateError("zone_get_failed"), "zone_get_failed", 500), "Could not load DNS zone"],
+    ["a network failure", () => new Error("Failed to fetch"), "Failed to fetch"],
+  ])("reports %s and loads the tab on retry", async (_, failure, message) => {
+    const user = userEvent.setup();
+    apiMocks.dnsListRecords.mockRejectedValueOnce(failure()).mockResolvedValue({ data: [record] });
+    renderDomainDetailPage({ kind: "static" });
+
+    const alert = (await screen.findByText(message)).closest<HTMLElement>("[role=alert]")!;
+    expect(screen.queryByRole("tab", { name: /DNS/ })).not.toBeInTheDocument();
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("tab", { name: "DNS (1)" })).toBeVisible();
+    expect(screen.queryByText(message)).not.toBeInTheDocument();
+  });
+
+  it("edits the records without the routes a static account cannot use", async () => {
+    const user = userEvent.setup();
+    apiMocks.dnsListRecords.mockResolvedValue({ data: [record] });
+    apiMocks.dnsCreateRecord.mockReset().mockResolvedValue({ data: record });
+    apiMocks.dnsDeleteRecord.mockReset().mockResolvedValue({});
+    renderDomainDetailPage({ kind: "static" });
+    await user.click(await screen.findByRole("tab", { name: "DNS (1)" }));
+
+    expect(screen.getByText("192.0.2.5")).toBeVisible();
+    // The zone's own nameservers, since the account's list is refused here.
+    expect(await screen.findByText("ns1.host.test")).toBeVisible();
+    expect(await screen.findByText("Not pointed here")).toBeVisible();
+    expect(apiMocks.nameserversList).not.toHaveBeenCalled();
+    expect(apiMocks.ownershipGet).not.toHaveBeenCalled();
+    expect(screen.queryByRole("switch", { name: /CAA/ })).not.toBeInTheDocument();
+
+    await user.type(screen.getByLabelText("Name"), "blog");
+    await user.type(screen.getByLabelText("Content"), "192.0.2.6");
+    await user.click(screen.getByRole("button", { name: "Add" }));
+    expect(apiMocks.dnsCreateRecord).toHaveBeenCalledWith("domain-1", { type: "A", name: "blog", content: "192.0.2.6", ttl: 3600 });
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    await user.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(apiMocks.dnsDeleteRecord).toHaveBeenCalledWith("domain-1", "r1"));
+  });
+
+  it("leaves the DNS tab when the next site has no zone", async () => {
+    const user = userEvent.setup();
+    apiMocks.dnsListRecords.mockImplementation((id: string) =>
+      id === "domain-1" ? Promise.resolve({ data: [record] }) : Promise.reject(dnsNotEnabled()));
+    apiMocks.domainsGet.mockImplementation((id: string) => Promise.resolve({ data: {
+      domain: { ...baseDomain, id, name: id === "domain-1" ? "example.com" : "second.example" }, dns_supported: true,
+    } }));
+    renderDomainDetailPage({ kind: "static", withSecondDomainLink: true });
+    await user.click(await screen.findByRole("tab", { name: "DNS (1)" }));
+    fireEvent.click(screen.getByText("second domain"));
+
+    await screen.findByText("second.example", { selector: "h2" });
+    await waitFor(() => expect(screen.queryByRole("tab", { name: /DNS/ })).not.toBeInTheDocument());
+    expect(screen.getByRole("tab", { name: "Site" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.queryByText("192.0.2.5")).not.toBeInTheDocument();
+  });
+});
+
 it("offers site names, DNS instructions and protection without querying hosting services", async () => {
   const user = userEvent.setup();
   apiMocks.siteNames.mockResolvedValue({ data: {
     names: ["www.example.com"], canonical: "example.com", ipv4: "192.0.2.1", ipv6: "2001:db8::1",
   } });
   apiMocks.setCanonical.mockResolvedValue({ data: {} });
+  apiMocks.dnsListRecords.mockRejectedValue(dnsNotEnabled());
   renderDomainDetailPage({ kind: "static" });
   expect(await screen.findByText("192.0.2.1")).toBeVisible();
   expect(screen.getByText("2001:db8::1")).toBeVisible();
@@ -3363,7 +3458,7 @@ it("offers site names, DNS instructions and protection without querying hosting 
   }
   expect(screen.queryByRole("tab", { name: /DNS|Subdomains|Apps/ })).not.toBeInTheDocument();
   expect(screen.queryByRole("switch", { name: /CAA/ })).not.toBeInTheDocument();
-  for (const call of [apiMocks.dnsListRecords, apiMocks.domainPhpVersionGet, apiMocks.wordPressStatus, apiMocks.directoryIndexRulesList]) {
+  for (const call of [apiMocks.nameserversList, apiMocks.ownershipGet, apiMocks.domainPhpVersionGet, apiMocks.wordPressStatus, apiMocks.directoryIndexRulesList]) {
     expect(call).not.toHaveBeenCalled();
   }
   await user.click(screen.getByRole("tab", { name: "Names" }));
