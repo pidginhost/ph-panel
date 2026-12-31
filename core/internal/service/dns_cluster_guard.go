@@ -88,8 +88,8 @@ func (g *DNSClusterGuard) CheckAccountMove(ctx context.Context, tx *sql.Tx, acco
 		return err
 	}
 	if active {
-		// Zones are created under the fleet lock and never for a static
-		// account, so the answer holds until tx ends.
+		// Every zone is created under the fleet lock, also the one an owner
+		// turns on for a static site, so the answer holds until tx ends.
 		exempt, err := staticWithoutZones(ctx, tx, accountID)
 		if err != nil {
 			return err

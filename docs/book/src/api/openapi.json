@@ -7719,6 +7719,37 @@
         ]
       }
     },
+    "/api/admin/domains/{domainID}/dns/enable": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "domainID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response format depends on the operation."
+          }
+        },
+        "security": [
+          {
+            "BearerJWT": []
+          }
+        ],
+        "summary": "Turns DNS on for one static site: the panel creates the site's zone, with the addresses of its names and of the fleet nameservers inside it, and sends it to the node.",
+        "tags": [
+          "Owner"
+        ],
+        "x-roles": [
+          "owner"
+        ]
+      }
+    },
     "/api/admin/domains/{domainID}/dns/records": {
       "get": {
         "parameters": [

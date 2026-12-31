@@ -617,14 +617,18 @@ func (h *Handler) GetDomainDNSZone(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	h.respondDomainDNSZone(w, r, http.StatusOK, domain, zone)
+}
 
+// respondDomainDNSZone answers with a domain's zone and how many records it has.
+func (h *Handler) respondDomainDNSZone(w http.ResponseWriter, r *http.Request, status int, domain *models.Domain, zone *models.DnsZone) {
 	count, _ := h.dnsRecords.CountByZone(r.Context(), zone.ID)
 	ns := []string{}
 	if len(zone.Nameservers) > 0 {
 		ns = zone.Nameservers
 	}
 
-	httputil.RespondJSON(w, http.StatusOK, map[string]interface{}{
+	httputil.RespondJSON(w, status, map[string]interface{}{
 		"id":          domain.ID.String(),
 		"domain_name": domain.Name,
 		"zone": map[string]interface{}{

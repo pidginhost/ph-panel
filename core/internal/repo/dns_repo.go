@@ -228,6 +228,12 @@ func NewDnsRecordRepo(db *sql.DB) *DnsRecordRepo {
 	return &DnsRecordRepo{db: db, query: db}
 }
 
+// NewDnsRecordRepoTx returns the repository a WithZoneLock callback gets, on
+// the caller's transaction. tx must have created the zone or hold its row lock.
+func NewDnsRecordRepoTx(tx *sql.Tx, zoneID uuid.UUID) *DnsRecordRepo {
+	return &DnsRecordRepo{query: tx, lockedZone: zoneID}
+}
+
 // WithZoneLock serializes a read/plan/write pass with all record mutations
 // in the zone. Row locks alone do not protect an empty DNS slot from inserts.
 // The callback must use the supplied repository and emit events after commit.

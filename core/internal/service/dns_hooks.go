@@ -261,7 +261,8 @@ func (h *DNSHooks) onDomainCreated(ctx context.Context, e Event) {
 // aimed anywhere else are left alone. The default @ and www records are
 // then filled in where the name has no address or CNAME record yet (the
 // "account had no node" case), and the mail DNS pass reruns so the
-// panel-managed mail records follow the node too.
+// panel-managed mail records follow the node too. A static account's zone
+// gets no default or mail records.
 func (h *DNSHooks) onAccountNodeChanged(ctx context.Context, e Event) {
 	if e.NodeID == nil {
 		// Unassigned: there is no node to point anything at.
@@ -277,6 +278,13 @@ func (h *DNSHooks) onAccountNodeChanged(ctx context.Context, e Event) {
 		slog.Warn("dns hooks: previous addresses lookup failed", "account_id", e.AccountID, "error", err)
 		return
 	}
+	account, err := h.accounts.FindByID(ctx, e.AccountID)
+	if err != nil {
+		recordPushError(ctx, err)
+		slog.Warn("dns hooks: account lookup failed", "account_id", e.AccountID, "error", err)
+		return
+	}
+	static := account != nil && account.Kind == models.KindStatic
 	domains, err := h.domains.ListByAccount(ctx, e.AccountID)
 	if err != nil {
 		recordPushError(ctx, err)
@@ -331,6 +339,11 @@ func (h *DNSHooks) onAccountNodeChanged(ctx context.Context, e Event) {
 				for _, sub := range subs {
 					owners = append(owners, sub.Prefix)
 				}
+			}
+			if static {
+				// EnableStaticZone wrote the addresses of the site's own
+				// names; www is one only when the customer added it.
+				owners = nil
 			}
 			created, err := createDefaultAddresses(ctx, records, zone.ID, d.Name, owners, addrs)
 			if err != nil {

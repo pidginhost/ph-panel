@@ -174,6 +174,14 @@ func (a *MailDNSAutoConfig) ensure(ctx context.Context, accountID, domainID, nod
 		// it yet; the verification publishes its mail DNS.
 		return nil
 	}
+	account, err := a.accounts.FindByID(ctx, domain.AccountID)
+	if err != nil {
+		return fmt.Errorf("account lookup: %w", err)
+	}
+	if account != nil && account.Kind == models.KindStatic {
+		// Static accounts have no mail, also when one site has a zone.
+		return nil
+	}
 	zone, err := a.dnsZones.FindByDomainID(ctx, domainID)
 	if err != nil {
 		return fmt.Errorf("zone lookup: %w", err)

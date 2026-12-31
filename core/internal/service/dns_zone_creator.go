@@ -83,12 +83,19 @@ func (c *ZoneCreator) ensureZoneTx(ctx context.Context, tx *sql.Tx, domain *mode
 		return zone, err
 	}
 	var dedicated bool
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM accounts WHERE id=$1 AND kind='static')", domain.AccountID).Scan(&dedicated); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM accounts WHERE id=$1 AND kind='static')", current.AccountID).Scan(&dedicated); err != nil {
 		return nil, fmt.Errorf("read DNS eligibility: %w", err)
 	}
 	if dedicated {
 		return nil, nil
 	}
+	return c.createZoneTx(ctx, tx, domain)
+}
+
+// createZoneTx creates the zone of a domain that has none. The caller holds
+// the fleet lock and the domain's row lock in tx, and has decided that the
+// domain may have a zone.
+func (c *ZoneCreator) createZoneTx(ctx context.Context, tx *sql.Tx, domain *models.Domain) (*models.DnsZone, error) {
 	canonical := *domain
 	canonical.Name = domainname.LookupNames([]string{domain.Name})[0]
 	domain = &canonical

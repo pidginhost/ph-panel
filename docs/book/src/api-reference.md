@@ -143,6 +143,7 @@ Caller: Owner. Authentication: Session JWT.
 | POST | `/api/admin/dns/promote` | Promotes one agent-reported secondary zone to primary. |
 | GET | `/api/admin/domains` | - |
 | GET | `/api/admin/domains/{domainID}/dns` | Returns the DNS zone for a domain (admin view). |
+| POST | `/api/admin/domains/{domainID}/dns/enable` | Turns DNS on for one static site: the panel creates the site's zone, with the addresses of its names and of the fleet nameservers inside it, and sends it to the node. |
 | GET | `/api/admin/domains/{domainID}/dns/records` | Returns all DNS records for a domain (admin view). |
 | POST | `/api/admin/domains/{domainID}/ownership/verify` | Marks a domain as owned by its account on the owner's word, the only way to verify a name the automatic checks refuse, such as one under the panel's or the fleet's own names. |
 | GET | `/api/admin/emails` | - |
