@@ -7,8 +7,10 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -137,6 +139,45 @@ func TestAdminClusterGuardRefusesDirectAccountNodeChange(t *testing.T) {
 	require.Equalf(t, http.StatusConflict, rec.Code, "body: %s", rec.Body.String())
 	code, _ = guardErrorBody(t, rec.Body.Bytes())
 	assert.Equal(t, "dns_cluster_move_unavailable", code)
+}
+
+func TestAdminClusterGuardAllowsStaticAccountNodeChange(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	router, db, ownerID := setupTestRouter(t)
+	token := ownerToken(t, ownerID)
+	p1, p2 := guardNode(t, db, "203.0.113.81"), guardNode(t, db, "203.0.113.82")
+	from, to := guardNode(t, db, "203.0.113.83"), guardNode(t, db, "203.0.113.84")
+	guardFleet(t, db, p1, p2)
+	for _, node := range []uuid.UUID{from, to} {
+		_, err := db.Exec(`UPDATE nodes SET node_type = 'static' WHERE id = $1`, node)
+		require.NoError(t, err)
+		require.NoError(t, repo.NewNodeHealthRepo(db).Upsert(t.Context(), &models.NodeHealth{
+			NodeID: node, ReceivedAt: time.Now().UTC(),
+			Capabilities: []string{models.StaticSitesCapability, models.StaticProfileCapability},
+		}))
+	}
+
+	userID, accountID := uuid.New(), uuid.New()
+	_, err := db.Exec(`INSERT INTO users (id, username, email, password_hash, role, status) VALUES ($1, $2, $3, 'x', 'account', 'active')`,
+		userID, "guard-u-"+uuid.NewString()[:8], "guard-"+uuid.NewString()[:8]+"@example.test")
+	require.NoError(t, err)
+	t.Cleanup(func() { _, _ = db.Exec(`DELETE FROM users WHERE id = $1`, userID) })
+	_, err = db.Exec(`INSERT INTO accounts (id, user_id, reseller_id, status, main_domain, node_id, kind, runtime_name, runtime_version)
+		VALUES ($1, $2, $3, 'active', $4, $5, 'static', 'static', '')`,
+		accountID, userID, ownerID, "guard-"+uuid.NewString()[:8]+".example.com", from)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = db.Exec(`DELETE FROM audit_logs WHERE resource_type = 'account' AND resource_id = $1`, accountID.String())
+		_, _ = db.Exec(`DELETE FROM accounts WHERE id = $1`, accountID)
+	})
+
+	rec := nodeTypeRequest(t, router, token, "PUT", "/accounts/"+accountID.String(), `{"node_id":"`+to.String()+`"}`)
+	require.Equalf(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+	var node uuid.UUID
+	require.NoError(t, db.QueryRow(`SELECT node_id FROM accounts WHERE id = $1`, accountID).Scan(&node))
+	assert.Equal(t, to, node)
 }
 
 func TestAdminClusterGuardProtectsPublisherNodes(t *testing.T) {
@@ -380,4 +421,62 @@ func TestAdminDNSNameserversPutStagesNewPublishers(t *testing.T) {
 	rec = nodeTypeRequest(t, router, token, "GET", "/dns/nameservers", ``)
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.NotContains(t, rec.Body.String(), "ns2.stage.example.test", "the active list is unchanged while staging")
+}
+
+// The node wipes the account on the tenant event, so a refused termination
+// sends none.
+func TestAdminNameserverZoneCannotBeTerminated(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	router, db, ownerID, events := setupTestRouterWithEvents(t)
+	node := guardNode(t, db, "203.0.113.66")
+	guardFleet(t, db, node)
+	sent := 0
+	events.On(service.EventTenantDeleted, func(context.Context, service.Event) { sent++ })
+
+	userID, accountID, domainID := uuid.New(), uuid.New(), uuid.New()
+	_, err := db.Exec(`INSERT INTO users (id, username, email, password_hash, role, status) VALUES ($1, $2, $3, 'x', 'account', 'active')`,
+		userID, "guard-u-"+uuid.NewString()[:8], "guard-"+uuid.NewString()[:8]+"@example.test")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = db.Exec(`DELETE FROM accounts WHERE id = $1`, accountID)
+		_, _ = db.Exec(`DELETE FROM users WHERE id = $1`, userID)
+	})
+	name := "guard-" + uuid.NewString()[:8] + ".example.net"
+	_, err = db.Exec(`INSERT INTO accounts (id, user_id, reseller_id, status, main_domain, node_id) VALUES ($1, $2, $3, 'active', $4, $5)`,
+		accountID, userID, ownerID, name, node)
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO domains (id, account_id, name, document_root) VALUES ($1, $2, $3, '/home/x/public_html')`, domainID, accountID, name)
+	require.NoError(t, err)
+	_, err = db.Exec(`WITH z AS (INSERT INTO dns_zones (domain_id) VALUES ($1) RETURNING id)
+		INSERT INTO dns_records (zone_id, type, name, content, ttl) SELECT id, 'A', 'ns1', '203.0.113.66', 3600 FROM z`, domainID)
+	require.NoError(t, err)
+	_, err = db.Exec(`UPDATE system_settings SET value = replace(value, 'ns1.example.com', $2) WHERE key = $1`,
+		service.FleetNameserversKey, "ns1."+name)
+	require.NoError(t, err)
+
+	terminate := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodDelete, "/accounts/"+accountID.String(), nil)
+		req.Header.Set("Authorization", "Bearer "+ownerToken(t, ownerID))
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	rec := terminate()
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	code, _ := guardErrorBody(t, rec.Body.Bytes())
+	assert.Equal(t, "zone_holds_nameservers", code)
+	assert.Zero(t, sent, "the node was told to remove a kept account")
+	records := 0
+	require.NoError(t, db.QueryRow(`SELECT count(*) FROM accounts a JOIN domains d ON d.account_id = a.id AND d.status = 'active'
+		JOIN dns_zones z ON z.domain_id = d.id JOIN dns_records r ON r.zone_id = z.id WHERE a.id = $1`, accountID).Scan(&records))
+	assert.Equal(t, 1, records)
+
+	// The parent of a nameserver's name alone keeps nobody.
+	_, err = db.Exec(`DELETE FROM dns_records r USING dns_zones z WHERE z.id = r.zone_id AND z.domain_id = $1`, domainID)
+	require.NoError(t, err)
+	rec = terminate()
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, 1, sent)
 }

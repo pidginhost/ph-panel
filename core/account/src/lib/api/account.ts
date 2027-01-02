@@ -141,6 +141,8 @@ export const domains = {
     // agent, but the agent's DNS provisioner is not configured so
     // they are not served.
     dns_supported: boolean;
+    // False also when the server could not look the zone up.
+    has_dns_zone: boolean;
   }>(`/api/account/domains/${id}`),
   add: (data: { name: string; type?: string; document_root?: string; alias_target_domain_id?: string; ssl_enabled?: boolean }) =>
     apiPost<Domain>("/api/account/domains", data),

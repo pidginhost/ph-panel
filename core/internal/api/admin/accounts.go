@@ -479,8 +479,8 @@ func (h *Handler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
 	httputil.RespondJSON(w, http.StatusOK, account)
 }
 
-// respondAccountChangeError answers a refused account change with 409 while a
-// restore or migration holds the account, and with fallback otherwise.
+// respondAccountChangeError answers a refused account change with 409, and any
+// other failure with fallback.
 func respondAccountChangeError(w http.ResponseWriter, err error, fallback string) {
 	if errors.Is(err, service.ErrManagedAccount) {
 		httputil.RespondError(w, http.StatusConflict, "account_managed_by_billing")
@@ -488,6 +488,10 @@ func respondAccountChangeError(w http.ResponseWriter, err error, fallback string
 	}
 	if errors.Is(err, service.ErrAccountBusy) {
 		httputil.RespondError(w, http.StatusConflict, "account_busy")
+		return
+	}
+	if errors.Is(err, repo.ErrZoneHoldsNameservers) {
+		httputil.RespondErrorDetail(w, http.StatusConflict, "zone_holds_nameservers", err.Error())
 		return
 	}
 	httputil.RespondError(w, http.StatusInternalServerError, fallback)

@@ -3,6 +3,7 @@ package admin_test
 import (
 	"database/sql"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/pidginhost/ph-panel/core/internal/agentstub"
 	"github.com/pidginhost/ph-panel/core/internal/api/admin"
 	"github.com/pidginhost/ph-panel/core/internal/models"
 	"github.com/pidginhost/ph-panel/core/internal/repo"
@@ -518,4 +520,148 @@ func TestFleetEvents_HidesLegacyTelemetryRows(t *testing.T) {
 	assert.Equal(t, 1, resp.Total)
 	require.Len(t, resp.Events, 1)
 	assert.Equal(t, "l-4", resp.Events[0].EventID)
+}
+
+func staticDNSBeat(t *testing.T, db *sql.DB, node uuid.UUID, age time.Duration, capabilities ...string) {
+	t.Helper()
+	require.NoError(t, repo.NewNodeHealthRepo(db).Upsert(t.Context(), &models.NodeHealth{
+		NodeID: node, ReceivedAt: time.Now().Add(-age), Capabilities: capabilities,
+	}))
+}
+
+func TestStaticNodeDNS(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	agent := agentstub.Build(t)
+	router, db, ownerID, _, _ := setupTestRouterWith(t, func(h *admin.Handler) { h.WithAgentBinary(agent) })
+	token := ownerToken(t, ownerID)
+	nodes := repo.NewNodeRepo(db)
+
+	create := func(t *testing.T, nodeType, ip string, dns bool) uuid.UUID {
+		t.Helper()
+		n := &models.Node{
+			Name: "sdns-" + uuid.NewString()[:8], Hostname: "sdns.example.test", IPAddress: ip,
+			Mode: models.NodeModeAllInOne, NodeType: nodeType, Status: models.NodeStatusActive,
+			AgentURL: "https://" + ip + ":9443", DNSEnabled: dns,
+		}
+		require.NoError(t, nodes.Create(t.Context(), n))
+		t.Cleanup(func() {
+			_, _ = db.Exec(`DELETE FROM audit_logs WHERE resource_type = 'node' AND resource_id = $1`, n.ID.String())
+			_, _ = db.Exec(`DELETE FROM nodes WHERE id = $1`, n.ID)
+		})
+		return n.ID
+	}
+	stored := func(t *testing.T, id uuid.UUID) *models.Node {
+		t.Helper()
+		n, err := nodes.FindByID(t.Context(), id)
+		require.NoError(t, err)
+		require.NotNil(t, n)
+		return n
+	}
+	put := func(id uuid.UUID, body string) *httptest.ResponseRecorder {
+		return nodeTypeRequest(t, router, token, "PUT", "/nodes/"+id.String(), body)
+	}
+	refused := func(t *testing.T, rec *httptest.ResponseRecorder) {
+		t.Helper()
+		require.Equalf(t, http.StatusConflict, rec.Code, "body: %s", rec.Body.String())
+		assert.Equal(t, "agent_too_old", nodeTypeErrorCode(t, rec))
+	}
+	const everyService = `"dns_enabled":true,"mail_enabled":true,"apps_enabled":true,` +
+		`"redis_enabled":true,"postgresql_enabled":true,"mysql_enabled":true`
+
+	t.Run("turning DNS on needs a fresh heartbeat with the capability", func(t *testing.T) {
+		id := create(t, models.NodeTypeStatic, "192.0.2.81", false)
+		body := `{"ip_address":"192.0.2.81",` + everyService + `}`
+
+		t.Run("no heartbeat", func(t *testing.T) { refused(t, put(id, body)) })
+		t.Run("stale heartbeat", func(t *testing.T) {
+			staticDNSBeat(t, db, id, time.Hour, models.DNSClusterCapability)
+			refused(t, put(id, body))
+		})
+		t.Run("without the capability", func(t *testing.T) {
+			staticDNSBeat(t, db, id, 0, models.StaticProfileCapability)
+			refused(t, put(id, body))
+		})
+		assert.False(t, stored(t, id).DNSEnabled, "a refused request changes nothing")
+
+		staticDNSBeat(t, db, id, 0, models.StaticProfileCapability, models.DNSClusterCapability)
+		rec := put(id, body)
+		require.Equalf(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+		n := stored(t, id)
+		assert.True(t, n.DNSEnabled)
+		assert.False(t, n.MailEnabled)
+		assert.False(t, n.AppsEnabled)
+		assert.False(t, n.RedisEnabled)
+		assert.False(t, n.PostgresqlEnabled)
+		assert.False(t, n.MysqlEnabled)
+	})
+
+	t.Run("a new static node starts with DNS off", func(t *testing.T) {
+		rec := nodeTypeRequest(t, router, token, "POST", "/nodes",
+			`{"name":"sdns-new-`+uuid.NewString()[:8]+`","ip_address":"192.0.2.82","node_type":"static","dns_enabled":true}`)
+		require.Equalf(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+		var resp struct {
+			Data models.Node `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		t.Cleanup(func() {
+			_, _ = db.Exec(`DELETE FROM audit_logs WHERE resource_type = 'node' AND resource_id = $1`, resp.Data.ID.String())
+			_, _ = db.Exec(`DELETE FROM nodes WHERE id = $1`, resp.Data.ID)
+		})
+		assert.False(t, stored(t, resp.Data.ID).DNSEnabled)
+	})
+
+	t.Run("a hosting node with DNS becomes static only with the capability", func(t *testing.T) {
+		id := create(t, models.NodeTypeHosting, "192.0.2.83", true)
+		body := `{"ip_address":"192.0.2.83","node_type":"static","dns_enabled":true}`
+		staticDNSBeat(t, db, id, 0)
+
+		refused(t, put(id, body))
+		assert.Equal(t, models.NodeTypeHosting, stored(t, id).NodeType)
+
+		staticDNSBeat(t, db, id, 0, models.DNSClusterCapability)
+		rec := put(id, body)
+		require.Equalf(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+		n := stored(t, id)
+		assert.Equal(t, models.NodeTypeStatic, n.NodeType)
+		assert.True(t, n.DNSEnabled)
+	})
+
+	t.Run("other edits of a static node with DNS need no heartbeat", func(t *testing.T) {
+		id := create(t, models.NodeTypeStatic, "192.0.2.84", true)
+		rec := put(id, `{"ip_address":"192.0.2.84","dns_enabled":true,"notes":"rack 4"}`)
+		require.Equalf(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+		n := stored(t, id)
+		assert.True(t, n.DNSEnabled)
+		assert.Equal(t, "rack 4", n.Notes)
+	})
+}
+
+// A browser tab loaded before the node became a nameserver saves the form
+// with DNS off.
+func TestStaticNameserverKeepsDNS(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	router, db, ownerID := setupTestRouter(t)
+	token := ownerToken(t, ownerID)
+	static, other := guardNode(t, db, "203.0.113.85"), guardNode(t, db, "203.0.113.86")
+	_, err := db.Exec(`UPDATE nodes SET node_type = 'static' WHERE id = $1`, static)
+	require.NoError(t, err)
+	guardFleet(t, db, static, other)
+	path := "/nodes/" + static.String()
+
+	rec := nodeTypeRequest(t, router, token, "PUT", path,
+		`{"ip_address":"203.0.113.85","node_type":"static","dns_enabled":false}`)
+	require.Equalf(t, http.StatusConflict, rec.Code, "body: %s", rec.Body.String())
+	code, _ := guardErrorBody(t, rec.Body.Bytes())
+	assert.Equal(t, "dns_cluster_node_in_use", code)
+
+	rec = nodeTypeRequest(t, router, token, "PUT", path,
+		`{"ip_address":"203.0.113.85","node_type":"static","dns_enabled":true,"notes":"rack 4"}`)
+	require.Equalf(t, http.StatusOK, rec.Code, "other edits stay allowed: %s", rec.Body.String())
+	n, err := repo.NewNodeRepo(db).FindByID(t.Context(), static)
+	require.NoError(t, err)
+	assert.True(t, n.DNSEnabled)
 }

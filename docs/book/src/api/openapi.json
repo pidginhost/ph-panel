@@ -1624,7 +1624,7 @@
             "APIToken": []
           }
         ],
-        "summary": "Returns a single domain with its subdomains and email counts.",
+        "summary": "Returns a single domain with its subdomains, mailboxes, forwarders and redirects, whether its node serves DNS (dns_supported) and whether it has a DNS zone (has_dns_zone).",
         "tags": [
           "Account"
         ],
@@ -2174,7 +2174,7 @@
             "APIToken": []
           }
         ],
-        "summary": "Returns or auto-creates the zone for a domain.",
+        "summary": "Returns the zone of a domain.",
         "tags": [
           "Account"
         ],
@@ -2214,7 +2214,7 @@
             "APIToken": []
           }
         ],
-        "summary": "Returns or auto-creates the zone for a domain.",
+        "summary": "Returns the zone of a domain.",
         "tags": [
           "Account"
         ],
@@ -7711,6 +7711,37 @@
           }
         ],
         "summary": "Returns the DNS zone for a domain (admin view).",
+        "tags": [
+          "Owner"
+        ],
+        "x-roles": [
+          "owner"
+        ]
+      }
+    },
+    "/api/admin/domains/{domainID}/dns/enable": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "domainID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response format depends on the operation."
+          }
+        },
+        "security": [
+          {
+            "BearerJWT": []
+          }
+        ],
+        "summary": "Turns DNS on for one static site: the panel creates the site's zone, with the addresses of its names and of the fleet nameservers inside it, and sends it to the node.",
         "tags": [
           "Owner"
         ],

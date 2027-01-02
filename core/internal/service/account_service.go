@@ -452,6 +452,11 @@ func (s *AccountService) terminate(ctx context.Context, accountID uuid.UUID, exp
 	if expectedNode != nil && (account.NodeID == nil || *account.NodeID != *expectedNode) {
 		return ErrAccountBusy
 	}
+	// HardDelete refuses this too, but only after the event below has told
+	// the node to wipe the account.
+	if err := repo.CheckNameserverZones(ctx, tx, uuid.Nil, account.ID); err != nil {
+		return err
+	}
 	if notify && s.events != nil {
 		s.events.Emit(ctx, Event{
 			Type: EventTenantDeleted, AccountID: account.ID,

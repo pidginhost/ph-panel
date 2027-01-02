@@ -41,8 +41,18 @@ func (r *DnsZoneRepo) FindByDomainID(ctx context.Context, domainID uuid.UUID) (*
 
 // FindByDomainIDTx is FindByDomainID in the caller's transaction.
 func (r *DnsZoneRepo) FindByDomainIDTx(ctx context.Context, q DBTX, domainID uuid.UUID) (*models.DnsZone, error) {
+	return findZoneByDomainID(ctx, q, domainID, "")
+}
+
+// LockByDomainIDTx is FindByDomainIDTx, taking the row lock that record
+// changes in the zone hold until tx ends.
+func (r *DnsZoneRepo) LockByDomainIDTx(ctx context.Context, tx *sql.Tx, domainID uuid.UUID) (*models.DnsZone, error) {
+	return findZoneByDomainID(ctx, tx, domainID, " FOR UPDATE")
+}
+
+func findZoneByDomainID(ctx context.Context, q DBTX, domainID uuid.UUID, lock string) (*models.DnsZone, error) {
 	row := q.QueryRowContext(ctx,
-		`SELECT `+zoneColumns+` FROM dns_zones WHERE domain_id=$1`, domainID)
+		`SELECT `+zoneColumns+` FROM dns_zones WHERE domain_id=$1`+lock, domainID)
 	z, err := scanZone(row)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -228,6 +238,12 @@ func NewDnsRecordRepo(db *sql.DB) *DnsRecordRepo {
 	return &DnsRecordRepo{db: db, query: db}
 }
 
+// NewDnsRecordRepoTx returns the repository a WithZoneLock callback gets, on
+// the caller's transaction. tx must have created the zone or hold its row lock.
+func NewDnsRecordRepoTx(tx *sql.Tx, zoneID uuid.UUID) *DnsRecordRepo {
+	return &DnsRecordRepo{query: tx, lockedZone: zoneID}
+}
+
 // WithZoneLock serializes a read/plan/write pass with all record mutations
 // in the zone. Row locks alone do not protect an empty DNS slot from inserts.
 // The callback must use the supplied repository and emit events after commit.
@@ -294,6 +310,10 @@ func (r *DnsRecordRepo) LockAccountDNSNode(ctx context.Context, accountID uuid.U
 // transaction, without waiting for a second connection from the pool.
 func (r *DnsRecordRepo) Nodes() *NodeRepo           { return NewNodeRepo(r.query) }
 func (r *DnsRecordRepo) Subdomains() *SubdomainRepo { return NewSubdomainRepo(r.query) }
+
+// Query is the connection this repository reads through: inside WithZoneLock,
+// the locked zone's transaction.
+func (r *DnsRecordRepo) Query() DBTX { return r.query }
 
 // IncrementZoneSerial commits the serial with the records in a WithZoneLock pass.
 func (r *DnsRecordRepo) IncrementZoneSerial(ctx context.Context) error {

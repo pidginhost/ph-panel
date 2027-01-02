@@ -1,4 +1,5 @@
 import { apiGet, apiPost, apiPut, apiPatch, apiDelete } from "@phpanel/core-shared/lib/api/client";
+import type { AccountKind } from "@phpanel/core-shared/lib/account-kind";
 import { createCpanelMigrationsApi } from "@phpanel/core-shared/lib/api/cpanel-migrations";
 import type {
   Plan,
@@ -443,6 +444,8 @@ export const providers = {
 export interface DnsZoneDetail {
   id: string;
   domain_name: string;
+  domain_type: string;
+  account_kind: AccountKind;
   zone: {
     id: string;
     status: string;
@@ -584,6 +587,8 @@ export const domains = {
   list: (page = 1) => apiGet<Domain[]>(`/api/admin/domains?page=${page}`),
   getDnsZone: (domainId: string) => apiGet<DnsZoneDetail>(`/api/admin/domains/${domainId}/dns`),
   getDnsRecords: (domainId: string) => apiGet<DnsRecord[]>(`/api/admin/domains/${domainId}/dns/records`),
+  // Gives a static site its zone. Repeating it adds what the zone lacks.
+  enableDns: (domainId: string) => apiPost<DnsZoneDetail>(`/api/admin/domains/${domainId}/dns/enable`, {}),
   // Marks the domain as owned by its account, which turns its mail on.
   verifyOwnership: (domainId: string) => apiPost<Domain>(`/api/admin/domains/${domainId}/ownership/verify`, {}),
 };

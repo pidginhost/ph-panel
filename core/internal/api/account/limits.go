@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/pidginhost/ph-panel/core/internal/httputil"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
 	"github.com/pidginhost/ph-panel/core/internal/service"
 )
 
@@ -25,7 +26,7 @@ func respondLimitError(w http.ResponseWriter, err error) bool {
 	return true
 }
 
-// respondZoneAdmission answers the DNS refusals of a new zone with 409 and
+// respondZoneAdmission answers the refusals to add or remove a zone with 409 and
 // reports whether err was one of them.
 func respondZoneAdmission(w http.ResponseWriter, err error) bool {
 	for _, refusal := range []struct {
@@ -34,6 +35,7 @@ func respondZoneAdmission(w http.ResponseWriter, err error) bool {
 	}{
 		{service.ErrDNSClusterCapacity, "dns_cluster_capacity"},
 		{service.ErrZoneDeletionPending, "dns_zone_deletion_pending"},
+		{repo.ErrZoneHoldsNameservers, "zone_holds_nameservers"},
 	} {
 		if errors.Is(err, refusal.err) {
 			httputil.RespondErrorDetail(w, http.StatusConflict, refusal.code, refusal.err.Error())

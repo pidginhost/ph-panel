@@ -9,7 +9,7 @@ import { ErrorBanner } from "@phpanel/core-shared/components/ui/error-banner";
 import { PageLoader } from "@phpanel/core-shared/components/ui/page-loader";
 import { staticSites, type SiteNames } from "../../lib/api/static-sites";
 
-export function StaticNames({ id, domain, showDNS }: { id: string; domain: string; showDNS: boolean }) {
+export function StaticNames({ id, domain, hasZone, showDNS }: { id: string; domain: string; hasZone: boolean; showDNS: boolean }) {
   const { t } = useTranslation();
   const [data, setData] = useState<SiteNames>();
   const [error, setError] = useState("");
@@ -56,6 +56,9 @@ export function StaticNames({ id, domain, showDNS }: { id: string; domain: strin
   if (!data) return error ? <ErrorBanner message={error} onRetry={reload} /> : <PageLoader />;
   const extras = data.names;
   const names = [domain, ...extras];
+  // The site's zone holds the records of its own domain and of the names below it.
+  const inZone = names.filter(n => hasZone && (n === domain || n.endsWith("." + domain)));
+  const elsewhere = names.filter(n => !inZone.includes(n));
   const name = draft.trim().toLowerCase();
   const canAdd = !busy && !!name && name !== "." && name !== "..";
   return (
@@ -63,8 +66,14 @@ export function StaticNames({ id, domain, showDNS }: { id: string; domain: strin
       <Card className="mt-4">
         <CardHeader><CardTitle>{t("static.dnsTitle")}</CardTitle></CardHeader>
         <CardContent className="space-y-2 text-sm break-all">
-          <p className="break-normal">{t("static.dnsHint")}</p>
-          <p className="font-mono">{names.join(", ")}</p>
+          {inZone.length > 0 && <>
+            <p className="break-normal">{t("static.dnsZoneHint")}</p>
+            <p className="font-mono">{inZone.join(", ")}</p>
+          </>}
+          {elsewhere.length > 0 && <>
+            <p className="break-normal">{t("static.dnsHint")}</p>
+            <p className="font-mono">{elsewhere.join(", ")}</p>
+          </>}
           {data.ipv4 && <div>A <code>{data.ipv4}</code></div>}
           {data.ipv6 && <div>AAAA <code>{data.ipv6}</code></div>}
           {!data.ipv4 && !data.ipv6 && <p>{t("static.noAddress")}</p>}

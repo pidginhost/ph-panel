@@ -608,26 +608,33 @@ func (h *Handler) GetDomainDNSZone(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if zone == nil {
-		httputil.RespondJSON(w, http.StatusOK, map[string]interface{}{
-			"id":           domain.ID.String(),
-			"domain_name":  domain.Name,
-			"zone":         nil,
-			"record_count": 0,
-		})
+	h.respondDomainDNSZone(w, r, http.StatusOK, domain, zone)
+}
+
+// respondDomainDNSZone answers with a domain's zone, null when it has none,
+// and how many records it has. The account's kind and the domain's type tell
+// whether an owner may turn DNS on for it.
+func (h *Handler) respondDomainDNSZone(w http.ResponseWriter, r *http.Request, status int, domain *models.Domain, zone *models.DnsZone) {
+	account, err := h.accounts.FindByID(r.Context(), domain.AccountID)
+	if err != nil || account == nil {
+		slog.ErrorContext(r.Context(), "look up the account of a domain", "domain_id", domain.ID, "account_id", domain.AccountID, "error", err)
+		httputil.RespondError(w, http.StatusInternalServerError, "account_lookup_failed")
 		return
 	}
-
-	count, _ := h.dnsRecords.CountByZone(r.Context(), zone.ID)
-	ns := []string{}
-	if len(zone.Nameservers) > 0 {
-		ns = zone.Nameservers
+	body := map[string]interface{}{
+		"id":           domain.ID.String(),
+		"domain_name":  domain.Name,
+		"domain_type":  domain.Type,
+		"account_kind": account.Kind,
+		"zone":         nil,
+		"record_count": 0,
 	}
-
-	httputil.RespondJSON(w, http.StatusOK, map[string]interface{}{
-		"id":          domain.ID.String(),
-		"domain_name": domain.Name,
-		"zone": map[string]interface{}{
+	if zone != nil {
+		ns := []string{}
+		if len(zone.Nameservers) > 0 {
+			ns = zone.Nameservers
+		}
+		body["zone"] = map[string]interface{}{
 			"id":          zone.ID,
 			"status":      zone.Status,
 			"nameservers": ns,
@@ -639,9 +646,10 @@ func (h *Handler) GetDomainDNSZone(w http.ResponseWriter, r *http.Request) {
 			"minimum_ttl": zone.MinimumTTL,
 			"created_at":  zone.CreatedAt,
 			"updated_at":  zone.UpdatedAt,
-		},
-		"record_count": count,
-	})
+		}
+		body["record_count"], _ = h.dnsRecords.CountByZone(r.Context(), zone.ID)
+	}
+	httputil.RespondJSON(w, status, body)
 }
 
 // ListDomainDNSRecords returns all DNS records for a domain (admin view).

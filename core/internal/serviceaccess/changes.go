@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/pidginhost/ph-panel/core/internal/models"
+	"github.com/pidginhost/ph-panel/core/internal/repo"
 	"github.com/pidginhost/ph-panel/core/internal/service"
 )
 
@@ -110,6 +111,15 @@ func (s *Accounts) change(ctx context.Context, c *models.ServiceClient, ref, op 
 			_, err = tx.ExecContext(ctx, `UPDATE service_accounts SET sites=$2,disk_mb=$3,bandwidth_mb=$4 WHERE account_id=$1`, id, l.Sites, l.DiskMB, l.BandwidthMB)
 		}
 	case "remove":
+		// The worker would refuse it on every attempt, with the account
+		// already on hold.
+		err = repo.CheckNameserverZones(ctx, tx, uuid.Nil, id)
+		if errors.Is(err, repo.ErrZoneHoldsNameservers) {
+			return nil, HoldsNameservers
+		}
+		if err != nil {
+			return nil, err
+		}
 		if err = CountRemoval(ctx, tx, c.ID, "account"); err != nil {
 			return nil, err
 		}

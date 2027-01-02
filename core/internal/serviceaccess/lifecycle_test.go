@@ -197,3 +197,39 @@ func TestServiceNodeHistory(t *testing.T) {
 	require.Empty(t, entries[0].Addresses)
 	require.ElementsMatch(t, []string{"192.0.2.11", "2001:db8::1"}, entries[0].Former)
 }
+
+// The fleet can move into a zone after its account's removal was accepted.
+// The worker then refuses before it calls the node: NewRunner gets no
+// pusher here, so a call would panic.
+func TestRunnerKeepsNameserverZone(t *testing.T) {
+	s, c, n := fixture(t)
+	ctx := t.Context()
+	require.NoError(t, repo.NewNodeHealthRepo(s.DB).Upsert(ctx, &models.NodeHealth{NodeID: n.ID, ReceivedAt: time.Now(), Capabilities: []string{"static_sites_v1", "node_profile_static_v1"}}))
+	v, _, err := s.Ensure(ctx, c, "ns", "user1", Limits{2, 512, 1024})
+	require.NoError(t, err)
+	zone := "z" + uuid.NewString()[:8] + ".test"
+	_, err = s.DB.Exec(`WITH d AS (INSERT INTO domains (account_id, name, document_root) VALUES ($1, $2, 'x') RETURNING id),
+		z AS (INSERT INTO dns_zones (domain_id) SELECT id FROM d RETURNING id)
+		INSERT INTO dns_records (zone_id, type, name, content, ttl) SELECT id, 'A', 'ns1', '192.0.2.10', 3600 FROM z`, v.ID, zone)
+	require.NoError(t, err)
+	prev, err := repo.NewSystemSettingsRepo(s.DB).Get(ctx, service.FleetNameserversKey)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := s.DB.Exec(`DELETE FROM system_settings WHERE key=$1`, service.FleetNameserversKey)
+		require.NoError(t, err)
+		if prev != "" {
+			_, err = s.DB.Exec(`INSERT INTO system_settings (key, value) VALUES ($1, $2)`, service.FleetNameserversKey, prev)
+			require.NoError(t, err)
+		}
+	})
+	_, err = s.DB.Exec(`INSERT INTO system_settings (key, value) VALUES ($1, $2)
+		ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, service.FleetNameserversKey,
+		`{"version":1,"revision":1,"entries":[{"name":"ns1.`+zone+`","node_id":"`+n.ID.String()+`"}]}`)
+	require.NoError(t, err)
+
+	err = NewRunner(s.DB, nil, nil).apply(ctx, job{op: "remove", tenant: v.ID, node: n.ID})
+	require.ErrorIs(t, err, repo.ErrZoneHoldsNameservers)
+	var kept int
+	require.NoError(t, s.DB.QueryRow(`SELECT count(*) FROM dns_zones z JOIN domains d ON d.id=z.domain_id WHERE d.account_id=$1`, v.ID).Scan(&kept))
+	require.Equal(t, 1, kept)
+}

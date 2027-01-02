@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/pidginhost/ph-panel/core/internal/domainname"
 )
 
 // maxCAATagLen is the longest tag RFC 8659 section 4.1 allows.
@@ -75,7 +77,7 @@ func readDNSQuoted(s string) (value []byte, rest string, err error) {
 		case ch == '"':
 			return value, s[i+1:], nil
 		case ch == '\\':
-			b, n, err := readDNSEscape(s[i+1:])
+			b, n, err := domainname.ReadEscape(s[i+1:])
 			if err != nil {
 				return nil, "", err
 			}
@@ -99,7 +101,7 @@ func readDNSBare(s string) (value []byte, rest string, err error) {
 		case ch == ' ' || ch == '\t':
 			return value, s[i:], nil
 		case ch == '\\':
-			b, n, err := readDNSEscape(s[i+1:])
+			b, n, err := domainname.ReadEscape(s[i+1:])
 			if err != nil {
 				return nil, "", err
 			}
@@ -114,29 +116,6 @@ func readDNSBare(s string) (value []byte, rest string, err error) {
 		}
 	}
 	return value, "", nil
-}
-
-// readDNSEscape reads the escape after a backslash: \DDD is the byte with
-// that decimal value, any other character stands for itself. It returns the
-// byte and how many characters of s it used.
-func readDNSEscape(s string) (byte, int, error) {
-	if s == "" {
-		return 0, 0, errors.New("backslash at the end of the value")
-	}
-	if s[0] < '0' || s[0] > '9' {
-		if s[0] < 0x20 || s[0] == 0x7f {
-			return 0, 0, fmt.Errorf("control character %#x in the value; write it as \\DDD", s[0])
-		}
-		return s[0], 1, nil
-	}
-	if len(s) < 3 || !caaAllDigits(s[:3]) {
-		return 0, 0, errors.New(`a \DDD escape needs three digits`)
-	}
-	n, err := strconv.ParseUint(s[:3], 10, 8)
-	if err != nil {
-		return 0, 0, fmt.Errorf(`escape \%s is above 255`, s[:3])
-	}
-	return byte(n), 3, nil
 }
 
 func caaAllDigits(s string) bool {

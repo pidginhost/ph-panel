@@ -231,6 +231,10 @@ export function DomainDetailPage() {
   const [activeTab, setActiveTab] = useState(staticAccount ? "static" : "subdomains");
   const [errorLogLines, setErrorLogLines] = useState<string[]>([]);
   const [dnsRecords, setDnsRecords] = useState<DnsRecord[]>([]);
+  // A hosting domain always has a zone; a static site only when an owner turned DNS on.
+  const [staticZone, setStaticZone] = useState(false);
+  // The site's own tab replaces a DNS tab that is gone, as on a move to a site without a zone.
+  const shownTab = staticAccount && activeTab === "dns" && !staticZone ? "static" : activeTab;
   const [dnsSupported, setDnsSupported] = useState(true);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
@@ -444,6 +448,24 @@ export function DomainDetailPage() {
       .finally(() => setErrorLogLoading(false));
   }
 
+  function loadStaticZone(domainID: string, hasZone: boolean) {
+    setStaticZone(hasZone);
+    if (!hasZone) {
+      setDnsRecords([]);
+      setSectionError("dns");
+      return;
+    }
+    const records = dnsApi.listRecords(domainID).then((r) => r.data || []).catch((err: unknown) => {
+      // The zone was removed after the page asked about it.
+      if (apiErrorCode(err) === "dns_not_enabled") return null;
+      throw err;
+    });
+    void loadSection("dns", records, (found) => {
+      setDnsRecords(found ?? []);
+      setStaticZone(found !== null);
+    });
+  }
+
   function fetchData() {
     if (!id) return;
     const domainID = id;
@@ -453,6 +475,7 @@ export function DomainDetailPage() {
       setDocRootOpen(false);
       setAliasTarget("");
       setSite(undefined);
+      setStaticZone(false);
       setSectionErrors({});
       setErrorPagesList([]);
       setErrorPageContent("");
@@ -468,6 +491,7 @@ export function DomainDetailPage() {
         setForwarders(r.data.forwarders || []);
         setRedirects(r.data.redirects || []);
         setDnsSupported(r.data.dns_supported);
+        if (staticAccount) loadStaticZone(domainID, r.data.has_dns_zone);
       }
       setLoading(false);
     }).catch((err: unknown) => {
@@ -1319,7 +1343,7 @@ export function DomainDetailPage() {
       </>}
 
       {sectionError("staticSite", refreshSite)}
-      <Tabs value={!staticAccount && activeTab === "static" && !staticStatus?.available ? "subdomains" : activeTab} onValueChange={setActiveTab}>
+      <Tabs value={!staticAccount && activeTab === "static" && !staticStatus?.available ? "subdomains" : shownTab} onValueChange={setActiveTab}>
         <TabsList className="h-auto group-data-[orientation=horizontal]/tabs:h-auto flex-wrap justify-start">
           {staticAccount ? <>
             <TabsTrigger value="static">{t("static.siteTab")}</TabsTrigger>
@@ -1328,6 +1352,7 @@ export function DomainDetailPage() {
             <TabsTrigger value="redirects">{t("domainDetail.redirects")}</TabsTrigger>
             <TabsTrigger value="site-controls">{t("static.protection")}</TabsTrigger>
             <TabsTrigger value="logs">{t("domainDetail.logs")}</TabsTrigger>
+            {staticZone && <TabsTrigger value="dns">{t("domainDetail.dns")}{tabCount("dns", dnsRecords.length)}</TabsTrigger>}
           </> : <>
             <TabsTrigger value="subdomains">{t("domainDetail.subdomains")} ({subs.length})</TabsTrigger>
             <TabsTrigger value="redirects">{t("domainDetail.redirects")} ({redirects.length})</TabsTrigger>
@@ -1344,7 +1369,7 @@ export function DomainDetailPage() {
         </TabsList>
 
         {staticAccount && <>
-          <StaticNames key={domain.id} id={domain.id} domain={domain.name} showDNS={activeTab === "static" || activeTab === "names"} />
+          <StaticNames key={domain.id} id={domain.id} domain={domain.name} hasZone={staticZone} showDNS={shownTab === "static" || shownTab === "names"} />
           <TabsContent value="ssl" className="mt-4">
             <CustomSSLCard domain={domain} onUpdated={setDomain} />
           </TabsContent>

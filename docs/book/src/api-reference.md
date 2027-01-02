@@ -143,6 +143,7 @@ Caller: Owner. Authentication: Session JWT.
 | POST | `/api/admin/dns/promote` | Promotes one agent-reported secondary zone to primary. |
 | GET | `/api/admin/domains` | - |
 | GET | `/api/admin/domains/{domainID}/dns` | Returns the DNS zone for a domain (admin view). |
+| POST | `/api/admin/domains/{domainID}/dns/enable` | Turns DNS on for one static site: the panel creates the site's zone, with the addresses of its names and of the fleet nameservers inside it, and sends it to the node. |
 | GET | `/api/admin/domains/{domainID}/dns/records` | Returns all DNS records for a domain (admin view). |
 | POST | `/api/admin/domains/{domainID}/ownership/verify` | Marks a domain as owned by its account on the owner's word, the only way to verify a name the automatic checks refuse, such as one under the panel's or the fleet's own names. |
 | GET | `/api/admin/emails` | - |
@@ -339,7 +340,7 @@ Caller: Account user. Authentication: Session JWT, or an API token with one of t
 | GET | `/api/account/dns/zones` | `*`, `dns:read`, `dns:write`, `dns:domain:<id>` | Returns all DNS zones for the account's domains. |
 | GET | `/api/account/domains` | `*`, `account:read` | Returns domains for the authenticated account. |
 | POST | `/api/account/domains` | `*` | Adds a domain to the account. |
-| GET | `/api/account/domains/{domainID}` | `*`, `account:read` | Returns a single domain with its subdomains and email counts. |
+| GET | `/api/account/domains/{domainID}` | `*`, `account:read` | Returns a single domain with its subdomains, mailboxes, forwarders and redirects, whether its node serves DNS (dns_supported) and whether it has a DNS zone (has_dns_zone). |
 | DELETE | `/api/account/domains/{domainID}` | `*` | Deletes a domain and cascades to all attached resources: its forwarders, mailboxes and subdomains, and, when no other live site of the account serves its document root, the document_root files on the agent and the databases linked via domain_id. |
 | GET | `/api/account/domains/{domainID}/analytics` | `*`, `account:read` | Returns parsed visitor analytics for a domain by asking the tenant's node agent to aggregate its access log. |
 | GET | `/api/account/domains/{domainID}/apps` | `*`, `account:read` | Returns the apps installed on a domain owned by the authenticated account. |
@@ -354,8 +355,8 @@ Caller: Account user. Authentication: Session JWT, or an API token with one of t
 | PUT | `/api/account/domains/{domainID}/directory-index` | `*` | Sets the whole-site autoindex mode. |
 | GET | `/api/account/domains/{domainID}/directory-index-rules` | `*`, `account:read` | Returns the domain's per-directory listing overrides ordered by path. |
 | POST | `/api/account/domains/{domainID}/directory-index-rules` | `*` | Adds a per-directory listing override. |
-| GET | `/api/account/domains/{domainID}/dns` | `*`, `dns:read`, `dns:write`, `dns:domain:{domainID}` | Returns or auto-creates the zone for a domain. |
-| GET | `/api/account/domains/{domainID}/dns/` | `*`, `dns:read`, `dns:write`, `dns:domain:{domainID}` | Returns or auto-creates the zone for a domain. |
+| GET | `/api/account/domains/{domainID}/dns` | `*`, `dns:read`, `dns:write`, `dns:domain:{domainID}` | Returns the zone of a domain. |
+| GET | `/api/account/domains/{domainID}/dns/` | `*`, `dns:read`, `dns:write`, `dns:domain:{domainID}` | Returns the zone of a domain. |
 | GET | `/api/account/domains/{domainID}/dns/export` | `*`, `dns:read`, `dns:write`, `dns:domain:{domainID}` | Exports all records in BIND zone file format. |
 | POST | `/api/account/domains/{domainID}/dns/import` | `*`, `dns:write`, `dns:domain:{domainID}` | Imports records from BIND zone file format. |
 | POST | `/api/account/domains/{domainID}/dns/import/preview` | `*`, `dns:write`, `dns:domain:{domainID}` | Tells what an import would add, delete and skip, and changes nothing. |

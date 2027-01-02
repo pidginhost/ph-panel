@@ -83,6 +83,9 @@ func (h *Handler) serveDelegation(w http.ResponseWriter, r *http.Request, now bo
 		httputil.RespondError(w, http.StatusBadRequest, "invalid_domain_id")
 		return
 	}
+	if !h.requireStaticZone(w, r, domainID) {
+		return
+	}
 	accountID := mw.AccountIDFromCtx(r.Context())
 	var view service.DelegationView
 	if now {

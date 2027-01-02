@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -108,6 +109,125 @@ func (r *migrationGuardRun) accountNode(t *testing.T) uuid.UUID {
 	var node uuid.UUID
 	require.NoError(t, r.db.QueryRow(`SELECT node_id FROM accounts WHERE id = $1`, r.accountID).Scan(&node))
 	return node
+}
+
+// makeStatic turns the run into the move of a static account between two
+// ready static nodes. An account cannot change kind, so it is added again.
+func (r *migrationGuardRun) makeStatic(t *testing.T) {
+	t.Helper()
+	var user, reseller uuid.UUID
+	var mainDomain, homeDir string
+	require.NoError(t, r.db.QueryRow(`SELECT user_id, reseller_id, main_domain, home_dir FROM accounts WHERE id = $1`,
+		r.accountID).Scan(&user, &reseller, &mainDomain, &homeDir))
+	_, err := r.db.Exec(`DELETE FROM backups WHERE tenant_id = $1`, r.accountID)
+	require.NoError(t, err)
+	_, err = r.db.Exec(`DELETE FROM accounts WHERE id = $1`, r.accountID)
+	require.NoError(t, err)
+	for _, node := range []uuid.UUID{r.source, r.dest} {
+		_, err = r.db.Exec(`UPDATE nodes SET node_type = 'static' WHERE id = $1`, node)
+		require.NoError(t, err)
+		require.NoError(t, repo.NewNodeHealthRepo(r.db).Upsert(t.Context(), &models.NodeHealth{
+			NodeID: node, ReceivedAt: time.Now().UTC(),
+			Capabilities: []string{models.StaticSitesCapability, models.StaticProfileCapability},
+		}))
+	}
+	_, err = r.db.Exec(`INSERT INTO accounts (id, user_id, reseller_id, node_id, main_domain, home_dir, status, kind, runtime_name, runtime_version)
+		VALUES ($1, $2, $3, $4, $5, $6, 'active', 'static', 'static', '')`,
+		r.accountID, user, reseller, r.source, mainDomain, homeDir)
+	require.NoError(t, err)
+	// A moved account would keep the fixture from deleting its destination,
+	// and static rows left behind block the down migrations.
+	t.Cleanup(func() {
+		_, _ = r.db.Exec(`DELETE FROM account_migrations WHERE account_id = $1`, r.accountID)
+		_, _ = r.db.Exec(`DELETE FROM backups WHERE tenant_id = $1`, r.accountID)
+		_, _ = r.db.Exec(`DELETE FROM accounts WHERE id = $1`, r.accountID)
+		_, _ = r.db.Exec(`UPDATE nodes SET node_type = 'hosting' WHERE id IN ($1, $2)`, r.source, r.dest)
+	})
+	insertMigrationBackupRow(t, r.db, r.backups.backup.ID, r.accountID, r.source)
+	r.svc.WithHeartbeatStaleAfter(moveStaleAfter)
+}
+
+// A static account has no zone for the cluster to follow, so it moves while
+// the cluster is active, whether that began before or during the move.
+func TestClusterGuardStaticMigrationRuns(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	for name, arrange := range map[string]func(*testing.T, *migrationGuardRun){
+		"active before the start": func(t *testing.T, r *migrationGuardRun) { r.activate(t) },
+		"activated during the restore": func(t *testing.T, r *migrationGuardRun) {
+			r.backups.restoreHook = func(context.Context) error {
+				r.activate(t)
+				return nil
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newMigrationGuardRun(t)
+			r.makeStatic(t)
+			arrange(t, r)
+			m, err := r.svc.Start(t.Context(), service.TenantMigrationInput{AccountID: r.accountID, ToNodeID: r.dest})
+			require.NoError(t, err)
+			m, err = r.svc.Run(t.Context(), m)
+			require.NoError(t, err)
+			assert.Equal(t, models.AccountMigrationStatusSuccess, m.Status)
+			assert.Equal(t, r.dest, r.accountNode(t))
+			assert.Equal(t, []uuid.UUID{r.source}, r.tenantDeletes)
+		})
+	}
+}
+
+// The rollback of a static account without a zone is not held back by an
+// active cluster: the destination is deleted and the source serves again.
+func TestClusterGuardStaticMigrationRollsBack(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	r := newMigrationGuardRun(t)
+	r.makeStatic(t)
+	restoreErr := errors.New("restore repo unavailable")
+	r.backups.restoreHook = func(context.Context) error {
+		r.activate(t)
+		return restoreErr
+	}
+	m, err := r.svc.Start(t.Context(), service.TenantMigrationInput{AccountID: r.accountID, ToNodeID: r.dest})
+	require.NoError(t, err)
+	m, err = r.svc.Run(t.Context(), m)
+	require.ErrorIs(t, err, restoreErr)
+	assert.NotErrorIs(t, err, service.ErrClusterMoveUnavailable)
+	assert.Equal(t, models.AccountMigrationStatusFailed, m.Status)
+	assert.Equal(t, r.source, r.accountNode(t))
+	var status string
+	require.NoError(t, r.db.QueryRow(`SELECT status FROM accounts WHERE id = $1`, r.accountID).Scan(&status))
+	assert.Equal(t, models.StatusActive, status)
+	assert.Equal(t, []uuid.UUID{r.dest}, r.tenantDeletes)
+}
+
+// A zone of a removed domain may still be held by publishers.
+func TestClusterGuardStaticAccountWithZoneRefused(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	for _, status := range []string{models.DomainStatusActive, models.DomainStatusDeleted} {
+		t.Run(status+" domain", func(t *testing.T) {
+			r := newMigrationGuardRun(t)
+			r.makeStatic(t)
+			domainID := uuid.New()
+			_, err := r.db.Exec(`INSERT INTO domains (id, account_id, name, document_root, status) VALUES ($1, $2, $3, '/home/x/public_html', $4)`,
+				domainID, r.accountID, "static-zone-"+uuid.NewString()[:8]+".example.com", status)
+			require.NoError(t, err)
+			t.Cleanup(func() { _, _ = r.db.Exec(`DELETE FROM domains WHERE id = $1`, domainID) })
+			_, err = r.db.Exec(`INSERT INTO dns_zones (domain_id) VALUES ($1)`, domainID)
+			require.NoError(t, err)
+			r.activate(t)
+			m, err := r.svc.Start(t.Context(), service.TenantMigrationInput{AccountID: r.accountID, ToNodeID: r.dest})
+			require.ErrorIs(t, err, service.ErrClusterMoveUnavailable)
+			assert.Nil(t, m)
+			var n int
+			require.NoError(t, r.db.QueryRow(`SELECT count(*) FROM account_migrations WHERE account_id = $1`, r.accountID).Scan(&n))
+			assert.Zero(t, n, "no migration is recorded")
+		})
+	}
 }
 
 func TestClusterGuardMigrationStartRefused(t *testing.T) {

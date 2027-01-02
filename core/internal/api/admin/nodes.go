@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -149,6 +150,10 @@ func (h *Handler) CreateNode(w http.ResponseWriter, r *http.Request) {
 	}
 
 	clearStaticServices(node)
+	// No agent has reported for this node, so nothing says it can serve DNS.
+	if node.NodeType == models.NodeTypeStatic {
+		node.DNSEnabled = false
+	}
 	if err := h.nodes.Create(r.Context(), node); err != nil {
 		if errors.Is(err, repo.ErrIPAddressExists) {
 			httputil.RespondError(w, http.StatusConflict, "ip_address_in_use")
@@ -256,6 +261,18 @@ func (h *Handler) UpdateNode(w http.ResponseWriter, r *http.Request) {
 		node.PostgresqlEnabled = req.PostgresqlEnabled
 		node.MysqlEnabled = req.MysqlEnabled
 		clearStaticServices(node)
+		// An older agent keeps DNS off on a static node, so the panel would
+		// publish zones that nothing serves.
+		staticDNS := func(n *models.Node) bool { return n.NodeType == models.NodeTypeStatic && n.DNSEnabled }
+		if staticDNS(node) && !staticDNS(&before) {
+			health, err := h.nodeHealth.GetTx(r.Context(), db, id)
+			if err != nil {
+				return err
+			}
+			if health.IsStale(time.Now(), h.config.HeartbeatStaleAfter) || !health.HasCapability(models.DNSClusterCapability) {
+				return errAgentTooOld
+			}
+		}
 
 		tx, ok := db.(*sql.Tx)
 		if !ok {
@@ -542,7 +559,7 @@ func (h *Handler) allowInstaller(w http.ResponseWriter, kind string) bool {
 
 func clearStaticServices(n *models.Node) {
 	if n.NodeType == models.NodeTypeStatic {
-		n.DNSEnabled, n.MailEnabled, n.AppsEnabled = false, false, false
+		n.MailEnabled, n.AppsEnabled = false, false
 		n.RedisEnabled, n.PostgresqlEnabled, n.MysqlEnabled = false, false, false
 	}
 }

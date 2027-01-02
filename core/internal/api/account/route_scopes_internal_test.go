@@ -529,7 +529,7 @@ func TestRoutesDeclareKinds(t *testing.T) {
 		if p == "/domains" || p == "/domains/{domainID}" {
 			allowed = true
 		}
-		for _, part := range []string{"analytics", "error-pages", "hotlink-protection", "ip-rules", "logs", "protected-directories", "redirects", "ssl", "static-site", "waf"} {
+		for _, part := range []string{"analytics", "delegation", "dns", "error-pages", "hotlink-protection", "ip-rules", "logs", "protected-directories", "redirects", "ssl", "static-site", "waf"} {
 			prefix := "/domains/{domainID}/" + part
 			if p == prefix || strings.HasPrefix(p, prefix+"/") {
 				allowed = true

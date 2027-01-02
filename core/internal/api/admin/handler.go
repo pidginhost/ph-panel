@@ -52,6 +52,7 @@ type Handler struct {
 	forwarders      *repo.EmailForwarderRepo
 	dnsZones        *repo.DnsZoneRepo
 	dnsRecords      *repo.DnsRecordRepo
+	zoneCreator     *service.ZoneCreator
 	emails          *repo.EmailAccountRepo
 	connLogRepo     *repo.ConnectionLogRepo
 	alerts          *repo.AlertRepo
@@ -216,6 +217,7 @@ func NewHandler(db *sql.DB, cfg *config.Config, audit *service.AuditLogger, even
 		forwarders:      repo.NewEmailForwarderRepo(db),
 		dnsZones:        repo.NewDnsZoneRepo(db),
 		dnsRecords:      repo.NewDnsRecordRepo(db),
+		zoneCreator:     service.NewZoneCreator(db),
 		emails:          repo.NewEmailAccountRepo(db),
 		connLogRepo:     repo.NewConnectionLogRepo(db),
 		alerts:          repo.NewAlertRepo(db),
@@ -459,6 +461,7 @@ func (h *Handler) Routes(r chi.Router) {
 	r.Post("/dns/dnssec/ksk-submitted", h.ConfirmDNSSECKSKSubmitted)
 	r.Get("/domains/{domainID}/dns", h.GetDomainDNSZone)
 	r.Get("/domains/{domainID}/dns/records", h.ListDomainDNSRecords)
+	r.Post("/domains/{domainID}/dns/enable", h.EnableStaticZone)
 
 	// Emails
 	r.Get("/emails", h.ListAllEmails)

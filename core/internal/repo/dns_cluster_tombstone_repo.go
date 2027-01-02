@@ -3,17 +3,25 @@ package repo
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/pidginhost/ph-panel/core/internal/domainname"
 )
 
 // ErrZoneDeletionPending refuses creating, moving or restoring a zone
 // while an earlier deletion of it has not been confirmed by every node
 // that held it.
 var ErrZoneDeletionPending = errors.New("this DNS zone is still being removed from the nameservers; try again once the removal completes")
+
+// ErrZoneHoldsNameservers refuses deleting a zone with a record at a fleet
+// nameserver's name: every domain that uses the nameserver would stop resolving.
+var ErrZoneHoldsNameservers = errors.New("this DNS zone holds the panel's nameservers; move the nameservers to other names first")
 
 // primary_delete values of a tombstone.
 const (
@@ -36,6 +44,70 @@ type DNSClusterTombstone struct {
 	Attempts         int
 }
 
+// CheckNameserverZones returns ErrZoneHoldsNameservers when the zone of
+// domainID, or a zone of accountID (pass uuid.Nil for the other), has a
+// record at the name of a fleet nameserver. A zone that is only a parent of
+// the name may go: anyone can add the parent before the panel hosts it.
+// RecordZoneDeletions runs it for every deletion; a caller that tells the
+// node, or queues work for it, before that must run it first.
+func CheckNameserverZones(ctx context.Context, q DBTX, domainID, accountID uuid.UUID) error {
+	names, err := fleetNameserverNames(ctx, q)
+	if err != nil || len(names) == 0 {
+		return err
+	}
+	// Names are compared in Go: legacy domain rows and records are not
+	// stored in one canonical form.
+	rows, err := q.QueryContext(ctx, `
+		SELECT DISTINCT d.name, r.name FROM dns_records r
+		JOIN dns_zones z ON z.id = r.zone_id JOIN domains d ON d.id = z.domain_id
+		WHERE d.id = $1 OR d.account_id = $2`, domainID, accountID)
+	if err != nil {
+		return fmt.Errorf("check nameserver zones: %w", err)
+	}
+	defer rows.Close() //nolint:errcheck
+	for rows.Next() {
+		var zone, record string
+		if err := rows.Scan(&zone, &record); err != nil {
+			return fmt.Errorf("check nameserver zones: %w", err)
+		}
+		// A stored full name outside the zone is not served from it.
+		name := domainname.RecordName(record, zone)
+		if slices.Contains(names, name) && domainname.Covers(domainname.LookupNames([]string{zone}), name) {
+			return ErrZoneHoldsNameservers
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("check nameserver zones: %w", err)
+	}
+	return nil
+}
+
+// fleetNameserverNames returns the canonical names in the fleet nameserver
+// setting, which the service package owns; none while it is unset.
+func fleetNameserverNames(ctx context.Context, q DBTX) ([]string, error) {
+	var raw string
+	err := q.QueryRowContext(ctx, `SELECT value FROM system_settings WHERE key = 'dns.nameservers'`).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && raw == "") {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load fleet nameservers: %w", err)
+	}
+	var doc struct {
+		Entries []struct {
+			Name string `json:"name"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+		return nil, fmt.Errorf("decode fleet nameservers: %w", err)
+	}
+	names := make([]string, 0, len(doc.Entries))
+	for _, e := range doc.Entries {
+		names = append(names, e.Name)
+	}
+	return domainname.LookupNames(names), nil
+}
+
 // RecordZoneDeletions records a tombstone for every node that may hold
 // the zones about to be deleted: the zone of domainID, or every zone of
 // accountID (pass uuid.Nil for the other). Holders are the DNS-enabled
@@ -44,9 +116,13 @@ type DNSClusterTombstone struct {
 // canceled stage finished only after its candidates applied their
 // withdrawal) that were ever sent a snapshot: a node never enrolled cannot
 // hold a copy. A fleet without cluster history records nothing; its
-// deletion stays event driven. Call it in the deleting transaction,
-// before the rows go.
+// deletion stays event driven. It refuses with ErrZoneHoldsNameservers,
+// writing nothing, when one of the zones has a record at a fleet nameserver's name.
+// Call it in the deleting transaction, before the rows go.
 func RecordZoneDeletions(ctx context.Context, q DBTX, domainID, accountID uuid.UUID, tenantDeleted bool) error {
+	if err := CheckNameserverZones(ctx, q, domainID, accountID); err != nil {
+		return err
+	}
 	_, err := q.ExecContext(ctx, `
 		WITH history AS (
 			SELECT 1 FROM dns_cluster_node_state WHERE desired_generation > 0

@@ -1344,4 +1344,19 @@ func TestRenderAgentInstaller_StaticProfile(t *testing.T) {
 	assert.Len(t, p, 2)
 	assert.Contains(t, got, "control")
 	assert.Equal(t, in.ACMEEmail, got["ssl"].(map[string]any)["acme"].(map[string]any)["email"])
+	in.DNS = true
+	p = installerProvisioners(t, in)
+	assert.Equal(t, "knot", p["dns"])
+	assert.Equal(t, "nginx", p["web"])
+	assert.Contains(t, p, "security")
+	assert.Len(t, p, 3)
+}
+
+func installerProvisioners(t *testing.T, in service.AgentInstallerInputs) map[string]any {
+	t.Helper()
+	body, err := service.RenderAgentInstaller(in)
+	require.NoError(t, err)
+	var got map[string]any
+	require.NoError(t, yaml.Unmarshal([]byte(writtenAgentYAML(t, string(body), "node1.example.com")), &got))
+	return got["provisioners"].(map[string]any)
 }
