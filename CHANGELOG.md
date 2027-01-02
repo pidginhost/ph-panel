@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.12.0] - 2027-01-02
+
+Paired with server agent 1.12.0. Upgrade the agents first, then the panel. There is no database migration. Create a DNS zone before you add a second nameserver: without one it never becomes active.
+
 ### Added
 
 - A static node can also be a nameserver: turn on "DNS server" for it, with a server agent newer than 1.11.0 that has DNS enabled.
