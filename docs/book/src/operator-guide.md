@@ -1951,6 +1951,11 @@ way, with no names in use until it is verified. Saving a single first name,
 renaming, or reordering names on the same nodes is written at once. In a
 cluster, a renamed name must first pass the address check below.
 
+The panel needs at least one DNS zone before a second nameserver can join.
+Without one the servers have nothing to copy, and the stage waits with "agent
+reports standalone" for each node. Cancel it, create a zone, then save the
+list again.
+
 Every 15 seconds the panel checks the stage and records what it waits for.
 It activates the new list only when all of these hold:
 
@@ -2342,8 +2347,10 @@ from another DNS provider to these two.
 2. At the old provider add A records, and AAAA records where the node has an
    IPv6 address, for both nameserver names, with the exact node addresses and no
    proxy in front.
-3. [Turn DNS on](#turn-dns-on-for-the-node) for both nodes, then name them
-   `ns1.phost.example` and `ns2.phost.example`. Wait until the list is active.
+3. [Turn DNS on](#turn-dns-on-for-the-node) for both nodes, then save only
+   `ns2.phost.example` in the nameserver list. `ns1.phost.example` joins in
+   step 8: a second nameserver is activated only when the panel has a zone to
+   copy.
 4. Create the static site `phost.example` in an account on the static node, add
    `www.phost.example` under **Names**, publish it and check it on the node.
 5. At the old provider point the site's records at the static node, with no
@@ -2388,14 +2395,18 @@ from another DNS provider to these two.
    post import
    ```
 
-8. In the **DNS** tab check that `@` and `www` still hold the node's address.
+8. Add `ns1.phost.example` to the nameserver list and wait until the list is
+   active. Then select **Complete the zone** on the domain's page, which adds
+   the address of `ns1`, and run **Apply to all zones** on the Nameservers card,
+   which adds `ns1` to the NS records.
+9. In the **DNS** tab check that `@` and `www` still hold the node's address.
    Then compare every name on both nameservers with the old
    provider, for example `dig @192.0.2.20 www.phost.example A +norecurse`.
-9. At the registrar set the nameservers to `ns1.phost.example` and
-   `ns2.phost.example`, with glue records for both. The names are inside the
-   zone they serve, so without glue nothing resolves. Check the glue at the
-   servers of the parent zone.
-10. Keep the old provider's zone, nameserver names included, unchanged for at
+10. At the registrar set the nameservers to `ns1.phost.example` and
+    `ns2.phost.example`, with glue records for both. The names are inside the
+    zone they serve, so without glue nothing resolves. Check the glue at the
+    servers of the parent zone.
+11. Keep the old provider's zone, nameserver names included, unchanged for at
     least 48 hours. To go back, set the old nameservers at the registrar.
 
 ### Limits
